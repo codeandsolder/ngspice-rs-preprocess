@@ -71,12 +71,11 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     .count(),
                 if thermal { 5 } else { 3 }
             );
-            let mut nominal =
-                PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+            let mut nominal = PointBuffer::new(artifact.layout().shape())?;
             artifact.evaluate(&prepared, &coordinates, &mut nominal.point())?;
             let mut perturbed = coordinates.clone();
-            let mut plus = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
-            let mut minus = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+            let mut plus = PointBuffer::new(artifact.layout().shape())?;
+            let mut minus = PointBuffer::new(artifact.layout().shape())?;
             for (column, equation) in descriptor.equations.iter().enumerate() {
                 let step = match equation.kind {
                     EquationKind::Electrical => 1e-6,
@@ -102,13 +101,21 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     let q_round =
                         16. * f64::EPSILON * (pos.charge[row].abs() + neg.charge[row].abs()) / step;
                     close(
-                        center.conductance[row * width + column],
+                        artifact
+                            .layout()
+                            .conductance()
+                            .slot(row, column)
+                            .map_or(0., |slot| center.conductance[slot]),
                         numeric_f,
                         f_round + 1e-9,
                         2e-5,
                     );
                     close(
-                        center.capacitance[row * width + column],
+                        artifact
+                            .layout()
+                            .capacitance()
+                            .slot(row, column)
+                            .map_or(0., |slot| center.capacitance[slot]),
                         numeric_q,
                         q_round + 1e-16,
                         2e-5,
@@ -176,7 +183,7 @@ fn recovery_row_transformation_preserves_physical_current()
                 temperature: 330.,
             })?;
         let recovery = raw.diode.recovery.ok_or(Error::Shape("missing recovery"))?;
-        let mut out = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+        let mut out = PointBuffer::new(artifact.layout().shape())?;
         artifact.evaluate(&instance, &x, &mut out.point())?;
         let point = out.point();
         let expected_source = raw.series.shunt.mul_add(
@@ -237,9 +244,9 @@ fn artifact_tiles_and_noise_preserve_native_model_laws()
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 3);
     let x = [2., 5., 0.];
-    let mut output = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
+    let mut output = BatchOutput::new(artifact.layout().shape(), 2)?;
     tile.evaluate(&[2., 5., 0., 2., 5., 0.], &mut output)?;
-    let mut point = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+    let mut point = PointBuffer::new(artifact.layout().shape())?;
     for (lane, prepared) in [&one, &two].into_iter().enumerate() {
         artifact.evaluate(prepared, &x, &mut point.point())?;
         assert_eq!(output.point(lane)?.current, point.point().current);
@@ -282,8 +289,8 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
         let unchanged = artifact.prepare(&[1.], 300.)?;
         let changed = artifact.prepare(&[2.], 310.)?;
         let expected = artifact.prepare(&[3.], 375.)?;
-        let mut out = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(3)?, 3)?;
-        let mut point = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
+        let mut out = BatchOutput::new(artifact.layout().shape(), 3)?;
+        let mut point = PointBuffer::new(artifact.layout().shape())?;
         let mut tile = PreparedTile::from_prepared(
             &artifact,
             vec![
@@ -310,7 +317,7 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
             assert_eq!(scalar.conductance, batch.conductance);
             assert_eq!(scalar.charge, batch.charge);
             assert_eq!(scalar.capacitance, batch.capacitance);
-            let mut other = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
+            let mut other = PointBuffer::new(artifact.layout().shape())?;
             tile.evaluate_lane(lane, &x, &mut other.point())?;
             let other = other.point();
             assert_eq!(scalar.current, other.current);
@@ -389,8 +396,7 @@ fn changing_temperature_backward_euler_recovery_is_equivalent()
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut out =
-            PointBuffer::new(model_kernel_api::layout::OutputShape::dense(coords.len())?)?;
+        let mut out = PointBuffer::new(kernel.layout().shape())?;
         kernel.evaluate(&instance, &coords, &mut out.point())?;
         let source = out.point().current[2];
         let expected = (next.series.shunt * 0.5).mul_add(
@@ -446,8 +452,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                     coefficients[width + i] = slope;
                     coefficients[2 * width + i] = curvature;
                 }
-                let mut series_buffer =
-                    TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, ORDER)?;
+                let mut series_buffer = TaylorBuffer::new(compiled.layout().shape(), ORDER)?;
                 compiled.evaluate_taylor(
                     &prepared,
                     TaylorInput {
@@ -469,8 +474,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         1e-8,
                     );
                 }
-                let mut scalar =
-                    PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+                let mut scalar = PointBuffer::new(compiled.layout().shape())?;
                 for tau in [0., -0.25, 0.25, 0.5] {
                     let reconstruct = |coeff: &[f64], stride: usize, i: usize| -> f64 {
                         (0..=ORDER)
@@ -488,13 +492,13 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         (
                             &*series_point.conductance,
                             &*scalar_point.conductance,
-                            width * width,
+                            compiled.layout().conductance().len(),
                             1e-11,
                         ),
                         (
                             &*series_point.capacitance,
                             &*scalar_point.capacitance,
-                            width * width,
+                            compiled.layout().capacitance().len(),
                             1e-21,
                         ),
                     ] {
@@ -503,7 +507,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         }
                     }
                 }
-                verify_taylor_chain_rule(width, ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
+                verify_taylor_chain_rule(compiled.layout(), ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
             }
         }
     }
@@ -511,14 +515,25 @@ fn physical_taylor_reconstructs_electrothermal_laws()
 }
 
 fn verify_taylor_chain_rule(
-    width: usize,
+    layout: &model_kernel_api::layout::OutputLayout,
     order: usize,
     coefficients: &[f64],
     series_point: &model_kernel_api::taylor::TaylorPoint<'_>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    for (quantity, values, jac) in [
-        ("F", &*series_point.current, &*series_point.conductance),
-        ("Q", &*series_point.charge, &*series_point.capacitance),
+    let width = layout.shape().width();
+    for (quantity, values, jac, matrix) in [
+        (
+            "F",
+            &*series_point.current,
+            &*series_point.conductance,
+            layout.conductance(),
+        ),
+        (
+            "Q",
+            &*series_point.charge,
+            &*series_point.capacitance,
+            layout.capacitance(),
+        ),
     ] {
         for k in 0..order {
             let degree = f64::from(u32::try_from(k + 1)?);
@@ -528,7 +543,9 @@ fn verify_taylor_chain_rule(
                 for j in 0..=k {
                     let weight = f64::from(u32::try_from(k + 1 - j)?);
                     for col in 0..width {
-                        let term = jac[j * width * width + row * width + col]
+                        let term = matrix
+                            .slot(row, col)
+                            .map_or(0., |slot| jac[j * matrix.len() + slot])
                             * coefficients[(k + 1 - j) * width + col]
                             * weight;
                         sum += term;
@@ -571,7 +588,7 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
         // Both tanh and atan have the same first and third coefficients;
         // they diverge at degree five. Q is their physical antiderivative.
         let scale = (gate.cgdmax - gate.cgdmin) / (1. + std::f64::consts::FRAC_PI_2);
-        let mut out = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 6)?;
+        let mut out = TaylorBuffer::new(a.layout().shape(), 6)?;
         let sign = polarity.sign();
         for direction in [-1., 1.] {
             let mut x = [0.; 21];
@@ -598,7 +615,16 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
             let expected =
                 scale * gate.a.powi(5) * if direction > 0. { 2. / 15. } else { -1. / 5. };
             // Gate-row, drain-column entry equals minus Cgd.
-            close(p.capacitance[5 * 9 + 3], -expected, 1e-22, 1e-12);
+            close(
+                p.capacitance[5 * a.layout().capacitance().len()
+                    + a.layout()
+                        .capacitance()
+                        .slot(1, 0)
+                        .ok_or("missing gate-drain slot")?],
+                -expected,
+                1e-22,
+                1e-12,
+            );
             close(
                 p.charge[6 * 3 + 1],
                 sign * expected * direction / 6.,
@@ -634,8 +660,7 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
         let tile = PreparedTile::new(&a, &[(&[1.], 300.15)])?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 6);
-        let mut buffer =
-            TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
+        let mut buffer = TaylorBuffer::new(a.layout().shape(), 2)?;
         for direction in [-1., 1.] {
             // Normalized drain, gate, thermal slope; independent expected
             // signed surface slope. Each case lands on a distinct join.
@@ -771,8 +796,7 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
             let tile = PreparedTile::new(&a, &[(&[1.], T)])?;
             let width = a.descriptor().equations.len();
             assert_eq!(width, 6);
-            let mut buffer =
-                TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
+            let mut buffer = TaylorBuffer::new(a.layout().shape(), 2)?;
             for direction in [-1., 1.] {
                 let drain = if site == 7 { -0.5 } else { 6. };
                 let x = [
@@ -824,6 +848,64 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                 verify(&mut buffer);
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
                 verify(&mut buffer);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_slots_cover_optional_branches_and_bias_modes()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    for polarity in [Polarity::N, Polarity::P] {
+        let sign = polarity.sign();
+        for thermal in [false, true] {
+            for mask in 0..16_u8 {
+                for recovery in [false, true] {
+                    let mut parameters = model(polarity);
+                    if mask & 1 == 0 {
+                        parameters.series.rd = 0.;
+                        parameters.series.quasi_saturation = None;
+                    }
+                    if mask & 2 == 0 {
+                        parameters.series.rg = 0.;
+                    }
+                    if mask & 4 == 0 {
+                        parameters.series.rs = 0.;
+                    }
+                    if mask & 8 == 0 {
+                        parameters.series.rb = 0.;
+                    }
+                    if !recovery {
+                        parameters.diode.vp = 0.;
+                    }
+                    let compiled = artifact(Arc::new(parameters.prepare()?), thermal, [9; 16])?;
+                    let prepared = compiled.prepare(&[1.25], 310.)?;
+                    let layout = compiled.layout();
+                    let width = layout.shape().width();
+                    let mut buffer = PointBuffer::new(layout.shape())?;
+                    for vds in [-0.5, 0.1, 2.] {
+                        for vgs in [0., 4.5] {
+                            let coordinates = compiled
+                                .descriptor()
+                                .equations
+                                .iter()
+                                .map(|row| match row.name.as_str() {
+                                    "drain" | "drain_prime" => Ok(vds * sign),
+                                    "gate" | "gate_prime" => Ok(vgs * sign),
+                                    "source" | "source_prime" | "body_prime" => Ok(0.),
+                                    "junction" => Ok(320.),
+                                    "case" => Ok(310.),
+                                    "recovery" => Ok(1e-10),
+                                    name => Err(Error::Domain(format!("unexpected row {name}"))),
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            compiled.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+                        }
+                    }
+                    assert!(layout.conductance().len() <= width * width);
+                    assert!(layout.capacitance().len() < width * width || width == 3);
+                }
             }
         }
     }

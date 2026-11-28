@@ -62,8 +62,7 @@ fn extreme_trials_are_limited_coherently_across_all_series_aliases()
                 let compiled = artifact(Arc::new(model.prepare()?), thermal, [9; 16])?;
                 let prepared = compiled.prepare(&[2.], 300.15)?;
                 let width = compiled.descriptor().equations.len();
-                let mut buffer =
-                    PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+                let mut buffer = PointBuffer::new(compiled.layout().shape())?;
                 for forward in [true, false] {
                     let (previous, proposed) = points(compiled.descriptor(), polarity, forward)?;
                     let saved = previous.clone();
@@ -205,9 +204,9 @@ fn scalar_tile_trial_evaluation_and_retry_are_identical() -> Result<(), Box<dyn 
         let mut outcomes = [TrialOutcome::Exact; 2];
         tile.linearize_trials(&inputs, &mut coordinates, &mut outcomes)?;
         assert_eq!(outcomes, [TrialOutcome::Limited; 2]);
-        let mut batch = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
+        let mut batch = BatchOutput::new(compiled.layout().shape(), 2)?;
         tile.evaluate(&coordinates, &mut batch)?;
-        let mut scalar = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+        let mut scalar = PointBuffer::new(compiled.layout().shape())?;
         let mut point = vec![0.; width];
         for (index, ((values, ambient), input)) in params.into_iter().zip(inputs).enumerate() {
             let instance = compiled.prepare(values, ambient)?;
@@ -258,9 +257,7 @@ fn thermal_trial_near_constitutive_boundary_retains_a_valid_point()
     let prepared = compiled.prepare(&[1.], 300.15)?;
     let previous = [0.25, 4., 0., 300.15, 300.15];
     let proposed = [0.25, 4., 0., 309.15, 300.15];
-    let mut point = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(
-        previous.len(),
-    )?)?;
+    let mut point = PointBuffer::new(compiled.layout().shape())?;
     compiled.evaluate(&prepared, &previous, &mut point.point())?;
     assert!(
         compiled
