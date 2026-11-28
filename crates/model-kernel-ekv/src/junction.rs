@@ -268,7 +268,7 @@ impl PreparedJunction {
     }
 
     /// The shared logarithmic numerical trial policy, independent of F/Q.
-    #[must_use]
+    #[must_use = "the limiter defines the permitted exponential trial voltage"]
     pub fn limiter(self) -> Option<ExponentialLimit> {
         ExponentialLimit::new(self.log_saturation, self.inverse_voltage)
     }

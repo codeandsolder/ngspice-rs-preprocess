@@ -67,7 +67,7 @@ impl BoundDevice {
     }
 
     /// Return the model's compact geometry slots in descriptor order.
-    #[must_use]
+    #[must_use = "the returned slots bind the artifact geometry in descriptor order"]
     pub const fn slots(self) -> [f64; 4] {
         [
             self.geometry.length,

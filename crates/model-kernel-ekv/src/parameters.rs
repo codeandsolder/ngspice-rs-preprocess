@@ -55,7 +55,7 @@ pub struct Model {
 
 impl Model {
     /// Defaults of the revision-15 Verilog-A reference, not `PSpice`.
-    #[must_use]
+    #[must_use = "the returned model contains the reference revision defaults"]
     pub const fn reference_defaults(polarity: Polarity) -> Self {
         Self {
             polarity,
