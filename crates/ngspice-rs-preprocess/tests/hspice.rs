@@ -184,7 +184,10 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
             ".tran 1n 10n 2n 8n START=0",
             "invalid or non-progressing transient timing segment",
         ),
-        (".dc gain 1 2 1", "parameter/temperature sweep"),
+        (
+            ".dc gain 1 2 1",
+            "unknown or unqualified HSPICE sweep target",
+        ),
         (
             ".ac lin 1 1k 2k SWEEP gain 1 2",
             "unsupported HSPICE SWEEP coordinate syntax",
@@ -438,7 +441,7 @@ fn transient_start_is_bound_without_reinterpreting_schedules() -> Result<()> {
     let root = dir.path().join("tran.sp");
     for (source, count, start, cap, uic) in [
         (".tran 1n 10n START=2n UIC", 1, 2e-9, 0.25e-9, true),
-        (".tran 1n 10n 2n 0.5n", 1, 2e-9, 0.5e-9, false),
+        (".tran 1n 10n 2n 0.25n", 1, 2e-9, 0.25e-9, false),
         (".tran 1n 10n 2n 20n START=2n", 2, 2e-9, 0.25e-9, false),
     ] {
         fs::write(
@@ -792,18 +795,115 @@ E1 out 0 VCVS POLY(2) a 0 b 0 1 coefficient 3 4 5 6
 }
 
 #[test]
-fn dc_sweep_target_must_be_an_independent_source() -> Result<()> {
+fn dc_sweep_binds_declared_targets_and_preserves_execution_policy() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::{
+        Directive,
+        sweep::{SweepExecution, SweepTarget},
+    };
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("sweep.sp");
     fs::write(
         &root,
-        "Parameter sweep\n.param vgain=1\nV1 a 0 1\nR1 a 0 1k\n.dc vgain 1 2 1\n.end\n",
+        concat!(
+            "Parameter sweep\n.param vgain=1 np=3 increment=0.5\nV1 a 0 1\nV2 b 0 2\nR1 a 0 1k\n",
+            ".dc vgain START=1 STOP=2 STEP=increment SWEEP TEMP LIN 3 25 75\n",
+            ".dc V1 0,2,1 V2 1,3,1\n",
+            ".dc TEMP POI np 25 -55 25\n",
+            ".dc vgain DEC 2 1 100\n",
+            ".end\n",
+        ),
     )?;
-    let error = compile(&root, InputFormat::HspiceDeck).expect_err("parameter sweep");
-    ensure!(
-        format!("{error:#}").contains("not a root independent source"),
-        "{error:#}"
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let parameter = SweepTarget::Parameter {
+        name: "vgain".into(),
+    };
+    let expected = [
+        vec![(parameter.clone(), vec![1., 1.5, 2.])],
+        vec![
+            (SweepTarget::Source { name: "V1".into() }, vec![0., 1., 2.]),
+            (SweepTarget::Source { name: "V2".into() }, vec![1., 2., 3.]),
+        ],
+        vec![(SweepTarget::Temperature, vec![25., -55., 25.])],
+        vec![(
+            parameter,
+            vec![1., 10_f64.sqrt(), 10., 1000_f64.sqrt(), 100.],
+        )],
+    ];
+    let resolve = |raw: &str| match raw.trim_matches(['{', '}']).to_ascii_lowercase().as_str() {
+        "np" => Ok(3.),
+        "increment" => Ok(0.5),
+        _ => parse_spice_constant(raw),
+    };
+    let work = WorkBudget::default();
+    assert_eq!(plan.entries.len(), expected.len());
+    for (entry, expected_axes) in plan.entries.iter().zip(expected) {
+        let Directive::DcSweep { axes } = &entry.directive else {
+            anyhow::bail!("expected DC sweep");
+        };
+        assert_eq!(axes.len(), expected_axes.len());
+        for (axis, (target, values)) in axes.iter().zip(expected_axes) {
+            assert_eq!(axis.target, target);
+            assert_eq!(axis.execution, SweepExecution::Continuation);
+            let bound = axis.bind(resolve, &work)?;
+            assert_eq!(bound.len(), values.len());
+            for (index, expected) in values.into_iter().enumerate() {
+                let actual = bound.value(index).context("missing coordinate")?;
+                assert!((actual - expected).abs() <= 1e-12 * expected.abs().max(1.));
+            }
+        }
+    }
+    let outer = &plan.entries[0].independent_axes[0];
+    assert_eq!(outer.target, SweepTarget::Temperature);
+    assert_eq!(outer.execution, SweepExecution::Independent);
+    assert_eq!(outer.bind(resolve, &work)?.value(2), Some(75.));
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(
+        !native
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with(".dc "))
     );
+    Ok(())
+}
+
+#[test]
+fn dc_sweep_rejects_unbound_and_ambiguous_names_and_wrong_point_counts() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::Directive;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("sweep.sp");
+    for (body, expected) in [
+        ("V1 a 0 1\n.dc Vmissing 0 1 1", "unknown or unqualified"),
+        (".param v1=1\nV1 a 0 1\n.dc V1 0 1 1", "ambiguous"),
+        (
+            "V1 a 0 1\n.dc V1 0 1 1 SWEEP missing 0 1 1",
+            "unknown or unqualified",
+        ),
+        (
+            ".subckt cell a b x=1\nR1 a b 1k\n.ends cell\n.dc x 0 1 1",
+            "unknown or unqualified",
+        ),
+    ] {
+        fs::write(&root, format!("invalid\n{body}\n.end\n"))?;
+        let error = compile(&root, InputFormat::HspiceDeck).expect_err("invalid sweep target");
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+    fs::write(
+        &root,
+        "count mismatch\nV1 a 0 1\n.dc TEMP POI 3 25 50\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let Directive::DcSweep { axes } = &plan.entries[0].directive else {
+        anyhow::bail!("missing DC sweep");
+    };
+    let error = axes[0]
+        .bind(parse_spice_constant, &WorkBudget::default())
+        .expect_err("point count mismatch");
+    assert!(error.to_string().contains("point-list count"));
     Ok(())
 }
 
@@ -1227,6 +1327,101 @@ Mf f g 0 0 model L=1u W=4u NF=2 MULU0=1 DELVTO=0.01
             }
         }
         assert!(!text.contains("DELVT0"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_timing_options_are_bound_as_distinct_source_policies() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::analysis_plan::{
+        Directive, DirectiveOrigin,
+        timing::{IntegrationCeiling, SavedOutput, StepControl},
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("timing.sp");
+    for (options, expected_output, legacy) in [
+        ("", SavedOutput::AcceptedSteps, false),
+        (
+            ".option INTERP RMIN=1e-3 RMAX=2",
+            SavedOutput::LinearInterpolation,
+            false,
+        ),
+        (
+            ".option INTERP=0 RUNLVL=0 RMIN=1e-3 RMAX=2",
+            SavedOutput::AcceptedSteps,
+            true,
+        ),
+        (
+            ".option INTERP=1 RUNLVL=0",
+            SavedOutput::LinearInterpolation,
+            true,
+        ),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Timing policies\nV1 a 0 1\nR1 a 0 1k\n.tran 1n 10n 2n 20n START=2n\n{options}\n.end\n"
+            ),
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        let native = std::str::from_utf8(&bundle.primary.bytes)?;
+        for line in native
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().starts_with(".options"))
+        {
+            for option in ["DELMAX", "INTERP", "RUNLVL", "RMIN", "RMAX"] {
+                assert!(!line.to_ascii_uppercase().contains(option), "{native}");
+            }
+        }
+        let plan = bundle.analysis_plan.context("missing timing plan")?;
+        let Directive::ScheduledTransient { intent } = &plan.entries[0].directive else {
+            anyhow::bail!("missing schedule");
+        };
+        let timing = intent.bind(parse_spice_constant)?;
+        assert_eq!(timing.saved_output, expected_output);
+        assert_eq!(timing.ceiling, IntegrationCeiling::Automatic);
+        if options.contains("INTERP") {
+            let option = intent.options.interp.as_ref().context("lost INTERP")?;
+            assert!(
+                matches!(&option.origin, DirectiveOrigin::Source {path, first_line: 5, last_line: 5} if path == &root)
+            );
+        }
+        match timing.step_control {
+            StepControl::RunLevel {
+                level,
+                soft_maximum,
+            } => {
+                assert!(!legacy);
+                assert_eq!(level, 3);
+                assert!((soft_maximum - 0.9e-9).abs() < 1e-22);
+            }
+            StepControl::Legacy(bounds) => {
+                assert!(legacy);
+                assert_eq!(bounds.len(), 2);
+                for (segment, step) in bounds.iter().zip([1e-9, 2e-9]) {
+                    let rmin = if options.contains("RMIN") { 1e-3 } else { 1e-9 };
+                    let rmax = if options.contains("RMAX") { 2. } else { 5. };
+                    assert!((segment.minimum / (step * rmin) - 1.).abs() < 1e-12);
+                    assert!((segment.maximum / (step * rmax) - 1.).abs() < 1e-12);
+                }
+            }
+        }
+    }
+    for (tran, options) in [
+        (".tran 1n 10n", ".option INTERP=2"),
+        (".tran 1n 10n", ".option RUNLVL=7"),
+        (".tran 1n 10n", ".option RUNLVL=0 RMIN=2 RMAX=1"),
+        (".tran 1n 10n 2n .5n", ".option DELMAX=.25n"),
+    ] {
+        fs::write(
+            &root,
+            format!("Invalid timing\nV1 a 0 1\nR1 a 0 1k\n{tran}\n{options}\n.end\n"),
+        )?;
+        assert!(
+            compile(&root, InputFormat::HspiceDeck).is_err(),
+            "{tran} {options}"
+        );
     }
     Ok(())
 }

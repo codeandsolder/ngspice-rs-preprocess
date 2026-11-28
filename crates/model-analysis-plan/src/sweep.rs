@@ -52,6 +52,13 @@ pub enum CoordinateLaw {
         /// Source scalar values.
         values: Vec<String>,
     },
+    /// Explicit values with a source-declared count, checked at binding time.
+    CountedList {
+        /// Source expression for the number of coordinates.
+        count: String,
+        /// Source scalar values.
+        values: Vec<String>,
+    },
     /// Uniform arithmetic increments, not a count of total points.
     Linear {
         /// First coordinate.
@@ -172,7 +179,11 @@ pub struct SweepAxis {
     pub cardinality: Cardinality,
 }
 
-pub(super) fn name(raw: &str) -> Result<String> {
+/// Validate and retain one source sweep identifier.
+///
+/// # Errors
+/// Empty identifier or a token containing source grammar delimiters.
+pub fn name(raw: &str) -> Result<String> {
     ensure!(
         !raw.is_empty()
             && raw
@@ -183,10 +194,11 @@ pub(super) fn name(raw: &str) -> Result<String> {
     Ok(raw.to_owned())
 }
 
-pub(super) fn target(
-    args: &[String],
-    allow_display_name: bool,
-) -> Result<(SweepTarget, &[String])> {
+/// Decode a source target and return its unconsumed coordinate operands.
+///
+/// # Errors
+/// Missing or malformed source target.
+pub fn target(args: &[String], allow_display_name: bool) -> Result<(SweepTarget, &[String])> {
     let (first, rest) = args.split_first().context("missing sweep target")?;
     if first.eq_ignore_ascii_case("param") {
         let (parameter, rest) = rest.split_first().context("missing swept parameter name")?;
@@ -229,12 +241,17 @@ pub(super) fn target(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum RangeMode {
+/// Keyword-selected arithmetic or logarithmic sweep range.
+pub enum RangeMode {
+    /// Arithmetic increment.
     Linear,
+    /// Logarithmic interval density.
     Logarithmic(LogInterval),
 }
 
-pub(super) fn range_mode(value: &str) -> Option<RangeMode> {
+/// Decode a source range keyword without interpreting its scalar operands.
+#[must_use]
+pub fn range_mode(value: &str) -> Option<RangeMode> {
     match value.to_ascii_lowercase().as_str() {
         "lin" => Some(RangeMode::Linear),
         "oct" => Some(RangeMode::Logarithmic(LogInterval::Octave)),
@@ -417,7 +434,17 @@ impl SweepAxis {
         budget: &WorkBudget,
     ) -> Result<Coordinates> {
         Ok(match &self.law {
-            CoordinateLaw::List { values } => {
+            CoordinateLaw::List { values } | CoordinateLaw::CountedList { values, .. } => {
+                if let CoordinateLaw::CountedList { count, .. } = &self.law {
+                    let count = resolve(count)?;
+                    ensure!(
+                        count.is_finite()
+                            && count >= 1.
+                            && count.fract() == 0.
+                            && u32::try_from(values.len()).is_ok_and(|len| f64::from(len) == count),
+                        "point-list count does not match supplied coordinates"
+                    );
+                }
                 budget.charge(Resource::GeneratedNodes, values.len())?;
                 let mut values = values
                     .iter()
