@@ -6,7 +6,9 @@ use anyhow::{Result, bail, ensure};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosDiffusionRule, MosDiffusionTerminal,
     MosLinearReverseGeometry, ParameterScope, ParameterValue, PreparedMosJunction,
-    bsim3v33::{Error as ChannelError, JunctionGeometry, JunctionPreparation},
+    bsim3v33::{
+        Error as ChannelError, JunctionGeometry, OccurrenceModifiers, OccurrencePreparation,
+    },
 };
 use model_normalize_ngspice::model_card::ModelParameter;
 
@@ -178,6 +180,7 @@ impl HspiceBsim3Junctions {
         &self,
         options: HspiceBsim3OccurrenceOptions,
         channel_width_multiplier: f64,
+        modifiers: OccurrenceModifiers,
     ) -> Result<HspiceBsim3JunctionPolicy> {
         ensure!(
             self.variant == ModelVariant::Bsim3V33,
@@ -191,6 +194,7 @@ impl HspiceBsim3Junctions {
             junctions: self.clone(),
             options,
             channel_width_multiplier,
+            modifiers,
         })
     }
 }
@@ -202,6 +206,7 @@ pub struct HspiceBsim3JunctionPolicy {
     junctions: HspiceBsim3Junctions,
     options: HspiceBsim3OccurrenceOptions,
     channel_width_multiplier: f64,
+    modifiers: OccurrenceModifiers,
 }
 
 impl HspiceBsim3JunctionPolicy {
@@ -259,14 +264,18 @@ impl HspiceBsim3JunctionPolicy {
     }
 }
 
-impl JunctionPreparation for HspiceBsim3JunctionPolicy {
-    fn prepare(
+impl OccurrencePreparation for HspiceBsim3JunctionPolicy {
+    fn prepare_junctions(
         &self,
         instance: &BoundParameters,
         geometry: JunctionGeometry,
     ) -> Result<[PreparedMosJunction; 2], ChannelError> {
         self.prepare_candidate(instance, geometry)
             .map_err(|error| ChannelError::Domain(error.to_string()))
+    }
+
+    fn modifiers(&self) -> OccurrenceModifiers {
+        self.modifiers
     }
 
     fn noise_compatible(&self) -> bool {

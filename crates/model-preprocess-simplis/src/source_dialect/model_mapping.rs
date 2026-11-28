@@ -17,8 +17,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{DialectContext, OpaqueSource, ScopedStatement};
 
+mod bsim3_device;
 mod bsim3_junction;
 mod bsim4_occurrence;
+pub use bsim3_device::{
+    HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model, MosBinAxis,
+};
 pub use bsim3_junction::{
     HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
