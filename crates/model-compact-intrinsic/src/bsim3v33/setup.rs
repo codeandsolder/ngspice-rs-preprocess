@@ -1285,6 +1285,24 @@ impl ModelSetup {
         })
     }
 
+    /// Reprepare model temperature without editing another candidate.
+    ///
+    /// The occurrence-order model checks already resolved by this context
+    /// retain their values; only the temperature-dependent data is rebuilt.
+    ///
+    /// # Errors
+    /// Invalid operating temperature or nonfinite model quantities.
+    pub fn at_temperature(&self, temperature_k: f64) -> Result<Self> {
+        if temperature_k.to_bits() == self.temperature.temp.to_bits() {
+            return Ok(self.clone());
+        }
+        Ok(Self {
+            defaults: Arc::clone(&self.defaults),
+            temperature: Arc::new(self.defaults.at_temperature(temperature_k)?),
+            checks: self.checks,
+        })
+    }
+
     /// The model fields this state was built from.
     #[must_use = "the returned defaults identify the model fields underlying this instance setup context"]
     pub fn defaults(&self) -> &ModelDefaults {

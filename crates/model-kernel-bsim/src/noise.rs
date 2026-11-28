@@ -7,7 +7,7 @@ use model_kernel_api::{
     noise::{Injection, Sink, Source},
 };
 
-fn emit(sink: &mut dyn Sink, name: &str, density: f64, a: usize, b: usize) -> Result<()> {
+pub fn emit(sink: &mut dyn Sink, name: &str, density: f64, a: usize, b: usize) -> Result<()> {
     if a == b {
         return Ok(());
     }

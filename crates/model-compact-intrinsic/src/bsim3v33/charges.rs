@@ -175,22 +175,6 @@ impl ChargeModel<'_> {
     /// A `capMod` other than 3 or any NQS mode (`NotYetPorted` naming the C
     /// file), or a nonfinite result.
     pub fn evaluate(&self, dc: &DcEvaluation, bias: Bias) -> Result<ChargeEvaluation> {
-        let cap_mod = self.model.values.capmod.value;
-        if cap_mod != 3 {
-            return Err(Error::unsupported(
-                format!(
-                    "BSIM3 capMod={cap_mod} charge model (only capMod=3 is ported; \
-                     set capMod=3 or omit it)"
-                ),
-                "src/spicelib/devices/bsim3/b3ld.c (capMod 0/1/2 charge blocks)",
-            ));
-        }
-        if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
-            return Err(Error::unsupported(
-                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
-                "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
-            ));
-        }
         let p = self.setup;
         let m = self.model;
         let t = self.temperature;

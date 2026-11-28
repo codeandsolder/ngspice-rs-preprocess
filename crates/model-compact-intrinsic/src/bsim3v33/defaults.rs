@@ -3,7 +3,7 @@
 //! Model-only default processing from `b3set.c::BSIM3setup`, before instance
 //! geometry, state/node allocation, temperature scaling or effective-size
 //! `b3check.c` diagnostics. Keep this phase distinct from raw explicit inputs.
-use super::{Result, TemperatureModel, defaults_data};
+use super::{Error, Result, TemperatureModel, defaults_data};
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
 };
@@ -201,6 +201,14 @@ impl ModelDefaults {
             return Err(ModelError::InvalidNominalTemperature.into());
         }
         let version = bound(source, "version")?;
+        if let Some(ParameterValue::Text(value)) = version
+            && !matches!(value.as_str(), "3.3" | "3.30" | "3.3.0")
+        {
+            return Err(Error::unsupported(
+                format!("BSIM3 v3.3 kernel cannot evaluate VERSION={value}"),
+                "src/spicelib/devices/bsim3/b3set.c (model revision)",
+            ));
+        }
         let mut result = Self {
             values: ModelValues::from_bound(source)?,
             version_given: version.is_some(),

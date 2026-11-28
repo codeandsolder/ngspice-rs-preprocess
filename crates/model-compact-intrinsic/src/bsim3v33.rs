@@ -174,6 +174,36 @@ impl PreparedInstance {
         &self.setup
     }
 
+    /// Validate the constitutive modes required by the quasi-static ABI.
+    ///
+    /// # Errors
+    /// Missing charge-mode or NQS equations.
+    pub fn validate_quasi_static(&self) -> Result<()> {
+        let cap_mod = self.model.values.capmod.value;
+        if cap_mod != 3 {
+            return Err(Error::unsupported(
+                format!(
+                    "BSIM3 capMod={cap_mod} charge model (only capMod=3 is ported; \
+                     set capMod=3 or omit it)"
+                ),
+                "src/spicelib/devices/bsim3/b3ld.c (capMod 0/1/2 charge blocks)",
+            ));
+        }
+        if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
+            return Err(Error::unsupported(
+                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
+                "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The selected model supplies a known channel/flicker noise law.
+    #[must_use = "noise capability is determined by the selected model"]
+    pub fn noise_available(&self) -> bool {
+        (1..=6).contains(&self.model.values.noimod.value)
+    }
+
     /// Evaluate the native physical current and charge equations. Voltages
     /// are intrinsic, source-referenced and normalized by model polarity.
     /// Multiplicity and solver junction regularization remain explicit.
@@ -181,6 +211,7 @@ impl PreparedInstance {
     /// # Errors
     /// Nonfinite input/output, or unsupported charge/NQS mode.
     pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<Point> {
+        self.validate_quasi_static()?;
         if ![bias.vbs, bias.vgs, bias.vds, gmin]
             .into_iter()
             .all(f64::is_finite)

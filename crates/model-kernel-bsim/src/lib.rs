@@ -1,4 +1,4 @@
-//! Prepared Berkeley BSIM1/2 devices, without solver topology, integration or history.
+//! Prepared Berkeley BSIM devices, without solver topology, integration or history.
 //!
 //! The intrinsic current and charge law is owned by `model-compact-intrinsic`.
 //! This crate composes it with the source-family junctions, overlaps, series
@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bsim3v33;
 mod junction;
 mod noise;
 mod trial;
@@ -30,7 +31,7 @@ use model_kernel_api::{
 pub const INSTANCE_PARAMETERS: [&str; 10] =
     ["l", "w", "m", "ad", "as", "pd", "ps", "nrd", "nrs", "gmin"];
 
-/// The exact structural series-node selection for one legacy BSIM artifact.
+/// The exact structural series-node selection for one BSIM artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeriesNodes {
     /// A separate intrinsic drain row.
