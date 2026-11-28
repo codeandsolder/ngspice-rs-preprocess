@@ -1978,6 +1978,10 @@ Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
         r#"Mixed LTspice waveform and series topology
 .option parhier=global
 .param factor=9
+.func min(a,b) {42}
+.func pow(a,b) {99}
+Vroot rootval 0 'min(1,2)+pow(2,2)'
+Rroot rootval 0 1k
 .inc lt.lib
 .inc ps.lib
 V1 p1 0 DC 1 AC 1
@@ -2044,12 +2048,12 @@ Rw2 w2 0 1k
     measure_native(
         dir.path(),
         native,
-        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
     )?;
     let op = values(dir.path(), "op.dat")?;
     for (&actual, expected) in op[0][1..]
         .iter()
-        .zip([100. / 120., 100. / 140., 12., 14., 3.])
+        .zip([100. / 120., 100. / 140., 12., 14., 3., 141.])
     {
         ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
     }

@@ -82,6 +82,7 @@ fn collect_parameters(
 fn collect_definitions(
     source: &ModelLibrary,
     lines: &[&str],
+    native_functions: &BTreeSet<String>,
     budget: &WorkBudget,
 ) -> Result<Vec<Definition>> {
     budget.charge(Resource::GeneratedNodes, source.scopes.len())?;
@@ -132,7 +133,13 @@ fn collect_definitions(
                     budget,
                 )?;
             } else if analysis_plan::command(text) == ".FUNC" {
-                functions::collect(text, line, &mut definitions[owner].functions, budget)?;
+                functions::collect(
+                    text,
+                    line,
+                    native_functions,
+                    &mut definitions[owner].functions,
+                    budget,
+                )?;
             }
         }
     }
@@ -914,6 +921,7 @@ pub(super) fn bind(
         selections,
         transfers,
         waveforms,
+        native_functions,
         state,
         ..
     } = lowered;
@@ -931,7 +939,7 @@ pub(super) fn bind(
         index.duplicates().is_empty(),
         "duplicate HSPICE lexical subcircuit declaration"
     );
-    let definitions = collect_definitions(&source, &lines, budget)?;
+    let definitions = collect_definitions(&source, &lines, native_functions, budget)?;
     let lower = text.to_ascii_lowercase();
     let mut prefix = String::from("hspbind_");
     while lower.contains(&prefix) {

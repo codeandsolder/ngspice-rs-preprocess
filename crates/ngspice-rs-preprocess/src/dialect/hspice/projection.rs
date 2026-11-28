@@ -49,12 +49,14 @@ impl LoweredExpansion {
             mut selections,
             mut transfers,
             mut waveforms,
+            mut native_functions,
             device_identities,
             mut passes,
             state,
             ..
         } = self;
         passes.extend(mapped.model.passes);
+        native_functions.extend(mapped.native_functions);
         let mut output = Self {
             bytes: Vec::new(),
             origins: Vec::new(),
@@ -62,6 +64,7 @@ impl LoweredExpansion {
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
             waveforms: BTreeMap::new(),
+            native_functions,
             device_identities,
             passes,
             state,

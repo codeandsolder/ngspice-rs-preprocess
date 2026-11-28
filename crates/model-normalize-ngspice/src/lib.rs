@@ -638,6 +638,8 @@ pub struct MappedNormalization {
     pub model: NormalizedModel,
     /// 1-based physical input lines; synthetic elements inherit the source line.
     pub input_lines: Vec<usize>,
+    /// Collision-free generated functions whose bodies use native intrinsics.
+    pub native_functions: BTreeSet<String>,
     /// Occurrence-bound source waveforms that require typed execution.
     pub waveforms: Vec<waveform::PreparedWaveform>,
 }
@@ -918,6 +920,7 @@ fn normalize_selected(
     let mapped = MappedNormalization {
         model,
         input_lines,
+        native_functions: BTreeSet::new(),
         waveforms: Vec::new(),
     };
     if dialects.includes(SourceDialect::Ltspice) {

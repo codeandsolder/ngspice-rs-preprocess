@@ -594,6 +594,7 @@ pub fn project_rows(
             passes: Vec::new(),
         },
         input_lines: vec![1],
+        native_functions: BTreeSet::new(),
         waveforms: Vec::new(),
     };
     if let Some(series) = series {
@@ -674,6 +675,9 @@ fn apply_plan(
                 .saturating_add(7),
         )?;
         budget.charge(Resource::GeneratedNodes, 1)?;
+        input
+            .native_functions
+            .insert(std::str::from_utf8(identifier)?.to_ascii_uppercase());
         output.extend_from_slice(b".func ");
         output.extend_from_slice(identifier);
         output.extend_from_slice(definition.as_bytes());

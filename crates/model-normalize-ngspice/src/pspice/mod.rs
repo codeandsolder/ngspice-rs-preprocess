@@ -15,7 +15,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 mod initialization;
 mod instances;
@@ -721,6 +724,7 @@ struct LoweredBody {
     bytes: Vec<u8>,
     lines: Vec<usize>,
     definitions: (String, Vec<usize>),
+    native_functions: BTreeSet<String>,
     renamed: Vec<RenamedDevice>,
     physical_models: BTreeMap<usize, PhysicalProjection>,
     transfers: BTreeMap<usize, ControlledTransfer>,
@@ -895,6 +899,11 @@ fn lower_body(
         bytes,
         lines,
         definitions: functions.definitions()?,
+        native_functions: functions
+            .used
+            .keys()
+            .map(|name| functions.names[name].to_ascii_uppercase())
+            .collect(),
         renamed: functions.renamed,
         physical_models: functions.physical_models,
         transfers: functions.transfers.unwrap_or_default(),
@@ -949,6 +958,7 @@ pub fn project_rows(
                 passes: Vec::new(),
             },
             input_lines: (1..=count).collect(),
+            native_functions: BTreeSet::new(),
             waveforms: Vec::new(),
         },
         kind,
@@ -990,6 +1000,7 @@ fn project_mapped(
         bytes: body,
         lines,
         definitions: (definitions, definition_lines),
+        native_functions,
         mut renamed,
         physical_models,
         transfers,
@@ -1052,6 +1063,8 @@ fn project_mapped(
                 .context("missing PSpice source origin")?,
         );
     }
+    let mut native_functions = native_functions;
+    native_functions.extend(shared.native_functions);
     let mut passes = shared.model.passes;
     if bytes != shared.model.bytes {
         passes.push(NormalizationPass::PspiceSource);
@@ -1064,6 +1077,7 @@ fn project_mapped(
         mapped: MappedNormalization {
             model: crate::NormalizedModel { bytes, passes },
             waveforms: shared.waveforms,
+            native_functions,
             input_lines,
         },
         renamed,
