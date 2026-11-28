@@ -424,7 +424,7 @@ fn nested_pspice_qspice_and_tina_resources_keep_their_own_scalar_laws() -> Resul
     };
     assert_eq!(lines.len(), text.lines().count());
     let source = dir.path().join("ps.inc").canonicalize()?;
-    for (prefix, expected) in [(".func __ps_pwr", 2), (".param __ps_temperature", 4)] {
+    for (prefix, expected) in [(".func ps_pwr", 2), (".param ps_temperature", 4)] {
         let origin = text
             .lines()
             .zip(lines)

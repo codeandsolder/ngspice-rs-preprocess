@@ -1971,7 +1971,7 @@ Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
     )?;
     fs::write(
         dir.path().join("ps.lib"),
-        "*#PSPICE\nEps table_out 0 TABLE {V(p1)} = (0,0) (1,3) (2,4)\nRps table_out 0 1k\n",
+        "*#PSPICE\n.param ps_gain={PWR(-2,2)}\nEps table_out 0 TABLE {V(p1)} = (0,0) (2,{ps_gain+2}) (3,9)\nRps table_out 0 1k\n",
     )?;
     fs::write(
         &root,
