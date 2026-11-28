@@ -99,8 +99,9 @@ impl NoiseModel<'_> {
         let channel = match noi_mod {
             1 | 3 => 2.0 * (dc.gm + dc.gds + dc.gmbs).abs() / 3.0 * multiplier,
             5 | 6 => {
-                // C clamps the drain voltage it reads from state by `vdsat`.
-                let vds = dc.vds.min(dc.vdsat);
+                // Native 3.3 uses signed, polarity-normalized VDS from state,
+                // not the direction-selected channel magnitude.
+                let vds = (f64::from(dc.mode) * dc.vds).min(dc.vdsat);
                 (3.0 - vds / dc.vdsat) * (dc.gm + dc.gds + dc.gmbs).abs() / 3.0 * multiplier
             }
             _ => {
@@ -128,7 +129,7 @@ impl NoiseModel<'_> {
                 let leff_noi_sq = leff_noi * leff_noi;
                 let vgsteff = dc.vgsteff;
                 let vdseff = dc.vdseff;
-                let abulk = dc.abulk;
+                let abulk = dc.noise_abulk;
                 let em = m.values.em.value;
                 let vsattemp = p.thermal.vsattemp;
                 let litl = p.derived.litl;

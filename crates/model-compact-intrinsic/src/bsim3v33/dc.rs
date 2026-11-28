@@ -153,6 +153,8 @@ pub struct DcEvaluation {
     pub vdsat: f64,
     /// Bulk-charge factor.
     pub abulk: f64,
+    /// Bulk-charge factor cached by the native noise law before KETA scaling.
+    pub noise_abulk: f64,
     /// Effective mobility.
     pub ueff: f64,
     /// Series resistance used.
@@ -545,6 +547,7 @@ impl DcModel<'_> {
             dabulk_dvb *= t10c;
             dabulk_dvg *= t10c;
         }
+        let noise_abulk = abulk;
         let t2k = p.binned.keta * vbseff;
         let (t0k, dt0_dvb) = if t2k >= -0.9 {
             let t0k = 1.0 / (1.0 + t2k);
@@ -1026,6 +1029,7 @@ impl DcModel<'_> {
             vdseff,
             vdsat,
             abulk,
+            noise_abulk,
             ueff,
             rds,
             thetavth,

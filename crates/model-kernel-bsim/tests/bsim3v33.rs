@@ -439,12 +439,7 @@ impl NativeCapRow {
         [drain, 1, source, 3]
     }
 
-    fn check(
-        &self,
-        native: &NativeRow,
-        point: &Sample,
-        ac: &[[f64; 2]],
-    ) -> TestResult<Vec<[f64; 2]>> {
+    fn check(&self, native: &NativeRow, point: &Sample, ac: &[[f64; 2]]) -> Vec<[f64; 2]> {
         let sign = if native.polarity == MosPolarity::Nmos {
             1.
         } else {
@@ -486,7 +481,7 @@ impl NativeCapRow {
                 correction[row][1] = delta.mul_add(ac[column][0], correction[row][1]);
             }
         }
-        Ok(correction)
+        correction
     }
 }
 
@@ -495,10 +490,10 @@ fn check_native_ac(
     capacitance: &NativeCapRow,
     point: &Sample,
     ac: &[[f64; 2]],
-) -> TestResult {
+) {
     let n = ac.len();
     let omega = std::f64::consts::TAU * native.frequency;
-    let correction = capacitance.check(native, point, ac)?;
+    let correction = capacitance.check(native, point, ac);
     for (row, delta) in correction.into_iter().enumerate() {
         let expected = if row < 4 { -native.dc[row] } else { 0. };
         close("native DC", point.current[row], expected, 1e-7, 1e-12);
@@ -528,7 +523,6 @@ fn check_native_ac(
             );
         }
     }
-    Ok(())
 }
 
 #[test]
@@ -543,7 +537,7 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
         .collect::<Vec<_>>();
     assert_eq!(ac.len(), 256);
     assert_eq!(cv.len() * 4, ac.len());
-    for (group, cv) in ac.chunks_exact(4).zip(cv) {
+    for (group, cv) in ac.as_chunks::<4>().0.iter().zip(cv) {
         let capacitance = NativeCapRow::parse(cv)?;
         for line in group {
             let native = NativeRow::parse(line)?;
@@ -556,8 +550,142 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
             let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
             let (coordinates, ac) = native.coordinates();
             let point = sample(&artifact, &prepared, &coordinates)?;
-            check_native_ac(&native, &capacitance, &point, &ac)?;
+            check_native_ac(&native, &capacitance, &point, &ac);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn native_noise_spectra() -> TestResult {
+    let mut count = 0;
+    for line in include_str!("fixtures/bsim3v33-noise-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let [
+            sign,
+            temperature,
+            mode,
+            frequency,
+            drain,
+            gate,
+            source,
+            bulk,
+            channel,
+            flicker,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid noise fixture".into());
+        };
+        let polarity = if *sign == "1" {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let mode = mode.parse::<i32>()?;
+        let artifact = artifact(
+            &mut model(polarity, mode, 3)?,
+            &instance([0., 0.], 2.)?,
+            1e-12,
+            [8; 16],
+        )?;
+        let prepared =
+            artifact.prepare(&values(&artifact), temperature.parse::<f64>()? + 273.15)?;
+        let coordinates = [
+            drain.parse()?,
+            gate.parse()?,
+            source.parse()?,
+            bulk.parse()?,
+        ];
+        let mut sources = Sources::default();
+        artifact.evaluate_noise(&prepared, &coordinates, frequency.parse()?, &mut sources)?;
+        for (name, reference) in [("id", channel), ("1overf", flicker)] {
+            let density = sources
+                .0
+                .iter()
+                .find(|entry| entry.0 == name)
+                .ok_or("missing generator")?
+                .1;
+            close(
+                &format!("native noise {name}, {polarity:?} mode {mode} {coordinates:?}"),
+                density,
+                reference.parse()?,
+                2e-6,
+                1e-35,
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 192);
+    Ok(())
+}
+
+#[test]
+fn native_transient_terminal_currents() -> TestResult {
+    let mut count = 0;
+    for line in include_str!("fixtures/bsim3v33-transient-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let [
+            sign,
+            temperature,
+            time,
+            drain,
+            gate,
+            source,
+            bulk,
+            drain_rate,
+            gate_rate,
+            source_rate,
+            bulk_rate,
+            id,
+            ig,
+            is,
+            ib,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid transient fixture".into());
+        };
+        let polarity = if *sign > 0. {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let artifact = artifact(
+            &mut model(polarity, 1, 3)?,
+            &instance([0., 0.], 2.)?,
+            1e-12,
+            [9; 16],
+        )?;
+        let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+        let coordinates = [*drain, *gate, *source, *bulk];
+        let rate = [*drain_rate, *gate_rate, *source_rate, *bulk_rate];
+        let point = sample(&artifact, &candidate, &coordinates)?;
+        for (row, reference) in [*id, *ig, *is, *ib].into_iter().enumerate() {
+            let current = point.capacitance[row * 4..row * 4 + 4]
+                .iter()
+                .zip(rate)
+                .fold(point.current[row], |sum, (cap, dvdt)| {
+                    cap.mul_add(dvdt, sum)
+                });
+            // Native transient companion differentiation is finite-step, unlike Jq * dV/dt.
+            close(
+                &format!("native transient {polarity:?} {coordinates:?} t={time:e} row={row}"),
+                current,
+                -reference,
+                1e-4,
+                1e-10,
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 56);
     Ok(())
 }
