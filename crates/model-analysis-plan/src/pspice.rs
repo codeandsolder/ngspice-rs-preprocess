@@ -64,7 +64,7 @@ fn check_dc_axes(
 
 /// Validate combinations rather than assuming STEP and TEMP form a product.
 /// Actual lexical/model target binding (including aliases) is consumer-owned.
-pub(super) fn validate(plan: &AnalysisPlan) -> Result<()> {
+pub fn validate(plan: &AnalysisPlan) -> Result<()> {
     let entries = plan
         .entries
         .iter()

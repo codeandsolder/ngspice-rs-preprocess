@@ -370,7 +370,7 @@ fn analysis_entry(
         .collect::<Result<Vec<_>>>()?;
     let directive = match name.as_str() {
         ".TRAN" => Directive::ScheduledTransient {
-            intent: timing::hspice(&args[..syntax.base_len])?,
+            intent: Box::new(timing::hspice(&args[..syntax.base_len])?),
         },
         ".DC" => Directive::DcSweep {
             axes: syntax

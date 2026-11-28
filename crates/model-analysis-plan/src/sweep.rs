@@ -250,7 +250,7 @@ pub enum RangeMode {
 }
 
 /// Decode a source range keyword without interpreting its scalar operands.
-#[must_use]
+#[must_use = "the decoded mode determines the sweep coordinate law"]
 pub fn range_mode(value: &str) -> Option<RangeMode> {
     match value.to_ascii_lowercase().as_str() {
         "lin" => Some(RangeMode::Linear),
@@ -441,7 +441,8 @@ impl SweepAxis {
                         count.is_finite()
                             && count >= 1.
                             && count.fract() == 0.
-                            && u32::try_from(values.len()).is_ok_and(|len| f64::from(len) == count),
+                            && u32::try_from(values.len())
+                                .is_ok_and(|len| f64::from(len).to_bits() == count.to_bits()),
                         "point-list count does not match supplied coordinates"
                     );
                 }
@@ -868,6 +869,7 @@ mod tests {
         ] {
             assert!(parse(statement).is_err(), "{statement}");
         }
+        let unbound = format!(".step param x {{{}}} 2 1", "a");
         for statement in [
             ".step param x 1 0 1",
             ".step param x 1 1 1",
@@ -875,7 +877,7 @@ mod tests {
             ".step oct param x -1 4 2",
             ".step dec param x 1 10 1.5",
             ".step temp -300 -200 10",
-            ".step param x {a} 2 1",
+            unbound.as_str(),
         ] {
             assert!(
                 parse(statement)?
