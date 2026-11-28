@@ -82,3 +82,10 @@ Run the CI-only generator with `--earlier`, `--earlier-transient`, or
 `--earlier` select a contiguous subset. Source-specific HSPICE
 CAPMOD 0–2 admission remains a separate qualification; this change
 does not silently enable source model mappings.
+
+Native CAPMOD 0–2 transient qualification compares 504 ramp samples against
+physical F + Jq·dV/dt. All 1,728 independent noise spectra (six NOIMOD values,
+three CAPMOD values, three XPART regimes, two temperatures, both polarities,
+four signed drain biases and two frequencies) pass. All four series layouts
+are covered for each native quasi-static CAPMOD. The complete BSIM3 artifact
+suite passes 14 tests.
