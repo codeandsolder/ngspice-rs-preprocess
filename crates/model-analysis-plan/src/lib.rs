@@ -137,7 +137,7 @@ pub enum Directive {
         analysis: AnalysisKind,
         /// Canonical native arguments for native requests; otherwise source operands.
         arguments: Vec<String>,
-        /// Skip transient bias; native UIC or PSpice SKIPBP, removed from arguments.
+        /// Skip transient bias; native UIC or `PSpice` SKIPBP, removed from arguments.
         uic: bool,
     },
     /// Independent analysis repetitions or continuation coordinates.
@@ -158,7 +158,7 @@ pub enum Directive {
     /// Segmented transient timing with separate integration policy.
     ScheduledTransient {
         /// Source timing and bias-selection policy.
-        intent: timing::ScheduleIntent,
+        intent: Box<timing::ScheduleIntent>,
     },
     /// Ordered option settings.
     Options {
@@ -249,7 +249,7 @@ pub struct AnalysisPlan {
 
 impl AnalysisPlan {
     /// Construct an empty ordered source analysis artifact.
-    #[must_use]
+    #[must_use = "the constructed plan carries the ordered source analysis declarations"]
     pub const fn new(dialect: AnalysisDialect, kind: PlanKind, title: Option<String>) -> Self {
         Self {
             dialect,

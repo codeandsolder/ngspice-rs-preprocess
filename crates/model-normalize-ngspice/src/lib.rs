@@ -132,6 +132,7 @@ pub fn remove_statement_fields(
     Ok(lexical::apply_budgeted_edits(input, edits, budget)?.unwrap_or_else(|| input.to_vec()))
 }
 
+pub mod ekv_card;
 pub mod linked_source;
 pub mod ltspice;
 pub mod model_card;

@@ -135,7 +135,7 @@ fn collect_definitions(
     Ok(definitions)
 }
 
-fn inner(expression: &str) -> &str {
+pub(super) fn inner(expression: &str) -> &str {
     expression
         .trim()
         .strip_prefix('{')
@@ -610,7 +610,6 @@ impl Binder<'_> {
         result.append(&mut root);
         result.append(&mut self.emitted_definitions);
         result.append(&mut ends);
-        super::analysis::validate_dc_sources(&result)?;
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         mos::finish(&mut result, &self.pending_mos, &mos_options, self.budget)?;
         Ok(result)

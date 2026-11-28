@@ -1,0 +1,906 @@
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
+    bsim3v33::{ModelDefaults, ModelSetup, bind_instance},
+};
+use model_kernel_api::{
+    Artifact, Capability, Error, PointBuffer, Prepared,
+    noise::{Sink, Source},
+};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use ParameterValue::{Integer, Real, Text};
+
+fn model(polarity: MosPolarity, noi_mod: i32, cap_mod: i32) -> TestResult<ModelSetup> {
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V33,
+        ParameterScope::Model,
+        [
+            ("rsh", Real(25.)),
+            (
+                "vth0",
+                Real(if polarity == MosPolarity::Nmos {
+                    0.6
+                } else {
+                    -0.6
+                }),
+            ),
+            ("k1", Real(0.5)),
+            ("k2", Real(-0.02)),
+            ("tox", Real(8e-9)),
+            ("noimod", Integer(noi_mod)),
+            ("capmod", Integer(cap_mod)),
+            ("kf", Real(1e-25)),
+            ("af", Real(1.)),
+            ("ef", Real(1.)),
+            ("alpha0", Real(1e-8)),
+            ("beta0", Real(0.1)),
+            ("cgso", Real(3e-10)),
+            ("cgdo", Real(2e-10)),
+            ("cjsw", Real(1e-10)),
+            ("cjswg", Real(2e-10)),
+        ],
+    )?;
+    Ok(ModelSetup::new(
+        ModelDefaults::prepare(&source, polarity, 300.15)?,
+        300.15,
+    )?)
+}
+
+fn instance(squares: [f64; 2], multiplier: f64) -> TestResult<BoundParameters> {
+    Ok(bind_instance([
+        ("l", Real(1e-6)),
+        ("w", Real(5e-6)),
+        ("m", Real(multiplier)),
+        ("ad", Real(2e-12)),
+        ("as", Real(3e-12)),
+        ("pd", Real(7e-6)),
+        ("ps", Real(9e-6)),
+        ("nrd", Real(squares[0])),
+        ("nrs", Real(squares[1])),
+    ])?)
+}
+
+fn values(artifact: &Artifact<Bsim3V33Kernel>) -> Vec<f64> {
+    artifact
+        .descriptor()
+        .parameters
+        .iter()
+        .map(|p| p.default)
+        .collect()
+}
+
+fn edit(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    values: &mut [f64],
+    name: &str,
+    value: f64,
+) -> TestResult {
+    let slot = artifact
+        .descriptor()
+        .parameters
+        .iter()
+        .position(|p| p.name == name)
+        .ok_or("missing parameter")?;
+    values[slot] = value;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+struct Sample {
+    current: Vec<f64>,
+    charge: Vec<f64>,
+    conductance: Vec<f64>,
+    capacitance: Vec<f64>,
+}
+
+fn sample(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    bias: &[f64],
+) -> TestResult<Sample> {
+    let mut buffer = PointBuffer::new(bias.len())?;
+    let mut out = buffer.point();
+    artifact.evaluate(candidate, bias, &mut out)?;
+    Ok(Sample {
+        current: out.current.to_vec(),
+        charge: out.charge.to_vec(),
+        conductance: out.conductance.to_vec(),
+        capacitance: out.capacitance.to_vec(),
+    })
+}
+
+fn close(label: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
+    assert!(
+        actual.is_finite()
+            && expected.is_finite()
+            && (actual - expected).abs()
+                <= relative.mul_add(actual.abs().max(expected.abs()), absolute),
+        "{label}: {actual:.17e} != {expected:.17e}"
+    );
+}
+
+#[test]
+fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
+    let mut context = model(MosPolarity::Nmos, 1, 3)?;
+    let template = instance([2., 3.], 2.)?;
+    let original = context.clone();
+    assert!(
+        artifact(
+            &mut context,
+            &template,
+            1e-12,
+            [0; 16],
+            ChargeRequirement::QuasiStatic
+        )
+        .is_err()
+    );
+    assert_eq!(context, original);
+    let artifact = artifact(
+        &mut context,
+        &template,
+        1e-12,
+        [1; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
+    assert_eq!(artifact.descriptor().equations.len(), 6);
+    assert_eq!(artifact.descriptor().family, "bsim3v33");
+    assert!(
+        !artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .any(|slot| slot.name == "mulu0")
+    );
+    let initial = values(&artifact);
+    let a = artifact.prepare(&initial, 300.15)?;
+    let bias = [0.8, 1.6, 0., -0.4, 0.79, 0.01];
+    let expected = sample(&artifact, &a, &bias)?;
+    let mut candidate = initial.clone();
+    edit(&artifact, &mut candidate, "w", 7e-6)?;
+    edit(&artifact, &mut candidate, "nrd", 5.)?;
+    let b = artifact.prepare(&candidate, 360.)?;
+    assert_ne!(sample(&artifact, &b, &bias)?, expected);
+    assert_eq!(sample(&artifact, &a, &bias)?, expected);
+    let repeated = artifact.prepare(&initial, 300.15)?;
+    assert_eq!(sample(&artifact, &repeated, &bias)?, expected);
+    edit(&artifact, &mut candidate, "nrd", 0.)?;
+    assert!(matches!(
+        artifact.prepare(&candidate, 300.15),
+        Err(Error::Unsupported(_))
+    ));
+    assert_eq!(sample(&artifact, &a, &bias)?, expected);
+    Ok(())
+}
+
+#[test]
+fn unavailable_modes_are_refused_before_binding() -> TestResult {
+    let template = instance([0., 0.], 1.)?;
+    for capmod in [0, 1, 2] {
+        let mut context = model(MosPolarity::Nmos, 1, capmod)?;
+        assert!(
+            artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [2; 16],
+                ChargeRequirement::QuasiStatic
+            )
+            .is_err()
+        );
+    }
+    let raw = BoundParameters::bind(
+        ModelVariant::Bsim3V33,
+        ParameterScope::Model,
+        [("version", Text("3.2.4".into()))],
+    )?;
+    assert!(ModelDefaults::prepare(&raw, MosPolarity::Nmos, 300.15).is_err());
+    let mut context = model(MosPolarity::Nmos, 1, 3)?;
+    let nqs = bind_instance([("nqsmod", Integer(1))])?;
+    assert!(
+        artifact(
+            &mut context,
+            &nqs,
+            1e-12,
+            [3; 16],
+            ChargeRequirement::QuasiStatic
+        )
+        .is_err()
+    );
+    let mut no_noise = model(MosPolarity::Nmos, 7, 3)?;
+    let unavailable = artifact(
+        &mut no_noise,
+        &template,
+        1e-12,
+        [4; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
+    assert_eq!(unavailable.descriptor().noise, Capability::Unavailable);
+    Ok(())
+}
+
+fn jacobian(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    bias: &[f64],
+) -> TestResult {
+    let n = bias.len();
+    let point = sample(artifact, candidate, bias)?;
+    for column in 0..n {
+        let h = 1e-5;
+        let mut plus = bias.to_vec();
+        let mut minus = bias.to_vec();
+        plus[column] += h;
+        minus[column] -= h;
+        let plus = sample(artifact, candidate, &plus)?;
+        let minus = sample(artifact, candidate, &minus)?;
+        for row in 0..n {
+            close(
+                "conductance",
+                point.conductance[row * n + column],
+                (plus.current[row] - minus.current[row]) / (2. * h),
+                3e-5,
+                5e-13,
+            );
+            close(
+                "capacitance",
+                point.capacitance[row * n + column],
+                (plus.charge[row] - minus.charge[row]) / (2. * h),
+                3e-5,
+                1e-22,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_series_layouts_both_polarities_and_modes() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
+            let artifact = artifact(
+                &mut model(polarity, 1, 3)?,
+                &instance(squares, 2.)?,
+                1e-12,
+                [5; 16],
+                ChargeRequirement::QuasiStatic,
+            )?;
+            let candidate = artifact.prepare(&values(&artifact), 340.)?;
+            for drain in [0.8f64, -0.8] {
+                let mut bias = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
+                if squares[0] > 0. {
+                    bias.push(drain - 0.01);
+                }
+                if squares[1] > 0. {
+                    bias.push(0.01);
+                }
+                for voltage in &mut bias {
+                    *voltage *= sign;
+                }
+                jacobian(&artifact, &candidate, &bias)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Sources(Vec<(String, f64, Vec<usize>)>);
+impl Sink for Sources {
+    fn push(&mut self, source: Source<'_>) -> model_kernel_api::Result<()> {
+        self.0.push((
+            source.name.into(),
+            source.density,
+            source.injections.iter().map(|entry| entry.row).collect(),
+        ));
+        Ok(())
+    }
+}
+
+#[test]
+fn noise_scaling_and_injection_nodes_for_all_six_native_modes() -> TestResult {
+    for mode in 1..=6 {
+        let artifact = artifact(
+            &mut model(MosPolarity::Nmos, mode, 3)?,
+            &instance([2., 3.], 1.)?,
+            1e-12,
+            [6; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let initial = values(&artifact);
+        let mut doubled = initial.clone();
+        edit(&artifact, &mut doubled, "m", 2.)?;
+        let a = artifact.prepare(&initial, 320.)?;
+        let b = artifact.prepare(&doubled, 320.)?;
+        let coordinates = [0.8, 1.8, 0., -0.3, 0.79, 0.01];
+        let mut low = Sources::default();
+        let mut high = Sources::default();
+        let mut parallel = Sources::default();
+        artifact.evaluate_noise(&a, &coordinates, 100., &mut low)?;
+        artifact.evaluate_noise(&a, &coordinates, 1000., &mut high)?;
+        artifact.evaluate_noise(&b, &coordinates, 100., &mut parallel)?;
+        assert_eq!(low.0.len(), 4);
+        for (index, (name, density, rows)) in low.0.iter().enumerate() {
+            assert_eq!(
+                rows,
+                &match name.as_str() {
+                    "rd" => vec![0, 4],
+                    "rs" => vec![2, 5],
+                    "id" | "1overf" => vec![4, 5],
+                    _ => return Err("unknown source".into()),
+                }
+            );
+            close(name, parallel.0[index].1, 2. * density, 1e-12, 1e-40);
+            close(
+                name,
+                high.0[index].1,
+                if name == "1overf" {
+                    density / 10.
+                } else {
+                    *density
+                },
+                1e-12,
+                1e-40,
+            );
+        }
+        close(
+            "rd thermal",
+            low.0[0].1,
+            4. * 1.380_648_52e-23 * 320. / 50.,
+            1e-14,
+            0.,
+        );
+        close(
+            "rs thermal",
+            low.0[1].1,
+            4. * 1.380_648_52e-23 * 320. / 75.,
+            1e-14,
+            0.,
+        );
+    }
+    Ok(())
+}
+
+struct NativeRow {
+    polarity: MosPolarity,
+    temperature: f64,
+    squares: [f64; 2],
+    voltage: [f64; 4],
+    excitation: usize,
+    frequency: f64,
+    dc: [f64; 4],
+    ac: [[f64; 2]; 4],
+}
+
+impl NativeRow {
+    fn parse(line: &str) -> TestResult<Self> {
+        let data = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [
+            sign,
+            temperature,
+            nrd,
+            nrs,
+            vd,
+            vg,
+            vs,
+            vb,
+            excitation,
+            frequency,
+            id,
+            ig,
+            is,
+            ib,
+            idr,
+            idi,
+            igr,
+            igi,
+            isr,
+            isi,
+            ibr,
+            ibi,
+        ]: [f64; 22] = data
+            .try_into()
+            .map_err(|_| "invalid native fixture width")?;
+        let excitation = [0.0f64, 1., 2., 3.]
+            .iter()
+            .position(|v| v.to_bits() == excitation.to_bits())
+            .ok_or("invalid excitation")?;
+        Ok(Self {
+            polarity: if sign > 0. {
+                MosPolarity::Nmos
+            } else {
+                MosPolarity::Pmos
+            },
+            temperature: temperature + 273.15,
+            squares: [nrd, nrs],
+            voltage: [vd, vg, vs, vb],
+            excitation,
+            frequency,
+            dc: [id, ig, is, ib],
+            ac: [[idr, idi], [igr, igi], [isr, isi], [ibr, ibi]],
+        })
+    }
+
+    fn coordinates(&self) -> (Vec<f64>, Vec<[f64; 2]>) {
+        let mut voltage = self.voltage.to_vec();
+        let mut ac = (0..4)
+            .map(|row| [f64::from(row == self.excitation), 0.])
+            .collect::<Vec<_>>();
+        for (row, squares) in [(0, self.squares[0]), (2, self.squares[1])] {
+            if squares > 0. {
+                let resistance = 25. * squares / 2.;
+                voltage.push(self.dc[row].mul_add(resistance, self.voltage[row]));
+                ac.push([
+                    self.ac[row][0].mul_add(resistance, ac[row][0]),
+                    self.ac[row][1] * resistance,
+                ]);
+            }
+        }
+        (voltage, ac)
+    }
+}
+
+struct NativeCapRow {
+    key: [f64; 8],
+    raw: [[f64; 4]; 4],
+    derivative: [[f64; 4]; 4],
+}
+
+impl NativeCapRow {
+    fn parse(line: &str) -> TestResult<Self> {
+        let data = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        if data.len() != 40 {
+            return Err("invalid C-V fixture width".into());
+        }
+        Ok(Self {
+            key: data[..8].try_into()?,
+            raw: std::array::from_fn(|r| std::array::from_fn(|c| data[8 + 4 * r + c])),
+            derivative: std::array::from_fn(|r| std::array::from_fn(|c| data[24 + 4 * r + c])),
+        })
+    }
+
+    fn intrinsic_rows(&self) -> [usize; 4] {
+        let drain = if self.key[2] > 0. { 4 } else { 0 };
+        let source = if self.key[3] > 0. {
+            if drain == 4 { 5 } else { 4 }
+        } else {
+            2
+        };
+        [drain, 1, source, 3]
+    }
+
+    fn check(&self, native: &NativeRow, point: &Sample, ac: &[[f64; 2]]) -> Vec<[f64; 2]> {
+        let sign = if native.polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let key = [
+            sign,
+            native.temperature - 273.15,
+            native.squares[0],
+            native.squares[1],
+            native.voltage[0],
+            native.voltage[1],
+            native.voltage[2],
+            native.voltage[3],
+        ];
+        assert_eq!(self.key, key);
+        let rows = self.intrinsic_rows();
+        let n = ac.len();
+        let omega = std::f64::consts::TAU * native.frequency;
+        let mut correction = vec![[0.; 2]; n];
+        for (r, row) in rows.into_iter().enumerate() {
+            for (c, column) in rows.into_iter().enumerate() {
+                let derivative = self.derivative[r][c];
+                close(
+                    &format!(
+                        "independent C-V {:?} {:?} [{r},{c}]",
+                        native.polarity, native.voltage
+                    ),
+                    point.capacitance[row * n + column],
+                    derivative,
+                    3e-6,
+                    1e-22,
+                );
+                // The raw native AC stamp is not always dQ/dV. Compare at
+                // the *measured* native AC coordinates, correcting its
+                // residual with the independently differentiated charge.
+                let delta = omega * (derivative - self.raw[r][c]);
+                correction[row][0] = (-delta).mul_add(ac[column][1], correction[row][0]);
+                correction[row][1] = delta.mul_add(ac[column][0], correction[row][1]);
+            }
+        }
+        correction
+    }
+}
+
+fn check_native_ac(
+    native: &NativeRow,
+    capacitance: &NativeCapRow,
+    point: &Sample,
+    ac: &[[f64; 2]],
+) {
+    let n = ac.len();
+    let omega = std::f64::consts::TAU * native.frequency;
+    let correction = capacitance.check(native, point, ac);
+    for (row, delta) in correction.into_iter().enumerate() {
+        let expected = if row < 4 { -native.dc[row] } else { 0. };
+        close("native DC", point.current[row], expected, 1e-7, 1e-12);
+        let mut observed = [0.; 2];
+        for (column, [re, im]) in ac.iter().copied().enumerate() {
+            let g = point.conductance[row * n + column];
+            let wc = omega * point.capacitance[row * n + column];
+            observed[0] += g.mul_add(re, -wc * im);
+            observed[1] += g.mul_add(im, wc * re);
+        }
+        let raw = if row < 4 {
+            native.ac[row].map(|v| -v)
+        } else {
+            [0.; 2]
+        };
+        let expected = [raw[0] + delta[0], raw[1] + delta[1]];
+        for (part, (actual, expected)) in observed.into_iter().zip(expected).enumerate() {
+            close(
+                &format!(
+                    "native AC {:?} {:?} {:?} excitation {} row {row} part {part}",
+                    native.polarity, native.squares, native.voltage, native.excitation
+                ),
+                actual,
+                expected,
+                1e-7,
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
+fn native_dc_ac_series_terminal_witnesses() -> TestResult {
+    let ac = include_str!("fixtures/bsim3v33-dcac-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>();
+    let cv = include_str!("fixtures/bsim3v33-cv-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(ac.len(), 256);
+    assert_eq!(cv.len() * 4, ac.len());
+    for (group, cv) in ac.as_chunks::<4>().0.iter().zip(cv) {
+        let capacitance = NativeCapRow::parse(cv)?;
+        for line in group {
+            let native = NativeRow::parse(line)?;
+            let artifact = artifact(
+                &mut model(native.polarity, 1, 3)?,
+                &instance(native.squares, 2.)?,
+                1e-12,
+                [7; 16],
+                ChargeRequirement::QuasiStatic,
+            )?;
+            let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
+            let (coordinates, ac) = native.coordinates();
+            let point = sample(&artifact, &prepared, &coordinates)?;
+            check_native_ac(&native, &capacitance, &point, &ac);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_noise_spectra() -> TestResult {
+    let mut count = 0;
+    for line in include_str!("fixtures/bsim3v33-noise-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let [
+            sign,
+            temperature,
+            mode,
+            frequency,
+            drain,
+            gate,
+            source,
+            bulk,
+            channel,
+            flicker,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid noise fixture".into());
+        };
+        let polarity = if *sign == "1" {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let mode = mode.parse::<i32>()?;
+        let artifact = artifact(
+            &mut model(polarity, mode, 3)?,
+            &instance([0., 0.], 2.)?,
+            1e-12,
+            [8; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let prepared =
+            artifact.prepare(&values(&artifact), temperature.parse::<f64>()? + 273.15)?;
+        let coordinates = [
+            drain.parse()?,
+            gate.parse()?,
+            source.parse()?,
+            bulk.parse()?,
+        ];
+        let mut sources = Sources::default();
+        artifact.evaluate_noise(&prepared, &coordinates, frequency.parse()?, &mut sources)?;
+        for (name, reference) in [("id", channel), ("1overf", flicker)] {
+            let density = sources
+                .0
+                .iter()
+                .find(|entry| entry.0 == name)
+                .ok_or("missing generator")?
+                .1;
+            close(
+                &format!("native noise {name}, {polarity:?} mode {mode} {coordinates:?}"),
+                density,
+                reference.parse()?,
+                2e-6,
+                1e-35,
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 192);
+    Ok(())
+}
+
+#[test]
+fn native_transient_terminal_currents() -> TestResult {
+    let mut count = 0;
+    for line in include_str!("fixtures/bsim3v33-transient-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let [
+            sign,
+            temperature,
+            time,
+            drain,
+            gate,
+            source,
+            bulk,
+            drain_rate,
+            gate_rate,
+            source_rate,
+            bulk_rate,
+            id,
+            ig,
+            is,
+            ib,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid transient fixture".into());
+        };
+        let polarity = if *sign > 0. {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let artifact = artifact(
+            &mut model(polarity, 1, 3)?,
+            &instance([0., 0.], 2.)?,
+            1e-12,
+            [9; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+        let coordinates = [*drain, *gate, *source, *bulk];
+        let rate = [*drain_rate, *gate_rate, *source_rate, *bulk_rate];
+        let point = sample(&artifact, &candidate, &coordinates)?;
+        for (row, reference) in [*id, *ig, *is, *ib].into_iter().enumerate() {
+            let current = point.capacitance[row * 4..row * 4 + 4]
+                .iter()
+                .zip(rate)
+                .fold(point.current[row], |sum, (cap, dvdt)| {
+                    cap.mul_add(dvdt, sum)
+                });
+            // Native transient companion differentiation is finite-step, unlike Jq * dV/dt.
+            close(
+                &format!("native transient {polarity:?} {coordinates:?} t={time:e} row={row}"),
+                current,
+                -reference,
+                1e-4,
+                1e-10,
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 56);
+    Ok(())
+}
+
+#[test]
+fn native_observations_share_the_terminal_evaluation() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for squares in [[0., 0.], [1., 0.], [0., 2.], [1., 2.]] {
+            let mut context = model(polarity, 1, 3)?;
+            let template = instance(squares, 2.)?;
+            let physical = context.clone().prepare_instance(&template)?;
+            let model = artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [22; 16],
+                ChargeRequirement::QuasiStatic,
+            )?;
+            let candidate = model.prepare(&values(&model), 300.15)?;
+            let meta = model.metadata(&candidate)?;
+            assert_eq!(meta.polarity, physical.setup().polarity);
+            assert_eq!(
+                meta.multiplier.to_bits(),
+                physical.setup().multiplier.to_bits()
+            );
+            assert_eq!(meta.vth0.to_bits(), physical.setup().vth0.to_bits());
+            assert_eq!(meta.vcrit.to_bits(), physical.critical_voltage().to_bits());
+            let width = model.descriptor().equations.len();
+            let mut buffer = PointBuffer::new(width)?;
+            for vds in [-0.8_f64, 0.8] {
+                let mut x = vec![0.; width];
+                x[0] = sign * vds;
+                x[1] = sign * 1.5;
+                x[3] = sign * -0.3;
+                x[meta.intrinsic_rows[0]] = sign * (vds - 0.02);
+                x[meta.intrinsic_rows[2]] = sign * 0.01;
+                let expected = sample(&model, &candidate, &x)?;
+                let observation = model.evaluate_observed(&candidate, &x, &mut buffer.point())?;
+                let terminal = meta.intrinsic_rows.map(|row| x[row]);
+                let (_, direct) = physical.terminal_point_observed(terminal, 1e-12)?;
+                assert_eq!(observation, direct);
+                let out = buffer.point();
+                assert_eq!(out.current, expected.current);
+                assert_eq!(out.charge, expected.charge);
+                assert_eq!(out.conductance, expected.conductance);
+                assert_eq!(out.capacitance, expected.capacitance);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let qs = artifact(
+            &mut model(polarity, 1, 3)?,
+            &instance([1., 2.], 2.)?,
+            1e-12,
+            [23; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let qs_candidate = qs.prepare(&values(&qs), 330.)?;
+        for (cap_mod, nqs, acnqs) in [
+            (0, 0, 0),
+            (1, 0, 0),
+            (2, 0, 0),
+            (3, 1, 0),
+            (3, 0, 1),
+            (3, 1, 1),
+        ] {
+            let mut context = model(polarity, 1, cap_mod)?;
+            let baseline = instance([1., 2.], 2.)?;
+            let template = bind_instance(
+                ModelVariant::Bsim3V33
+                    .parameters(ParameterScope::Instance)
+                    .iter()
+                    .filter_map(|spec| {
+                        baseline
+                            .get_slot(spec.slot)
+                            .cloned()
+                            .map(|value| (spec.name, value))
+                    })
+                    .chain([("nqsmod", Integer(nqs)), ("acnqsmod", Integer(acnqs))]),
+            )?;
+            let before = context.clone();
+            assert!(
+                artifact(
+                    &mut context,
+                    &template,
+                    1e-12,
+                    [24; 16],
+                    ChargeRequirement::QuasiStatic
+                )
+                .is_err()
+            );
+            assert_eq!(context, before);
+            let static_model = artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [25; 16],
+                ChargeRequirement::StaticAllowed,
+            )?;
+            assert_eq!(static_model.descriptor().charge, Capability::Unavailable);
+            assert_eq!(static_model.descriptor().noise, Capability::Unavailable);
+            let initial = values(&static_model);
+            let prepared = static_model.prepare(&initial, 330.)?;
+            let metadata = static_model.metadata(&prepared)?;
+            assert!(!metadata.charge_mode.available());
+            assert!(metadata.charge_mode.require().is_err());
+            for vds in [-0.8_f64, 0.8] {
+                let x = [vds, 1.6, 0., -0.3 + vds.min(0.), vds - 0.01, 0.01].map(|v| sign * v);
+                let mut buffer = PointBuffer::new(x.len())?;
+                let point = static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?;
+                assert!(point.charge.is_none());
+                let mut reference = PointBuffer::new(x.len())?;
+                let expected = qs.evaluate_observed(&qs_candidate, &x, &mut reference.point())?;
+                assert_eq!(point.dc, expected.dc);
+                let out = buffer.point();
+                let expected = reference.point();
+                assert_eq!(out.current, expected.current);
+                assert_eq!(out.conductance, expected.conductance);
+                assert!(
+                    out.charge
+                        .iter()
+                        .chain(out.capacitance.iter())
+                        .all(|value| value.is_nan())
+                );
+                assert!(matches!(
+                    static_model.evaluate_noise(&prepared, &x, 1e3, &mut Sources::default()),
+                    Err(Error::Unsupported(_))
+                ));
+                // Independent voltage perturbations verify the DC Jacobian.
+                let h = 1e-5;
+                for column in 0..x.len() {
+                    let mut plus = x;
+                    let mut minus = x;
+                    plus[column] += h;
+                    minus[column] -= h;
+                    let p = sample(&static_model, &prepared, &plus)?;
+                    let m = sample(&static_model, &prepared, &minus)?;
+                    for row in 0..x.len() {
+                        close(
+                            "static Jacobian",
+                            out.conductance[row * x.len() + column],
+                            (p.current[row] - m.current[row]) / (2. * h),
+                            2e-5,
+                            1e-13,
+                        );
+                    }
+                }
+                let hot = static_model.prepare(&initial, 360.)?;
+                let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
+                assert_ne!(changed.dc, point.dc);
+                assert_eq!(
+                    static_model.evaluate_observed(&prepared, &x, &mut reference.point())?,
+                    point
+                );
+            }
+        }
+    }
+    Ok(())
+}

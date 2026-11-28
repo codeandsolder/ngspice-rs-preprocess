@@ -215,6 +215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-kernel-ekv"
+version = "0.1.0"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
 dependencies = [
@@ -227,6 +234,7 @@ name = "model-normalize-ngspice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "model-kernel-ekv",
  "model-preprocess-command",
  "regex",
  "serde",
@@ -260,6 +268,9 @@ name = "model-preprocess-simplis"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "model-compact-intrinsic",
+ "model-kernel-api",
+ "model-kernel-bsim",
  "model-kernel-diode",
  "model-normalize-ngspice",
  "model-preprocess-command",

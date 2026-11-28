@@ -209,49 +209,12 @@ impl ScheduleIntent {
     /// Unbound values, invalid gates, intervals or boundaries, or nonfinite
     /// and nonpositive explicit integration ceilings.
     pub fn bind(&self, mut resolve: impl FnMut(&str) -> Result<f64>) -> Result<BoundSchedule> {
-        let mut segment = |value: &SymbolicTimingSegment| -> Result<BoundTimingSegment> {
-            Ok(BoundTimingSegment {
-                step: resolve(&value.step)?,
-                until: resolve(&value.until)?,
-            })
-        };
-        let (output, start, legacy_cap) = match &self.layout {
-            TimingLayout::Segments { output, start } => (
-                output
-                    .iter()
-                    .map(&mut segment)
-                    .collect::<Result<Vec<_>>>()?,
-                start.as_deref().map_or(Ok(0.), &mut resolve)?,
-                None,
-            ),
-            TimingLayout::PairOrLegacy { first, second } => {
-                let first = segment(first)?;
-                let second = segment(second)?;
-                if second.step < first.until && second.until < first.until {
-                    (vec![first], second.step, Some(second.until))
-                } else {
-                    (vec![first, second], 0., None)
-                }
-            }
-        };
-        ensure!(start.is_finite() && start >= 0., "invalid transient START");
-        let mut previous = 0.;
-        for segment in &output {
-            ensure!(
-                segment.until.is_finite()
-                    && segment.step.is_finite()
-                    && segment.step > 0.
-                    && segment.until > previous
-                    && segment.step <= segment.until - previous
-                    && previous + segment.step > previous,
-                "invalid or non-progressing transient timing segment"
-            );
-            previous = segment.until;
-        }
-        ensure!(
-            !output.is_empty() && start < previous,
-            "invalid transient output gate"
-        );
+        let BoundLayout {
+            output,
+            start,
+            stop,
+            legacy_cap,
+        } = self.layout.bind(&mut resolve)?;
         let mut option = |option: &Option<SymbolicTimingOption>, default: f64| {
             option
                 .as_ref()
@@ -299,7 +262,7 @@ impl ScheduleIntent {
         } else {
             StepControl::RunLevel {
                 level,
-                soft_maximum: (previous - start) / 20.,
+                soft_maximum: (stop - start) / 20.,
             }
         };
         let option_cap = self
@@ -319,10 +282,7 @@ impl ScheduleIntent {
         }
         let ceiling = if let Some(step) = legacy_cap.or(option_cap) {
             ensure!(step.is_finite() && step > 0., "invalid transient DELMAX");
-            IntegrationCeiling::Explicit(vec![BoundTimingSegment {
-                until: previous,
-                step,
-            }])
+            IntegrationCeiling::Explicit(vec![BoundTimingSegment { until: stop, step }])
         } else {
             IntegrationCeiling::Automatic
         };
@@ -337,9 +297,76 @@ impl ScheduleIntent {
     }
 }
 
-/// Parse already normalized HSPICE timing operands, excluding independent
-/// sweep clauses. No expression is evaluated before candidate binding.
-/// Parse symbolic segmented timing after HSPICE analysis sweep extraction.
+/// Resolved, validated layout before independent integration-policy binding.
+struct BoundLayout {
+    output: Vec<BoundTimingSegment>,
+    start: f64,
+    stop: f64,
+    legacy_cap: Option<f64>,
+}
+
+impl TimingLayout {
+    fn bind(&self, mut resolve: impl FnMut(&str) -> Result<f64>) -> Result<BoundLayout> {
+        let mut segment = |value: &SymbolicTimingSegment| -> Result<BoundTimingSegment> {
+            Ok(BoundTimingSegment {
+                step: resolve(&value.step)?,
+                until: resolve(&value.until)?,
+            })
+        };
+        let (output, start, legacy_cap) = match self {
+            Self::Segments { output, start } => (
+                output
+                    .iter()
+                    .map(&mut segment)
+                    .collect::<Result<Vec<_>>>()?,
+                start.as_deref().map_or(Ok(0.), &mut resolve)?,
+                None,
+            ),
+            Self::PairOrLegacy { first, second } => {
+                let first = segment(first)?;
+                let second = segment(second)?;
+                // Both legacy positional operands precede the first
+                // segment's stop; a second segment instead extends it.
+                let legacy_start = second.step;
+                let legacy_ceiling = second.until;
+                let first_stop = first.until;
+                if legacy_start < first_stop && legacy_ceiling < first_stop {
+                    (vec![first], legacy_start, Some(legacy_ceiling))
+                } else {
+                    (vec![first, second], 0., None)
+                }
+            }
+        };
+        ensure!(start.is_finite() && start >= 0., "invalid transient START");
+        let mut previous = 0.;
+        for segment in &output {
+            ensure!(
+                segment.until.is_finite()
+                    && segment.step.is_finite()
+                    && segment.step > 0.
+                    && segment.until > previous
+                    && segment.step <= segment.until - previous
+                    && previous + segment.step > previous,
+                "invalid or non-progressing transient timing segment"
+            );
+            previous = segment.until;
+        }
+        ensure!(
+            !output.is_empty() && start < previous,
+            "invalid transient output gate"
+        );
+        Ok(BoundLayout {
+            output,
+            start,
+            stop: previous,
+            legacy_cap,
+        })
+    }
+}
+
+/// Parse HSPICE timing operands after independent sweep extraction.
+///
+/// No expression is evaluated before candidate binding.
 ///
 /// # Errors
 /// Invalid or unsupported timing grammar.
@@ -409,7 +436,13 @@ mod tests {
 
     #[test]
     fn legacy_and_second_segment_are_selected_after_binding() -> Result<()> {
-        let mut intent = parse(".tran 1n 10n {third} {fourth} UIC")?;
+        let third_parameter = "third";
+        let fourth_parameter = "fourth";
+        let third_expression = format!("{{{third_parameter}}}");
+        let fourth_expression = format!("{{{fourth_parameter}}}");
+        let mut intent = parse(&format!(
+            ".tran 1n 10n {third_expression} {fourth_expression} UIC"
+        ))?;
         intent.options.delmax = Some(SymbolicTimingOption {
             value: "0.25n".into(),
             origin: super::super::DirectiveOrigin::Generated {
@@ -420,8 +453,8 @@ mod tests {
         });
         for (fourth, expected_count) in [(0.25e-9, 1), (20e-9, 2)] {
             let result = intent.bind(|raw| match raw {
-                "{third}" => Ok(2e-9),
-                "{fourth}" => Ok(fourth),
+                raw if raw == third_expression => Ok(2e-9),
+                raw if raw == fourth_expression => Ok(fourth),
                 _ => parse_spice_constant(raw),
             })?;
             assert_eq!(result.output.len(), expected_count);
