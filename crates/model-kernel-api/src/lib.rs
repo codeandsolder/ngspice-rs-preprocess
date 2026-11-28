@@ -176,7 +176,8 @@ fn allocate(len: usize) -> Result<Vec<f64>> {
     Ok(values)
 }
 
-/// A borrowed row-major output. All coordinates and equations use descriptor order.
+/// Borrowed physical output. Vectors use descriptor order; Jacobians use
+/// the artifact's declared matrix slot order.
 pub struct Point<'a> {
     pub current: &'a mut [f64],
     pub conductance: &'a mut [f64],
@@ -218,6 +219,10 @@ impl Point<'_> {
     /// Shape, incomplete output, declared-zero violation or conservation.
     pub fn validate(&self, layout: &layout::OutputLayout) -> Result<()> {
         self.check_shape(layout.shape())?;
+        self.validate_bound(layout)
+    }
+
+    fn validate_bound(&self, layout: &layout::OutputLayout) -> Result<()> {
         let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
         if !finite(self.current) || !finite(self.conductance) {
             return Err(Error::Domain(

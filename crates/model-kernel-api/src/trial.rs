@@ -81,7 +81,7 @@ pub enum TrialOutcome {
     Limited,
 }
 
-/// Static residual and exact row-major Jacobian at the actual evaluated
+/// Static residual and exact artifact-slot Jacobian at the actual evaluated
 /// coordinates. The engine owns integration of charge/flux and its tolerances.
 #[derive(Clone, Copy, Debug)]
 pub struct TrialSample<'a> {

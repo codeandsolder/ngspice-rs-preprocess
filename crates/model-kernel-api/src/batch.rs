@@ -98,7 +98,7 @@ impl BatchOutput {
     fn validate(&mut self, layout: &OutputLayout) -> Result<()> {
         self.validate_shape()?;
         for lane in 0..self.lanes {
-            self.bound_point(lane).validate(layout)?;
+            self.bound_point(lane).validate_bound(layout)?;
         }
         Ok(())
     }
