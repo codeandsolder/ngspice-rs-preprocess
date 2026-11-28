@@ -1,7 +1,7 @@
 //! Explicit HSPICE occurrence bindings. Symbolic aliases avoid evaluating
 //! parameters at preparation time, so native analysis still owns expressions.
 //! Electrical instance names and terminal identities are never flattened.
-use super::{LoweredExpansion, SelectedModels, analysis_plan, map_values, models, mos};
+use super::{LoweredExpansion, SelectedModels, analysis_plan, map_values, models, mos, simetrix};
 use crate::OriginLine;
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
@@ -456,11 +456,21 @@ impl<'a> Binder<'a> {
             if analysis_plan::command(self.lines[line]) != ".MODEL" {
                 continue;
             }
-            let card = parse_model_card(self.lines[line], line + 1, &[])?;
+            let mut card = parse_model_card(self.lines[line], line + 1, &[])?;
             let selection = self
                 .selections
                 .get(&line)
                 .context("missing typed model selection")?;
+            let instance_temperature = if let Some(value) =
+                simetrix::take_instance_temperature(&mut card, selection, self.budget)?
+            {
+                let expression = names.expression(&value)?;
+                let temperature = self.fresh('t')?;
+                self.declare(&temperature, &expression, line)?;
+                Some(temperature)
+            } else {
+                None
+            };
             let alias = self.fresh('d')?;
             self.budget.charge(Resource::EmittedBytes, alias.len())?;
             aliases.insert(
@@ -468,6 +478,7 @@ impl<'a> Binder<'a> {
                 mos::ModelAlias {
                     alias: alias.clone(),
                     selection,
+                    instance_temperature,
                 },
             )?;
             let text = models::render(&card, &alias, self.budget, |value| names.expression(value))?;
@@ -496,8 +507,13 @@ impl<'a> Binder<'a> {
                 .context("inactive lexical HSPICE model scope")?;
             if let Some(alias) = aliases.exact.get(model) {
                 self.budget.charge(Resource::GeneratedNodes, 1)?;
-                self.budget
-                    .charge(Resource::EmittedBytes, alias.alias.len())?;
+                self.budget.charge(
+                    Resource::EmittedBytes,
+                    alias
+                        .alias
+                        .len()
+                        .saturating_add(alias.instance_temperature.as_ref().map_or(0, String::len)),
+                )?;
                 candidates.push(mos::Candidate {
                     model: alias.clone(),
                     exact: true,
@@ -507,8 +523,12 @@ impl<'a> Binder<'a> {
             if mos && let Some(bins) = aliases.bins.get(model) {
                 for alias in bins {
                     self.budget.charge(Resource::GeneratedNodes, 1)?;
-                    self.budget
-                        .charge(Resource::EmittedBytes, alias.alias.len())?;
+                    self.budget.charge(
+                        Resource::EmittedBytes,
+                        alias.alias.len().saturating_add(
+                            alias.instance_temperature.as_ref().map_or(0, String::len),
+                        ),
+                    )?;
                     candidates.push(mos::Candidate {
                         model: alias.clone(),
                         exact: false,
@@ -603,6 +623,7 @@ impl<'a> Binder<'a> {
         let model = text[range.clone()].to_ascii_uppercase();
         let candidates = self.candidates(scope, &model, kind == b'M')?;
         ensure!(!candidates.is_empty(), "unknown model {model}");
+        let mut instance_temperature = None;
         let replacement = if kind == b'M' {
             ensure!(
                 candidates
@@ -637,10 +658,18 @@ impl<'a> Binder<'a> {
             if kind == b'D' && model.selection.context.language == SourceDialect::Hspice {
                 super::validate_diode_geometry(text, &spans)?;
             }
+            instance_temperature = model.instance_temperature.as_deref();
             model.alias.clone()
         };
         let mut output = text.to_owned();
         output.replace_range(range, &replacement);
+        if let Some(temperature) = instance_temperature
+            && model_translate_simplis::syntax::simple_assignment_value(text, "TEMP")?.is_none()
+        {
+            self.budget
+                .charge(Resource::EmittedBytes, temperature.len().saturating_add(8))?;
+            write!(output, " TEMP={{{temperature}}}")?;
+        }
         Ok(output)
     }
 

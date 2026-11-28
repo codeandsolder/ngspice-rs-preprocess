@@ -2631,3 +2631,126 @@ fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() 
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> Result<()> {
+    use model_kernel_diode::{Instance, MODEL_FAMILY, compile_simetrix};
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.subckt cell p n params: tt=27\n.model same D(IS=1e-15 T_ABS={tt})\nD1 p n same\n.ends\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed diode physics\n.temp 85\n.param tt=100\n.inc sim.lib\n.model same D(IS=1e-15)\nD1 a 0 same\nX1 p 0 cell tt=27\nX2 q 0 cell tt=50\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    assert!(bundle.model_selections.iter().any(
+        |s| s.context.language == SourceDialect::Simetrix && s.mapping.device == Device::Diode1
+    ));
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|s| s.context.language == SourceDialect::Hspice
+                && s.mapping.device == Device::Diode3)
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut temperatures_and_currents = Vec::new();
+    for model in library
+        .models
+        .iter()
+        .filter(|model| model.card.family.eq_ignore_ascii_case(MODEL_FAMILY))
+    {
+        let fields = model
+            .card
+            .parameters
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        model.scope,
+                        field.expression.as_deref().context("missing model value")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bound = compile_simetrix(fields)?.bind(Instance {
+            analysis_temperature: 358.15,
+            ..Instance::default()
+        })?;
+        temperatures_and_currents.push((bound.temperature(), bound.evaluate(0.65)?.current));
+    }
+    temperatures_and_currents.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(temperatures_and_currents.len(), 2);
+    for ((temperature, current), (expected_temperature, expected_current)) in
+        temperatures_and_currents
+            .into_iter()
+            .zip([(300.15, 8.210590332e-5), (323.15, 0.000363349064)])
+    {
+        ensure!(
+            (temperature - expected_temperature).abs() < 1e-10,
+            "temperature {temperature}"
+        );
+        ensure!(
+            (current - expected_current).abs() < expected_current * 1e-5,
+            "current {current} != {expected_current}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_native_model_temperature_is_bound_at_declaration_not_use() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt cell p q n params: tt=27
+.model same RES(TC1=0.01 T_ABS={tt})
+R1 p n same 1k
+R2 q n same 1k TEMP=37
+.ends
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed model absolute temperature
+.option parhier=global
+.temp 85
+.param tt=100
+.inc sim.lib
+V1 p1 0 1
+V2 q1 0 1
+V3 p2 0 1
+V4 q2 0 1
+X1 p1 q1 0 cell tt=27
+X2 p2 q2 0 cell tt=47
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    measure_native(
+        dir.path(),
+        text,
+        "op\nwrdata actual.dat i(v1) i(v2) i(v3) i(v4)",
+    )?;
+    let observed = values(dir.path(), "actual.dat")?;
+    for (&actual, resistance) in observed[0][1..].iter().zip([1000., 1100., 1200., 1100.]) {
+        ensure!(
+            (actual + 1. / resistance).abs() < 1e-12,
+            "{observed:?}\n{text}"
+        );
+    }
+    Ok(())
+}

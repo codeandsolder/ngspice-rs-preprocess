@@ -151,6 +151,7 @@ pub fn qualify_model(selection: &mut ModelSelection) -> Result<()> {
 pub(super) struct ModelAlias<'a> {
     pub alias: String,
     pub selection: &'a ModelSelection,
+    pub instance_temperature: Option<String>,
 }
 
 pub(super) struct Candidate<'a> {

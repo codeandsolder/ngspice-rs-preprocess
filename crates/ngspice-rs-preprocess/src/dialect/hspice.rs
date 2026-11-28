@@ -860,6 +860,10 @@ fn lower_model_declaration(
             statement.text.clone(),
             Some(ModelSelection::from_ltspice(statement, scope, budget)?),
         )),
+        SourceDialect::Simetrix => {
+            let (text, selection) = simetrix::lower_model(statement, scope, limit, budget)?;
+            Ok((text, Some(selection)))
+        }
         _ => {
             let (text, selection) = models::lower(statement, scope, dcap, limit, budget)?;
             Ok((text, Some(selection)))
