@@ -40,5 +40,11 @@ pub(super) fn project(
             .then_some(row)
         })
         .collect::<BTreeSet<_>>();
-    input.remap(projected.mapped, &nominal_defaults, limit, budget)
+    input.remap(
+        projected.mapped,
+        &nominal_defaults,
+        Some(SourceDialect::Pspice),
+        limit,
+        budget,
+    )
 }

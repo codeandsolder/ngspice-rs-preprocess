@@ -253,13 +253,13 @@ impl Helper {
     fn base(self) -> Vec<u8> {
         match self {
             Self::Fixed(index) => {
-                let mut base = b"__lt_intrinsic_".to_vec();
+                let mut base = b"lt_intrinsic_".to_vec();
                 base.extend_from_slice(HELPERS[index].0);
                 base
             }
             Self::Table(points, static_phase) => {
                 let phase = if static_phase { "param" } else { "runtime" };
-                format!("__lt_table_{phase}_{points}").into_bytes()
+                format!("lt_table_{phase}_{points}").into_bytes()
             }
         }
     }

@@ -80,7 +80,7 @@ fn specialized_names(
     let mut pending = Vec::new();
     let mut names = Names::new();
     for seed in seeds {
-        let mut base = b"__lt_param_".to_vec();
+        let mut base = b"lt_param_".to_vec();
         base.extend_from_slice(&seed);
         let alias = used.fresh(&base)?;
         pending.push(seed.clone());
@@ -94,7 +94,7 @@ fn specialized_names(
             if names.contains_key(dependent) {
                 continue;
             }
-            let mut base = b"__lt_param_".to_vec();
+            let mut base = b"lt_param_".to_vec();
             base.extend_from_slice(dependent);
             let alias = used.fresh(&base)?;
             names.insert(dependent.clone(), alias);

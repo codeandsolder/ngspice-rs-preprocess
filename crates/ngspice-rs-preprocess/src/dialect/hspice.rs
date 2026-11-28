@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
-    SourceStatement,
+    NormalizationPass, SourceStatement,
     controlled_transfer::ControlledTransfer,
     linked_source::{LinkLimits, LinkedSource, RootKind, SourceLinker},
     model_card::{
@@ -803,6 +803,7 @@ struct LoweredExpansion {
     transfers: BTreeMap<usize, ControlledTransfer>,
     waveforms: BTreeMap<usize, PreparedWaveform>,
     device_identities: Vec<DeviceIdentity>,
+    passes: Vec<NormalizationPass>,
     state: DeckOptions,
 }
 
@@ -984,6 +985,7 @@ fn lower_expansion(
         transfers: BTreeMap::new(),
         waveforms: BTreeMap::new(),
         device_identities: Vec::new(),
+        passes: Vec::new(),
         state,
     })
 }
@@ -1136,8 +1138,8 @@ pub(super) fn prepare(
     )?;
     let original = analysis::original_statements(&statements, &origins, budget)?;
     let lowered = lower_expansion(&statements, origins, options.output_bytes, budget)?;
-    let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
         mut bytes,
         mut origins,
@@ -1148,6 +1150,7 @@ pub(super) fn prepare(
         selections,
         state,
         device_identities,
+        mut passes,
         ..
     } = lowered;
     insert_root_defaults(
@@ -1183,6 +1186,8 @@ pub(super) fn prepare(
     bundle.model_selections = selections.into_values().collect();
     bundle.device_identities = device_identities;
     bundle.waveforms.extend(waveforms);
+    passes.append(&mut bundle.normalization);
+    bundle.normalization = passes;
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)
 }

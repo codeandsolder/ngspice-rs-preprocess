@@ -1970,11 +1970,16 @@ Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
 "#,
     )?;
     fs::write(
+        dir.path().join("ps.lib"),
+        "*#PSPICE\nEps table_out 0 TABLE {V(p1)} = (0,0) (1,3) (2,4)\nRps table_out 0 1k\n",
+    )?;
+    fs::write(
         &root,
         r#"Mixed LTspice waveform and series topology
 .option parhier=global
 .param factor=9
 .inc lt.lib
+.inc ps.lib
 V1 p1 0 DC 1 AC 1
 V2 p2 0 DC 1 AC 1
 X1 p1 0 w1 o1 cell factor=2
@@ -1988,6 +1993,22 @@ Rw2 w2 0 1k
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    use model_normalize_ngspice::NormalizationPass;
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::LtspiceSourceWaveforms)
+    );
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::LtspiceSeriesParasitics)
+    );
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::PspiceSource)
+    );
     let Provenance::Native {
         lines,
         source_graph: Some(graph),
@@ -2023,10 +2044,13 @@ Rw2 w2 0 1k
     measure_native(
         dir.path(),
         native,
-        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
     )?;
     let op = values(dir.path(), "op.dat")?;
-    for (&actual, expected) in op[0][1..].iter().zip([100. / 120., 100. / 140., 12., 14.]) {
+    for (&actual, expected) in op[0][1..]
+        .iter()
+        .zip([100. / 120., 100. / 140., 12., 14., 3.])
+    {
         ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
     }
     for row in values(dir.path(), "ac.dat")? {

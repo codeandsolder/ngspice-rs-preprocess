@@ -96,5 +96,5 @@ pub(super) fn project(
             "duplicate projected transfer"
         );
     }
-    input.remap(projected.mapped, &nominal_defaults, limit, budget)
+    input.remap(projected.mapped, &nominal_defaults, None, limit, budget)
 }

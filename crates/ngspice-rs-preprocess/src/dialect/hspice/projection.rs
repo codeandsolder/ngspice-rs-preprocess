@@ -39,6 +39,7 @@ impl LoweredExpansion {
         self,
         mapped: MappedNormalization,
         nominal_defaults: &BTreeSet<usize>,
+        pending_models: Option<SourceDialect>,
         limit: usize,
         budget: &WorkBudget,
     ) -> Result<Self> {
@@ -49,9 +50,11 @@ impl LoweredExpansion {
             mut transfers,
             mut waveforms,
             device_identities,
+            mut passes,
             state,
             ..
         } = self;
+        passes.extend(mapped.model.passes);
         let mut output = Self {
             bytes: Vec::new(),
             origins: Vec::new(),
@@ -60,6 +63,7 @@ impl LoweredExpansion {
             transfers: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             device_identities,
+            passes,
             state,
         };
         let text = std::str::from_utf8(&mapped.model.bytes)?;
@@ -81,18 +85,20 @@ impl LoweredExpansion {
             let command = analysis_plan::command(text);
             let mut text = text.to_owned();
             if command == ".MODEL" && index != 0 {
-                let selection = selections.remove(&index).with_context(|| {
-                    format!(
+                if let Some(selection) = selections.remove(&index) {
+                    if !output.state.nominal_temperature && nominal_defaults.contains(&index) {
+                        text = nominal_temperature(&text, budget)?;
+                    }
+                    output.selections.insert(row, selection);
+                } else {
+                    ensure!(
+                        pending_models == Some(context.language),
                         "{}:{}: {:?} model has no qualified occurrence-model selection",
                         origin.source.display(),
                         origin.line,
                         context.language,
-                    )
-                })?;
-                if !output.state.nominal_temperature && nominal_defaults.contains(&index) {
-                    text = nominal_temperature(&text, budget)?;
+                    );
                 }
-                output.selections.insert(row, selection);
             }
             if transfers
                 .get(&index)
