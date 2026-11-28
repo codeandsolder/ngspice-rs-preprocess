@@ -676,7 +676,7 @@ fn packed_mixed_domain_conservation_and_tile_storage() -> Result<()> {
         assert_eq!(scalar.conductance, other.conductance);
         assert_eq!(scalar.capacitance, other.capacitance);
     }
-    let mut point = buffer.point();
+    let point = buffer.point();
     point.conductance[1] = f64::NAN;
     assert!(matches!(point.validate(layout), Err(Error::Domain(_))));
     point.conductance[1] = 2.;
