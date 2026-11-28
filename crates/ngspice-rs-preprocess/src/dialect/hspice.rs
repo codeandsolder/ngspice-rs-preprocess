@@ -393,6 +393,17 @@ fn controlled_value_start(
             .context("missing HSPICE Laplace coefficients")?
             .start);
     }
+    if language == SourceDialect::Hspice {
+        // Vendor DELTA is an absolute input-domain width and SMOOTH=2
+        // preserves the supplied knots. Native TABLE has a different law.
+        // Do not let unqualified PWL forms reach native interpretation.
+        ensure!(
+            !["PWL", "NPWL", "PPWL", "AND", "NAND", "OR", "NOR"]
+                .iter()
+                .any(|name| mode == *name || mode.starts_with(&format!("{name}("))),
+            "HSPICE controlled PWL requires qualified DELTA/SMOOTH semantics"
+        );
+    }
     ensure!(
         ![
             "TABLE", "LAPLACE", "FREQ", "VCR", "VCCAP", "CCCR", "CCCAP", "DELAY"

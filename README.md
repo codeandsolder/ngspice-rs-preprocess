@@ -194,8 +194,8 @@ in the catalog digest, while resource relocation does not.
 The root deck owns `PARHIER`, `XMULT_IN_EXP`, temperature defaults and
 model-selection policies. HSPICE definitions use its parameter precedence
 policy; PSpice definitions instead inherit root globals and bind private
-local declarations, with actual expressions evaluated in the calling
-occurrence. HSPICE X-call multipliers are distinct from PSpice X-call
+local declarations, while LTspice definitions use local precedence. Actual
+expressions are evaluated in the calling occurrence. HSPICE X-call multipliers are distinct from PSpice X-call
 parameters named M. Source parameter and model aliases preserve electrical
 terminal names, nested multiplier products, and source spans. Mixed
 scalar/function `.PARAM` declarations and `.FUNC` macros use the same
@@ -216,10 +216,23 @@ preserving lexical coefficient parameters, SCALE and G-source M. Foreign
 resource overrides and independently admitted catalogs cannot set the root
 deck's global analysis, temperature or option policies.
 
-This is not blanket HSPICE equivalence. Other physical variants,
-non-HSPICE model cards inside an overridden resource,
-other controlled transfer extensions, statistical or multi-interval analyses
-and unqualified output directives are diagnosed rather than guessed.
+PSpice and LTspice resource overrides use their existing qualified physical
+lowerers before occurrence specialization. PSpice junction/MOS, passive and
+switch identities and typed TABLE/FREQ/LAPLACE declarations are preserved
+through binding. LTspice series parasitics, intrinsic functions and symbolic
+source waveforms are projected once; waveform coordinates are bound to each
+specialized occurrence. LTspice diode declarations retain ordered LEVEL
+setters for deferred consumer dispatch, rather than selecting a model from
+the final card spelling. Generated intrinsic bodies refer to native
+functions independently of source macro shadowing. Foreign implicit nominal
+temperatures remain distinct from HSPICE's root default.
+
+This is not blanket HSPICE equivalence. Unqualified physical variants,
+SIMetrix physical model/hierarchy composition, HSPICE controlled PWL smoothing
+and FREQ response, and unqualified analysis/output policies are diagnosed
+rather than guessed. The remaining consumer contracts include
+[LTspice diode dispatch #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258)
+and [HSPICE FREQ #307](https://github.com/codeandsolder/ngspice-rs-fast/issues/307).
 See issues [#68](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/68),
 [#69](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/69),
 [#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70)
@@ -426,8 +439,12 @@ Unrelated later comments do not change the language. The parent context
 is restored after each include. Lowering uses the original statement's
 language while sharing lexical declarations across the linked graph. For
 example, an LTspice library does not make an unrelated native inductor
-acquire LTspice's default series resistance. Mixed physical-model and
-hierarchy policies for HSPICE/SIMetrix remain separate work ([#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70)); the native pipeline rejects these declarations rather than selecting a global mode.
+acquire LTspice's default series resistance. HSPICE-root preparation also composes qualified PSpice and LTspice
+resource projections with its occurrence binder. Other mixed root policies
+and SIMetrix physical occurrence composition remain tracked in
+[#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70);
+the native pipeline rejects unsupported declarations rather than selecting
+a global mode.
 
 Identity is the canonical source pathname, not a hash of its bytes: equal
 contents in different directories can have different relative dependencies.

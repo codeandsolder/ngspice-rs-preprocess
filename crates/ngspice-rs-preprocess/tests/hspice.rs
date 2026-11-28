@@ -228,6 +228,13 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
             "unsupported HSPICE SWEEP coordinate syntax",
         ),
         (".option post=2", "unqualified HSPICE option"),
+        ("E1 a 0 PWL(1) b 0 0,0 1,2 2,3", "qualified DELTA/SMOOTH"),
+        (
+            "G1 a 0 VCCS PWL(1) b 0 DELTA=0.1 0,0 1,1",
+            "qualified DELTA/SMOOTH",
+        ),
+        ("F1 a 0 PWL(1) V1 0,0 1,1", "qualified DELTA/SMOOTH"),
+        ("H1 a 0 CCVS PWL(1) V1 0,0 1,1", "qualified DELTA/SMOOTH"),
     ] {
         fs::write(&root, format!("test\n{card}\n.end\n"))?;
         let error = compile(&root, InputFormat::HspiceDeck).expect_err("unsupported semantics");

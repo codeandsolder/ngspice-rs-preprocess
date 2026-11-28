@@ -139,7 +139,8 @@ fn reject_shadowed_helpers(statement: &lexical::Statement) -> Result<()> {
     Ok(())
 }
 
-/// Physical dispatch owned by the LTspice frontend, not by native spelling.
+/// Physical dispatch owned by the `LTspice` frontend.
+///
 /// The diode kind deliberately defers constitutive-family selection until
 /// the consumer resolves all ordered, possibly symbolic setters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,7 +166,7 @@ impl ModelKind {
         }
     }
 
-    fn replacement(self) -> Option<(&'static [u8], NormalizationPass)> {
+    const fn replacement(self) -> Option<(&'static [u8], NormalizationPass)> {
         match self {
             Self::VoltageSwitch => Some((b"ltspice_switch", NormalizationPass::LtspiceSwitch)),
             Self::Diode => Some((b"ltspice_diode", NormalizationPass::LtspiceDiode)),
@@ -555,7 +556,7 @@ fn normalize_with_origins(
 }
 
 /// Prebinding projection for already admitted logical deck rows.
-/// Shared LTspice parasitic, expression and waveform lowering runs once.
+/// Shared `LTspice` parasitic, expression and waveform lowering runs once.
 /// Waveform metadata is keyed by its original one-based input row.
 #[derive(Debug)]
 pub struct OccurrenceProjection {
@@ -563,7 +564,7 @@ pub struct OccurrenceProjection {
     pub waveforms: BTreeMap<usize, crate::waveform::PreparedWaveform>,
 }
 
-/// Project LTspice resources in a mixed deck before hierarchy specialization.
+/// Project `LTspice` resources in a mixed deck before hierarchy specialization.
 ///
 /// # Errors
 /// Invalid row map, unsupported physical syntax or exhausted work budget.
@@ -617,7 +618,7 @@ pub fn project_rows(
     let origins = crate::expanded_line_origins(body, &inserted, budget)?;
     mapped.input_lines.extend(
         origins
-            .map_or_else(|| (1..count).collect(), |rows| rows)
+            .unwrap_or_else(|| (1..count).collect())
             .into_iter()
             .map(|line| line + 1),
     );
