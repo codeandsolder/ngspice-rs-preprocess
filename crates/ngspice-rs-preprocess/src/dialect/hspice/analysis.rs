@@ -8,189 +8,301 @@ use crate::analysis_plan::{
     },
     timing,
 };
-use crate::analysis_plan::{
-    AnalysisKind, analysis_kind, arguments, command, native_analysis_shape,
-};
+use crate::analysis_plan::{AnalysisKind, analysis_kind, command, native_analysis_shape};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::model_card::parse_parameter_fields;
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::source_dialect::{ScopedStatement, SourceDialect};
 use std::{collections::BTreeMap, fmt::Write as _};
 
-pub fn lower(text: &str) -> Result<String> {
-    let name = command(text);
-    let kind = analysis_kind(&name);
-    let args = arguments(text)?;
-    if kind == AnalysisKind::Transient {
-        let (timing, _) = split_sweeps(&args)?;
-        timing::hspice(timing)?;
-        return Ok(text.to_owned());
-    }
-    let (base, _) = if kind == AnalysisKind::Ac {
-        split_sweeps(&args)?
-    } else {
-        (args.as_slice(), Vec::new())
+/// Parse a single HSPICE sweep law without interpreting scalar expressions.
+/// The consumed prefix identifies exactly which tokens are structural.
+fn law(fields: &[&str]) -> Result<(CoordinateLaw, usize, Vec<usize>)> {
+    let owned = |index: usize| {
+        fields
+            .get(index)
+            .map(|field| (*field).to_owned())
+            .context("missing HSPICE sweep coordinate")
     };
-    ensure!(
-        native_analysis_shape(kind, base),
-        "unqualified HSPICE analysis {text}"
-    );
-    if kind == AnalysisKind::DcSweep {
-        for sweep in args.as_chunks::<4>().0 {
-            let source = sweep[0]
-                .as_bytes()
-                .first()
-                .context("empty DC sweep target")?;
+    let mode = fields
+        .first()
+        .context("missing HSPICE sweep coordinates")?
+        .to_ascii_uppercase();
+    let (law, length, structural) = match mode.as_str() {
+        "LIN" => (
+            CoordinateLaw::LinearCount {
+                count: owned(1)?,
+                start: owned(2)?,
+                stop: owned(3)?,
+            },
+            4,
+            vec![0],
+        ),
+        "DEC" | "OCT" => (
+            CoordinateLaw::Logarithmic {
+                points_per_interval: owned(1)?,
+                start: owned(2)?,
+                stop: owned(3)?,
+                interval: if mode == "DEC" {
+                    LogInterval::Decade
+                } else {
+                    LogInterval::Octave
+                },
+                direction: LogDirection::Increasing,
+            },
+            4,
+            vec![0],
+        ),
+        "POI" => {
+            ensure!(fields.len() >= 3, "missing HSPICE POI coordinates");
+            (
+                CoordinateLaw::CountedList {
+                    count: owned(1)?,
+                    values: fields[2..]
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
+                },
+                fields.len(),
+                vec![0],
+            )
+        }
+        "START" => {
             ensure!(
-                matches!(source.to_ascii_uppercase(), b'V' | b'I'),
-                "HSPICE parameter/temperature sweep requires explicit analysis binding"
+                fields.len() >= 9
+                    && fields[1] == "="
+                    && fields[3].eq_ignore_ascii_case("STOP")
+                    && fields[4] == "="
+                    && fields[6].eq_ignore_ascii_case("STEP")
+                    && fields[7] == "=",
+                "unsupported HSPICE SWEEP coordinate syntax"
+            );
+            (
+                CoordinateLaw::Linear {
+                    start: owned(2)?,
+                    stop: owned(5)?,
+                    increment: owned(8)?,
+                },
+                9,
+                vec![0, 1, 3, 4, 6, 7],
+            )
+        }
+        _ => (
+            CoordinateLaw::Linear {
+                start: owned(0)?,
+                stop: owned(1)?,
+                increment: owned(2)?,
+            },
+            3,
+            Vec::new(),
+        ),
+    };
+    Ok((law, length, structural))
+}
+
+struct ParsedAxis {
+    name: String,
+    law: CoordinateLaw,
+    execution: SweepExecution,
+}
+
+impl ParsedAxis {
+    fn bind(self, targets: &RootTargets) -> Result<SweepAxis> {
+        Ok(SweepAxis {
+            target: targets.resolve(&self.name)?,
+            law: self.law,
+            execution: self.execution,
+            order: CoordinateOrder::Declared,
+            cardinality: Cardinality::Nonempty,
+        })
+    }
+}
+
+/// Names are bound only after hierarchy expansion. Parameter names are not
+/// classified by their first letter, and a source must actually exist.
+#[derive(Default)]
+pub(super) struct RootTargets {
+    parameters: std::collections::BTreeSet<String>,
+    sources: std::collections::BTreeSet<String>,
+}
+
+impl RootTargets {
+    pub(super) fn collect<'a>(
+        lines: impl Iterator<Item = &'a str>,
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        let mut targets = Self::default();
+        let mut depth = 0_usize;
+        for line in lines.skip(1) {
+            budget.charge(Resource::ScannedBytes, line.len())?;
+            let name = command(line);
+            match name.as_str() {
+                ".SUBCKT" => depth += 1,
+                ".ENDS" => {
+                    depth = depth
+                        .checked_sub(1)
+                        .context("missing enclosing subcircuit")?
+                }
+                ".PARAM" if depth == 0 => {
+                    let tail = line
+                        .split_once(char::is_whitespace)
+                        .context("empty parameter declaration")?
+                        .1;
+                    for field in model_normalize_ngspice::model_card::parse_assignments(tail)? {
+                        budget.charge(Resource::GeneratedNodes, 1)?;
+                        targets.parameters.insert(field.name.to_ascii_uppercase());
+                    }
+                }
+                _ if depth == 0 && name.starts_with(['V', 'I']) => {
+                    budget.charge(Resource::GeneratedNodes, 1)?;
+                    targets.sources.insert(name);
+                }
+                _ => {}
+            }
+        }
+        Ok(targets)
+    }
+
+    fn resolve(&self, name: &str) -> Result<SweepTarget> {
+        if name.eq_ignore_ascii_case("TEMP") {
+            return Ok(SweepTarget::Temperature);
+        }
+        let key = name.to_ascii_uppercase();
+        match (self.parameters.contains(&key), self.sources.contains(&key)) {
+            (true, false) => Ok(SweepTarget::Parameter {
+                name: name.to_owned(),
+            }),
+            (false, true) => Ok(SweepTarget::Source {
+                name: name.to_owned(),
+            }),
+            (true, true) => anyhow::bail!("ambiguous HSPICE sweep target {name}"),
+            (false, false) => anyhow::bail!(
+                "unknown or unqualified HSPICE sweep target {name}; use a declared root parameter or independent source"
+            ),
+        }
+    }
+}
+
+struct SweepSyntax {
+    base_len: usize,
+    continuation: Vec<ParsedAxis>,
+    independent: Vec<ParsedAxis>,
+    structural: Vec<bool>,
+}
+
+fn parse_axis(args: &[&str], execution: SweepExecution) -> Result<(ParsedAxis, usize, Vec<usize>)> {
+    let (name, fields) = args.split_first().context("missing HSPICE sweep target")?;
+    let (law, length, positions) =
+        law(fields).context("unsupported HSPICE SWEEP coordinate syntax")?;
+    let mut structural = vec![0];
+    structural.extend(positions.into_iter().map(|position| position + 1));
+    Ok((
+        ParsedAxis {
+            name: (*name).to_owned(),
+            law,
+            execution,
+        },
+        length + 1,
+        structural,
+    ))
+}
+
+fn sweep_syntax(kind: AnalysisKind, args: &[&str]) -> Result<SweepSyntax> {
+    let base_len = args
+        .iter()
+        .position(|field| field.eq_ignore_ascii_case("SWEEP"))
+        .unwrap_or(args.len());
+    let mut syntax = SweepSyntax {
+        base_len,
+        continuation: Vec::new(),
+        independent: Vec::new(),
+        structural: vec![false; args.len()],
+    };
+    let mut index = 0;
+    if kind == AnalysisKind::DcSweep {
+        while index < base_len {
+            let (axis, length, positions) =
+                parse_axis(&args[index..base_len], SweepExecution::Continuation)?;
+            for position in positions {
+                syntax.structural[index + position] = true;
+            }
+            syntax.continuation.push(axis);
+            index += length;
+            ensure!(
+                syntax.continuation.len() <= 2,
+                "HSPICE DC supports at most two continuation axes"
             );
         }
+        ensure!(!syntax.continuation.is_empty(), "missing HSPICE DC sweep");
+    } else {
+        for (index, field) in args[..base_len].iter().enumerate() {
+            syntax.structural[index] = matches!(
+                field.to_ascii_uppercase().as_str(),
+                "UIC" | "START" | "STOP" | "STEP" | "="
+            ) || (index == 0
+                && kind == AnalysisKind::Ac
+                && matches!(field.to_ascii_uppercase().as_str(), "LIN" | "DEC" | "OCT"));
+        }
+    }
+    index = base_len;
+    while index < args.len() {
+        syntax.structural[index] = true;
+        index += 1;
+        let end = args[index..]
+            .iter()
+            .position(|field| field.eq_ignore_ascii_case("SWEEP"))
+            .map_or(args.len(), |offset| index + offset);
+        let (axis, length, positions) = parse_axis(&args[index..end], SweepExecution::Independent)?;
+        ensure!(
+            length == end - index,
+            "unsupported HSPICE SWEEP coordinate syntax"
+        );
+        for position in positions {
+            syntax.structural[index + position] = true;
+        }
+        syntax.independent.push(axis);
+        index = end;
+    }
+    Ok(syntax)
+}
+
+pub(super) fn analysis_spans(text: &str) -> Result<Vec<std::ops::Range<usize>>> {
+    if command(text) == ".DC" {
+        model_normalize_ngspice::statement_comma_field_spans(text)
+    } else {
+        model_normalize_ngspice::statement_token_spans(text)
+    }
+}
+
+fn arguments(text: &str) -> Result<Vec<String>> {
+    Ok(analysis_spans(text)?
+        .into_iter()
+        .skip(1)
+        .map(|range| text[range].to_owned())
+        .collect())
+}
+
+pub fn lower(text: &str) -> Result<String> {
+    let kind = analysis_kind(&command(text));
+    let args = arguments(text)?;
+    let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let syntax = sweep_syntax(kind, &fields)?;
+    match kind {
+        AnalysisKind::Transient => {
+            timing::hspice(&args[..syntax.base_len])?;
+        }
+        AnalysisKind::DcSweep => {}
+        _ => ensure!(
+            native_analysis_shape(kind, &args[..syntax.base_len]),
+            "unqualified HSPICE analysis {text}"
+        ),
     }
     Ok(text.to_owned())
 }
 
-/// Ensure the requested sweep target is actually an independent source,
-/// rather than a parameter whose name happens to begin with V or I.
-pub fn validate_dc_sources(rows: &[(String, usize)]) -> Result<()> {
-    let mut sources = std::collections::BTreeSet::new();
-    let mut depth = 0_usize;
-    for (row, _) in rows.iter().skip(1) {
-        let name = command(row);
-        match name.as_str() {
-            ".SUBCKT" => depth += 1,
-            ".ENDS" => depth = depth.checked_sub(1).context("unmatched .ENDS")?,
-            _ if depth == 0 && name.starts_with(['V', 'I']) => {
-                sources.insert(name);
-            }
-            _ => (),
-        }
-    }
-    for (row, _) in rows.iter().skip(1) {
-        if command(row) == ".DC" {
-            for sweep in arguments(row)?.as_chunks::<4>().0 {
-                ensure!(
-                    sources.contains(&sweep[0].to_ascii_uppercase()),
-                    "HSPICE DC target {} is not a root independent source; parameter sweeps require explicit analysis binding",
-                    sweep[0]
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// HSPICE SWEEP repeats complete analyses; it does not extend the
-/// continuation axes of a native .DC request.
-fn split_sweeps(args: &[String]) -> Result<(&[String], Vec<SweepAxis>)> {
-    let Some(first) = args
-        .iter()
-        .position(|field| field.eq_ignore_ascii_case("SWEEP"))
-    else {
-        return Ok((args, Vec::new()));
-    };
-    let mut axes = Vec::new();
-    let mut rest = &args[first + 1..];
-    loop {
-        let end = rest
-            .iter()
-            .position(|field| field.eq_ignore_ascii_case("SWEEP"))
-            .unwrap_or(rest.len());
-        let [name, fields @ ..] = &rest[..end] else {
-            anyhow::bail!("missing HSPICE SWEEP target");
-        };
-        let target = if name.eq_ignore_ascii_case("TEMP") {
-            SweepTarget::Temperature
-        } else {
-            ensure!(
-                !name.is_empty()
-                    && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-                "invalid HSPICE swept parameter {name}"
-            );
-            SweepTarget::Parameter { name: name.clone() }
-        };
-        let law = match fields {
-            [mode, count, start, stop] if mode.eq_ignore_ascii_case("LIN") => {
-                CoordinateLaw::LinearCount {
-                    start: start.clone(),
-                    stop: stop.clone(),
-                    count: count.clone(),
-                }
-            }
-            [mode, count, start, stop]
-                if mode.eq_ignore_ascii_case("DEC") || mode.eq_ignore_ascii_case("OCT") =>
-            {
-                CoordinateLaw::Logarithmic {
-                    start: start.clone(),
-                    stop: stop.clone(),
-                    points_per_interval: count.clone(),
-                    interval: if mode.eq_ignore_ascii_case("DEC") {
-                        LogInterval::Decade
-                    } else {
-                        LogInterval::Octave
-                    },
-                    direction: LogDirection::Increasing,
-                }
-            }
-            [start, stop, increment] => CoordinateLaw::Linear {
-                start: start.clone(),
-                stop: stop.clone(),
-                increment: increment.clone(),
-            },
-            [start, eq1, from, stop, eq2, to, step, eq3, increment]
-                if start.eq_ignore_ascii_case("START")
-                    && stop.eq_ignore_ascii_case("STOP")
-                    && step.eq_ignore_ascii_case("STEP")
-                    && eq1 == "="
-                    && eq2 == "="
-                    && eq3 == "=" =>
-            {
-                CoordinateLaw::Linear {
-                    start: from.clone(),
-                    stop: to.clone(),
-                    increment: increment.clone(),
-                }
-            }
-            _ => anyhow::bail!("unsupported HSPICE SWEEP coordinate syntax"),
-        };
-        axes.push(SweepAxis {
-            target,
-            law,
-            execution: SweepExecution::Independent,
-            order: CoordinateOrder::Declared,
-            cardinality: Cardinality::Nonempty,
-        });
-        if end == rest.len() {
-            break;
-        }
-        rest = &rest[end + 1..];
-    }
-    Ok((&args[..first], axes))
-}
-
-/// Keep structural keywords and sweep targets outside scalar normalization.
-pub(super) fn structural_analysis_fields(args: &[&str]) -> Vec<bool> {
-    let mut target = false;
-    let mut after_sweep = false;
-    args.iter()
-        .enumerate()
-        .map(|(index, field)| {
-            let upper = field.to_ascii_uppercase();
-            let structural = target
-                || (index == 0 && matches!(upper.as_str(), "LIN" | "DEC" | "OCT"))
-                || matches!(
-                    upper.as_str(),
-                    "UIC" | "SWEEP" | "START" | "STOP" | "STEP" | "="
-                )
-                || (after_sweep && matches!(upper.as_str(), "LIN" | "DEC" | "OCT"));
-            target = upper == "SWEEP";
-            after_sweep |= target;
-            structural
-        })
-        .collect()
+/// Use the same grammar for lexical rewriting and final typed extraction.
+pub(super) fn structural_analysis_fields(kind: AnalysisKind, args: &[&str]) -> Result<Vec<bool>> {
+    Ok(sweep_syntax(kind, args)?.structural)
 }
 
 type OriginalStatements<'a> = BTreeMap<(std::path::PathBuf, usize, usize), &'a ScopedStatement>;
@@ -224,6 +336,7 @@ pub(super) fn extract(
     bytes: &[u8],
     origins: &[OriginLine],
     original: &OriginalStatements<'_>,
+    targets: &RootTargets,
     title: &str,
     limit: usize,
     budget: &WorkBudget,
@@ -252,26 +365,38 @@ pub(super) fn extract(
                 "analysis in an included non-HSPICE dialect requires explicit binding"
             );
             let args = arguments(line)?;
-            let (directive, independent_axes) = if name == ".TRAN" {
-                let (base, axes) = split_sweeps(&args)?;
-                (
-                    Directive::ScheduledTransient {
-                        intent: timing::hspice(base)?,
-                    },
-                    axes,
-                )
-            } else {
-                let (base, axes) = split_sweeps(&args)?;
-                (
-                    Directive::Analysis {
-                        analysis: analysis_kind(&name),
-                        arguments: base.to_vec(),
-                        uic: false,
-                    },
-                    axes,
-                )
+            let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
+            let syntax = sweep_syntax(analysis_kind(&name), &fields)?;
+            let independent_axes = syntax
+                .independent
+                .into_iter()
+                .map(|axis| axis.bind(targets))
+                .collect::<Result<Vec<_>>>()?;
+            let directive = match name.as_str() {
+                ".TRAN" => Directive::ScheduledTransient {
+                    intent: timing::hspice(&args[..syntax.base_len])?,
+                },
+                ".DC" => Directive::DcSweep {
+                    axes: syntax
+                        .continuation
+                        .into_iter()
+                        .map(|axis| axis.bind(targets))
+                        .collect::<Result<Vec<_>>>()?,
+                },
+                _ => Directive::Analysis {
+                    analysis: analysis_kind(&name),
+                    arguments: args[..syntax.base_len].to_vec(),
+                    uic: false,
+                },
             };
-            budget.charge(Resource::GeneratedNodes, 1 + independent_axes.len())?;
+            let continuation_count = match &directive {
+                Directive::DcSweep { axes } => axes.len(),
+                _ => 0,
+            };
+            budget.charge(
+                Resource::GeneratedNodes,
+                1 + independent_axes.len() + continuation_count,
+            )?;
             budget.charge(
                 Resource::EmittedBytes,
                 source
@@ -280,11 +405,12 @@ pub(super) fn extract(
                     .saturating_add(line.len())
                     .saturating_add(origin.source.as_os_str().len()),
             )?;
-            let disposition = if name == ".TRAN" || !independent_axes.is_empty() {
-                Disposition::RequiresBinding
-            } else {
-                Disposition::NativeRequest
-            };
+            let disposition =
+                if matches!(name.as_str(), ".TRAN" | ".DC") || !independent_axes.is_empty() {
+                    Disposition::RequiresBinding
+                } else {
+                    Disposition::NativeRequest
+                };
             plan.entries.push(PlanEntry {
                 origin: DirectiveOrigin::Source {
                     path: origin.source.clone(),

@@ -52,6 +52,13 @@ pub enum CoordinateLaw {
         /// Source scalar values.
         values: Vec<String>,
     },
+    /// Explicit values with a source-declared count, checked at binding time.
+    CountedList {
+        /// Source expression for the number of coordinates.
+        count: String,
+        /// Source scalar values.
+        values: Vec<String>,
+    },
     /// Uniform arithmetic increments, not a count of total points.
     Linear {
         /// First coordinate.
@@ -427,7 +434,17 @@ impl SweepAxis {
         budget: &WorkBudget,
     ) -> Result<Coordinates> {
         Ok(match &self.law {
-            CoordinateLaw::List { values } => {
+            CoordinateLaw::List { values } | CoordinateLaw::CountedList { values, .. } => {
+                if let CoordinateLaw::CountedList { count, .. } = &self.law {
+                    let count = resolve(count)?;
+                    ensure!(
+                        count.is_finite()
+                            && count >= 1.
+                            && count.fract() == 0.
+                            && u32::try_from(values.len()).is_ok_and(|len| f64::from(len) == count),
+                        "point-list count does not match supplied coordinates"
+                    );
+                }
                 budget.charge(Resource::GeneratedNodes, values.len())?;
                 let mut values = values
                     .iter()

@@ -173,7 +173,10 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
             ".tran 1n 10n 2n 8n START=0",
             "invalid or non-progressing transient timing segment",
         ),
-        (".dc gain 1 2 1", "parameter/temperature sweep"),
+        (
+            ".dc gain 1 2 1",
+            "unknown or unqualified HSPICE sweep target",
+        ),
         (
             ".ac lin 1 1k 2k SWEEP gain 1 2",
             "unsupported HSPICE SWEEP coordinate syntax",
@@ -776,18 +779,115 @@ E1 out 0 VCVS POLY(2) a 0 b 0 1 coefficient 3 4 5 6
 }
 
 #[test]
-fn dc_sweep_target_must_be_an_independent_source() -> Result<()> {
+fn dc_sweep_binds_declared_targets_and_preserves_execution_policy() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::{
+        Directive,
+        sweep::{SweepExecution, SweepTarget},
+    };
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("sweep.sp");
     fs::write(
         &root,
-        "Parameter sweep\n.param vgain=1\nV1 a 0 1\nR1 a 0 1k\n.dc vgain 1 2 1\n.end\n",
+        concat!(
+            "Parameter sweep\n.param vgain=1 np=3 increment=0.5\nV1 a 0 1\nV2 b 0 2\nR1 a 0 1k\n",
+            ".dc vgain START=1 STOP=2 STEP=increment SWEEP TEMP LIN 3 25 75\n",
+            ".dc V1 0,2,1 V2 1,3,1\n",
+            ".dc TEMP POI np 25 -55 25\n",
+            ".dc vgain DEC 2 1 100\n",
+            ".end\n",
+        ),
     )?;
-    let error = compile(&root, InputFormat::HspiceDeck).expect_err("parameter sweep");
-    ensure!(
-        format!("{error:#}").contains("not a root independent source"),
-        "{error:#}"
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let parameter = SweepTarget::Parameter {
+        name: "vgain".into(),
+    };
+    let expected = [
+        vec![(parameter.clone(), vec![1., 1.5, 2.])],
+        vec![
+            (SweepTarget::Source { name: "V1".into() }, vec![0., 1., 2.]),
+            (SweepTarget::Source { name: "V2".into() }, vec![1., 2., 3.]),
+        ],
+        vec![(SweepTarget::Temperature, vec![25., -55., 25.])],
+        vec![(
+            parameter,
+            vec![1., 10_f64.sqrt(), 10., 1000_f64.sqrt(), 100.],
+        )],
+    ];
+    let resolve = |raw: &str| match raw.trim_matches(['{', '}']).to_ascii_lowercase().as_str() {
+        "np" => Ok(3.),
+        "increment" => Ok(0.5),
+        _ => parse_spice_constant(raw),
+    };
+    let work = WorkBudget::default();
+    assert_eq!(plan.entries.len(), expected.len());
+    for (entry, expected_axes) in plan.entries.iter().zip(expected) {
+        let Directive::DcSweep { axes } = &entry.directive else {
+            anyhow::bail!("expected DC sweep");
+        };
+        assert_eq!(axes.len(), expected_axes.len());
+        for (axis, (target, values)) in axes.iter().zip(expected_axes) {
+            assert_eq!(axis.target, target);
+            assert_eq!(axis.execution, SweepExecution::Continuation);
+            let bound = axis.bind(resolve, &work)?;
+            assert_eq!(bound.len(), values.len());
+            for (index, expected) in values.into_iter().enumerate() {
+                let actual = bound.value(index).context("missing coordinate")?;
+                assert!((actual - expected).abs() <= 1e-12 * expected.abs().max(1.));
+            }
+        }
+    }
+    let outer = &plan.entries[0].independent_axes[0];
+    assert_eq!(outer.target, SweepTarget::Temperature);
+    assert_eq!(outer.execution, SweepExecution::Independent);
+    assert_eq!(outer.bind(resolve, &work)?.value(2), Some(75.));
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(
+        !native
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with(".dc "))
     );
+    Ok(())
+}
+
+#[test]
+fn dc_sweep_rejects_unbound_and_ambiguous_names_and_wrong_point_counts() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::Directive;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("sweep.sp");
+    for (body, expected) in [
+        ("V1 a 0 1\n.dc Vmissing 0 1 1", "unknown or unqualified"),
+        (".param v1=1\nV1 a 0 1\n.dc V1 0 1 1", "ambiguous"),
+        (
+            "V1 a 0 1\n.dc V1 0 1 1 SWEEP missing 0 1 1",
+            "unknown or unqualified",
+        ),
+        (
+            ".subckt cell a b x=1\nR1 a b 1k\n.ends cell\n.dc x 0 1 1",
+            "unknown or unqualified",
+        ),
+    ] {
+        fs::write(&root, format!("invalid\n{body}\n.end\n"))?;
+        let error = compile(&root, InputFormat::HspiceDeck).expect_err("invalid sweep target");
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+    fs::write(
+        &root,
+        "count mismatch\nV1 a 0 1\n.dc TEMP POI 3 25 50\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let Directive::DcSweep { axes } = &plan.entries[0].directive else {
+        anyhow::bail!("missing DC sweep");
+    };
+    let error = axes[0]
+        .bind(parse_spice_constant, &WorkBudget::default())
+        .expect_err("point count mismatch");
+    assert!(error.to_string().contains("point-list count"));
     Ok(())
 }
 

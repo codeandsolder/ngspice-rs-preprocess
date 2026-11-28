@@ -288,7 +288,7 @@ The CLI publishes the complete artifact directory only after successful
 preparation, using a temporary sibling directory and a rename. The parent
 directory must already exist; the output directory must not exist. A
 versioned `manifest.json` records format, primary filename, artifact byte
-counts, dependencies and provenance. Manifest version 13 records the explicit `power_target` capability and
+counts, dependencies and provenance. The manifest records the explicit `power_target` capability and
 includes typed PWL resistor declarations as well as
 `required_code_models` for each artifact and the deduplicated union for
 the whole bundle. The Rust API exposes the same requirements through
@@ -481,7 +481,7 @@ or capacitances, or requires unchanged internal current observations, select
 ### Original analysis intent
 
 A translated dialect deck is an electrical artifact, not an implicitly
-executable replica of the original netlist. Manifest v14 and
+executable replica of the original netlist. Manifest v15 and
 `PreparedBundle::analysis_plan` carry an ordered analysis plan alongside
 the circuit, with explicit source dialect, title, lexical scope and
 declaration locations. The canonical artifact types and bounded scalar/axis
@@ -504,8 +504,15 @@ ignores RMIN/RMAX. RUNLVL=0 binds hard segment-wise RMIN/RMAX limits
 points; INTERP=1 requests linear interpolation at the output intervals, not
 forced solver landings. The typed policies do not claim a native RUNLVL
 implementation. Source references: HSPICE User Guide H-2013.03 p. 546,
-Reference Manual J-2014.09 p. 524 (INTERP), and E-2010.12 .TRAN/.OPTION DELMAX. Independent SWEEP axes on AC and transient requests stay
-separate from DC continuation coordinates. Analyses are removed from the
+Reference Manual J-2014.09 p. 524 (INTERP), and E-2010.12 .TRAN/.OPTION DELMAX. DC requests retain one or two typed continuation axes with declared
+parameter/source/temperature identities, signed increments, named bounds,
+LIN/DEC/OCT densities and POI lists with a checked explicit point count.
+Element or model quantities can depend on the swept root parameter, as
+specified by the HSPICE E-2010.12 .DC reference (pp. 71–74). Unqualified
+direct instance/model setter syntax, DATA, and Monte Carlo are not inferred.
+Independent SWEEP axes on AC, transient and DC requests stay separate
+from the continuation coordinates. Axis names are validated against the
+original linked root declarations, never guessed from a generated name. Analyses are removed from the
 electrical artifact, so a consumer must execute the typed plan.
 
 Native-equivalent SIMetrix analyses are represented as requests with
