@@ -9,7 +9,7 @@ use model_compact_intrinsic::{
     },
 };
 use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared};
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, artifact_with_junctions};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_junctions};
 use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
@@ -178,6 +178,7 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
         };
         let point = physical.evaluate(bias, 0.)?;
         let native_point = native.evaluate(bias, 0.)?;
+        let charge_sample = point.charge.context("missing QS charge")?;
         close(point.dc.ids, native_point.dc.ids, 1e-12, 1e-30);
         for (junction, voltage, current, conductance, charge, capacitance) in [
             (
@@ -185,16 +186,16 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
                 bias.vbs - bias.vds,
                 point.dc.cbd,
                 point.dc.gbd,
-                point.charge.qbd,
-                point.charge.capbd,
+                charge_sample.qbd,
+                charge_sample.capbd,
             ),
             (
                 actual[1],
                 bias.vbs,
                 point.dc.cbs,
                 point.dc.gbs,
-                point.charge.qbs,
-                point.charge.capbs,
+                charge_sample.qbs,
+                charge_sample.capbs,
             ),
         ] {
             let expected = junction.evaluate(voltage)?;
@@ -279,7 +280,14 @@ fn verify_artifact(
     policy: &Arc<dyn JunctionPreparation>,
     polarity: MosPolarity,
 ) -> Result<()> {
-    let artifact = artifact_with_junctions(model, template, 0., [42; 16], Arc::clone(policy))?;
+    let artifact = artifact_with_junctions(
+        model,
+        template,
+        0.,
+        [42; 16],
+        Arc::clone(policy),
+        ChargeRequirement::QuasiStatic,
+    )?;
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().equations.len(), 6);
     let initial: Vec<_> = artifact
@@ -334,13 +342,14 @@ fn verify_artifact(
     ]) {
         close(*actual, expected, 1e-12, 1e-20);
     }
+    let storage = intrinsic.storage.context("missing QS storage")?;
     for (actual, expected) in after[6..].iter().zip([
         0.,
-        intrinsic.charge[1],
+        storage.charge[1],
         0.,
-        intrinsic.charge[3],
-        intrinsic.charge[0],
-        intrinsic.charge[2],
+        storage.charge[3],
+        storage.charge[0],
+        storage.charge[2],
     ]) {
         close(*actual, expected, 1e-12, 1e-30);
     }
@@ -365,6 +374,7 @@ fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
         0.,
         [43; 16],
         Arc::new(policy),
+        ChargeRequirement::QuasiStatic,
     )?;
     let mut edited: Vec<_> = artifact
         .descriptor()

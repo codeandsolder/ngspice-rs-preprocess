@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
-    bsim3v33::{Bias, JunctionPreparation, ModelSetup, Point as NativePoint, PreparedInstance},
+    bsim3v33::{
+        Bias, ChargeMode, JunctionPreparation, ModelSetup, Point as NativePoint, PreparedInstance,
+    },
 };
 use model_kernel_api::{
     ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel, Parameter, Point,
@@ -25,6 +27,7 @@ pub struct Bsim3V33Kernel {
     template: BoundParameters,
     real_names: Vec<&'static str>,
     layout: Layout,
+    charge_mode: ChargeMode,
 }
 
 /// Temperature- and candidate-specific physical data.
@@ -48,6 +51,8 @@ pub struct Bsim3V33Metadata {
     pub vth0: f64,
     /// Critical junction voltage for trial limiting.
     pub vcrit: f64,
+    /// Whether the resolved device has a qualified storage law.
+    pub charge_mode: ChargeMode,
 }
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
@@ -62,7 +67,16 @@ fn layout_for(physical: &PreparedInstance) -> Layout {
     })
 }
 
-/// Compile a native v3.3 quasi-static occurrence.
+/// Required physical capabilities at artifact compilation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeRequirement {
+    /// Reject unported storage laws before binding.
+    QuasiStatic,
+    /// Accept a qualified DC-only artifact with unavailable storage/noise.
+    StaticAllowed,
+}
+
+/// Compile a native v3.3 occurrence for the requested capability.
 ///
 /// The model-check context is updated in source occurrence order only after
 /// the reference instance and descriptor are valid. Numeric edits prepare
@@ -77,8 +91,9 @@ pub fn artifact(
     template: &BoundParameters,
     gmin: f64,
     fingerprint: [u8; 16],
+    requirement: ChargeRequirement,
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
-    compile(context, template, gmin, fingerprint, None)
+    compile(context, template, gmin, fingerprint, None, requirement)
 }
 
 /// Compile a v3.3 channel with an independently selected junction policy.
@@ -92,8 +107,16 @@ pub fn artifact_with_junctions(
     gmin: f64,
     fingerprint: [u8; 16],
     junctions: Arc<dyn JunctionPreparation>,
+    requirement: ChargeRequirement,
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
-    compile(context, template, gmin, fingerprint, Some(junctions))
+    compile(
+        context,
+        template,
+        gmin,
+        fingerprint,
+        Some(junctions),
+        requirement,
+    )
 }
 
 fn prepare_physical(
@@ -115,15 +138,19 @@ fn compile(
     gmin: f64,
     fingerprint: [u8; 16],
     junctions: Option<Arc<dyn JunctionPreparation>>,
+    requirement: ChargeRequirement,
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
     if !gmin.is_finite() || gmin < 0. {
         return Err(Error::Domain("BSIM3 gmin".into()));
     }
     let mut next = context.clone();
     let reference = prepare_physical(&mut next, template, junctions.as_deref())?;
-    reference
-        .validate_quasi_static()
-        .map_err(|error| physical_error(&error))?;
+    let charge_mode = reference.charge_mode();
+    if requirement == ChargeRequirement::QuasiStatic {
+        charge_mode
+            .require()
+            .map_err(|error| physical_error(&error))?;
+    }
     let layout = layout_for(&reference);
     let mut parameters = Vec::new();
     let mut real_names = Vec::new();
@@ -149,7 +176,11 @@ fn compile(
         taylor: TaylorCapability::Unavailable,
         equations: layout.equations(),
         parameters,
-        charge: Capability::Computed,
+        charge: if charge_mode.available() {
+            Capability::Computed
+        } else {
+            Capability::Unavailable
+        },
         noise: if reference.noise_available() {
             Capability::Computed
         } else {
@@ -165,6 +196,7 @@ fn compile(
             template: template.clone(),
             real_names,
             layout,
+            charge_mode,
         },
     )?;
     *context = next;
@@ -223,9 +255,11 @@ impl Kernel for Bsim3V33Kernel {
             &self.candidate(values)?,
             self.junctions.as_deref(),
         )?;
-        physical
-            .validate_quasi_static()
-            .map_err(|error| physical_error(&error))?;
+        if physical.charge_mode() != self.charge_mode {
+            return Err(Error::Unsupported(
+                "BSIM3 charge-mode edit requires a new artifact",
+            ));
+        }
         if layout_for(&physical) != self.layout {
             return Err(Error::Unsupported(
                 "BSIM3 series-node edit requires a new artifact",
@@ -314,6 +348,7 @@ impl ObservedKernel for Bsim3V33Kernel {
             multiplier: setup.multiplier,
             vth0: setup.vth0,
             vcrit: prepared.physical.critical_voltage(),
+            charge_mode: self.charge_mode,
         }
     }
 
@@ -329,16 +364,22 @@ impl ObservedKernel for Bsim3V33Kernel {
             .terminal_point_observed(rows.map(|row| coordinates[row]), prepared.gmin)
             .map_err(|error| physical_error(&error))?;
         out.current.fill(0.);
-        out.charge.fill(0.);
         out.conductance.fill(0.);
-        out.capacitance.fill(0.);
         let width = self.layout.width;
         for (i, row) in rows.into_iter().enumerate() {
             out.current[row] = physical.current[i];
-            out.charge[row] = physical.charge[i];
             for (j, column) in rows.into_iter().enumerate() {
                 out.conductance[row * width + column] = physical.conductance[i][j];
-                out.capacitance[row * width + column] = physical.capacitance[i][j];
+            }
+        }
+        if let Some(storage) = physical.storage {
+            out.charge.fill(0.);
+            out.capacitance.fill(0.);
+            for (i, row) in rows.into_iter().enumerate() {
+                out.charge[row] = storage.charge[i];
+                for (j, column) in rows.into_iter().enumerate() {
+                    out.capacitance[row * width + column] = storage.capacitance[i][j];
+                }
             }
         }
         let setup = prepared.physical.setup();

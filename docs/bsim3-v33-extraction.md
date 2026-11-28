@@ -34,3 +34,15 @@ sample (unscaled by multiplicity). Native iteration policy and history remain
 engine-owned. The terminal and common-kernel paths both use one constitutive
 sample, including the selected junction preparation law; neither performs a
 second evaluation to recover observations.
+
+### Static-only capability
+
+The existing native DC equations are valid independently of the unported
+CAPMOD 0/1/2 and NQS storage laws. Compilation now requires an explicit
+`ChargeRequirement`: `QuasiStatic` rejects these selectors transactionally;
+`StaticAllowed` publishes the same DC law with `Capability::Unavailable`
+for charge and noise. The native observation and terminal sample represent
+missing storage with `None`; unavailable ABI buffers remain NaN, not fabricated
+zero capacitance. Mode selectors are structural and immutable across numeric
+candidate preparation. The shared DC/junction evaluation is still performed
+once, and the charge law is evaluated only for a qualified storage mode.

@@ -17,7 +17,7 @@ mod setup;
 mod size_data;
 mod temperature;
 mod terminal;
-pub use terminal::TerminalPoint;
+pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
@@ -164,11 +164,45 @@ pub struct PreparedInstance {
     junction_noise_compatible: bool,
 }
 
-/// One consistent DC and charge evaluation of the same intrinsic bias.
+/// Resolved physical storage mode. Unsupported storage does not invalidate
+/// the separately qualified DC equations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeMode {
+    QuasiStatic,
+    CapMod(i32),
+    NonQuasiStatic { nqs_mod: i32, acnqs_mod: i32 },
+}
+
+impl ChargeMode {
+    #[must_use = "only the qualified quasi-static law provides storage"]
+    pub const fn available(self) -> bool {
+        matches!(self, Self::QuasiStatic)
+    }
+
+    /// # Errors
+    /// The requested storage mode has not been qualified.
+    pub fn require(self) -> Result<()> {
+        match self {
+            Self::QuasiStatic => Ok(()),
+            Self::CapMod(cap_mod) => Err(Error::unsupported(
+                format!(
+                    "BSIM3 capMod={cap_mod} charge model (only capMod=3 is ported; set capMod=3 or omit it)"
+                ),
+                "src/spicelib/devices/bsim3/b3ld.c (capMod 0/1/2 charge blocks)",
+            )),
+            Self::NonQuasiStatic { .. } => Err(Error::unsupported(
+                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
+                "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
+            )),
+        }
+    }
+}
+
+/// One consistent DC and, when available, charge evaluation of the same intrinsic bias.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point {
     pub dc: DcEvaluation,
-    pub charge: ChargeEvaluation,
+    pub charge: Option<ChargeEvaluation>,
 }
 
 impl PreparedInstance {
@@ -183,34 +217,28 @@ impl PreparedInstance {
         self.temperature.vcrit
     }
 
-    /// Validate the constitutive modes required by the quasi-static ABI.
-    ///
-    /// # Errors
-    /// Missing charge-mode or NQS equations.
-    pub fn validate_quasi_static(&self) -> Result<()> {
+    /// Resolved storage-law capability, independent of the DC equations.
+    #[must_use = "the mode determines whether charge and noise can be evaluated"]
+    pub fn charge_mode(&self) -> ChargeMode {
         let cap_mod = self.model.values.capmod.value;
         if cap_mod != 3 {
-            return Err(Error::unsupported(
-                format!(
-                    "BSIM3 capMod={cap_mod} charge model (only capMod=3 is ported; \
-                     set capMod=3 or omit it)"
-                ),
-                "src/spicelib/devices/bsim3/b3ld.c (capMod 0/1/2 charge blocks)",
-            ));
+            ChargeMode::CapMod(cap_mod)
+        } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
+            ChargeMode::NonQuasiStatic {
+                nqs_mod: self.setup.nqs_mod,
+                acnqs_mod: self.setup.acnqs_mod,
+            }
+        } else {
+            ChargeMode::QuasiStatic
         }
-        if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
-            return Err(Error::unsupported(
-                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
-                "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
-            ));
-        }
-        Ok(())
     }
 
     /// The selected model supplies a known channel/flicker noise law.
     #[must_use = "noise capability is determined by the selected model"]
     pub fn noise_available(&self) -> bool {
-        self.junction_noise_compatible && (1..=6).contains(&self.model.values.noimod.value)
+        self.charge_mode().available()
+            && self.junction_noise_compatible
+            && (1..=6).contains(&self.model.values.noimod.value)
     }
 
     /// Evaluate the native physical current and charge equations. Voltages
@@ -218,9 +246,8 @@ impl PreparedInstance {
     /// Multiplicity and solver junction regularization remain explicit.
     ///
     /// # Errors
-    /// Nonfinite input/output, or unsupported charge/NQS mode.
+    /// Nonfinite input/output or failure of a declared physical law.
     pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<Point> {
-        self.validate_quasi_static()?;
         if ![bias.vbs, bias.vgs, bias.vds, gmin]
             .into_iter()
             .all(f64::is_finite)
@@ -241,11 +268,17 @@ impl PreparedInstance {
             setup: &self.setup,
         }
         .evaluate(bias, gmin, junctions)?;
-        let charge = charges::ChargeModel {
-            model: &self.model,
-            setup: &self.setup,
-        }
-        .evaluate(&dc, bias, junctions)?;
+        let charge = if self.charge_mode().available() {
+            Some(
+                charges::ChargeModel {
+                    model: &self.model,
+                    setup: &self.setup,
+                }
+                .evaluate(&dc, bias, junctions)?,
+            )
+        } else {
+            None
+        };
         Ok(Point { dc, charge })
     }
 
@@ -255,6 +288,7 @@ impl PreparedInstance {
     /// # Errors
     /// Unsupported noise law or nonfinite physical result.
     pub fn noise(&self, bias: Bias, gmin: f64) -> Result<NoiseDensities> {
+        self.charge_mode().require()?;
         if !self.noise_available() {
             return Err(Error::unsupported(
                 "BSIM3 noise is not qualified for this physical policy",
@@ -262,10 +296,13 @@ impl PreparedInstance {
             ));
         }
         let point = self.evaluate(bias, gmin)?;
+        let charge = point
+            .charge
+            .ok_or_else(|| Error::Domain("missing qualified BSIM3 charge sample".into()))?;
         noise::NoiseModel {
             model: &self.model,
             setup: &self.setup,
         }
-        .densities(&point.dc, &point.charge, self.temperature.temp)
+        .densities(&point.dc, &charge, self.temperature.temp)
     }
 }

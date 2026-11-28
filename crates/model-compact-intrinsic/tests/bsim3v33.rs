@@ -204,7 +204,10 @@ fn independent_channel_derivatives_and_charge_conservation() -> TestResult {
                 1e-5,
                 1e-14,
             );
-            let q = point.charge.with_overlap(point.dc.mode, vgs - bias.vbs);
+            let q = point
+                .charge
+                .ok_or("missing QS charge")?
+                .with_overlap(point.dc.mode, vgs - bias.vbs);
             close(
                 "KCL charge",
                 q.qgate + q.qbulk + q.qdrn + q.qsrc,
@@ -318,7 +321,7 @@ fn compare_native(
     if dc.vbs < 0. {
         close("gmbs", dc.gmbs, asks["gmbs"], 1e-9, 1e-16);
     }
-    let charge = result.charge;
+    let charge = result.charge.ok_or("missing QS charge")?;
     let q = charge.with_overlap(dc.mode, actual_bias.vgs - actual_bias.vbs);
     for (name, value) in [
         ("qg", q.qg),
@@ -428,9 +431,10 @@ fn terminal_jacobians_cover_both_polarities_and_modes() -> TestResult {
                     [drain, gate, 0., drain.min(0.) + body].map(|v| f64::mul_add(sign, v, 0.2));
                 let point = instance.terminal_point(voltage, 1e-12)?;
                 close("KCL", point.current.iter().sum(), 0., 0., 1e-15);
+                let storage = point.storage.as_ref().ok_or("missing QS storage")?;
                 close(
                     "charge conservation",
-                    point.charge.iter().sum(),
+                    storage.charge.iter().sum(),
                     0.,
                     0.,
                     1e-27,
@@ -443,6 +447,8 @@ fn terminal_jacobians_cover_both_polarities_and_modes() -> TestResult {
                     minus[column] -= h;
                     let plus = instance.terminal_point(plus, 1e-12)?;
                     let minus = instance.terminal_point(minus, 1e-12)?;
+                    let plus_storage = plus.storage.as_ref().ok_or("missing QS storage")?;
+                    let minus_storage = minus.storage.as_ref().ok_or("missing QS storage")?;
                     for row in 0..4 {
                         close(
                             &format!(
@@ -457,8 +463,8 @@ fn terminal_jacobians_cover_both_polarities_and_modes() -> TestResult {
                             &format!(
                                 "terminal capacitance {polarity:?} {voltage:?} [{row},{column}]"
                             ),
-                            point.capacitance[row][column],
-                            (plus.charge[row] - minus.charge[row]) / (2. * h),
+                            storage.capacitance[row][column],
+                            (plus_storage.charge[row] - minus_storage.charge[row]) / (2. * h),
                             2e-5,
                             1e-22,
                         );

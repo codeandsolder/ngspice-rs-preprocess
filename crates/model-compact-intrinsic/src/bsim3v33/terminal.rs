@@ -1,6 +1,6 @@
 //! Conservative intrinsic terminal equations in physical D/G/S/B order.
 
-use super::{Bias, Point, PreparedInstance, Result};
+use super::{Bias, ChargeEvaluation, Point, PreparedInstance, Result};
 
 /// Static currents, stored charges and their voltage Jacobians.
 ///
@@ -9,8 +9,14 @@ use super::{Bias, Point, PreparedInstance, Result};
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalPoint {
     pub current: [f64; 4],
-    pub charge: [f64; 4],
     pub conductance: [[f64; 4]; 4],
+    pub storage: Option<TerminalStorage>,
+}
+
+/// Terminal charge and its voltage derivatives, absent for unported storage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalStorage {
+    pub charge: [f64; 4],
     pub capacitance: [[f64; 4]; 4],
 }
 
@@ -72,13 +78,11 @@ impl PreparedInstance {
         };
         let point = self.evaluate(bias, gmin)?;
         let d = &point.dc;
-        let c = &point.charge;
         let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
         let mut result = TerminalPoint {
             current: [0.; 4],
-            charge: [0.; 4],
             conductance: [[0.; 4]; 4],
-            capacitance: [[0.; 4]; 4],
+            storage: None,
         };
         for (end, current, derivative) in [
             (low, d.ids, [d.gds, d.gm, d.gmbs]),
@@ -107,54 +111,21 @@ impl PreparedInstance {
                 gradient,
             );
         }
-        let overlap = c.with_overlap(d.mode, bias.vgs - bias.vbs);
-        result.charge = [
-            overlap.qd,
-            overlap.qg,
-            -(overlap.qd + overlap.qg + overlap.qb),
-            overlap.qb,
-        ]
-        .map(|q| sign * m * q);
-        // Native channel derivatives are oriented to the conducting drain;
-        // derive the fourth column and fourth row from conservation, then
-        // permute the two channel terminals together for reverse mode.
-        for (row, gate, drain, source) in [
-            (1, c.cggb, c.cgdb, c.cgsb),
-            (high, c.cdgb, c.cddb, c.cdsb),
-            (3, c.cbgb, c.cbdb, c.cbsb),
-        ] {
-            let mut gradient = [0.; 4];
-            gradient[1] = m * gate;
-            gradient[high] = m * drain;
-            gradient[low] = m * source;
-            gradient[3] = -(gradient[1] + gradient[high] + gradient[low]);
-            result.capacitance[row] = gradient;
-        }
-        for column in 0..4 {
-            result.capacitance[low][column] = -(result.capacitance[high][column]
-                + result.capacitance[1][column]
-                + result.capacitance[3][column]);
-        }
-        for (a, b, capacitance) in [
-            (1, 0, c.cgdo),
-            (1, 2, c.cgso),
-            (1, 3, c.cgbo),
-            (3, 0, c.capbd),
-            (3, 2, c.capbs),
-        ] {
-            let derivative = m * capacitance;
-            result.capacitance[a][a] += derivative;
-            result.capacitance[b][b] += derivative;
-            result.capacitance[a][b] -= derivative;
-            result.capacitance[b][a] -= derivative;
-        }
+        result.storage = point.charge.as_ref().map(|charge| {
+            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
+        });
         if result
             .current
             .iter()
-            .chain(&result.charge)
             .chain(result.conductance.iter().flatten())
-            .chain(result.capacitance.iter().flatten())
             .any(|x| !x.is_finite())
+            || result.storage.as_ref().is_some_and(|storage| {
+                storage
+                    .charge
+                    .iter()
+                    .chain(storage.capacitance.iter().flatten())
+                    .any(|x| !x.is_finite())
+            })
         {
             return Err(super::Error::Domain(
                 "nonfinite physical terminal residual or Jacobian".into(),
@@ -162,4 +133,59 @@ impl PreparedInstance {
         }
         Ok((result, point))
     }
+}
+
+fn terminal_storage(
+    c: &ChargeEvaluation,
+    mode: i8,
+    vgb: f64,
+    sign: f64,
+    m: f64,
+    [high, low]: [usize; 2],
+) -> TerminalStorage {
+    let overlap = c.with_overlap(mode, vgb);
+    let mut result = TerminalStorage {
+        charge: [
+            overlap.qd,
+            overlap.qg,
+            -(overlap.qd + overlap.qg + overlap.qb),
+            overlap.qb,
+        ]
+        .map(|q| sign * m * q),
+        capacitance: [[0.; 4]; 4],
+    };
+    // Native channel derivatives are oriented to the conducting drain;
+    // derive the fourth column and fourth row from conservation, then
+    // permute the two channel terminals together for reverse mode.
+    for (row, gate, drain, source) in [
+        (1, c.cggb, c.cgdb, c.cgsb),
+        (high, c.cdgb, c.cddb, c.cdsb),
+        (3, c.cbgb, c.cbdb, c.cbsb),
+    ] {
+        let mut gradient = [0.; 4];
+        gradient[1] = m * gate;
+        gradient[high] = m * drain;
+        gradient[low] = m * source;
+        gradient[3] = -(gradient[1] + gradient[high] + gradient[low]);
+        result.capacitance[row] = gradient;
+    }
+    for column in 0..4 {
+        result.capacitance[low][column] = -(result.capacitance[high][column]
+            + result.capacitance[1][column]
+            + result.capacitance[3][column]);
+    }
+    for (a, b, capacitance) in [
+        (1, 0, c.cgdo),
+        (1, 2, c.cgso),
+        (1, 3, c.cgbo),
+        (3, 0, c.capbd),
+        (3, 2, c.capbs),
+    ] {
+        let derivative = m * capacitance;
+        result.capacitance[a][a] += derivative;
+        result.capacitance[b][b] += derivative;
+        result.capacitance[a][b] -= derivative;
+        result.capacitance[b][a] -= derivative;
+    }
+    result
 }
