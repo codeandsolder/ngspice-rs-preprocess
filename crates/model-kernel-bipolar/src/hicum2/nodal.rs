@@ -201,26 +201,8 @@ impl<M: Matrices> Partials<M> {
         dc: bool,
     ) -> Result<(), EvaluationError> {
         let matrix = if dc { Kind::Static } else { Kind::Storage };
-        for node in Node::ALL {
-            let col = self.layout.node(node);
-            self.matrices.update(matrix, row, col, |v| {
-                sign.mul_add(gradient.nodes[node.index()], v)
-            })?;
-        }
-        let states = [
-            gradient.states.current_first,
-            gradient.states.current_second,
-            gradient.states.stored_charge,
-        ];
-        for (position, value) in states.into_iter().enumerate() {
-            if let Some(col) = self.layout.nqs_slot(position) {
-                self.matrices
-                    .update(matrix, row, col, |v| sign.mul_add(value, v))?;
-            } else if value != 0.0 {
-                return Err(EvaluationError::InvalidPhysicalDomain);
-            }
-        }
-        Ok(())
+        self.matrices
+            .add_gradient(self.layout, matrix, row, gradient, sign)
     }
 
     fn is_finite(&self) -> bool {
@@ -286,16 +268,23 @@ impl<M: Matrices> Partials<M> {
             if !gradient.iter().all(|v| v.is_finite()) {
                 return Err(EvaluationError::NonFiniteBias);
             }
-            for node in Node::ALL {
-                let col = self.layout.node(node);
-                for row in 0..n {
-                    self.matrices.update(Kind::Static, row, col, |v| {
-                        self.d_current_d_tf[row].mul_add(gradient[node.index()], v)
-                    })?;
-                    self.matrices.update(Kind::Storage, row, col, |v| {
-                        self.d_charge_d_tf[row].mul_add(gradient[node.index()], v)
-                    })?;
-                }
+            // Independent rows commute; the named-node order within each
+            // row is unchanged, including aliases of ideal-shorted nodes.
+            for row in 0..n {
+                self.matrices.add_named(
+                    self.layout,
+                    Kind::Static,
+                    row,
+                    &gradient,
+                    self.d_current_d_tf[row],
+                )?;
+                self.matrices.add_named(
+                    self.layout,
+                    Kind::Storage,
+                    row,
+                    &gradient,
+                    self.d_charge_d_tf[row],
+                )?;
             }
         }
         if let Some(thermal) = temperature {

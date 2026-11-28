@@ -8,7 +8,7 @@ use model_kernel_api::{
 };
 
 use super::super::topology::{Branch, Node};
-use super::{Kind, Layout, MAX_UNKNOWN, Matrices};
+use super::{Kind, Layout, MAX_UNKNOWN, Matrices, stamps};
 use crate::EvaluationError;
 use Node::{B, Bi, Bp, C, Ci, E, Ei, S, Si};
 
@@ -113,14 +113,57 @@ fn bind(width: usize, matrix: &mut Slots) -> Result<MatrixStructure> {
     })
 }
 
+#[derive(Debug)]
+struct MatrixBinding {
+    slots: Slots,
+    named: [[u8; Node::COUNT]; MAX_UNKNOWN],
+    states: [[u8; 3]; MAX_UNKNOWN],
+}
+
+impl MatrixBinding {
+    fn new(layout: Layout, slots: Slots) -> Self {
+        let named = std::array::from_fn(|row| Node::ALL.map(|node| slots[row][layout.node(node)]));
+        let states = std::array::from_fn(|row| {
+            std::array::from_fn(|state| {
+                layout
+                    .nqs_slot(state)
+                    .map_or(MISSING, |column| slots[row][column])
+            })
+        });
+        Self {
+            slots,
+            named,
+            states,
+        }
+    }
+}
+
+/// All named physical gradient axes have a prebound output slot, including
+/// duplicate slots for ideal-short aliases. Unmapped nonzero terms are errors.
+fn accumulate<const N: usize>(
+    slots: &[u8; N],
+    gradient: &[f64; N],
+    values: &mut [f64],
+    scale: f64,
+) -> std::result::Result<(), EvaluationError> {
+    for (&slot, &slope) in slots.iter().zip(gradient) {
+        if let Some(value) = values.get_mut(usize::from(slot)) {
+            *value = scale.mul_add(slope, *value);
+        } else if scale * slope != 0. {
+            return Err(EvaluationError::InvalidPhysicalDomain);
+        }
+    }
+    Ok(())
+}
+
 /// Shared immutable reduced pattern for one source artifact.
 #[derive(Debug)]
 pub struct Plan {
     pub(super) layout: Layout,
     pub(in super::super) shape: OutputShape,
     pub(in super::super) structure: JacobianStructure,
-    conductance: Slots,
-    capacitance: Slots,
+    conductance: MatrixBinding,
+    capacitance: MatrixBinding,
 }
 
 impl Plan {
@@ -187,8 +230,8 @@ impl Plan {
             layout,
             shape,
             structure,
-            conductance,
-            capacitance,
+            conductance: MatrixBinding::new(layout, conductance),
+            capacitance: MatrixBinding::new(layout, capacitance),
         })
     }
 
@@ -236,12 +279,52 @@ impl Matrices for Packed<'_> {
             Kind::Static => (&self.plan.conductance, &mut self.conductance),
             Kind::Storage => (&self.plan.capacitance, &mut self.capacitance),
         };
-        if let Some(value) = values.get_mut(usize::from(slots[row][column])) {
+        if let Some(value) = values.get_mut(usize::from(slots.slots[row][column])) {
             *value = op(*value);
         } else if op(0.) != 0. {
             return Err(EvaluationError::InvalidPhysicalDomain);
         }
         Ok(())
+    }
+
+    fn add_named(
+        &mut self,
+        _: Layout,
+        kind: Kind,
+        row: usize,
+        gradient: &[f64; Node::COUNT],
+        scale: f64,
+    ) -> std::result::Result<(), EvaluationError> {
+        let (binding, values) = match kind {
+            Kind::Static => (&self.plan.conductance, &mut self.conductance),
+            Kind::Storage => (&self.plan.capacitance, &mut self.capacitance),
+        };
+        accumulate(&binding.named[row], gradient, values, scale)
+    }
+
+    fn add_gradient(
+        &mut self,
+        _: Layout,
+        kind: Kind,
+        row: usize,
+        gradient: stamps::Gradient,
+        scale: f64,
+    ) -> std::result::Result<(), EvaluationError> {
+        let (binding, values) = match kind {
+            Kind::Static => (&self.plan.conductance, &mut self.conductance),
+            Kind::Storage => (&self.plan.capacitance, &mut self.capacitance),
+        };
+        accumulate(&binding.named[row], &gradient.nodes, values, scale)?;
+        accumulate(
+            &binding.states[row],
+            &[
+                gradient.states.current_first,
+                gradient.states.current_second,
+                gradient.states.stored_charge,
+            ],
+            values,
+            scale,
+        )
     }
 
     fn is_finite(&self, _: usize) -> bool {
