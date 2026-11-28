@@ -14,7 +14,13 @@ pub enum Kind {
 /// experiments may supply arbitrary derivatives; a bound production
 /// artifact supplies a structural plan and borrowed packed slices.
 pub trait Matrices {
+    /// Clear and validate output dimensions.
+    /// # Errors
+    /// Incompatible storage dimensions.
     fn clear(&mut self, width: usize) -> Result<(), EvaluationError>;
+    /// Apply a single ordered derivative contribution.
+    /// # Errors
+    /// A nonzero contribution violates the declared physical structure.
     fn update(
         &mut self,
         kind: Kind,

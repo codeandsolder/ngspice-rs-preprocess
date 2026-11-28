@@ -79,13 +79,13 @@ impl Plan {
         // their slots, and the recording target never executes arithmetic.
         let source = Electrical {
             phys: charge::Physics {
-                charge: Default::default(),
-                transport: Default::default(),
-                parasitic: Default::default(),
+                charge: charge::Output::default(),
+                transport: super::super::transport::Output::default(),
+                parasitic: super::super::parasitic::Output::default(),
             },
-            diode: Default::default(),
-            avalanche: Default::default(),
-            resistive: Default::default(),
+            diode: super::super::Currents::default(),
+            avalanche: super::super::avalanche::Output::default(),
+            resistive: super::super::resistance::Output::default(),
         };
         let mut current = [0.; MAX_ROWS];
         let mut stored = [0.; MAX_ROWS];
@@ -126,7 +126,7 @@ impl Plan {
         (slot != MISSING).then_some(usize::from(slot))
     }
 
-    pub(super) fn target<'a>(
+    pub(super) const fn target<'a>(
         &'a self,
         conductance: &'a mut [f64],
         capacitance: &'a mut [f64],
@@ -148,7 +148,7 @@ pub(super) struct Packed<'a> {
 }
 
 impl Packed<'_> {
-    pub(super) fn finish(self) -> Result<()> {
+    pub(super) const fn finish(self) -> Result<()> {
         if self.missing {
             Err(Error::Schema("undeclared VBIC branch derivative"))
         } else {

@@ -52,7 +52,7 @@ const fn delayed(nodes: &'static [Node], state: usize) -> Support {
     }
 }
 
-/// Physical dependencies of stamps::Output's current and charge branches.
+/// Physical dependencies of the source stamp output's current and charge branches.
 /// Intrinsic/peripheral tunneling supports both injection locations; the
 /// NQS forward current and diffusion charge may be intrinsic or state driven.
 const fn support(branch: Branch) -> [Support; 2] {
@@ -192,7 +192,7 @@ impl Plan {
         })
     }
 
-    pub(in super::super) fn target<'a>(
+    pub(in super::super) const fn target<'a>(
         &'a self,
         conductance: &'a mut [f64],
         capacitance: &'a mut [f64],
