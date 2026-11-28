@@ -377,6 +377,73 @@ fn switch_identity_tracks_source_scope_and_collision_free_native_name() -> Resul
 }
 
 #[test]
+fn continuous_switch_defaults_preserve_control_units() -> Result<()> {
+    let source = br"PSpice continuous default switch thresholds
+I1 0 c 0
+V1 c 0 0
+V2 supply 0 1
+V3 vc 0 0
+W1 supply outi V1 IMOD
+S1 supply outv vc 0 VMOD
+R1 outi 0 1k
+R2 outv 0 1k
+.model IMOD ISWITCH
+.model VMOD VSWITCH
+.control
+set wr_singlescale
+set wr_vecnames
+dc I1 -0.5m 1.5m 0.25m
+wrdata response.dat v(outi) i(V1)
+quit
+.endc
+.end
+";
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    fs::write(&path, source)?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let cards = model_normalize_ngspice::model_card::parse_model_cards(&prepared.primary.bytes)?;
+    for (name, expected_on) in [("IMOD", 1e-3_f64), ("VMOD", 1_f64)] {
+        let card = cards
+            .iter()
+            .find(|card| card.name.eq_ignore_ascii_case(name))
+            .context("missing continuous switch model")?;
+        assert_eq!(card.family, "pswitch");
+        for (field, expected) in [
+            ("cntl_on", expected_on),
+            ("cntl_off", 0.),
+            ("r_on", 1.),
+            ("r_off", 1e6),
+        ] {
+            let raw = card
+                .parameters
+                .iter()
+                .rev()
+                .find(|parameter| parameter.name.eq_ignore_ascii_case(field))
+                .and_then(|parameter| parameter.expression.as_deref())
+                .context("missing continuous switch default")?;
+            let actual = model_normalize_ngspice::model_card::parse_spice_constant(raw)?;
+            assert_eq!(actual.to_bits(), expected.to_bits(), "{name}.{field}");
+        }
+    }
+    if let Some(values) = rows(
+        &directory.path().join("native"),
+        &prepared.primary.bytes,
+        false,
+    )? {
+        assert_eq!(values.len(), 9);
+        for row in values {
+            let x = (row[0] / 1e-3).clamp(0., 1.);
+            let weight = x * x * 2.0_f64.mul_add(-x, 3.);
+            let resistance = (-1e6_f64.ln()).mul_add(weight, 1e6_f64.ln()).exp();
+            close(row[1], 1000. / (1000. + resistance));
+            close(row[2] * 1e3, row[0] * 1e3);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn continuous_current_switch_matches_vendor_cubic_log_resistance() -> Result<()> {
     let source = br"PSpice current switch
 I1 0 c -1
@@ -839,16 +906,54 @@ R3 report 0 1k
 set wr_singlescale
 set wr_vecnames
 op
-wrdata response.dat i(v1) i(v2) v(out) v(out2) v(report)
+wrdata response.dat i(v1) i(v2) v(out2) v(report)
 quit
 .endc
 .end
 ";
     fs::write(&path, source)?;
     let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let threshold = prepared
+        .device_identities
+        .iter()
+        .find(|identity| identity.declared.eq_ignore_ascii_case("S1"))
+        .context("missing short-transition switch identity")?;
+    let cards = model_normalize_ngspice::model_card::parse_model_cards(&prepared.primary.bytes)?;
+    let card = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("THRESHOLD"))
+        .context("missing short-transition switch model")?;
+    assert_eq!(card.family, "preprocess_timed_switch");
+    assert!(
+        text.contains(&format!(
+            "{} %vd(a 0) %gd(supply out) THRESHOLD",
+            threshold.linked
+        )),
+        "{text}"
+    );
+    assert!(text.contains("G__ps_S1 a 0 a 0 1e-9"), "{text}");
+    // C ngspice does not implement the qualified native instantaneous
+    // descriptor. Isolate the actual emitted control shunt and continuous
+    // switch for independent numerical checking; the native solver suite
+    // exercises the abrupt conducting branch and threshold equality.
+    let c_witness = text
+        .lines()
+        .filter(|line| {
+            let first = line.split_ascii_whitespace().next().unwrap_or_default();
+            !(first.eq_ignore_ascii_case(&threshold.linked)
+                || (first.eq_ignore_ascii_case(".model")
+                    && line
+                        .split_ascii_whitespace()
+                        .nth(1)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("THRESHOLD"))))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     if let Some(values) = rows(
         &directory.path().join("native"),
-        &prepared.primary.bytes,
+        c_witness.as_bytes(),
         false,
     )? {
         assert_eq!(values.len(), 1);
@@ -856,9 +961,107 @@ quit
         close(row[1] * 1e9, -1.);
         close(row[2] * 1e9, -1.);
         close(row[3], 100. / 110.);
-        close(row[4], 100. / 110.);
-        close(row[5], 1.);
+        close(row[4], 1.);
     }
+    Ok(())
+}
+
+#[test]
+fn short_transition_switches_bind_scoped_setters_and_keep_unqualified_delay() -> Result<()> {
+    use model_normalize_ngspice::model_card::{ModelCard, parse_model_cards};
+    fn field<'a>(card: &'a ModelCard, name: &str) -> Result<&'a str> {
+        card.parameters
+            .iter()
+            .find(|field| field.name.eq_ignore_ascii_case(name))
+            .and_then(|field| field.expression.as_deref())
+            .with_context(|| format!("missing {}.{name}", card.name))
+    }
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    let source = br"Lexical short-transition switches
+.param threshold=-1 delay=0
+.model BASE VSWITCH(VT={threshold} VH=.25 TD={delay} RON=10)
+.subckt CELL p n cp cn PARAMS: threshold=99 delay=2n local_r=20
+.model CHILD AKO:BASE VSWITCH(RON={local_r})
+S1 p n cp cn CHILD
+.ends CELL
+X1 supply 0 control 0 CELL PARAMS: local_r=30
+X2 supply 0 control 0 CELL PARAMS: local_r=50
+Vsense sense 0 0
+W1 supply 0 Vsense CURRENT
+.model CURRENT ISWITCH(IT=-1m IH=.25m TD=2n)
+.end
+";
+    fs::write(&path, source)?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let cards = parse_model_cards(&prepared.primary.bytes)?;
+    let child = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("CHILD"))
+        .context("missing inherited short-transition model")?;
+    let base = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("BASE"))
+        .context("missing base short-transition model")?;
+    let current = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("CURRENT"))
+        .context("missing current-controlled short-transition model")?;
+    for card in [child, base, current] {
+        assert_eq!(card.family, "preprocess_timed_switch");
+        assert_eq!(field(card, "instantaneous")?, "1");
+        assert_eq!(field(card, "inclusive_rise")?, "1");
+        assert_eq!(field(card, "delay_policy")?, "0");
+        assert_eq!(field(card, "td_on")?, field(card, "td_off")?);
+        assert!(card.parameters.iter().all(|field| {
+            !["td", "it", "ih"]
+                .iter()
+                .any(|name| field.name.eq_ignore_ascii_case(name))
+        }));
+    }
+    assert_eq!(field(base, "vt")?, "{threshold}");
+    assert_eq!(field(base, "td_on")?, "{delay}");
+    assert_eq!(field(child, "ron")?, "{local_r}");
+    assert_eq!(field(child, "vh")?, ".25");
+    assert_eq!(field(current, "vt")?, "-1m");
+    assert_eq!(field(current, "vh")?, ".25m");
+    assert_eq!(field(current, "td_on")?, "2n");
+    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
+        anyhow::bail!("missing short-transition source map");
+    };
+    for (name, expression) in [("vt", "threshold"), ("td_on", "delay")] {
+        let alias = field(child, name)?
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+            .context("expected scoped inherited alias")?;
+        assert_ne!(alias, expression);
+        let expected = format!(".param {alias}={{{expression}}}");
+        let (_, origin) = text
+            .lines()
+            .zip(lines)
+            .find(|(line, _)| line.eq_ignore_ascii_case(&expected))
+            .with_context(|| format!("missing inherited setter alias {expected}: {text}"))?;
+        assert_eq!(
+            origin.line, 3,
+            "alias must be emitted at the original model declaration"
+        );
+    }
+    for (name, ports) in [
+        ("S1", "%vd(cp cn) %gd(p n) CHILD"),
+        ("W1", "%vnam(Vsense) %gd(supply 0) CURRENT"),
+    ] {
+        let identity = prepared
+            .device_identities
+            .iter()
+            .find(|identity| identity.declared.eq_ignore_ascii_case(name))
+            .with_context(|| format!("missing source switch identity {name}"))?;
+        assert!(
+            text.contains(&format!("{} {ports}", identity.linked)),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("H__ps_W1"), "{text}");
     Ok(())
 }
 
