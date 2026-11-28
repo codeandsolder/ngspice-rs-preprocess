@@ -1,0 +1,280 @@
+//! Native quasi-static BSIM3 v3.3 physical artifact.
+//!
+//! The physical model owns neither circuit node IDs nor Newton/history
+//! policy. Candidate slots preserve the explicitly given occurrence
+//! coefficients, while omitted coefficients retain the physical defaults.
+
+use std::sync::Arc;
+
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, ParameterScope, ParameterValue,
+    bsim3v33::{Bias, ModelSetup, PreparedInstance},
+};
+use model_kernel_api::{
+    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result,
+    noise::Sink, taylor::TaylorCapability, trial::TrialCapabilities,
+};
+
+use super::{Layout, SeriesNodes, branch, noise::emit};
+
+/// An immutable occurrence artifact with a frozen series-node layout.
+#[derive(Debug)]
+pub struct Bsim3V33Kernel {
+    context: ModelSetup,
+    template: BoundParameters,
+    real_names: Vec<&'static str>,
+    layout: Layout,
+}
+
+/// Temperature- and candidate-specific physical data.
+#[derive(Debug)]
+pub struct Bsim3V33Prepared {
+    physical: PreparedInstance,
+    ambient: f64,
+    gmin: f64,
+}
+
+fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
+    Error::Domain(error.to_string())
+}
+
+fn layout_for(physical: &PreparedInstance) -> Layout {
+    let setup = physical.setup();
+    Layout::new(SeriesNodes {
+        drain: setup.drain_conductance > 0.,
+        source: setup.source_conductance > 0.,
+    })
+}
+
+/// Compile a native v3.3 quasi-static occurrence.
+///
+/// The model-check context is updated in source occurrence order only after
+/// the reference instance and descriptor are valid. Numeric edits prepare
+/// independent candidates against the same immutable prior-check snapshot.
+/// Structural selectors and omitted fields remain part of the artifact,
+/// not floating-point slots. The engine retains native trial/history policy.
+///
+/// # Errors
+/// Invalid inputs, unavailable physical mode or invalid artifact descriptor.
+pub fn artifact(
+    context: &mut ModelSetup,
+    template: &BoundParameters,
+    gmin: f64,
+    fingerprint: [u8; 16],
+) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+    if !gmin.is_finite() || gmin < 0. {
+        return Err(Error::Domain("BSIM3 gmin".into()));
+    }
+    let mut next = context.clone();
+    let reference = next
+        .prepare_instance(template)
+        .map_err(|error| physical_error(&error))?;
+    reference
+        .validate_quasi_static()
+        .map_err(|error| physical_error(&error))?;
+    let layout = layout_for(&reference);
+    let mut parameters = Vec::new();
+    let mut real_names = Vec::new();
+    for spec in ModelVariant::Bsim3V33.parameters(ParameterScope::Instance) {
+        if let Some(ParameterValue::Real(value)) = template.get_slot(spec.slot) {
+            real_names.push(spec.name);
+            parameters.push(Parameter {
+                name: spec.name.into(),
+                default: *value,
+                changes_topology: false,
+            });
+        }
+    }
+    parameters.push(Parameter {
+        name: "gmin".into(),
+        default: gmin,
+        changes_topology: false,
+    });
+    let descriptor = Descriptor {
+        family: "bsim3v33".into(),
+        fingerprint,
+        abi: ABI_VERSION,
+        taylor: TaylorCapability::Unavailable,
+        equations: layout.equations(),
+        parameters,
+        charge: Capability::Computed,
+        noise: if reference.noise_available() {
+            Capability::Computed
+        } else {
+            Capability::Unavailable
+        },
+        trial: TrialCapabilities::ENGINE,
+    };
+    let compiled = Artifact::new(
+        descriptor,
+        Bsim3V33Kernel {
+            context: context.clone(),
+            template: template.clone(),
+            real_names,
+            layout,
+        },
+    )?;
+    *context = next;
+    Ok(compiled)
+}
+
+impl Bsim3V33Kernel {
+    fn candidate(&self, values: &[f64]) -> Result<BoundParameters> {
+        let replacements = self
+            .real_names
+            .iter()
+            .copied()
+            .zip(values.iter().copied())
+            .map(|(name, value)| (name, ParameterValue::Real(value)));
+        let original = ModelVariant::Bsim3V33
+            .parameters(ParameterScope::Instance)
+            .iter()
+            .filter_map(|spec| {
+                self.template
+                    .get_slot(spec.slot)
+                    .cloned()
+                    .map(|value| (spec.name, value))
+            });
+        BoundParameters::bind(
+            ModelVariant::Bsim3V33,
+            ParameterScope::Instance,
+            original.chain(replacements),
+        )
+        .map_err(|error| Error::Domain(error.to_string()))
+    }
+
+    const fn rows(&self) -> [usize; 4] {
+        [self.layout.drain, 1, self.layout.source, 3]
+    }
+}
+
+impl Kernel for Bsim3V33Kernel {
+    type Prepared = Bsim3V33Prepared;
+
+    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+        let Some((&gmin, values)) = values.split_last() else {
+            return Err(Error::Shape("BSIM3 parameter count"));
+        };
+        if values.len() != self.real_names.len() {
+            return Err(Error::Shape("BSIM3 parameter count"));
+        }
+        if !gmin.is_finite() || gmin < 0. {
+            return Err(Error::Domain("BSIM3 gmin".into()));
+        }
+        let mut context = self
+            .context
+            .at_temperature(ambient_kelvin)
+            .map_err(|error| physical_error(&error))?;
+        let physical = context
+            .prepare_instance(&self.candidate(values)?)
+            .map_err(|error| physical_error(&error))?;
+        physical
+            .validate_quasi_static()
+            .map_err(|error| physical_error(&error))?;
+        if layout_for(&physical) != self.layout {
+            return Err(Error::Unsupported(
+                "BSIM3 series-node edit requires a new artifact",
+            ));
+        }
+        Ok(Bsim3V33Prepared {
+            physical,
+            ambient: ambient_kelvin,
+            gmin,
+        })
+    }
+
+    fn evaluate(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<()> {
+        let rows = self.rows();
+        let physical = prepared
+            .physical
+            .terminal_point(rows.map(|row| coordinates[row]), prepared.gmin)
+            .map_err(|error| physical_error(&error))?;
+        out.current.fill(0.);
+        out.charge.fill(0.);
+        out.conductance.fill(0.);
+        out.capacitance.fill(0.);
+        let width = self.layout.width;
+        for (i, row) in rows.into_iter().enumerate() {
+            out.current[row] = physical.current[i];
+            out.charge[row] = physical.charge[i];
+            for (j, column) in rows.into_iter().enumerate() {
+                out.conductance[row * width + column] = physical.conductance[i][j];
+                out.capacitance[row * width + column] = physical.capacitance[i][j];
+            }
+        }
+        let setup = prepared.physical.setup();
+        for (external, inner, conductance) in [
+            (0, self.layout.drain, setup.drain_conductance),
+            (2, self.layout.source, setup.source_conductance),
+        ] {
+            let g = setup.multiplier * conductance;
+            branch(
+                out.current,
+                out.conductance,
+                external,
+                inner,
+                g * (coordinates[external] - coordinates[inner]),
+                g,
+            );
+        }
+        Ok(())
+    }
+
+    fn evaluate_noise(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        frequency: f64,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let [drain, gate, source, bulk] = self.rows().map(|row| coordinates[row]);
+        let sign = f64::from(prepared.physical.setup().polarity);
+        let bias = Bias {
+            vds: sign * (drain - source),
+            vgs: sign * (gate - source),
+            vbs: sign * (bulk - source),
+        };
+        let noise = prepared
+            .physical
+            .noise(bias, prepared.gmin)
+            .map_err(|error| physical_error(&error))?;
+        let thermal = 4. * 1.380_648_52e-23 * prepared.ambient;
+        for (name, density, a, b) in [
+            (
+                "rd",
+                thermal * noise.drain_conductance,
+                0,
+                self.layout.drain,
+            ),
+            (
+                "rs",
+                thermal * noise.source_conductance,
+                2,
+                self.layout.source,
+            ),
+            (
+                "id",
+                thermal * noise.channel,
+                self.layout.drain,
+                self.layout.source,
+            ),
+        ] {
+            emit(sink, name, density, a, b)?;
+        }
+        let [a, b, c] = noise.flicker_factors;
+        let flicker =
+            noise.flicker_numerator / (frequency.powf(noise.flicker_exponent) * a * b * c);
+        emit(
+            sink,
+            "1overf",
+            flicker,
+            self.layout.drain,
+            self.layout.source,
+        )
+    }
+}

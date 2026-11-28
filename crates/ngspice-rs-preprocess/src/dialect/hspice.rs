@@ -106,12 +106,15 @@ fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -
             }
             "TNOM" => state.nominal_temperature = true,
             "TEMP" => state.temperature = true,
-            "ABSTOL" | "VNTOL" | "RELTOL" | "GMIN" | "ITL1" | "ITL2" | "ITL4" | "CHGTOL" => (),
+            "ABSTOL" | "VNTOL" | "RELTOL" | "GMIN" | "ITL1" | "ITL2" | "ITL4" | "CHGTOL"
+            | "DELMAX" | "INTERP" | "RUNLVL" | "RMIN" | "RMAX" => (),
             _ => bail!("unqualified HSPICE option {}", field.name),
         }
         write!(native, " {}", field.name)?;
         if let Some(value) = field.expression {
             write!(native, "={value}")?;
+        } else if key == "INTERP" {
+            write!(native, "=1")?;
         } else {
             bail!("HSPICE numeric option {} requires a value", field.name);
         }
@@ -233,8 +236,8 @@ fn map_values(
 ) -> Result<String> {
     budget.charge(Resource::ScannedBytes, text.len())?;
     budget.charge(Resource::EmittedBytes, text.len())?;
-    let ranges = statement_token_spans(text)?;
     let command = analysis_plan::command(text);
+    let ranges = analysis::analysis_spans(text)?;
     let start = |index: usize| ranges.get(index).map_or(text.len(), |range| range.start);
     let assignment_start = || {
         ranges
@@ -243,29 +246,34 @@ fn map_values(
             .map_or(text.len(), |index| start(index.saturating_sub(1)))
     };
     let offset = match command.as_str() {
-        ".PARAM" | ".TEMP" | ".OPTIONS" | ".OPTION" | ".OPT" | ".IC" | ".NODESET" | ".TRAN" => {
-            start(1)
-        }
+        ".PARAM" | ".TEMP" | ".OPTIONS" | ".OPTION" | ".OPT" | ".IC" | ".NODESET" => start(1),
         ".FUNC" => ranges.get(1).context("missing function declaration")?.end,
-        ".AC" => start(2),
-        ".DC" => {
-            // A second sweep has its own structural source identifier.
+        ".TRAN" | ".AC" | ".DC" => {
+            let args = ranges
+                .iter()
+                .skip(1)
+                .map(|range| &text[range.clone()])
+                .collect::<Vec<_>>();
+            let structural = analysis::structural_analysis_fields(
+                analysis_plan::analysis_kind(&command),
+                &args,
+            )?;
             let mut output = String::new();
             let mut previous = 0;
-            for index in [2, 6] {
-                if index >= ranges.len() {
-                    break;
+            for (range, structural) in ranges.iter().skip(1).zip(structural) {
+                output.push_str(&text[previous..range.start]);
+                let value = &text[range.clone()];
+                if structural {
+                    output.push_str(value);
+                } else {
+                    let mapped = map(value, limit.saturating_sub(output.len()))?;
+                    budget.charge(
+                        Resource::EmittedBytes,
+                        mapped.len().saturating_sub(value.len()),
+                    )?;
+                    output.push_str(&mapped);
                 }
-                let begin = start(index);
-                let end = start(index + 3);
-                output.push_str(&text[previous..begin]);
-                let mapped = map(&text[begin..end], limit.saturating_sub(output.len()))?;
-                budget.charge(
-                    Resource::EmittedBytes,
-                    mapped.len().saturating_sub(end - begin),
-                )?;
-                output.push_str(&mapped);
-                previous = end;
+                previous = range.end;
             }
             output.push_str(&text[previous..]);
             ensure!(
@@ -710,6 +718,11 @@ pub(super) fn prepare(
         options.output_bytes,
         budget,
     )?;
+    let original = analysis::original_statements(&statements, &origins, budget)?;
+    let targets = analysis::RootTargets::collect(
+        statements.iter().map(|statement| statement.text.as_str()),
+        budget,
+    )?;
     let (mut bytes, mut origins, selections, state) =
         lower_expansion(&statements, origins, options.output_bytes, budget)?;
     {
@@ -757,7 +770,19 @@ pub(super) fn prepare(
         bytes.splice(insertion..insertion, default_text.bytes());
         origins.splice(1..1, std::iter::repeat_n(synthetic, defaults.len()));
     }
-    bytes = models::resolve_breakdown(&bytes, RootKind::Deck, options.output_bytes, budget)?;
+    let (electrical, analysis_plan) = analysis::extract(
+        &bytes,
+        &origins,
+        &original,
+        &targets,
+        &statements
+            .first()
+            .context("missing HSPICE deck title")?
+            .text,
+        options.output_bytes,
+        budget,
+    )?;
+    bytes = models::resolve_breakdown(&electrical, RootKind::Deck, options.output_bytes, budget)?;
     let mut bundle = native_bundle(
         root.path.clone(),
         request.format,
@@ -768,5 +793,6 @@ pub(super) fn prepare(
         budget,
     )?;
     bundle.model_selections = selections;
+    bundle.analysis_plan = analysis_plan;
     Ok(bundle)
 }
