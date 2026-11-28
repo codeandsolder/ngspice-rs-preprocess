@@ -205,7 +205,12 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
         }
     }
     assert!(!physical.noise_available());
-    verify_artifact(&mut model, &template, Arc::new(policy), polarity)
+    verify_artifact(
+        &mut model,
+        &template,
+        &(Arc::new(policy) as Arc<dyn JunctionPreparation>),
+        polarity,
+    )
 }
 
 fn sample(
@@ -271,10 +276,10 @@ fn verify_jacobian(
 fn verify_artifact(
     model: &mut ModelSetup,
     template: &BoundParameters,
-    policy: Arc<dyn JunctionPreparation>,
+    policy: &Arc<dyn JunctionPreparation>,
     polarity: MosPolarity,
 ) -> Result<()> {
-    let artifact = artifact_with_junctions(model, template, 0., [42; 16], Arc::clone(&policy))?;
+    let artifact = artifact_with_junctions(model, template, 0., [42; 16], Arc::clone(policy))?;
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().equations.len(), 6);
     let initial: Vec<_> = artifact
@@ -315,15 +320,17 @@ fn verify_artifact(
         hot.prepare_instance_with_junctions(&occurrence(edited[width], 1)?, policy.as_ref())?;
     let setup = fresh.setup();
     let intrinsic = fresh.terminal_point([voltage[4], voltage[1], voltage[5], voltage[3]], 0.)?;
-    let rd_current = setup.multiplier * setup.drain_conductance * (voltage[0] - voltage[4]);
-    let rs_current = setup.multiplier * setup.source_conductance * (voltage[2] - voltage[5]);
+    let drain_resistor_current =
+        setup.multiplier * setup.drain_conductance * (voltage[0] - voltage[4]);
+    let source_branch_current =
+        setup.multiplier * setup.source_conductance * (voltage[2] - voltage[5]);
     for (actual, expected) in after[..6].iter().zip([
-        rd_current,
+        drain_resistor_current,
         intrinsic.current[1],
-        rs_current,
+        source_branch_current,
         intrinsic.current[3],
-        intrinsic.current[0] - rd_current,
-        intrinsic.current[2] - rs_current,
+        intrinsic.current[0] - drain_resistor_current,
+        intrinsic.current[2] - source_branch_current,
     ]) {
         close(*actual, expected, 1e-12, 1e-20);
     }
