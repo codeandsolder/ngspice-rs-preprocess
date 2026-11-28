@@ -1011,11 +1011,12 @@ impl LinkState<'_> {
             .split_inclusive(|byte| *byte == b'\n')
             .collect::<Vec<_>>();
         for record in records {
-            // Retain external-module declarations for source-only inspection; other
-            // non-ASCII device designators require a qualified kernel.
+            // Retain known source declarations for typed inspection; other
+            // non-ASCII designators require qualification.
             if self.dialect() == SourceDialect::Qspice
                 && record.logical.first().is_some_and(|byte| !byte.is_ascii())
                 && !crate::qspice::external_module::is_declaration(&record.logical)
+                && !crate::qspice::builtin_device::is_declaration(&record.logical)
             {
                 if selection.selected() {
                     crate::qspice::reject_special_device(path, record.line)?;

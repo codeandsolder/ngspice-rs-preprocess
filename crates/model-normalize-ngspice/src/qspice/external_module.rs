@@ -1,8 +1,8 @@
 //! Source declarations only: no module discovery, loading or execution.
 use super::{Feature, reject};
 use crate::{
-    lexical::{Statement, normalize_nbsp, statements, tokens},
-    linked_source::{LinkedSource, RootKind, SourceDialect, SourceOrigin},
+    lexical::{Statement, normalize_nbsp, tokens},
+    linked_source::{LinkedSource, RootKind, SourceOrigin},
     model_card::parse_parameter_fields,
 };
 use anyhow::{Context, Result, ensure};
@@ -182,30 +182,7 @@ pub fn external_modules(
     kind: RootKind,
     budget: &WorkBudget,
 ) -> Result<Vec<ExternalModuleDeclaration>> {
-    let skip_title = kind == RootKind::Deck;
-    let body = if skip_title {
-        linked
-            .bytes
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(&[][..], |end| &linked.bytes[end + 1..])
-    } else {
-        &linked.bytes
-    };
-    budget.charge(Resource::ScannedBytes, body.len())?;
-    let mut modules = Vec::new();
-    for statement in statements(body)? {
-        budget.charge(Resource::Statements, 1)?;
-        let line = statement.line + usize::from(skip_title);
-        if is_declaration(&statement.text) && linked.dialect_at(line) == Some(SourceDialect::Qspice)
-        {
-            let origin = linked
-                .origin(line)
-                .context("missing external module source location")?;
-            modules.push(parse_statement(&statement, origin, budget)?);
-        }
-    }
-    Ok(modules)
+    super::source_declarations::inspect(linked, kind, budget, is_declaration, parse_statement)
 }
 
 pub(super) fn reject_unqualified(
