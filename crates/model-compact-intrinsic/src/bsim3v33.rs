@@ -21,7 +21,7 @@ pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
-pub use defaults::{ModelDefaults, ModelWarning};
+pub use defaults::{ModelDefaults, ModelWarning, OverlapDefaults};
 pub use noise::NoiseDensities;
 pub use setup::{
     InstanceSetup, JunctionGeometry, ModelSetup, OccurrenceModifiers, OccurrencePreparation,
@@ -235,7 +235,7 @@ impl PreparedInstance {
     }
 
     /// Absolute temperature of this prepared occurrence, including its offset.
-    #[must_use]
+    #[must_use = "the prepared occurrence temperature is required for thermal evaluation"]
     pub fn temperature_k(&self) -> f64 {
         self.temperature.temp
     }

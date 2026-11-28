@@ -85,3 +85,12 @@ Source noise remains unavailable. Matching explicit Berkeley ACM10 cards
 are checked against independently generated ngspice 47 DC, AC (corrected
 with independent charge derivatives) and transient witnesses, not a
 proprietary HSPICE executable.
+
+Source-specific overlap defaults are selected separately from the native
+Berkeley default law: omitted CGBO is zero and inferred CGSO/CGDO are
+clamped nonnegative, retaining the supplied/omitted bits. The CGS1/CGD1
+source spellings (including L/W/P terms) and VTHO aliases resolve to the
+same physical coefficient slots before SCALM conversion. The overlap
+default equations and source spellings are documented in the HSPICE
+MOSFET Models Manual X-2005.09, pp. 419 and 426; the native v3.3 channel
+and its explicitly matched Berkeley junction witnesses remain independent.

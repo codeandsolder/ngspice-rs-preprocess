@@ -113,6 +113,7 @@ fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -
                     field
                         .expression
                         .as_deref()
+                        .or_else(|| (key == "ASPEC").then_some("1"))
                         .context("missing HSPICE model option value")?,
                     budget,
                 )?;

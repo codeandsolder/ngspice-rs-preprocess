@@ -138,9 +138,21 @@ fn shared_model_coefficients_are_resolved_once_per_candidate() -> Result<()> {
     assert_eq!(bundle.bsim3.occurrences[&ordered[0]].instance_name, "M2");
     assert_eq!(bundle.bsim3.occurrences[&ordered[1]].instance_name, "M1");
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let expression = bundle
+        .bsim3
+        .models
+        .values()
+        .next()
+        .context("missing shared model")?
+        .card
+        .parameters
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case("vth0"))
+        .and_then(|field| field.expression.as_deref())
+        .context("missing threshold expression")?;
     let mut threshold_reads = 0;
     let candidate = bundle.bsim3.compile_candidate(context(), |raw| {
-        if raw.contains("threshold") {
+        if raw == expression {
             threshold_reads += 1;
         }
         library.evaluate_scalar(0, raw, &[])

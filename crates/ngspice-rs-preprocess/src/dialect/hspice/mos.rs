@@ -580,6 +580,68 @@ impl Bsim3Preparation<'_> {
     }
 }
 
+fn validate_global_model_options(
+    rows: &[(String, usize)],
+    options: &Options,
+    models: &BTreeMap<String, &ModelCard>,
+    has_bsim3: bool,
+) -> Result<()> {
+    let model_options = options
+        .values
+        .keys()
+        .any(|key| matches!(key.as_str(), "SCALE" | "SCALM" | "ASPEC" | "UPDATE"));
+    if model_options {
+        ensure!(
+            has_bsim3 && !models.values().any(|card| !source_bsim3(card)),
+            "global HSPICE BSIM3 model options require exclusively qualified BSIM3 model declarations"
+        );
+        // SCALE also applies to geometry-valued non-MOS device fields; the
+        // existing scalar passive path has no source geometry projection.
+        if options.values.contains_key("SCALE") {
+            for (row, _) in rows.iter().skip(1) {
+                let command = super::analysis_plan::command(row);
+                if command.starts_with(['R', 'C', 'L']) {
+                    let tokens = statement_token_spans(row)?;
+                    ensure!(
+                        !tokens.iter().skip(3).any(|token| matches!(
+                            row[token.clone()].to_ascii_uppercase().as_str(),
+                            "L" | "W" | "AREA" | "PJ"
+                        )),
+                        "HSPICE SCALE with geometric passives is not qualified"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_model_origins<'a>(
+    models: &BTreeMap<String, &ModelCard>,
+    rows: &[(String, usize)],
+    origins: &'a [OriginLine],
+) -> Result<BTreeMap<String, &'a OriginLine>> {
+    models
+        .iter()
+        .filter(|(_, card)| source_bsim3(card))
+        .map(|(alias, card)| {
+            let (_, origin_index) = rows
+                .get(
+                    card.source_line
+                        .checked_sub(1)
+                        .context("invalid bound model line")?,
+                )
+                .context("missing bound model line")?;
+            Ok((
+                alias.clone(),
+                origins
+                    .get(*origin_index)
+                    .context("invalid bound model origin")?,
+            ))
+        })
+        .collect()
+}
+
 pub fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending>,
@@ -620,55 +682,11 @@ pub fn finish(
         .collect::<BTreeMap<_, _>>();
     let mut deck = HspiceBsim3Deck::default();
     let has_bsim3 = models.values().any(|card| source_bsim3(card));
-    let model_options = options
-        .values
-        .keys()
-        .any(|key| matches!(key.as_str(), "SCALE" | "SCALM" | "ASPEC" | "UPDATE"));
-    if model_options {
-        ensure!(
-            has_bsim3 && !models.values().any(|card| !source_bsim3(card)),
-            "global HSPICE BSIM3 model options require exclusively qualified BSIM3 model declarations"
-        );
-        // SCALE also applies to geometry-valued non-MOS device fields; the
-        // existing scalar passive path has no source geometry projection.
-        if options.values.contains_key("SCALE") {
-            for (row, _) in rows.iter().skip(1) {
-                let command = super::analysis_plan::command(row);
-                if command.starts_with(['R', 'C', 'L']) {
-                    let tokens = statement_token_spans(row)?;
-                    ensure!(
-                        !tokens.iter().skip(3).any(|token| matches!(
-                            row[token.clone()].to_ascii_uppercase().as_str(),
-                            "L" | "W" | "AREA" | "PJ"
-                        )),
-                        "HSPICE SCALE with geometric passives is not qualified"
-                    );
-                }
-            }
-        }
-    }
+    validate_global_model_options(rows, options, &models, has_bsim3)?;
     if has_bsim3 {
         deck.options = options.values.clone();
     }
-    let model_origins = models
-        .iter()
-        .filter(|(_, card)| source_bsim3(card))
-        .map(|(alias, card)| {
-            let (_, origin_index) = rows
-                .get(
-                    card.source_line
-                        .checked_sub(1)
-                        .context("invalid bound model line")?,
-                )
-                .context("missing bound model line")?;
-            Ok((
-                alias.clone(),
-                origins
-                    .get(*origin_index)
-                    .context("invalid bound model origin")?,
-            ))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let model_origins = collect_model_origins(&models, rows, origins)?;
     let context = if has_bsim3 {
         nominal_context(rows, &library)?
     } else {

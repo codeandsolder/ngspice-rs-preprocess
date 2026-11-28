@@ -468,3 +468,74 @@ fn source_berkeley_matches_independent_native_transient_currents() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn source_overlap_defaults_and_aliases_preserve_explicit_coefficients() -> Result<()> {
+    // HSPICE MOSFET Models Manual X-2005.09, pp. 419, 426: the default
+    // bulk overlap is zero; inferred D/S overlap cannot be negative.
+    // The light-diffusion overlap names alias the physical BSIM3 slots.
+    let card = ".model m NMOS LEVEL=53 VERSION=3.3 TOX=10n DLC=10n DWC=20n CGS1=8e-10 CGD1=1e-10 LCGS1=2e-10 WCGD1=3e-10";
+    let resolved = model(card)?;
+    let defaults = resolved.defaults();
+    close(defaults.get("cgso").context("source overlap")?, 0., 0., 0.);
+    close(defaults.get("cgdo").context("drain overlap")?, 0., 0., 0.);
+    close(defaults.get("cgbo").context("bulk overlap")?, 0., 0., 0.);
+    close(
+        defaults.get("cgsl").context("source light overlap")?,
+        8e-10,
+        0.,
+        0.,
+    );
+    close(
+        defaults.get("lcgsl").context("length light overlap")?,
+        2e-10,
+        0.,
+        0.,
+    );
+    close(
+        defaults.get("wcgdl").context("width light overlap")?,
+        3e-10,
+        0.,
+        0.,
+    );
+    for name in ["cgso", "cgdo", "cgbo"] {
+        assert!(!defaults.is_given(name));
+    }
+    let explicit = model(&format!("{card} CGSO=5e-10 CGDO=2e-10 CGBO=3e-10"))?;
+    for (name, value) in [("cgso", 5e-10), ("cgdo", 2e-10), ("cgbo", 3e-10)] {
+        close(
+            explicit.defaults().get(name).context("explicit overlap")?,
+            value,
+            0.,
+            0.,
+        );
+        assert!(explicit.defaults().is_given(name));
+    }
+    assert!(model(&format!("{card} CGSL=2e-10")).is_err());
+    Ok(())
+}
+
+#[test]
+fn binunit_zero_scales_threshold_aliases_before_binding() -> Result<()> {
+    let literal = model(
+        ".model m NMOS LEVEL=53 VERSION=3.3 BINUNIT=0 VTH0=0.6 LVTH0=1e-8 WVTH0=2e-8 PVTH0=3e-14",
+    )?;
+    let aliases = model(
+        ".model m NMOS LEVEL=53 VERSION=3.3 BINUNIT=0 SCALM=1u VTHO=0.6 LVTHO=0.01 WVTHO=0.02 PVTHO=0.03",
+    )?;
+    for name in ["vth0", "lvth0", "wvth0", "pvth0"] {
+        close(
+            literal
+                .defaults()
+                .get(name)
+                .context("literal bin coefficient")?,
+            aliases
+                .defaults()
+                .get(name)
+                .context("aliased bin coefficient")?,
+            1e-15,
+            0.,
+        );
+    }
+    Ok(())
+}

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
     bsim3v33::{
-        Bias, ChargeMode, OccurrencePreparation, ModelSetup, Point as NativePoint, PreparedInstance,
+        Bias, ChargeMode, ModelSetup, OccurrencePreparation, Point as NativePoint, PreparedInstance,
     },
 };
 use model_kernel_api::{

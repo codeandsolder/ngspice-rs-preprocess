@@ -15,7 +15,8 @@ use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterSpec, ParameterType,
     ParameterValue,
     bsim3v33::{
-        ModelDefaults, ModelSetup, OccurrenceModifiers, bind_instance, size_dependent_names,
+        ModelDefaults, ModelSetup, OccurrenceModifiers, OverlapDefaults, bind_instance,
+        size_dependent_names,
     },
 };
 use model_kernel_api::Artifact;
@@ -147,6 +148,18 @@ fn evaluated_fields(
 fn channel_name(name: &str) -> &str {
     match name {
         "tref" => "tnom",
+        "vtho" => "vth0",
+        "lvtho" => "lvth0",
+        "wvtho" => "wvth0",
+        "pvtho" => "pvth0",
+        "cgs1" => "cgsl",
+        "cgd1" => "cgdl",
+        "lcgs1" => "lcgsl",
+        "lcgd1" => "lcgdl",
+        "wcgs1" => "wcgsl",
+        "wcgd1" => "wcgdl",
+        "pcgs1" => "pcgsl",
+        "pcgd1" => "pcgdl",
         "npeak" => "nch",
         "lnpeak" => "lnch",
         "wnpeak" => "wnch",
@@ -452,7 +465,12 @@ impl ModelSelection {
             _ => bail!("BSIM3 source model must select NMOS or PMOS"),
         };
         let parameters = channel_parameters(fields, scale, defaults.capmod, defaults.xpart)?;
-        let channel = ModelDefaults::prepare(&parameters, polarity, options.nominal_temperature_k)?;
+        let channel = ModelDefaults::prepare_with_overlap(
+            &parameters,
+            polarity,
+            options.nominal_temperature_k,
+            OverlapDefaults::ZeroBulkNonnegative,
+        )?;
         Ok(HspiceBsim3Model {
             context: ModelSetup::new(channel, options.nominal_temperature_k)?,
             junctions: resolved.bind_hspice_bsim3_junctions(options, parse_spice_constant)?,
@@ -586,7 +604,7 @@ fn project_instance(
 
 impl HspiceBsim3Model {
     /// Model-only physical defaults, after source default and unit projection.
-    #[must_use]
+    #[must_use = "these defaults identify the physical model behind the artifact"]
     pub fn defaults(&self) -> &ModelDefaults {
         self.context.defaults()
     }
