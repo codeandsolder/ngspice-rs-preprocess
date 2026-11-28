@@ -65,3 +65,23 @@ Reference: [HSPICE MOSFET Models Manual X-2005.09](https://people.engr.tamu.edu/
 The v3.3 source binder resolves model-card coefficients in model scope and occurrence inputs in instance scope, independently. It preserves explicit zero versus absent diffusion geometry, exact level 49/53 defaults, revision identity, and typed startup inputs. The source-only junction policy supplies the selected ACM law to the same intrinsic channel implementation used for native devices. Model SCALM converts explicit model coefficients, and occurrence SCALE converts drawn lengths and diffusion geometry; bin coordinates are drawn SI geometry before LMLT/WMLT. Local DTEMP is applied on every ambient candidate without modifying the shared model, and MULUA/MULUB adjust the temperature-adjusted binned mobility coefficients. The artifact owns the resulting physical policy. Source noise and unqualified charge/revision/interpolation modes are rejected rather than substituted with native approximations.
 
 The source-card API is `ModelSelection::bind_hspice_bsim3_model`, followed by `HspiceBsim3Model::compile_occurrence`. The caller selects the model bin using `matches_bin` before compilation. This API does not itself elaborate a whole deck or provide a solver dispatch path.
+
+The whole-deck producer is enabled only with `ModelTarget::PreparedSolverV1`
+(CLI `--model-target prepared-solver-v1`). Manifest v16 includes the model
+capability, symbolic source models, occurrence-local parameter expressions,
+ordered lexical bin candidates and exact elaboration order. The primary deck
+contains an intentionally non-native `prepared_bsim3_v1` model anchor at
+each occurrence. Consumers must bind these anchors to the corresponding
+artifacts, never pass them to a native MOS parser. `HspiceBsim3Deck::compile_candidate`
+resolves options once, shares model contexts across occurrences, selects bins
+using the current drawn geometry and applies ordered physical checks before
+returning a complete independent candidate. Failure discards the candidate.
+The consumer supplies ambient and nominal temperatures, gmin, an identity
+seed for its parameter snapshot, and an evaluator of the elaborated aliases.
+Mixed model-family bin lists and global BSIM3 scaling options affecting
+other model families or geometric passives are rejected. The default native
+target still rejects the BSIM3 source path; solver integration is separate.
+Source noise remains unavailable. Matching explicit Berkeley ACM10 cards
+are checked against independently generated ngspice 47 DC, AC (corrected
+with independent charge derivatives) and transient witnesses, not a
+proprietary HSPICE executable.

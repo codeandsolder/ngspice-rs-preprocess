@@ -1,8 +1,8 @@
 //! Command-line adapter for the same public preparation API used by callers.
 use anyhow::{Context, Result, bail, ensure};
 use ngspice_rs_preprocess::{
-    Cancellation, CommandConfig, ConditioningPolicy, InputFormat, LibraryInput, Options,
-    PowerTarget, PreparedBundle, Request, SourceInput, prepare,
+    Cancellation, CommandConfig, ConditioningPolicy, InputFormat, LibraryInput, ModelTarget,
+    Options, PowerTarget, PreparedBundle, Request, SourceInput, prepare,
 };
 use serde::Serialize;
 use std::{
@@ -43,6 +43,7 @@ Options:
   --max-work-generated-nodes N
   --max-work-emitted-bytes N  Intermediate and final emission
   --max-work-depth N          Recursive depth (maximum 64)
+  --model-target MODE         native-ngspice (default) or prepared-solver-v1
   --power-target MODE         native-ngspice (default) or prepared-solver-v1
   --conditioning MODE         private-differentiators (default) or disabled
 The output directory must not already exist.
@@ -187,6 +188,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocation>>
                     Duration::from_millis(u64::try_from(numeric(&value)?)?);
             }
             "--max-output-bytes" => options.output_bytes = numeric(&value)?,
+            "--model-target" => {
+                options.model_target = match value.to_str() {
+                    Some("native-ngspice") => ModelTarget::NativeNgspice,
+                    Some("prepared-solver-v1") => ModelTarget::PreparedSolverV1,
+                    _ => bail!("unknown model target {}", value.display()),
+                };
+            }
             "--power-target" => {
                 options.power_target = match value.to_str() {
                     Some("native-ngspice") => PowerTarget::NativeNgspice,
@@ -217,6 +225,7 @@ struct Manifest<'a> {
     version: u32,
     input_format: InputFormat,
     power_target: PowerTarget,
+    model_target: ModelTarget,
     origin: String,
     primary: &'a str,
     artifacts: Vec<ManifestArtifact<'a>>,
@@ -229,6 +238,7 @@ struct Manifest<'a> {
     analysis_plan: &'a Option<ngspice_rs_preprocess::analysis_plan::AnalysisPlan>,
     waveforms: &'a [ngspice_rs_preprocess::waveform::PreparedWaveform],
     pwl_resistors: &'a [ngspice_rs_preprocess::pwl_resistor::PreparedPwlResistor],
+    bsim3: &'a ngspice_rs_preprocess::HspiceBsim3Deck,
 }
 
 #[derive(Serialize)]
@@ -243,9 +253,10 @@ struct ManifestArtifact<'a> {
 
 fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
     Manifest {
-        version: 15,
+        version: 16,
         input_format: bundle.format,
         power_target: bundle.power_target,
+        model_target: bundle.model_target,
         origin: bundle.origin.to_string_lossy().into_owned(),
         primary: &bundle.primary.filename,
         artifacts: bundle
@@ -267,6 +278,7 @@ fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
         analysis_plan: &bundle.analysis_plan,
         waveforms: &bundle.waveforms,
         pwl_resistors: &bundle.pwl_resistors,
+        bsim3: &bundle.bsim3,
     }
 }
 

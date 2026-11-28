@@ -1393,6 +1393,7 @@ pub struct JunctionGeometry {
 }
 
 /// Physical occurrence-local modifiers, independent of source syntax.
+///
 /// Multipliers act on the temperature-adjusted, size-binned mobility terms.
 /// Temperature is a delta from the circuit's candidate ambient temperature.
 #[derive(Clone, Copy, Debug, PartialEq)]

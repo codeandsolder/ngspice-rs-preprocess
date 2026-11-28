@@ -466,7 +466,7 @@ fn hspice_bsim3_selection_preserves_exact_release_and_level_defaults() -> Result
             assert_eq!(defaults.xpart, xpart);
             assert!(selection.lower().is_err());
             assert!(
-                MappingTable::select_standalone_hspice(&lines[0], &[], &WorkBudget::default())
+                MappingTable::select_standalone_hspice(&lines[0], &[], model_preprocess_simplis::source_dialect::model_mapping::ModelTarget::NativeNgspice, &WorkBudget::default())
                     .is_err()
             );
         }

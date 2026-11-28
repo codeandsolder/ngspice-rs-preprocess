@@ -210,10 +210,10 @@ fn check_scaled(acm: i32, family: &str) -> Result<()> {
         0.6 * polarity
     );
     let physical = format!(
-        "{prefix} TOX=8n XJ=0.15u XL=0.03u XW=0.04u LINT=0.01u WINT=0.02u CGSO=3e-10 CGDO=2e-10 UA=2e-9 UB=4e-19 UA1=4e-9 UB1=-6e-18 LL=1e-14 LLN=1 LVTH0=0.03 HDIF=2u LD=0.2u LDIF=0.5u JS={js:e} CJ={cj:e} JSW=2e-8 CJSW=1e-10"
+        "{prefix} TOX=8n XJ=0.15u XL=0.03u XW=0.04u LINT=0.01u WINT=0.02u CGSO=3e-10 CGDO=2e-10 UA=2e-9 UB=4e-19 UA1=4e-9 UB1=-6e-18 UC=-4e-11 UC1=-5e-11 PSCBE2=1e-5 LL=1e-14 LLN=1 LVTH0=0.03 HDIF=2u LD=0.2u LDIF=0.5u JS={js:e} CJ={cj:e} JSW=2e-8 CJSW=1e-10"
     );
     let scaled = format!(
-        "{prefix} SCALM=1u TOX=0.008 XJ=0.15 XL=0.03 XW=0.04 LINT=0.01 WINT=0.02 CGSO=3e-16 CGDO=2e-16 UA=0.002 UB=4e-7 UA1=0.004 UB1=-6e-6 LL=0.01 LLN=1 LVTH0=0.03 HDIF=2 LD=0.2 LDIF=0.5 JS={:e} CJ={:e} JSW=2e-14 CJSW=1e-16",
+        "{prefix} SCALM=1u TOX=0.008 XJ=0.15 XL=0.03 XW=0.04 LINT=0.01 WINT=0.02 CGSO=3e-16 CGDO=2e-16 UA=0.002 UB=4e-7 UA1=0.004 UB1=-6e-6 UC=-4e-5 UC1=-5e-5 PSCBE2=10 LL=0.01 LLN=1 LVTH0=0.03 HDIF=2 LD=0.2 LDIF=0.5 JS={:e} CJ={:e} JSW=2e-14 CJSW=1e-16",
         js * density_scale,
         cj * density_scale
     );
@@ -298,6 +298,173 @@ fn model_and_instance_evaluators_do_not_share_scope_or_repeat_coefficients() -> 
             compile(&mut model, bad, options(1., 300.15)).is_err(),
             "{bad}"
         );
+    }
+    Ok(())
+}
+
+// The explicitly matched Berkeley ACM=10 card has native v3.3 channel and
+// junction physics, without native ACM geometry or knee-reference quirks.
+// Compare against the independently generated native ngspice 47 witnesses.
+fn reference_model(sign: f64) -> Result<HspiceBsim3Model> {
+    let family = if sign > 0. { "NMOS" } else { "PMOS" };
+    model(&format!(
+        ".model m {family} LEVEL=53 VERSION=3.3 ACM=10 TNOM=27 RSH=25 VTH0={} K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10",
+        0.6 * sign
+    ))
+}
+
+fn reference_artifact(
+    sign: f64,
+    temperature: f64,
+    squares: [f64; 2],
+) -> Result<HspiceBsim3Artifact> {
+    compile(
+        &mut reference_model(sign)?,
+        &format!(
+            "L=1u W=5u M=2 AD=2p AS=3p PD=7u PS=9u NRD={} NRS={}",
+            squares[0], squares[1]
+        ),
+        options(1., temperature),
+    )
+}
+
+fn fixture_rows<const N: usize>(source: &str) -> Result<Vec<[f64; N]>> {
+    source
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields = line
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<std::result::Result<Vec<f64>, _>>()?;
+            fields
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid reference fixture width"))
+        })
+        .collect()
+}
+
+#[test]
+fn source_berkeley_matches_independent_native_dc_ac_and_charge_derivatives() -> Result<()> {
+    let ac = fixture_rows::<22>(include_str!(
+        "../../model-kernel-bsim/tests/fixtures/bsim3v33-dcac-ngspice47.txt"
+    ))?;
+    let cv = fixture_rows::<40>(include_str!(
+        "../../model-kernel-bsim/tests/fixtures/bsim3v33-cv-ngspice47.txt"
+    ))?;
+    assert_eq!(ac.len(), 256);
+    assert_eq!(cv.len(), 64);
+    for (group, cv) in ac.as_chunks::<4>().0.iter().zip(cv) {
+        let [sign, celsius, nrd, nrs, vd, vg, vs, vb, ..] = group[0];
+        let temperature = celsius + 273.15;
+        let artifact = reference_artifact(sign, temperature, [nrd, nrs])?;
+        let mut voltage = vec![vd, vg, vs, vb];
+        let mut rows = [0, 1, 2, 3];
+        for (row, squares) in [(0, nrd), (2, nrs)] {
+            if squares > 0. {
+                rows[row] = voltage.len();
+                voltage.push(group[0][10 + row].mul_add(25. * squares / 2., voltage[row]));
+            }
+        }
+        let n = voltage.len();
+        let point = sample(&artifact, temperature, &voltage)?;
+        for row in 0..n {
+            close(
+                point[row],
+                if row < 4 { -group[0][10 + row] } else { 0. },
+                1e-7,
+                1e-12,
+            );
+        }
+        let conductance = &point[2 * n..2 * n + n * n];
+        let capacitance = &point[2 * n + n * n..];
+        for (r, row) in rows.into_iter().enumerate() {
+            for (c, column) in rows.into_iter().enumerate() {
+                close(
+                    capacitance[row * n + column],
+                    cv[24 + 4 * r + c],
+                    3e-6,
+                    1e-22,
+                );
+            }
+        }
+        for (excitation, witness) in group.iter().enumerate() {
+            let mut ac = vec![[0.; 2]; n];
+            ac[excitation][0] = 1.;
+            for (row, squares) in [(0, nrd), (2, nrs)] {
+                if squares > 0. {
+                    let resistance = 25. * squares / 2.;
+                    ac[rows[row]] = [
+                        witness[14 + 2 * row].mul_add(resistance, ac[row][0]),
+                        witness[15 + 2 * row] * resistance,
+                    ];
+                }
+            }
+            let omega = std::f64::consts::TAU * witness[9];
+            let mut expected = vec![[0.; 2]; n];
+            for (row, target) in expected.iter_mut().take(4).enumerate() {
+                *target = [-witness[14 + 2 * row], -witness[15 + 2 * row]];
+            }
+            // Correct the raw native AC stamp with independently measured dQ/dV,
+            // as in the native kernel witness. The source artifact uses dQ/dV.
+            for (r, row) in rows.into_iter().enumerate() {
+                for (c, column) in rows.into_iter().enumerate() {
+                    let delta = omega * (cv[24 + 4 * r + c] - cv[8 + 4 * r + c]);
+                    expected[row][0] = (-delta).mul_add(ac[column][1], expected[row][0]);
+                    expected[row][1] = delta.mul_add(ac[column][0], expected[row][1]);
+                }
+            }
+            for (row, target) in expected.into_iter().enumerate() {
+                let mut observed = [0.; 2];
+                for (column, [re, im]) in ac.iter().copied().enumerate() {
+                    let g = conductance[row * n + column];
+                    let wc = omega * capacitance[row * n + column];
+                    observed[0] += g.mul_add(re, -wc * im);
+                    observed[1] += g.mul_add(im, wc * re);
+                }
+                close(observed[0], target[0], 1e-7, 1e-12);
+                close(observed[1], target[1], 1e-7, 1e-12);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn source_berkeley_matches_independent_native_transient_currents() -> Result<()> {
+    let rows = fixture_rows::<15>(include_str!(
+        "../../model-kernel-bsim/tests/fixtures/bsim3v33-transient-ngspice47.txt"
+    ))?;
+    assert_eq!(rows.len(), 56);
+    for [
+        sign,
+        celsius,
+        _,
+        vd,
+        vg,
+        vs,
+        vb,
+        dd,
+        dg,
+        ds,
+        db,
+        id,
+        ig,
+        is,
+        ib,
+    ] in rows
+    {
+        let temperature = celsius + 273.15;
+        let artifact = reference_artifact(sign, temperature, [0., 0.])?;
+        let point = sample(&artifact, temperature, &[vd, vg, vs, vb])?;
+        let capacitance = &point[24..];
+        for (row, reference) in [id, ig, is, ib].into_iter().enumerate() {
+            let current = capacitance[row * 4..row * 4 + 4]
+                .iter()
+                .zip([dd, dg, ds, db])
+                .fold(point[row], |sum, (cap, dvdt)| cap.mul_add(dvdt, sum));
+            close(current, -reference, 1e-4, 1e-10);
+        }
     }
     Ok(())
 }
