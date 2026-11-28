@@ -227,8 +227,13 @@ impl ScheduleIntent {
             TimingLayout::PairOrLegacy { first, second } => {
                 let first = segment(first)?;
                 let second = segment(second)?;
-                if second.step < first.until && second.until < first.until {
-                    (vec![first], second.step, Some(second.until))
+                // Both legacy positional operands precede the first
+                // segment's stop; a second segment instead extends it.
+                let legacy_start = second.step;
+                let legacy_ceiling = second.until;
+                let first_stop = first.until;
+                if legacy_start < first_stop && legacy_ceiling < first_stop {
+                    (vec![first], legacy_start, Some(legacy_ceiling))
                 } else {
                     (vec![first, second], 0., None)
                 }

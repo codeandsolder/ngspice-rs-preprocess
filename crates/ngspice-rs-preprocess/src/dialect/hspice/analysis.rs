@@ -344,6 +344,85 @@ pub(super) fn original_statements<'a>(
     Ok(original)
 }
 
+/// Capture one bound analysis without changing its source disposition.
+fn analysis_entry(
+    line: &str,
+    name: String,
+    origin: &OriginLine,
+    original: &OriginalStatements<'_>,
+    targets: &RootTargets,
+    budget: &WorkBudget,
+) -> Result<PlanEntry> {
+    let source = original
+        .get(&(origin.source.clone(), origin.line, origin.last_line))
+        .context("missing original HSPICE analysis declaration")?;
+    ensure!(
+        source.context.language == SourceDialect::Hspice,
+        "analysis in an included non-HSPICE dialect requires explicit binding"
+    );
+    let args = arguments(line)?;
+    let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let syntax = sweep_syntax(analysis_kind(&name), &fields)?;
+    let independent_axes = syntax
+        .independent
+        .into_iter()
+        .map(|axis| axis.bind(targets))
+        .collect::<Result<Vec<_>>>()?;
+    let directive = match name.as_str() {
+        ".TRAN" => Directive::ScheduledTransient {
+            intent: timing::hspice(&args[..syntax.base_len])?,
+        },
+        ".DC" => Directive::DcSweep {
+            axes: syntax
+                .continuation
+                .into_iter()
+                .map(|axis| axis.bind(targets))
+                .collect::<Result<Vec<_>>>()?,
+        },
+        _ => Directive::Analysis {
+            analysis: analysis_kind(&name),
+            arguments: args[..syntax.base_len].to_vec(),
+            uic: false,
+        },
+    };
+    let continuation_count = match &directive {
+        Directive::DcSweep { axes } => axes.len(),
+        _ => 0,
+    };
+    budget.charge(
+        Resource::GeneratedNodes,
+        1 + independent_axes.len() + continuation_count,
+    )?;
+    budget.charge(
+        Resource::EmittedBytes,
+        source
+            .text
+            .len()
+            .saturating_add(line.len())
+            .saturating_add(origin.source.as_os_str().len()),
+    )?;
+    let disposition = if matches!(name.as_str(), ".TRAN" | ".DC") || !independent_axes.is_empty() {
+        Disposition::RequiresBinding
+    } else {
+        Disposition::NativeRequest
+    };
+    Ok(PlanEntry {
+        origin: DirectiveOrigin::Source {
+            path: origin.source.clone(),
+            first_line: origin.line,
+            last_line: origin.last_line,
+        },
+        dialect: AnalysisDialect::Hspice,
+        scope: Vec::new(),
+        command: name,
+        statement: source.text.clone(),
+        directive,
+        independent_axes,
+        parallelism_hint: None,
+        disposition,
+    })
+}
+
 /// Extract analyses after lexical binding, retaining original physical spans.
 /// The artifact has no embedded executable analyses or DELMAX option.
 pub(super) fn extract(
@@ -371,75 +450,9 @@ pub(super) fn extract(
         budget.charge(Resource::ScannedBytes, line.len())?;
         let name = command(line);
         if index != 0 && matches!(name.as_str(), ".OP" | ".DC" | ".AC" | ".TRAN") {
-            let source = original
-                .get(&(origin.source.clone(), origin.line, origin.last_line))
-                .context("missing original HSPICE analysis declaration")?;
-            ensure!(
-                source.context.language == SourceDialect::Hspice,
-                "analysis in an included non-HSPICE dialect requires explicit binding"
-            );
-            let args = arguments(line)?;
-            let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
-            let syntax = sweep_syntax(analysis_kind(&name), &fields)?;
-            let independent_axes = syntax
-                .independent
-                .into_iter()
-                .map(|axis| axis.bind(targets))
-                .collect::<Result<Vec<_>>>()?;
-            let directive = match name.as_str() {
-                ".TRAN" => Directive::ScheduledTransient {
-                    intent: timing::hspice(&args[..syntax.base_len])?,
-                },
-                ".DC" => Directive::DcSweep {
-                    axes: syntax
-                        .continuation
-                        .into_iter()
-                        .map(|axis| axis.bind(targets))
-                        .collect::<Result<Vec<_>>>()?,
-                },
-                _ => Directive::Analysis {
-                    analysis: analysis_kind(&name),
-                    arguments: args[..syntax.base_len].to_vec(),
-                    uic: false,
-                },
-            };
-            let continuation_count = match &directive {
-                Directive::DcSweep { axes } => axes.len(),
-                _ => 0,
-            };
-            budget.charge(
-                Resource::GeneratedNodes,
-                1 + independent_axes.len() + continuation_count,
-            )?;
-            budget.charge(
-                Resource::EmittedBytes,
-                source
-                    .text
-                    .len()
-                    .saturating_add(line.len())
-                    .saturating_add(origin.source.as_os_str().len()),
-            )?;
-            let disposition =
-                if matches!(name.as_str(), ".TRAN" | ".DC") || !independent_axes.is_empty() {
-                    Disposition::RequiresBinding
-                } else {
-                    Disposition::NativeRequest
-                };
-            plan.entries.push(PlanEntry {
-                origin: DirectiveOrigin::Source {
-                    path: origin.source.clone(),
-                    first_line: origin.line,
-                    last_line: origin.last_line,
-                },
-                dialect: AnalysisDialect::Hspice,
-                scope: Vec::new(),
-                command: name,
-                statement: source.text.clone(),
-                directive,
-                independent_axes,
-                parallelism_hint: None,
-                disposition,
-            });
+            plan.entries.push(analysis_entry(
+                line, name, origin, original, targets, budget,
+            )?);
             writeln!(electrical, "* {line}")?;
         } else if index != 0 && matches!(name.as_str(), ".OPTIONS" | ".OPTION" | ".OPT") {
             let tail = line
