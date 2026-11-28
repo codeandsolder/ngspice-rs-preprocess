@@ -8,7 +8,7 @@ use model_kernel_api::{
 use super::Layout;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Branch {
+pub struct Branch {
     terminals: [usize; 2],
     slots: [usize; 4],
 }
@@ -63,7 +63,7 @@ fn block<const N: usize>(
     Ok(result)
 }
 
-fn pairs([a, b]: [usize; 2]) -> [[usize; 2]; 4] {
+const fn pairs([a, b]: [usize; 2]) -> [[usize; 2]; 4] {
     [[a, a], [a, b], [b, a], [b, b]]
 }
 
@@ -112,7 +112,7 @@ impl Layout {
 /// All slots for the legacy channel's two current rows and four charge rows,
 /// in the physical high/gate/low/bulk orientation selected by the kernel.
 #[derive(Debug)]
-pub(super) struct Oriented {
+pub struct Oriented {
     pub(super) current: [[usize; 4]; 2],
     pub(super) charge: [[usize; 4]; 4],
 }
@@ -137,7 +137,7 @@ impl Oriented {
 
 /// Immutable binding for legacy BSIM1/2.
 #[derive(Debug)]
-pub(super) struct LegacyAssembly {
+pub struct LegacyAssembly {
     pub(super) shape: OutputShape,
     pub(super) forward: Oriented,
     pub(super) reverse: Oriented,
@@ -203,7 +203,7 @@ impl LegacyAssembly {
 
 /// The general quasi-static terminal point owns a full intrinsic block.
 #[derive(Debug)]
-pub(super) struct QuasiStaticAssembly {
+pub struct QuasiStaticAssembly {
     pub(super) shape: OutputShape,
     pub(super) current: [[usize; 4]; 4],
     pub(super) charge: [[usize; 4]; 4],
