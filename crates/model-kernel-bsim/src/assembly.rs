@@ -205,28 +205,39 @@ impl LegacyAssembly {
 #[derive(Debug)]
 pub struct QuasiStaticAssembly {
     pub(super) shape: OutputShape,
-    pub(super) current: [[usize; 4]; 4],
-    pub(super) charge: [[usize; 4]; 4],
+    pub(super) current: [[usize; 4]; 3],
+    pub(super) charge: Option<[[usize; 4]; 4]>,
     pub(super) series: [Option<Branch>; 2],
 }
 
 impl QuasiStaticAssembly {
-    pub(super) fn bind(layout: Layout) -> Result<(JacobianStructure, Self)> {
+    pub(super) fn bind(
+        layout: Layout,
+        storage_available: bool,
+    ) -> Result<(JacobianStructure, Self)> {
         let rows = layout.terminals();
+        let current_rows = [rows[0], rows[2], rows[3]];
         let jacobians = JacobianStructure {
             conductance: structure(
                 layout.width,
-                rows.into_iter()
+                current_rows
+                    .into_iter()
                     .flat_map(|row| rows.map(|column| [row, column]))
                     .chain(layout.series_pairs().flat_map(pairs))
                     .collect(),
             ),
-            capacitance: layout.storage_structure(),
+            capacitance: if storage_available {
+                layout.storage_structure()
+            } else {
+                MatrixStructure::Packed(Vec::new())
+            },
         };
         let result = Self {
             shape: jacobians.shape(layout.width)?,
-            current: block(&jacobians.conductance, layout.width, rows, rows)?,
-            charge: block(&jacobians.capacitance, layout.width, rows, rows)?,
+            current: block(&jacobians.conductance, layout.width, current_rows, rows)?,
+            charge: storage_available
+                .then(|| block(&jacobians.capacitance, layout.width, rows, rows))
+                .transpose()?,
             series: layout.series(&jacobians.conductance)?,
         };
         Ok((jacobians, result))

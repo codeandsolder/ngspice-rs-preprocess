@@ -102,8 +102,15 @@ vectors remain in coordinate order. Trial convergence samples carry the
 same packed static Jacobian, not an independent dense representation.
 
 The layout precompiles electrical conservation and reference-invariance
-groups, including mixed-domain columns and rows. Validation still checks
-every declared value and rejects nonfinite, incomplete, unbalanced, or
+groups, including mixed-domain columns and rows. Validation checks
+every declared value of an available physical quantity and rejects nonfinite, incomplete, unbalanced, or
 nonzero declared-zero outputs. A kernel that forms derivatives in temporary
 physical coordinates must reject unexpected nonzero derivatives outside its
 bound structure instead of silently dropping them.
+
+An unavailable storage law is not a zero storage law: an artifact may declare
+an empty capacitance pattern, but its charge capability still prohibits
+storage-dependent analyses. BSIM3 static-only artifacts use this contract.
+Typed observations (`ObservedKernel`) are produced by the same evaluation and
+validated using exactly the same identity, input, and packed output checks as
+ordinary F/Q/J evaluation.

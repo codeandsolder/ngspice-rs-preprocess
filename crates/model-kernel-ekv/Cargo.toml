@@ -1,0 +1,16 @@
+[package]
+name = "model-kernel-ekv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT AND ECL-2.0"
+repository.workspace = true
+readme = "README.md"
+publish.workspace = true
+description = "Prepared EKV 2.6 MOS device equations and PSpice source binding"
+
+[lints]
+workspace = true
+
+[dependencies]
+model-kernel-api.workspace = true

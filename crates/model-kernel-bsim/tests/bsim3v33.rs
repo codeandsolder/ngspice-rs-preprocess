@@ -6,7 +6,7 @@ use model_kernel_api::{
     Artifact, Capability, Error, PointBuffer, Prepared,
     noise::{Sink, Source},
 };
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, artifact};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 use ParameterValue::{Integer, Real, Text};
@@ -133,9 +133,24 @@ fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
     let mut context = model(MosPolarity::Nmos, 1, 3)?;
     let template = instance([2., 3.], 2.)?;
     let original = context.clone();
-    assert!(artifact(&mut context, &template, 1e-12, [0; 16]).is_err());
+    assert!(
+        artifact(
+            &mut context,
+            &template,
+            1e-12,
+            [0; 16],
+            ChargeRequirement::QuasiStatic
+        )
+        .is_err()
+    );
     assert_eq!(context, original);
-    let artifact = artifact(&mut context, &template, 1e-12, [1; 16])?;
+    let artifact = artifact(
+        &mut context,
+        &template,
+        1e-12,
+        [1; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
     assert_eq!(artifact.descriptor().equations.len(), 6);
     assert_eq!(artifact.descriptor().family, "bsim3v33");
     assert!(
@@ -171,7 +186,16 @@ fn unavailable_modes_are_refused_before_binding() -> TestResult {
     let template = instance([0., 0.], 1.)?;
     for capmod in [0, 1, 2] {
         let mut context = model(MosPolarity::Nmos, 1, capmod)?;
-        assert!(artifact(&mut context, &template, 1e-12, [2; 16]).is_err());
+        assert!(
+            artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [2; 16],
+                ChargeRequirement::QuasiStatic
+            )
+            .is_err()
+        );
     }
     let raw = BoundParameters::bind(
         ModelVariant::Bsim3V33,
@@ -181,9 +205,24 @@ fn unavailable_modes_are_refused_before_binding() -> TestResult {
     assert!(ModelDefaults::prepare(&raw, MosPolarity::Nmos, 300.15).is_err());
     let mut context = model(MosPolarity::Nmos, 1, 3)?;
     let nqs = bind_instance([("nqsmod", Integer(1))])?;
-    assert!(artifact(&mut context, &nqs, 1e-12, [3; 16]).is_err());
+    assert!(
+        artifact(
+            &mut context,
+            &nqs,
+            1e-12,
+            [3; 16],
+            ChargeRequirement::QuasiStatic
+        )
+        .is_err()
+    );
     let mut no_noise = model(MosPolarity::Nmos, 7, 3)?;
-    let unavailable = artifact(&mut no_noise, &template, 1e-12, [4; 16])?;
+    let unavailable = artifact(
+        &mut no_noise,
+        &template,
+        1e-12,
+        [4; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
     assert_eq!(unavailable.descriptor().noise, Capability::Unavailable);
     Ok(())
 }
@@ -237,6 +276,7 @@ fn all_series_layouts_both_polarities_and_modes() -> TestResult {
                 &instance(squares, 2.)?,
                 1e-12,
                 [5; 16],
+                ChargeRequirement::QuasiStatic,
             )?;
             let candidate = artifact.prepare(&values(&artifact), 340.)?;
             for drain in [0.8f64, -0.8] {
@@ -278,6 +318,7 @@ fn noise_scaling_and_injection_nodes_for_all_six_native_modes() -> TestResult {
             &instance([2., 3.], 1.)?,
             1e-12,
             [6; 16],
+            ChargeRequirement::QuasiStatic,
         )?;
         let initial = values(&artifact);
         let mut doubled = initial.clone();
@@ -554,6 +595,7 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
                 &instance(native.squares, 2.)?,
                 1e-12,
                 [7; 16],
+                ChargeRequirement::QuasiStatic,
             )?;
             let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
             let (coordinates, ac) = native.coordinates();
@@ -598,6 +640,7 @@ fn native_noise_spectra() -> TestResult {
             &instance([0., 0.], 2.)?,
             1e-12,
             [8; 16],
+            ChargeRequirement::QuasiStatic,
         )?;
         let prepared =
             artifact.prepare(&values(&artifact), temperature.parse::<f64>()? + 273.15)?;
@@ -671,6 +714,7 @@ fn native_transient_terminal_currents() -> TestResult {
             &instance([0., 0.], 2.)?,
             1e-12,
             [9; 16],
+            ChargeRequirement::QuasiStatic,
         )?;
         let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
         let coordinates = [*drain, *gate, *source, *bulk];
@@ -695,5 +739,198 @@ fn native_transient_terminal_currents() -> TestResult {
         count += 1;
     }
     assert_eq!(count, 56);
+    Ok(())
+}
+
+#[test]
+fn native_observations_share_the_terminal_evaluation() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for squares in [[0., 0.], [1., 0.], [0., 2.], [1., 2.]] {
+            let mut context = model(polarity, 1, 3)?;
+            let template = instance(squares, 2.)?;
+            let physical = context.clone().prepare_instance(&template)?;
+            let model = artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [22; 16],
+                ChargeRequirement::QuasiStatic,
+            )?;
+            let candidate = model.prepare(&values(&model), 300.15)?;
+            let meta = model.metadata(&candidate)?;
+            assert_eq!(meta.polarity, physical.setup().polarity);
+            assert_eq!(
+                meta.multiplier.to_bits(),
+                physical.setup().multiplier.to_bits()
+            );
+            assert_eq!(meta.vth0.to_bits(), physical.setup().vth0.to_bits());
+            assert_eq!(meta.vcrit.to_bits(), physical.critical_voltage().to_bits());
+            let width = model.descriptor().equations.len();
+            assert_eq!(model.layout().conductance().len(), 12 + 3 * (width - 4));
+            assert_eq!(model.layout().capacitance().len(), 16);
+            let mut buffer = PointBuffer::new(model.layout().shape())?;
+            for vds in [-0.8_f64, 0.8] {
+                let mut x = vec![0.; width];
+                x[0] = sign * vds;
+                x[1] = sign * 1.5;
+                x[3] = sign * -0.3;
+                x[meta.intrinsic_rows[0]] = sign * (vds - 0.02);
+                x[meta.intrinsic_rows[2]] = sign * 0.01;
+                let expected = sample(&model, &candidate, &x)?;
+                let observation = model.evaluate_observed(&candidate, &x, &mut buffer.point())?;
+                let terminal = meta.intrinsic_rows.map(|row| x[row]);
+                let (_, direct) = physical.terminal_point_observed(terminal, 1e-12)?;
+                assert_eq!(observation, direct);
+                let out = buffer.point();
+                assert_eq!(out.current, expected.current);
+                assert_eq!(out.charge, expected.charge);
+                for ([r, c], &v) in model
+                    .layout()
+                    .conductance()
+                    .entries()
+                    .zip(out.conductance.iter())
+                {
+                    assert_eq!(v, expected.conductance[r * width + c]);
+                }
+                for ([r, c], &v) in model
+                    .layout()
+                    .capacitance()
+                    .entries()
+                    .zip(out.capacitance.iter())
+                {
+                    assert_eq!(v, expected.capacitance[r * width + c]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let qs = artifact(
+            &mut model(polarity, 1, 3)?,
+            &instance([1., 2.], 2.)?,
+            1e-12,
+            [23; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let qs_candidate = qs.prepare(&values(&qs), 330.)?;
+        for (cap_mod, nqs, acnqs) in [
+            (0, 0, 0),
+            (1, 0, 0),
+            (2, 0, 0),
+            (3, 1, 0),
+            (3, 0, 1),
+            (3, 1, 1),
+        ] {
+            let mut context = model(polarity, 1, cap_mod)?;
+            let baseline = instance([1., 2.], 2.)?;
+            let template = bind_instance(
+                ModelVariant::Bsim3V33
+                    .parameters(ParameterScope::Instance)
+                    .iter()
+                    .filter_map(|spec| {
+                        baseline
+                            .get_slot(spec.slot)
+                            .cloned()
+                            .map(|value| (spec.name, value))
+                    })
+                    .chain([("nqsmod", Integer(nqs)), ("acnqsmod", Integer(acnqs))]),
+            )?;
+            let before = context.clone();
+            assert!(
+                artifact(
+                    &mut context,
+                    &template,
+                    1e-12,
+                    [24; 16],
+                    ChargeRequirement::QuasiStatic
+                )
+                .is_err()
+            );
+            assert_eq!(context, before);
+            let static_model = artifact(
+                &mut context,
+                &template,
+                1e-12,
+                [25; 16],
+                ChargeRequirement::StaticAllowed,
+            )?;
+            assert_eq!(static_model.descriptor().charge, Capability::Unavailable);
+            assert_eq!(static_model.descriptor().noise, Capability::Unavailable);
+            let initial = values(&static_model);
+            let prepared = static_model.prepare(&initial, 330.)?;
+            let metadata = static_model.metadata(&prepared)?;
+            assert!(!metadata.charge_mode.available());
+            assert!(static_model.layout().capacitance().is_empty());
+            assert_eq!(static_model.layout().conductance().len(), 18);
+            assert!(metadata.charge_mode.require().is_err());
+            for vds in [-0.8_f64, 0.8] {
+                let x = [vds, 1.6, 0., -0.3 + vds.min(0.), vds - 0.01, 0.01].map(|v| sign * v);
+                let mut buffer = PointBuffer::new(static_model.layout().shape())?;
+                let point = static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?;
+                assert!(point.charge.is_none());
+                let mut reference = PointBuffer::new(qs.layout().shape())?;
+                let expected = qs.evaluate_observed(&qs_candidate, &x, &mut reference.point())?;
+                assert_eq!(point.dc, expected.dc);
+                let out = buffer.point();
+                let expected = reference.point();
+                assert_eq!(out.current, expected.current);
+                assert_eq!(out.conductance, expected.conductance);
+                assert!(
+                    out.charge
+                        .iter()
+                        .chain(out.capacitance.iter())
+                        .all(|value| value.is_nan())
+                );
+                assert!(matches!(
+                    static_model.evaluate_noise(&prepared, &x, 1e3, &mut Sources::default()),
+                    Err(Error::Unsupported(_))
+                ));
+                // Independent voltage perturbations verify the DC Jacobian.
+                let h = 1e-5;
+                for column in 0..x.len() {
+                    let mut plus = x;
+                    let mut minus = x;
+                    plus[column] += h;
+                    minus[column] -= h;
+                    let p = sample(&static_model, &prepared, &plus)?;
+                    let m = sample(&static_model, &prepared, &minus)?;
+                    for row in 0..x.len() {
+                        close(
+                            "static Jacobian",
+                            static_model
+                                .layout()
+                                .conductance()
+                                .slot(row, column)
+                                .map_or(0., |slot| out.conductance[slot]),
+                            (p.current[row] - m.current[row]) / (2. * h),
+                            2e-5,
+                            1e-13,
+                        );
+                    }
+                }
+                let hot = static_model.prepare(&initial, 360.)?;
+                let changed = static_model.evaluate_observed(&hot, &x, &mut buffer.point())?;
+                assert_ne!(changed.dc, point.dc);
+                assert_eq!(
+                    static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?,
+                    point
+                );
+            }
+        }
+    }
     Ok(())
 }

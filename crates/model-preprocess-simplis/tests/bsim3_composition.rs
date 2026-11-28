@@ -5,11 +5,12 @@ use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope,
     ParameterValue::{Integer, Real},
     bsim3v33::{
-        Bias, JunctionGeometry, JunctionPreparation, ModelDefaults, ModelSetup, bind_instance,
+        Bias, JunctionGeometry, ModelDefaults, ModelSetup, OccurrenceModifiers,
+        OccurrencePreparation, bind_instance,
     },
 };
 use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared};
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, artifact_with_junctions};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_policy};
 use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
@@ -136,11 +137,11 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
         ".model m {family} LEVEL=53 VERSION=3.3 ACM={acm} CALCACM={} WMLT=1.5 HDIF=2u LD=0.2u LDIF=0.5u RD=90 RS=60 RDC=3 RSC=5 RSH=45 TNOM=27 JS={js:e} JSW=2e-8 CJ={cj:e} CJSW=1e-10 TT=4n TRD=0.002 TRS=0.001",
         i32::from(acm == 12),
     ))?;
-    let policy = source.candidate_policy(options(), 1.5)?;
+    let policy = source.candidate_policy(options(), 1.5, OccurrenceModifiers::IDENTITY)?;
     let template = occurrence(15e-6, 1)?;
     let mut model = channel(polarity, 325.15)?;
     let native = model.clone().prepare_instance(&template)?;
-    let physical = model.prepare_instance_with_junctions(&template, &policy)?;
+    let physical = model.prepare_instance_with_policy(&template, &policy)?;
     let input = source.bind_occurrence_geometry(
         &instance_fields("W=10 AD=0 PS=7 NRD=2 GEO=1 DTEMP=15", 3)?,
         options(),
@@ -148,7 +149,7 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
         parse_spice_constant,
     )?;
     let expected = source.prepare(input)?;
-    let actual = policy.prepare(
+    let actual = policy.prepare_junctions(
         &template,
         JunctionGeometry {
             drawn_width_m: 15e-6,
@@ -178,6 +179,7 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
         };
         let point = physical.evaluate(bias, 0.)?;
         let native_point = native.evaluate(bias, 0.)?;
+        let charge_sample = point.charge.context("missing QS charge")?;
         close(point.dc.ids, native_point.dc.ids, 1e-12, 1e-30);
         for (junction, voltage, current, conductance, charge, capacitance) in [
             (
@@ -185,16 +187,16 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
                 bias.vbs - bias.vds,
                 point.dc.cbd,
                 point.dc.gbd,
-                point.charge.qbd,
-                point.charge.capbd,
+                charge_sample.qbd,
+                charge_sample.capbd,
             ),
             (
                 actual[1],
                 bias.vbs,
                 point.dc.cbs,
                 point.dc.gbs,
-                point.charge.qbs,
-                point.charge.capbs,
+                charge_sample.qbs,
+                charge_sample.capbs,
             ),
         ] {
             let expected = junction.evaluate(voltage)?;
@@ -208,7 +210,7 @@ fn check_mode(acm: i32, polarity: MosPolarity) -> Result<()> {
     verify_artifact(
         &mut model,
         &template,
-        &(Arc::new(policy) as Arc<dyn JunctionPreparation>),
+        &(Arc::new(policy) as Arc<dyn OccurrencePreparation>),
         polarity,
     )
 }
@@ -284,10 +286,17 @@ fn verify_jacobian(
 fn verify_artifact(
     model: &mut ModelSetup,
     template: &BoundParameters,
-    policy: &Arc<dyn JunctionPreparation>,
+    policy: &Arc<dyn OccurrencePreparation>,
     polarity: MosPolarity,
 ) -> Result<()> {
-    let artifact = artifact_with_junctions(model, template, 0., [42; 16], Arc::clone(policy))?;
+    let artifact = artifact_with_policy(
+        model,
+        template,
+        0.,
+        [42; 16],
+        Arc::clone(policy),
+        ChargeRequirement::QuasiStatic,
+    )?;
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().equations.len(), 6);
     let initial: Vec<_> = artifact
@@ -325,7 +334,7 @@ fn verify_artifact(
     // occurrence, not merely a changed aggregate device output.
     let mut hot = model.at_temperature(365.15)?;
     let fresh =
-        hot.prepare_instance_with_junctions(&occurrence(edited[width], 1)?, policy.as_ref())?;
+        hot.prepare_instance_with_policy(&occurrence(edited[width], 1)?, policy.as_ref())?;
     let setup = fresh.setup();
     let intrinsic = fresh.terminal_point([voltage[4], voltage[1], voltage[5], voltage[3]], 0.)?;
     let drain_resistor_current =
@@ -342,13 +351,14 @@ fn verify_artifact(
     ]) {
         close(*actual, expected, 1e-12, 1e-20);
     }
+    let storage = intrinsic.storage.context("missing QS storage")?;
     for (actual, expected) in after[6..].iter().zip([
         0.,
-        intrinsic.charge[1],
+        storage.charge[1],
         0.,
-        intrinsic.charge[3],
-        intrinsic.charge[0],
-        intrinsic.charge[2],
+        storage.charge[3],
+        storage.charge[0],
+        storage.charge[2],
     ]) {
         close(*actual, expected, 1e-12, 1e-30);
     }
@@ -363,16 +373,20 @@ fn verify_artifact(
 #[test]
 fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
     let old = junctions(".model m NMOS LEVEL=53 VERSION=3.24 ACM=10")?;
-    assert!(old.candidate_policy(options(), 1.).is_err());
+    assert!(
+        old.candidate_policy(options(), 1., OccurrenceModifiers::IDENTITY)
+            .is_err()
+    );
     let source = junctions(".model m NMOS LEVEL=53 VERSION=3.3 ACM=10 RSH=25")?;
-    let policy = source.candidate_policy(options(), 1.)?;
+    let policy = source.candidate_policy(options(), 1., OccurrenceModifiers::IDENTITY)?;
     let template = occurrence(10e-6, 0)?;
-    let artifact = artifact_with_junctions(
+    let artifact = artifact_with_policy(
         &mut channel(MosPolarity::Nmos, 325.15)?,
         &template,
         0.,
         [43; 16],
         Arc::new(policy),
+        ChargeRequirement::QuasiStatic,
     )?;
     let mut edited: Vec<_> = artifact
         .descriptor()

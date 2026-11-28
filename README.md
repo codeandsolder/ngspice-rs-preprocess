@@ -204,6 +204,17 @@ WNFLAG, rather than native fuzzy bin matching. Version-specific parameter
 inventories reject unknown fields instead of allowing a native parser to
 ignore them.
 
+For a consumer implementing prepared-model ABI v6, explicitly select
+`--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
+CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
+mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
+v16). The default `native-ngspice` target continues to reject these cards.
+Recipes retain the source expressions, lexical model alternatives, and
+elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
+against the current simulation parameter snapshot and produces the physical
+artifacts. A native ngspice executable cannot consume the prepared anchors.
+See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.
+
 This is not blanket HSPICE equivalence. Other physical variants,
 non-HSPICE model cards inside an overridden resource,
 controlled transfer extensions, statistical or multi-interval analyses
@@ -288,8 +299,8 @@ The CLI publishes the complete artifact directory only after successful
 preparation, using a temporary sibling directory and a rename. The parent
 directory must already exist; the output directory must not exist. A
 versioned `manifest.json` records format, primary filename, artifact byte
-counts, dependencies and provenance. The manifest records the explicit `power_target` capability and
-includes typed PWL resistor declarations as well as
+counts, dependencies and provenance. The manifest records the explicit `power_target` and `model_target` capabilities,
+mandatory BSIM3 source recipes, and typed PWL resistor declarations as well as
 `required_code_models` for each artifact and the deduplicated union for
 the whole bundle. The Rust API exposes the same requirements through
 `Artifact::required_code_models` and `PreparedBundle::required_code_models()`.

@@ -390,6 +390,31 @@ pub trait Kernel: Debug + Send + Sync + 'static {
     }
 }
 
+/// Optional typed physical observations from the same evaluation as F/Q/J.
+///
+/// Observations are family-specific values, not mutable simulator history.
+/// An implementation must not evaluate a second physical point to obtain them.
+pub trait ObservedKernel: Kernel {
+    /// Immutable candidate-specific physical metadata.
+    type Metadata;
+    /// Observations at the evaluated coordinates.
+    type Observations;
+
+    /// Read metadata without preparing or evaluating another candidate.
+    fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata;
+
+    /// Fill the physical output and return observations of that exact point.
+    ///
+    /// # Errors
+    /// Invalid physical state or output dimensions.
+    fn evaluate_observed(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<Self::Observations>;
+}
+
 /// Immutable validated model identity and its family implementation.
 #[derive(Debug)]
 pub struct Artifact<K: Kernel> {
@@ -404,6 +429,35 @@ pub struct Artifact<K: Kernel> {
 pub struct Prepared<K: Kernel> {
     artifact: Arc<Artifact<K>>,
     data: K::Prepared,
+}
+
+impl<K: ObservedKernel> Artifact<K> {
+    /// Read immutable metadata from this exact prepared candidate.
+    ///
+    /// # Errors
+    /// The candidate belongs to a different artifact.
+    pub fn metadata(&self, instance: &Prepared<K>) -> Result<K::Metadata> {
+        self.check(instance)?;
+        Ok(self.kernel.metadata(&instance.data))
+    }
+
+    /// Evaluate F/Q/J and family observations together, with the same identity,
+    /// coordinate, shape and output validation as ordinary evaluation.
+    ///
+    /// # Errors
+    /// Artifact mismatch, input shape, domain or invalid physical output.
+    pub fn evaluate_observed(
+        &self,
+        instance: &Prepared<K>,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<K::Observations> {
+        self.check(instance)?;
+        self.evaluate_with(coordinates, out, |out| {
+            self.kernel
+                .evaluate_observed(&instance.data, coordinates, out)
+        })
+    }
 }
 
 impl<K: Kernel> Artifact<K> {
@@ -501,11 +555,23 @@ impl<K: Kernel> Artifact<K> {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
+        self.evaluate_with(coordinates, out, |out| {
+            self.kernel.evaluate(data, coordinates, out)
+        })
+    }
+
+    fn evaluate_with<T>(
+        &self,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+        evaluate: impl FnOnce(&mut Point<'_>) -> Result<T>,
+    ) -> Result<T> {
         self.check_coordinates(coordinates)?;
         out.check_shape(self.layout.shape())?;
         out.reset(self.descriptor.charge);
-        self.kernel.evaluate(data, coordinates, out)?;
-        out.validate(&self.layout)
+        let result = evaluate(out)?;
+        out.validate(&self.layout)?;
+        Ok(result)
     }
 
     /// Evaluate independent source noise using validated family-local ordinals.

@@ -76,6 +76,7 @@ fn bundle(
     PreparedBundle {
         format,
         power_target: super::PowerTarget::NativeNgspice,
+        model_target: super::ModelTarget::NativeNgspice,
         origin: root.path.clone(),
         primary,
         companions,
@@ -86,6 +87,7 @@ fn bundle(
         analysis_plan: None,
         waveforms: Vec::new(),
         pwl_resistors: Vec::new(),
+        bsim3: super::HspiceBsim3Deck::default(),
     }
 }
 
@@ -984,6 +986,21 @@ fn prepare_linked_runtime(
     Ok(initial_conditions)
 }
 
+fn capture_sampled_linked_plan(
+    linked: &mut model_preprocess_simplis::LinkedPreprocessedNetlist,
+    root: &AdmittedSource,
+    format: InputFormat,
+    declarations: &[analysis_plan::SourceDeclaration],
+    options: &Options,
+    budget: &WorkBudget,
+) -> Result<AnalysisPlan> {
+    let mut plan = capture_linked_plan(linked, root, format, declarations, budget)?;
+    if format == InputFormat::SimetrixDeck {
+        analysis_plan::select_statistical_sample(&mut plan, options.statistical_sample, budget)?;
+    }
+    Ok(plan)
+}
+
 fn linked(
     root: &AdmittedSource,
     request: &Request,
@@ -1011,20 +1028,14 @@ fn linked(
         &sources,
         session.budget(),
     )?;
-    let mut plan = capture_linked_plan(
+    let plan = capture_sampled_linked_plan(
         &mut linked,
         root,
         request.format,
         &declarations,
+        options,
         session.budget(),
     )?;
-    if request.format == InputFormat::SimetrixDeck {
-        analysis_plan::select_statistical_sample(
-            &mut plan,
-            options.statistical_sample,
-            session.budget(),
-        )?;
-    }
     let mut initial_conditions =
         prepare_linked_runtime(&mut linked, request.format, options, session.budget())?;
     let waveforms = capture_linked_waveforms(&mut linked, session.budget())?;

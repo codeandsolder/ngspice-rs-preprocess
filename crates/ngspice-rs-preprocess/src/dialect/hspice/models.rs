@@ -15,7 +15,7 @@ use model_preprocess_simplis::{
     lower_spice_expression,
     source_dialect::{
         DialectContext, ScopedStatement, SourceDialect,
-        model_mapping::{Device, MappingTable, ModelSelection},
+        model_mapping::{Device, MappingTable, ModelSelection, ModelTarget},
     },
 };
 use std::{collections::BTreeSet, fmt::Write as _};
@@ -88,6 +88,7 @@ pub fn lower(
     statement: &ScopedStatement,
     scope: &[String],
     dcap: u8,
+    target: ModelTarget,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<(String, ModelSelection)> {
@@ -95,9 +96,19 @@ pub fn lower(
         statement.context.language == SourceDialect::Hspice,
         "model lowering for this resource language is not qualified"
     );
-    let selection = MappingTable::select_standalone_hspice(statement, scope, budget)?;
+    let selection = MappingTable::select_standalone_hspice(statement, scope, target, budget)?;
     budget.charge(Resource::GeneratedNodes, selection.card.parameters.len())?;
     budget.charge(Resource::EmittedBytes, statement.text.len())?;
+    if selection.hspice_bsim3_defaults().is_some() {
+        let text = render(&selection.card, &selection.card.name, budget, |value| {
+            lower_spice_expression(value, statement.context, limit, budget)
+        })?;
+        ensure!(
+            text.len() <= limit,
+            "HSPICE model expansion byte budget exceeded"
+        );
+        return Ok((text, selection));
+    }
     let mut selected = selection.clone();
     if selected.mapping.device == Device::Bsim4 {
         super::mos::qualify_model(&mut selected)?;
