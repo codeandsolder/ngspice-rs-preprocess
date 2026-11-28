@@ -5,6 +5,7 @@ The only output is the deterministic, whitespace-separated fixture on stdout.
 Pass the DC/AC fixture as a second argument to generate the independent C-V companion.
 """
 
+import dataclasses
 import itertools
 import math
 import subprocess
@@ -16,12 +17,27 @@ TERMINALS = ("d", "g", "s", "b")
 FREQUENCY = 2e8
 
 
+@dataclasses.dataclass(frozen=True)
+class ChargeCase:
+    capmod: int = 3
+    xpart: float = 0.
+    length: float = 1e-6
+    width: float = 5e-6
+    drain_overlap: float = 0.
+    source_overlap: float = 0.
+    gate_doping: float = 0.
+
+
+DEFAULT_CHARGE = ChargeCase()
+
+
 def deck_prefix(
     sign: float,
     temp: float,
     squares: tuple[float, float],
     voltages: list[float],
     excited: int,
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> str:
     family = "nmos" if sign == 1 else "pmos"
     sources = "\n".join(
@@ -30,8 +46,8 @@ def deck_prefix(
     )
     return f"""BSIM3 v3.3 independent witness
 {sources}
-m1 d g s b n l=1u w=5u m=2 ad=2p as=3p pd=7u ps=9u nrd={squares[0]} nrs={squares[1]}
-.model n {family} level=8 version=3.3.0 rsh=25 vth0={sign * 0.6} k1=0.5 k2=-0.02 tox=8n noimod=1 capmod=3 kf=1e-25 af=1 ef=1 alpha0=1e-8 beta0=0.1 cgso=3e-10 cgdo=2e-10 cjsw=1e-10 cjswg=2e-10
+m1 d g s b n l={case.length:.17g} w={case.width:.17g} m=2 ad=2p as=3p pd=7u ps=9u nrd={squares[0]} nrs={squares[1]}
+.model n {family} level=8 version=3.3.0 rsh=25 vth0={sign * 0.6} k1=0.5 k2=-0.02 tox=8n noimod=1 capmod={case.capmod} xpart={case.xpart} cgdl={case.drain_overlap} cgsl={case.source_overlap} ngate={case.gate_doping} kf=1e-25 af=1 ef=1 alpha0=1e-8 beta0=0.1 cgso=3e-10 cgdo=2e-10 cjsw=1e-10 cjswg=2e-10
 .options temp={temp} tnom=27 bypass=0 reltol=1e-10 abstol=1e-15 vntol=1e-12
 .control
 set numdgt=17
@@ -67,6 +83,7 @@ def reference(
     drain: float,
     excited: int,
     voltages: list[float] | None = None,
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     if voltages is None:
         voltages = [sign * v for v in (drain, 1.8, 0.0, min(drain, 0.0) - 0.35)]
@@ -81,7 +98,7 @@ def reference(
         for component, function in (("r", "real"), ("i", "imag"))
     )
     deck = (
-        deck_prefix(sign, temp, squares, voltages, excited)
+        deck_prefix(sign, temp, squares, voltages, excited, case)
         + f"""op
 {op_assign}
 print {" ".join(op_names)}
@@ -102,11 +119,12 @@ print {" ".join(ac_names)}
 
 
 def charge(
-    binary: str, directory: Path, sign: float, temp: float, voltages: list[float]
+    binary: str, directory: Path, sign: float, temp: float, voltages: list[float],
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     names = ["q_d", "q_g", "q_b"]
     deck = (
-        deck_prefix(sign, temp, (0, 0), voltages, 0)
+        deck_prefix(sign, temp, (0, 0), voltages, 0, case)
         + """op
 let q_d=@m1[qd]
 let q_g=@m1[qg]
@@ -119,7 +137,8 @@ print q_d q_g q_b
 
 
 def capacitance_reference(
-    binary: str, directory: Path, row: list[float]
+    binary: str, directory: Path, row: list[float],
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     sign, temp, nrd, nrs, vd, vg, vs, vb = row[:8]
     intrinsic = [vd + row[10] * 25 * nrd / 2, vg, vs + row[12] * 25 * nrs / 2, vb]
@@ -127,12 +146,12 @@ def capacitance_reference(
     derivative = [[0.0] * 4 for _ in range(4)]
     step = 1e-4
     for column in range(4):
-        ac = reference(binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic)
+        ac = reference(binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic, case)
         plus, minus = intrinsic.copy(), intrinsic.copy()
         plus[column] += step
         minus[column] -= step
-        high = charge(binary, directory, sign, temp, plus)
-        low = charge(binary, directory, sign, temp, minus)
+        high = charge(binary, directory, sign, temp, plus, case)
+        low = charge(binary, directory, sign, temp, minus, case)
         for terminal in range(4):
             raw[terminal][column] = -ac[15 + 2 * terminal] / (2 * math.pi * FREQUENCY)
             derivative[terminal][column] = (high[terminal] - low[terminal]) / (2 * step)
@@ -196,8 +215,45 @@ def transient_reference(binary: str, directory: Path) -> None:
             )
 
 
+def earlier_charge_reference(binary: str, directory: Path) -> None:
+    print("# ngspice 47: capmod xpart L W CGDL CGSL NGATE sign temp_C nrd nrs D G S B; Q(D,G,S,B); native raw C; independent dQ/dV; four supply DC and AC excitations (22 columns each)")
+    geometries = (
+        (1e-6, 5e-6, 0.0, 0.0, 0.0),
+        (0.25e-6, 2.5e-6, 1.1e-10, 2.7e-10, 2e20),
+    )
+    biases = (
+        (0.05, -1.6, -0.3),
+        (0.03, -0.35, -0.3),
+        (0.07, 0.4, -0.2),
+        (0.05, 1.8, -0.35),
+        (1.0, 1.8, -0.35),
+        (-0.8, 1.8, -0.5),
+        (0.3, 1.3, 0.16),
+        (0.04, 1.8, -3.0),
+    )
+    for capmod, xpart, geometry, sign, temp, bias in itertools.product(
+        (0, 1, 2), (0., 0.5, 1.), geometries, (1, -1), (0, 85), biases
+    ):
+        case = ChargeCase(capmod, xpart, *geometry)
+        drain, gate, body = bias
+        voltages = [sign * v for v in (drain, gate, 0., min(drain, 0.) + body)]
+        rows = [
+            reference(binary, directory, sign, temp, (0., 0.), drain, column, voltages, case)
+            for column in range(4)
+        ]
+        q = charge(binary, directory, sign, temp, voltages, case)
+        c = capacitance_reference(binary, directory, rows[0], case)
+        row = [capmod, xpart, *geometry, *c[:8], *q, *c[8:], *(v for row in rows for v in row)]
+        print(" ".join(f"{value:.17g}" for value in row))
+
+
+
 def main() -> None:
     binary = str(Path(sys.argv[1]).resolve())
+    if sys.argv[2:] == ["--earlier"]:
+        with tempfile.TemporaryDirectory(prefix="bsim3v33-earlier-oracle-") as work:
+            earlier_charge_reference(binary, Path(work))
+        return
     if sys.argv[2:] == ["--transient"]:
         with tempfile.TemporaryDirectory(prefix="bsim3v33-transient-oracle-") as work:
             transient_reference(binary, Path(work))

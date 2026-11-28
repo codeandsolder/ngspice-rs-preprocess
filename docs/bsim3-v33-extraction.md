@@ -46,3 +46,23 @@ missing storage with `None`; unavailable ABI buffers remain NaN, not fabricated
 zero capacitance. Mode selectors are structural and immutable across numeric
 candidate preparation. The shared DC/junction evaluation is still performed
 once, and the charge law is evaluated only for a qualified storage mode.
+
+### Earlier quasi-static charge laws (CAPMOD 0–2)
+
+The common kernel now implements CAPMOD 0 (piecewise accumulation,
+depletion and inversion), CAPMOD 1 (independent smoothed gate overdrive
+and hard channel saturation) and CAPMOD 2 (smoothed flatband and drain
+saturation) without substituting CTM. The partitioned inversion-channel
+polynomials are shared and evaluated in normalized coordinates. A shared
+three-coordinate forward differentiator derives the conservative Jacobian
+from the actual charge expressions, including the derivative of the
+effective-body coordinate. Earlier BSIM1/2 kernels use the same
+differentiator. CAPMOD 0/1/2 select constant, abrupt, and smooth overlap
+laws respectively, and all four charge laws share terminal/junction assembly.
+Negative XPART disables the storage law (explicit static-only capability);
+unsupported CAPMOD and NQS selectors remain static-only or rejected when
+quasi-static storage is required.
+
+Initial checkpoint: independent finite differences across 2,160 operating
+points and the first 32 native DC/AC/charge witnesses pass. Full native
+reference qualification is in progress.
