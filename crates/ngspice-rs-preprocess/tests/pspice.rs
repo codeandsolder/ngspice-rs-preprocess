@@ -806,7 +806,7 @@ fn ako_nonlinear_storage_inherits_coefficients_and_local_temperature() -> Result
     assert_eq!(field("vc1"), Some("0.1"));
     assert_eq!(field("vc2"), Some("0.03"));
     assert!(
-        field("temp").is_some_and(|temp| temp.contains("25") && temp.contains("5")),
+        field("temp").is_some_and(|temp| temp.contains("25") && temp.contains('5')),
         "{text}"
     );
     let linear = cards
