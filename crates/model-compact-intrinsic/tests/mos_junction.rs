@@ -275,10 +275,10 @@ mod native_oracle {
         );
         let mut values = BTreeMap::new();
         for line in stdout.lines() {
-            if let Some((name, value)) = line.split_once(" = ") {
-                if let Ok(value) = value.trim().parse::<f64>() {
-                    values.insert(name.trim().to_owned(), value);
-                }
+            if let Some((name, value)) = line.split_once(" = ")
+                && let Ok(value) = value.trim().parse::<f64>()
+            {
+                values.insert(name.trim().to_owned(), value);
             }
         }
         Ok(values)
@@ -286,7 +286,8 @@ mod native_oracle {
 
     fn reference_close(label: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
         assert!(
-            (actual - expected).abs() <= relative * actual.abs().max(expected.abs()) + absolute,
+            (actual - expected).abs()
+                <= relative.mul_add(actual.abs().max(expected.abs()), absolute),
             "{label}: native {actual:e}, predicted {expected:e}"
         );
     }
@@ -635,7 +636,9 @@ fn berkeley_junction_knee_and_derivatives() -> TestResult {
         let before = junction.evaluate(voltage - step, &[])?;
         let after = junction.evaluate(voltage + step, &[])?;
         let derivative = (after.current_a - before.current_a) / (2. * step);
-        assert!((derivative - point.conductance_s).abs() <= 2e-5 * point.conductance_s + 1e-20);
+        assert!(
+            (derivative - point.conductance_s).abs() <= 2e-5f64.mul_add(point.conductance_s, 1e-20)
+        );
         near(point.charge_c, 0.);
         near(point.capacitance_f, 0.);
     }

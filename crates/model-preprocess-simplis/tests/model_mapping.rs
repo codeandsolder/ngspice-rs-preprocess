@@ -291,6 +291,8 @@ fn classic_bjt_implementation_selection_is_not_the_lexical_dialect() -> Result<(
 
 #[test]
 fn classic_bjt_thermal_law_follows_the_selected_implementation() -> Result<()> {
+    use BjtPolarity::{Npn, Pnp};
+    use BjtThermalConvention::{Legacy, Ngspice};
     use model_normalize_ngspice::bjt_card::{BjtPolarity, BjtThermalConvention, ClassicBjtFamily};
     use model_normalize_ngspice::model_card::parse_model_cards;
     let source = statements(
@@ -335,8 +337,6 @@ fn classic_bjt_thermal_law_follows_the_selected_implementation() -> Result<()> {
         .collect::<Vec<_>>()
         .join("\n");
     let cards = parse_model_cards(text.as_bytes())?;
-    use BjtPolarity::{Npn, Pnp};
-    use BjtThermalConvention::{Legacy, Ngspice};
     for (card, polarity, thermal) in [
         (&cards[0], Npn, Legacy),
         (&cards[1], Pnp, Legacy),
@@ -529,35 +529,20 @@ fn hspice_junction_modes_keep_area_selection_separate_from_resistance() -> Resul
                 );
             }
         }
-        for unsupported in [
-            "ACM=4",
-            "ACM=12.5",
-            "ACM=12 ACM=12",
-            "CALCACM=2",
-            "ACM={mode}",
-        ] {
+        for unsupported in ["ACM=4", "ACM=12.5", "ACM=12 ACM=12", "CALCACM=2"] {
             assert!(select(unsupported).is_err());
         }
+        let mode = "mode";
+        assert!(select(&format!("ACM={{{mode}}}")).is_err());
     }
     Ok(())
 }
 
-#[test]
-fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Result<()> {
-    use model_compact_intrinsic::{MosDiffusionTerminal, PreparedMosJunction};
-    use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
-    };
-
-    fn close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() <= 2e-13 * expected.abs().max(1e-30),
-            "{actual:e} != {expected:e}"
-        );
-    }
-    let mapping = table(".options HSPICEMODELS=1")?;
-    let input = HspiceBsim3JunctionInput {
+fn berkeley_test_input()
+-> model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3JunctionInput {
+    use model_compact_intrinsic::MosDiffusionTerminal;
+    use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3JunctionInput;
+    HspiceBsim3JunctionInput {
         drawn_width_m: 10e-6,
         gate_width_m: 8e-6,
         diffusion: [
@@ -571,7 +556,23 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
         squares: [None, Some(0.)],
         default_squares: [2., 2.],
         operating_temperature_k: 300.15,
-    };
+    }
+}
+
+#[test]
+fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Result<()> {
+    use model_compact_intrinsic::PreparedMosJunction;
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions;
+
+    fn close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() <= 2e-13 * expected.abs().max(1e-30),
+            "{actual:e} != {expected:e}"
+        );
+    }
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let input = berkeley_test_input();
     for (level, version) in [(49, "3.24"), (53, "3.3")] {
         for (acm, drain_r, source_r) in
             [(10, 93., 63.), (11, 100., 0.), (12, 18., 0.), (13, 18., 0.)]
@@ -590,7 +591,7 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
                         aspec: false,
                         update: 0,
                     },
-                    |raw| Ok(parse_spice_constant(raw)?),
+                    parse_spice_constant,
                 )?;
                 let [drain, source] = bound.prepare(input)?;
                 assert!(matches!(drain, PreparedMosJunction::BerkeleyBsim3(_)));
@@ -608,11 +609,11 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
                 if acm == 12 && calcacm == 1 {
                     close(
                         drain_zero.capacitance_f,
-                        7.68e-12 * 5.79e-4 + 24.4e-6 * 2e-10,
+                        24.4e-6f64.mul_add(2e-10, 7.68e-12 * 5.79e-4),
                     );
                     close(
                         source_zero.capacitance_f,
-                        28.8e-12 * 5.79e-4 + 24.4e-6 * 2e-10,
+                        24.4e-6f64.mul_add(2e-10, 28.8e-12 * 5.79e-4),
                     );
                     close(source.evaluate(0.3)?.current_a, 0.);
                 } else {
@@ -625,6 +626,26 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn hspice_berkeley_junction_binding_resolves_local_values_and_rejects_alias_conflicts() -> Result<()>
+{
+    use model_compact_intrinsic::MosDiffusionTerminal;
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
+    };
+
+    fn close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() <= 2e-13 * expected.abs().max(1e-30),
+            "{actual:e} != {expected:e}"
+        );
+    }
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let input = berkeley_test_input();
     let lines = statements(
         ".model m NMOS LEVEL=53 VERSION=3.3 ACM=10 CJ='local_cj' JS=0 PB=0.8 CJSW=1e-10 CJSWG=3e-10",
     );
@@ -660,7 +681,7 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
         })?;
     close(
         drain.evaluate(0.)?.capacitance_f,
-        2e-12 * 0.002 + 2e-6 * 1e-10 + 8e-6 * 3e-10,
+        8e-6f64.mul_add(3e-10, 2e-6f64.mul_add(1e-10, 2e-12 * 0.002)),
     );
     for suffix in ["ACM=10 PB=0.8 PHIB=0.9", "ACM=10 CJSW=1e-10 CJSW=2e-10"] {
         let lines = statements(&format!(".model m NMOS LEVEL=53 VERSION=3.3 {suffix}"));
@@ -676,7 +697,7 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
                         aspec: false,
                         update: 0
                     },
-                    |raw| Ok(parse_spice_constant(raw)?)
+                    parse_spice_constant
                 )
                 .is_err()
         );
@@ -715,7 +736,7 @@ fn hspice_berkeley_junction_binding_converts_explicit_model_units() -> Result<()
                     aspec: false,
                     update: 0,
                 },
-                |raw| Ok(parse_spice_constant(raw)?),
+                parse_spice_constant,
             )?
             .prepare(input)
     };
@@ -759,6 +780,15 @@ fn hspice_berkeley_junction_binding_converts_explicit_model_units() -> Result<()
     Ok(())
 }
 
+fn linear_reverse_saturation_scale(nominal: f64, temperature: f64, k: f64) -> f64 {
+    let eg = |t| 1.16 - 7.02e-4 * t * t / (t + 1108.);
+    (2.0f64.mul_add(
+        (temperature / nominal).ln(),
+        eg(nominal) / (k * nominal) - eg(temperature) / (k * temperature),
+    ) / 1.5)
+        .exp()
+}
+
 #[test]
 fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()> {
     use model_compact_intrinsic::{MosDiffusionTerminal, PreparedMosJunction};
@@ -798,9 +828,7 @@ fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()>
         default_squares: [2.; 2],
         operating_temperature_k: TEMP,
     };
-    let eg = |t| 1.16 - 7.02e-4 * t * t / (t + 1108.);
-    let scale =
-        ((eg(TNOM) / (K * TNOM) - eg(TEMP) / (K * TEMP) + 2. * (TEMP / TNOM).ln()) / 1.5).exp();
+    let scale = linear_reverse_saturation_scale(TNOM, TEMP, K);
     for (level, version) in [(49, "3.24"), (53, "3.3")] {
         for (acm, extent, perim, side, gate, drain_r, source_r) in [
             (0, 0., 0., 0., 0., 93., 63.),
@@ -824,16 +852,16 @@ fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()>
                 .select_card(&lines[0], &[], &WorkBudget::default())?
                 .context("selection")?;
             let [drain, source] = selection
-                .bind_hspice_bsim3_junctions(options, |raw| Ok(parse_spice_constant(raw)?))?
+                .bind_hspice_bsim3_junctions(options, parse_spice_constant)?
                 .prepare(input)?;
             assert!(matches!(drain, PreparedMosJunction::LinearReverse(_)));
             assert!(matches!(source, PreparedMosJunction::LinearReverse(_)));
             close(drain.resistance_ohm(), drain_r * 1.1);
             close(source.resistance_ohm(), source_r * 1.05);
-            let weighted = js * extent + 3e-8 * perim;
+            let weighted = 3e-8f64.mul_add(perim, js * extent);
             let isat = if weighted > 0. { weighted } else { 5e-14 } * scale;
             let bottom = if acm == 0 { 6e-14 } else { cj * extent } * 1.05;
-            let sidewall = (3e-10 * side + 4e-10 * gate) * 1.1;
+            let sidewall = 4e-10f64.mul_add(gate, 3e-10 * side) * 1.1;
             let reverse = drain.evaluate(-2.)?;
             close(reverse.current_a, isat * (-0.7 - 1.3 / 5.));
             close(reverse.conductance_s, isat / 5.);
@@ -846,14 +874,19 @@ fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()>
             close(forward.current_a, isat * (0.3 / (1.5 * K * TEMP)).exp_m1());
             close(
                 forward.capacitance_f,
-                bottom * (1. + 0.4 * 0.3 / 0.865)
-                    + sidewall * (1. + 0.33 * 0.3 / 0.775)
-                    + 4e-9 * forward.conductance_s,
+                4e-9f64.mul_add(
+                    forward.conductance_s,
+                    f64::mul_add(
+                        sidewall,
+                        1. + 0.33 * 0.3 / 0.775,
+                        bottom * (1. + 0.4 * 0.3 / 0.865),
+                    ),
+                ),
             );
             if acm == 0 {
                 close(
                     source.evaluate(0.)?.capacitance_f,
-                    7e-14 * 1.05 + 4e-9 * isat / (1.5 * K * TEMP),
+                    7e-14f64.mul_add(1.05, 4e-9 * isat / (1.5 * K * TEMP)),
                 );
             }
         }
@@ -890,7 +923,7 @@ fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
             .select_card(&lines[0], &[], &WorkBudget::default())?
             .context("selection")?;
         selection
-            .bind_hspice_bsim3_junctions(settings, |raw| Ok(parse_spice_constant(raw)?))?
+            .bind_hspice_bsim3_junctions(settings, parse_spice_constant)?
             .prepare(input)
     };
     let aspec = HspiceJunctionSourceOptions {
@@ -913,9 +946,40 @@ fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
         assert_eq!(old_update[1].resistance_ohm(), 4.);
         let thermal = bind(&format!("{fields} TRD=0.002 TRS=-0.001"), aspec)?;
         let delta = input.operating_temperature_k - options.nominal_temperature_k;
-        assert!((thermal[0].resistance_ohm() - 43. * (1. + 0.002 * delta)).abs() < 1e-12);
-        assert!((thermal[1].resistance_ohm() - 44. * (1. - 0.001 * delta)).abs() < 1e-12);
+        assert!(
+            43.0f64
+                .mul_add(-0.002f64.mul_add(delta, 1.), thermal[0].resistance_ohm())
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            44.0f64
+                .mul_add(-0.001f64.mul_add(-delta, 1.), thermal[1].resistance_ohm())
+                .abs()
+                < 1e-12
+        );
     }
+    check_linear_reverse_unit_scaling(bind, options)?;
+    for suffix in [
+        "ACM=0 TLEV=4",
+        "ACM=0 TLEVC=4",
+        "ACM=0 N=0",
+        "ACM=0 NDS=0",
+        "ACM=0 CJ=1e-3 CJA=2e-3",
+        "ACM=0 TLEV=2 GAP2=-1",
+    ] {
+        assert!(bind(suffix, options).is_err(), "{suffix}");
+    }
+    Ok(())
+}
+
+fn check_linear_reverse_unit_scaling(
+    bind: impl Fn(
+        &str,
+        model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions,
+    ) -> Result<[model_compact_intrinsic::PreparedMosJunction; 2]>,
+    options: model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions,
+) -> Result<()> {
     for (acm, physical_js, physical_cj, scaled_js, scaled_cj) in [
         (1, 2e-8, 2e-10, 2e-14, 2e-16),
         (2, 0.1, 0.001, 1e-13, 1e-15),
@@ -950,16 +1014,6 @@ fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
                 }
             }
         }
-    }
-    for suffix in [
-        "ACM=0 TLEV=4",
-        "ACM=0 TLEVC=4",
-        "ACM=0 N=0",
-        "ACM=0 NDS=0",
-        "ACM=0 CJ=1e-3 CJA=2e-3",
-        "ACM=0 TLEV=2 GAP2=-1",
-    ] {
-        assert!(bind(suffix, options).is_err(), "{suffix}");
     }
     Ok(())
 }
@@ -1029,7 +1083,7 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
                     .bind_hspice_bsim4_occurrence_modifiers(
                         &fields,
                         |_| Ok(0.),
-                        |raw| Ok(parse_spice_constant(raw)?)
+                        parse_spice_constant
                     )
                     .is_err(),
                 "{bad}"
@@ -1088,7 +1142,7 @@ fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> 
     };
     let close = |actual: f64, expected: f64| {
         assert!(
-            (actual - expected).abs() <= expected.abs() * 1e-12 + 1e-24,
+            (actual - expected).abs() <= expected.abs().mul_add(1e-12, 1e-24),
             "{actual:e} != {expected:e}"
         );
     };
@@ -1109,7 +1163,7 @@ fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> 
         let bound = mapping
             .select_card(&source[0], &[], &WorkBudget::default())?
             .context("selection")?
-            .bind_hspice_bsim3_junctions(source_options, |raw| Ok(parse_spice_constant(raw)?))?;
+            .bind_hspice_bsim3_junctions(source_options, parse_spice_constant)?;
         for (geo, shared) in [
             (0, [false, false]),
             (1, [true, false]),
@@ -1160,29 +1214,35 @@ fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> 
             assert!(drain.evaluate(-0.2)?.capacitance_f.is_finite());
             assert!(source.evaluate(-0.2)?.capacitance_f.is_finite());
         }
-        let default = bound
-            .bind_occurrence_geometry(&[], options, 10e-6, |raw| Ok(parse_spice_constant(raw)?))?;
+        let default = bound.bind_occurrence_geometry(&[], options, 10e-6, parse_spice_constant)?;
         close(default.drawn_width_m, options.default_width_m);
         assert_eq!(default.squares, [None; 2]);
-        for invalid in [
-            "GEO=4",
-            "GEO=0.5",
-            "W=0",
-            "AD=-1",
-            "NRD=-1",
-            "DTEMP=-400",
-            "PS=1 PS=2",
-        ] {
-            let fields = instance_fields(invalid, 3)?;
-            assert!(
-                bound
-                    .bind_occurrence_geometry(&fields, options, 9e-6, |raw| Ok(
-                        parse_spice_constant(raw)?
-                    ))
-                    .is_err(),
-                "{invalid}"
-            );
-        }
+        reject_invalid_occurrence_geometry(&bound, options)?;
+    }
+    Ok(())
+}
+
+fn reject_invalid_occurrence_geometry(
+    bound: &model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3Junctions,
+    options: model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3OccurrenceOptions,
+) -> Result<()> {
+    use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+    for invalid in [
+        "GEO=4",
+        "GEO=0.5",
+        "W=0",
+        "AD=-1",
+        "NRD=-1",
+        "DTEMP=-400",
+        "PS=1 PS=2",
+    ] {
+        let fields = instance_fields(invalid, 3)?;
+        assert!(
+            bound
+                .bind_occurrence_geometry(&fields, options, 9e-6, parse_spice_constant)
+                .is_err(),
+            "{invalid}"
+        );
     }
     Ok(())
 }
@@ -1234,8 +1294,8 @@ fn hspice_bsim4_series_selects_diffusion_before_contacts_and_temperature() -> Re
                 let bound = selected.bind_hspice_bsim4_occurrence(
                     &instance,
                     options,
-                    |raw| Ok(parse_spice_constant(raw)?),
-                    |raw| Ok(parse_spice_constant(raw)?),
+                    parse_spice_constant,
+                    parse_spice_constant,
                 )?;
                 assert_eq!(bound.uses_native_diffusion(), acm == 12);
                 assert_eq!(bound.channel_modifiers().mobility_multiplier, 1.5);
@@ -1285,12 +1345,7 @@ fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Res
         mapping
             .select_card(&model[0], &[], &WorkBudget::default())?
             .context("selection")?
-            .bind_hspice_bsim4_occurrence(
-                &[],
-                options,
-                |raw| Ok(parse_spice_constant(raw)?),
-                |raw| Ok(parse_spice_constant(raw)?),
-            )
+            .bind_hspice_bsim4_occurrence(&[], options, parse_spice_constant, parse_spice_constant)
     };
     for acm in [1, 11] {
         let series = bind(&format!("ACM={acm} LDIF=0 RD=100 RS=200 RSH=10"))?

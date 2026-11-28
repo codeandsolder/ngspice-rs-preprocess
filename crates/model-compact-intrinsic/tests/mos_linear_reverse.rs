@@ -32,17 +32,19 @@ fn bandgap(t: f64, eg: f64, alpha: f64, beta: f64) -> f64 {
 
 fn potential(t: f64, p: f64, gap: MosJunctionBandgap) -> f64 {
     let ratio = t / TNOM;
-    p * ratio
-        - K * t
-            * (3. * ratio.ln()
-                + (bandgap(
-                    TNOM,
-                    gap.zero_temperature_ev,
-                    gap.alpha_ev_per_k,
-                    gap.beta_k,
-                ) / (K * TNOM)
-                    - bandgap(t, gap.zero_temperature_ev, gap.alpha_ev_per_k, gap.beta_k)
-                        / (K * t)))
+    (K * t).mul_add(
+        -3.0f64.mul_add(
+            ratio.ln(),
+            bandgap(
+                TNOM,
+                gap.zero_temperature_ev,
+                gap.alpha_ev_per_k,
+                gap.beta_k,
+            ) / (K * TNOM)
+                - bandgap(t, gap.zero_temperature_ev, gap.alpha_ev_per_k, gap.beta_k) / (K * t),
+        ),
+        p * ratio,
+    )
 }
 
 fn saturation(t: f64, n: f64, xti: f64, isat: f64, gap: MosJunctionBandgap) -> f64 {
@@ -54,7 +56,7 @@ fn saturation(t: f64, n: f64, xti: f64, isat: f64, gap: MosJunctionBandgap) -> f
             gap.beta_k,
         )
     };
-    isat * ((eg(TNOM) / (K * TNOM) - eg(t) / (K * t) + xti * (t / TNOM).ln()) / n).exp()
+    isat * (xti.mul_add((t / TNOM).ln(), eg(TNOM) / (K * TNOM) - eg(t) / (K * t)) / n).exp()
 }
 
 fn depletion(v: f64, c0: f64, p: f64, m: f64) -> (f64, f64) {
@@ -95,28 +97,27 @@ fn thermal_laws_match_independent_equations() -> TestResult {
             near(prepared.saturation(0.)?, 0.);
             let dt = t - TNOM;
             let exact = potential(t, p, gap);
-            let linear = p - coefficient.potential_v_per_k * dt;
+            let linear = coefficient.potential_v_per_k.mul_add(-dt, p);
             let eg0 = bandgap(
                 TNOM,
                 gap.zero_temperature_ev,
                 gap.alpha_ev_per_k,
                 gap.beta_k,
             );
-            let derivative = (p - eg0) / TNOM
-                - 3. * K
-                - gap.alpha_ev_per_k * TNOM * (TNOM + 2. * gap.beta_k)
+            let derivative = 3.0f64.mul_add(-K, (p - eg0) / TNOM)
+                - gap.alpha_ev_per_k * TNOM * 2.0f64.mul_add(gap.beta_k, TNOM)
                     / (TNOM + gap.beta_k).powi(2);
-            let tangent = p + dt * derivative;
+            let tangent = dt.mul_add(derivative, p);
             for (law, corrected_p, corrected_c) in [
                 (
                     MosDepletionThermalLaw::Semiconductor,
                     exact,
-                    c0 * (1. + m * (4e-4 * dt - (exact / p - 1.))),
+                    c0 * m.mul_add(4e-4f64.mul_add(dt, -(exact / p - 1.)), 1.),
                 ),
                 (
                     MosDepletionThermalLaw::Linear(coefficient),
                     linear,
-                    c0 * (1. + coefficient.capacitance_per_k * dt),
+                    c0 * coefficient.capacitance_per_k.mul_add(dt, 1.),
                 ),
                 (
                     MosDepletionThermalLaw::PotentialPower {
@@ -198,8 +199,18 @@ fn model(width_normalized: bool) -> MosLinearReverseModel {
     }
 }
 
-#[test]
-fn geometry_current_charge_and_resistance_are_composed_without_losing_presence() -> TestResult {
+type GeometryCase = (
+    MosLinearReverseGeometry,
+    MosDiffusionTerminal,
+    MosSeriesResistanceRule,
+    f64,
+    f64,
+    f64,
+    f64,
+    f64,
+);
+
+fn geometry_cases() -> [GeometryCase; 8] {
     let explicit = MosDiffusionTerminal {
         area_m2: Some(12e-12),
         perimeter_m: Some(4e-6),
@@ -215,7 +226,7 @@ fn geometry_current_charge_and_resistance_are_composed_without_losing_presence()
         shared: true,
         ..omitted
     };
-    for (mode, terminal, resistance, bottom, perimeter, sidewall, gate, series) in [
+    [
         (
             MosLinearReverseGeometry::Explicit,
             explicit,
@@ -296,89 +307,116 @@ fn geometry_current_charge_and_resistance_are_composed_without_losing_presence()
             9e-6,
             18.,
         ),
-    ] {
-        let width_normalized = mode == MosLinearReverseGeometry::WidthNormalized;
-        let m = model(width_normalized);
-        let weighted_sat = if width_normalized {
+    ]
+}
+
+#[test]
+fn geometry_current_charge_and_resistance_are_composed_without_losing_presence() -> TestResult {
+    for case in geometry_cases() {
+        check_geometry_case(case)?;
+    }
+    Ok(())
+}
+
+fn check_geometry_case(
+    (mode, terminal, resistance, bottom, perimeter, sidewall, gate, series): GeometryCase,
+) -> TestResult {
+    let width_normalized = mode == MosLinearReverseGeometry::WidthNormalized;
+    let physical_model = model(width_normalized);
+    let weighted_sat = 3e-8f64.mul_add(
+        perimeter,
+        if width_normalized {
             2e-8 * bottom
         } else {
             0.1 * bottom
-        } + 3e-8 * perimeter;
-        let nominal_sat = if weighted_sat > 0. {
-            weighted_sat
-        } else {
-            5e-14
+        },
+    );
+    let nominal_sat = if weighted_sat > 0. {
+        weighted_sat
+    } else {
+        5e-14
+    };
+    let bottom_cap = if width_normalized {
+        2e-10 * bottom
+    } else {
+        0.001 * bottom
+    };
+    let side_cap = 4e-10f64.mul_add(gate, 3e-10 * sidewall);
+    let bottom_cap = if bottom_cap + side_cap > 0. {
+        bottom_cap
+    } else {
+        6e-14
+    };
+    for temperature in [260., TNOM, 360.] {
+        let occurrence = MosJunctionOccurrence {
+            dimensions: DIMENSIONS,
+            terminal,
+            gate_width_m: 0.1e-6,
+            series: SERIES,
+            resistance_temperature_per_k: 0.002,
+            operating_temperature_k: temperature,
         };
-        let bottom_cap = if width_normalized {
-            2e-10 * bottom
-        } else {
-            0.001 * bottom
-        };
-        let side_cap = 3e-10 * sidewall + 4e-10 * gate;
-        let bottom_cap = if bottom_cap + side_cap > 0. {
-            bottom_cap
-        } else {
-            6e-14
-        };
-        for t in [260., TNOM, 360.] {
-            let occurrence = MosJunctionOccurrence {
-                dimensions: DIMENSIONS,
-                terminal,
-                gate_width_m: 0.1e-6,
-                series: SERIES,
-                resistance_temperature_per_k: 0.002,
-                operating_temperature_k: t,
+        let prepared = physical_model.prepare(mode, resistance, occurrence)?;
+        near(
+            prepared.resistance_ohm(),
+            series * 0.002f64.mul_add(temperature - TNOM, 1.),
+        );
+        let isat = saturation(
+            temperature,
+            1.2,
+            3.,
+            nominal_sat,
+            MosJunctionBandgap::SILICON,
+        );
+        let vt = 1.2 * K * temperature;
+        for voltage in [-2., -0.7, -0.2, 0., 0.25, 0.5] {
+            let (current, conductance) = if voltage >= 0. {
+                (
+                    isat * (voltage / vt).exp_m1(),
+                    isat / vt * (voltage / vt).exp(),
+                )
+            } else if voltage >= -0.7 {
+                (isat * voltage, isat)
+            } else {
+                ((isat / 5.).mul_add(voltage + 0.7, isat * -0.7), isat / 5.)
             };
-            let prepared = m.prepare(mode, resistance, occurrence)?;
-            near(
-                prepared.resistance_ohm(),
-                series * (1. + 0.002 * (t - TNOM)),
+            let dt = temperature - TNOM;
+            let factor = 0.001f64.mul_add(dt, 1.);
+            let (qb, cb) = depletion(
+                voltage,
+                bottom_cap * factor,
+                0.0007f64.mul_add(-dt, SHAPE.potential_v),
+                SHAPE.grading,
             );
-            let isat = saturation(t, 1.2, 3., nominal_sat, MosJunctionBandgap::SILICON);
-            let vt = 1.2 * K * t;
-            for v in [-2., -0.7, -0.2, 0., 0.25, 0.5] {
-                let (i, g) = if v >= 0. {
-                    (isat * (v / vt).exp_m1(), isat / vt * (v / vt).exp())
-                } else if v >= -0.7 {
-                    (isat * v, isat)
-                } else {
-                    (isat * -0.7 + isat / 5. * (v + 0.7), isat / 5.)
-                };
-                let dt = t - TNOM;
-                let factor = 1. + 0.001 * dt;
-                let (qb, cb) = depletion(
-                    v,
-                    bottom_cap * factor,
-                    SHAPE.potential_v - 0.0007 * dt,
-                    SHAPE.grading,
+            let (qs, cs) = depletion(
+                voltage,
+                side_cap * factor,
+                0.0007f64.mul_add(-dt, SIDE.potential_v),
+                SIDE.grading,
+            );
+            let point = prepared.evaluate(voltage)?;
+            near(point.current_a, current);
+            near(point.conductance_s, conductance);
+            near(point.charge_c, 4e-9f64.mul_add(current, qb + qs));
+            near(point.capacitance_f, 4e-9f64.mul_add(conductance, cb + cs));
+            if (voltage + 0.7).abs() > 1e-6 && voltage.abs() > 1e-6 {
+                let step = 1e-6;
+                let minus = prepared.evaluate(voltage - step)?;
+                let plus = prepared.evaluate(voltage + step)?;
+                assert!(
+                    ((plus.current_a - minus.current_a) / (2. * step) - conductance).abs()
+                        <= 2e-8 * conductance.abs().max(1e-30)
                 );
-                let (qs, cs) = depletion(
-                    v,
-                    side_cap * factor,
-                    SIDE.potential_v - 0.0007 * dt,
-                    SIDE.grading,
+                assert!(
+                    ((plus.charge_c - minus.charge_c) / (2. * step) - point.capacitance_f).abs()
+                        <= 2e-8 * point.capacitance_f.abs().max(1e-30)
                 );
-                let point = prepared.evaluate(v)?;
-                near(point.current_a, i);
-                near(point.conductance_s, g);
-                near(point.charge_c, qb + qs + 4e-9 * i);
-                near(point.capacitance_f, cb + cs + 4e-9 * g);
-                if v != -0.7 && v != 0. {
-                    let step = 1e-6;
-                    let a = prepared.evaluate(v - step)?;
-                    let b = prepared.evaluate(v + step)?;
-                    assert!(
-                        ((b.current_a - a.current_a) / (2. * step) - g).abs()
-                            <= 2e-8 * g.abs().max(1e-30)
-                    );
-                    assert!(
-                        ((b.charge_c - a.charge_c) / (2. * step) - point.capacitance_f).abs()
-                            <= 2e-8 * point.capacitance_f.abs().max(1e-30)
-                    );
-                }
             }
-            assert_eq!(m.prepare(mode, resistance, occurrence)?, prepared);
         }
+        assert_eq!(
+            physical_model.prepare(mode, resistance, occurrence)?,
+            prepared
+        );
     }
     Ok(())
 }

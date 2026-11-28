@@ -75,9 +75,12 @@ fn contacts_scale_per_finger_and_temperature_correct_the_full_terminal()
             let delta = temperature - 300.;
             near(
                 prepared.resistance_ohm[0],
-                (3. + 12. / fingers) * (1. + 0.002 * delta),
+                (3. + 12. / fingers) * 0.002f64.mul_add(delta, 1.),
             );
-            near(prepared.resistance_ohm[1], 8. * (1. - 0.001 * delta));
+            near(
+                prepared.resistance_ohm[1],
+                8. * 0.001f64.mul_add(-delta, 1.),
+            );
             assert_eq!(prepared.reset_contact, [false, true]);
         }
     }
