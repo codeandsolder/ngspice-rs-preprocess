@@ -99,14 +99,22 @@ fn sample(
     candidate: &Prepared<Bsim3V33Kernel>,
     bias: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(bias.len())?)?;
+    let mut buffer = PointBuffer::new(artifact.layout().shape())?;
     let mut out = buffer.point();
     artifact.evaluate(candidate, bias, &mut out)?;
+    let width = artifact.layout().shape().width();
+    let expand = |matrix: &model_kernel_api::layout::MatrixLayout, values: &[f64]| {
+        let mut dense = vec![0.; width * width];
+        for ([row, column], &value) in matrix.entries().zip(values) {
+            dense[row * width + column] = value;
+        }
+        dense
+    };
     Ok(Sample {
         current: out.current.to_vec(),
         charge: out.charge.to_vec(),
-        conductance: out.conductance.to_vec(),
-        capacitance: out.capacitance.to_vec(),
+        conductance: expand(artifact.layout().conductance(), out.conductance),
+        capacitance: expand(artifact.layout().capacitance(), out.capacitance),
     })
 }
 

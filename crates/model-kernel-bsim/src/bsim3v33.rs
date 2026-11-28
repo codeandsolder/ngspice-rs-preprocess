@@ -15,7 +15,7 @@ use model_kernel_api::{
     noise::Sink, taylor::TaylorCapability, trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit};
+use super::{Layout, SeriesNodes, assembly::QuasiStaticAssembly, noise::emit};
 
 /// An immutable occurrence artifact with a frozen series-node layout.
 #[derive(Debug)]
@@ -25,6 +25,7 @@ pub struct Bsim3V33Kernel {
     template: BoundParameters,
     real_names: Vec<&'static str>,
     layout: Layout,
+    assembly: QuasiStaticAssembly,
 }
 
 /// Temperature- and candidate-specific physical data.
@@ -127,11 +128,12 @@ fn compile(
         default: gmin,
         changes_topology: false,
     });
+    let (jacobians, assembly) = QuasiStaticAssembly::bind(layout)?;
     let descriptor = Descriptor {
         family: "bsim3v33".into(),
         fingerprint,
         abi: ABI_VERSION,
-        jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
+        jacobians,
         taylor: TaylorCapability::Unavailable,
         equations: layout.equations(),
         parameters,
@@ -151,6 +153,7 @@ fn compile(
             template: template.clone(),
             real_names,
             layout,
+            assembly,
         },
     )?;
     *context = next;
@@ -230,6 +233,7 @@ impl Kernel for Bsim3V33Kernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
+        out.check_shape(self.assembly.shape)?;
         let rows = self.rows();
         let physical = prepared
             .physical
@@ -239,26 +243,29 @@ impl Kernel for Bsim3V33Kernel {
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
-        let width = self.layout.width;
         for (i, row) in rows.into_iter().enumerate() {
             out.current[row] = physical.current[i];
             out.charge[row] = physical.charge[i];
-            for (j, column) in rows.into_iter().enumerate() {
-                out.conductance[row * width + column] = physical.conductance[i][j];
-                out.capacitance[row * width + column] = physical.capacitance[i][j];
+            for j in 0..4 {
+                out.conductance[self.assembly.current[i][j]] = physical.conductance[i][j];
+                out.capacitance[self.assembly.charge[i][j]] = physical.capacitance[i][j];
             }
         }
         let setup = prepared.physical.setup();
-        for (external, inner, conductance) in [
+        for (index, (external, inner, conductance)) in [
             (0, self.layout.drain, setup.drain_conductance),
             (2, self.layout.source, setup.source_conductance),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Some(branch) = self.assembly.series[index] else {
+                continue;
+            };
             let g = setup.multiplier * conductance;
-            branch(
+            branch.stamp(
                 out.current,
                 out.conductance,
-                external,
-                inner,
                 g * (coordinates[external] - coordinates[inner]),
                 g,
             );
