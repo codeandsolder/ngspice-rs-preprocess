@@ -2528,3 +2528,106 @@ fn simetrix_occurrence_actuals_keep_source_order_and_root_visibility() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() -> Result<()> {
+    use model_normalize_ngspice::NormalizationPass;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    for (name, fixture, reference) in [
+        (
+            "constants",
+            include_str!("fixtures/runtime-builtins/constant-parameter.net"),
+            include_str!("fixtures/runtime-builtins/constant-parameter.csv"),
+        ),
+        (
+            "statistics",
+            include_str!("fixtures/runtime-builtins/gauss-nominal.net"),
+            include_str!("fixtures/runtime-builtins/gauss-nominal.csv"),
+        ),
+        (
+            "unevaluated",
+            include_str!("fixtures/runtime-builtins/gauss-undefined.net"),
+            include_str!("fixtures/runtime-builtins/gauss-undefined.csv"),
+        ),
+        (
+            "limit",
+            include_str!("fixtures/runtime-builtins/limit-order.net"),
+            include_str!("fixtures/runtime-builtins/limit-order.csv"),
+        ),
+        (
+            "lncosh",
+            include_str!("fixtures/runtime-builtins/lncosh-range.net"),
+            include_str!("fixtures/runtime-builtins/lncosh-range.csv"),
+        ),
+        (
+            "temperature",
+            include_str!("fixtures/runtime-builtins/temp-expression.net"),
+            include_str!("fixtures/runtime-builtins/temp-expression.csv"),
+        ),
+        (
+            "formal",
+            include_str!("fixtures/runtime-builtins/formal-shadow.net"),
+            include_str!("fixtures/runtime-builtins/formal-shadow.csv"),
+        ),
+        (
+            "reserved function",
+            include_str!("fixtures/runtime-builtins/function-reservation.net"),
+            include_str!("fixtures/runtime-builtins/function-reservation.csv"),
+        ),
+    ] {
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end") && !line.starts_with(".temp "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix runtime\n.temp 85\n.param sr_simetrix_analysis_temp=12\n.func sr_simetrix_lncosh(x) {x+1}\nVroot root_probe 0 'sr_simetrix_lncosh(sr_simetrix_analysis_temp)'\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert!(
+            bundle
+                .normalization
+                .contains(&NormalizationPass::SimetrixIntrinsics),
+            "{name}"
+        );
+        let mut reference = reference.lines();
+        let probes = reference
+            .next()
+            .context("missing reference header")?
+            .split(',')
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = reference
+            .next()
+            .context("missing reference values")?
+            .split(',')
+            .skip(1)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(
+            dir.path(),
+            text,
+            &format!("op\nwrdata actual.dat {probes} v(root_probe)"),
+        )?;
+        let observed = values(dir.path(), "actual.dat")?;
+        ensure!(observed[0].len() == expected.len() + 2, "{name}");
+        for (&actual, expected) in observed[0][1..]
+            .iter()
+            .zip(expected.into_iter().chain([13.]))
+        {
+            ensure!(
+                (actual - expected).abs() <= 1e-10 + expected.abs() * 1e-9,
+                "{name}: {actual} != {expected}\n{text}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -220,6 +220,8 @@ pub enum NormalizationPass {
     TinaInlineParam,
     /// Lower explicit `PSpice` source semantics to native SPICE.
     PspiceSource,
+    /// Lower `SIMetrix` runtime built-ins for selected source occurrences.
+    SimetrixIntrinsics,
     /// Comment a standalone `.END` so the model remains safe to include.
     StripStandaloneEnd,
     /// Scale proven private differentiator currents and compensate feedback.

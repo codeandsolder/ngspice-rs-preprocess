@@ -39,6 +39,7 @@ mod models;
 mod mos;
 mod projection;
 mod pspice;
+mod simetrix;
 
 pub(super) const HSPICE: DialectContext = DialectContext {
     language: SourceDialect::Hspice,
@@ -1136,6 +1137,7 @@ pub(super) fn prepare(
         budget,
     )?;
     let lowered = lower_expansion(&statements, origins, options.output_bytes, budget)?;
+    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
     let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {

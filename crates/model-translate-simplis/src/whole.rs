@@ -33,7 +33,7 @@ use model_normalize_ngspice::{
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::Serialize;
-pub use simetrix_runtime::lower_simetrix_linked_runtime;
+pub use simetrix_runtime::{lower_simetrix_linked_runtime, project_simetrix_occurrence_rows};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 

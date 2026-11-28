@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 type Names = BTreeMap<String, String>;
 
-/// Bind SIMetrix actual arguments in source order using caller-owned aliases.
+/// Bind `SIMetrix` actual arguments in source order using caller-owned aliases.
+///
 /// Each binding sees the previous bindings, and the final binding of a name
 /// wins. The callback materializes a fresh symbolic alias for each actual.
 ///
