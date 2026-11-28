@@ -177,6 +177,12 @@ impl PreparedInstance {
         &self.setup
     }
 
+    /// Critical junction voltage used by native trial limiting, in volts.
+    #[must_use = "the critical voltage is needed to limit trial junction voltages"]
+    pub fn critical_voltage(&self) -> f64 {
+        self.temperature.vcrit
+    }
+
     /// Validate the constitutive modes required by the quasi-static ABI.
     ///
     /// # Errors

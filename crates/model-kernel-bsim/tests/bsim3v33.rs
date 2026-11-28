@@ -689,3 +689,50 @@ fn native_transient_terminal_currents() -> TestResult {
     assert_eq!(count, 56);
     Ok(())
 }
+
+#[test]
+fn native_observations_share_the_terminal_evaluation() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for squares in [[0., 0.], [1., 0.], [0., 2.], [1., 2.]] {
+            let mut context = model(polarity, 1, 3)?;
+            let template = instance(squares, 2.)?;
+            let physical = context.clone().prepare_instance(&template)?;
+            let model = artifact(&mut context, &template, 1e-12, [22; 16])?;
+            let candidate = model.prepare(&values(&model), 300.15)?;
+            let meta = model.metadata(&candidate)?;
+            assert_eq!(meta.polarity, physical.setup().polarity);
+            assert_eq!(
+                meta.multiplier.to_bits(),
+                physical.setup().multiplier.to_bits()
+            );
+            assert_eq!(meta.vth0.to_bits(), physical.setup().vth0.to_bits());
+            assert_eq!(meta.vcrit.to_bits(), physical.critical_voltage().to_bits());
+            let width = model.descriptor().equations.len();
+            let mut buffer = PointBuffer::new(width)?;
+            for vds in [-0.8, 0.8] {
+                let mut x = vec![0.; width];
+                x[0] = sign * vds;
+                x[1] = sign * 1.5;
+                x[3] = sign * -0.3;
+                x[meta.intrinsic_rows[0]] = sign * (vds - 0.02);
+                x[meta.intrinsic_rows[2]] = sign * 0.01;
+                let expected = sample(&model, &candidate, &x)?;
+                let observation = model.evaluate_observed(&candidate, &x, &mut buffer.point())?;
+                let terminal = meta.intrinsic_rows.map(|row| x[row]);
+                let (_, direct) = physical.terminal_point_observed(terminal, 1e-12)?;
+                assert_eq!(observation, direct);
+                let out = buffer.point();
+                assert_eq!(out.current, expected.current);
+                assert_eq!(out.charge, expected.charge);
+                assert_eq!(out.conductance, expected.conductance);
+                assert_eq!(out.capacitance, expected.capacitance);
+            }
+        }
+    }
+    Ok(())
+}

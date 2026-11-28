@@ -21,3 +21,16 @@ Four artifact tests verify A/B/A candidate isolation, layout edits, both polarit
 The fixture generator is CI-only tooling at `.github/scripts/generate_bsim3v33_oracle.py`, with `--noise` and `--transient` selecting the respective additional fixtures. The noise deck's current-controlled voltage source observes the drain current with unit gain and ideal terminal voltage sources, so channel and flicker generator densities are compared directly (A²/Hz). Across 192 points (two polarities, two temperatures, six noise modes, four signed drain biases and two frequencies), the native reference establishes two details: noise modes 5/6 use the signed polarity-normalized drain voltage, and the strong-inversion flicker law uses the cached **pre-KETA** bulk factor in its denominator but the **post-KETA** `AbovVgst2Vtm` in the channel-density expression. Keep these revision-specific distinctions rather than approximating the native law.
 
 The 56 transient witnesses use independent ideal terminal PWL ramps, two polarities, two temperatures and both orientations, with a 0.2 ps maximum native integration step. All four terminal currents are compared to F + Jq·dV/dt away from ramp endpoints; this exercises dynamic charge rather than merely the small-signal stamp. Solver-owned histories and limiting remain consumer integration work.
+
+### Native observations without a second physical evaluation
+
+The optional typed `ObservedKernel` extension supplies immutable prepared
+metadata and observations from the same point as the conservative F/Q/J
+output. `Artifact::metadata` and `Artifact::evaluate_observed` check exact
+artifact identity; observed evaluation shares the ordinary shape, domain,
+and conservation checks. BSIM3 supplies the intrinsic row map, polarity,
+multiplicity, threshold and critical voltage plus its native DC and charge
+sample (unscaled by multiplicity). Native iteration policy and history remain
+engine-owned. The terminal and common-kernel paths both use one constitutive
+sample, including the selected junction preparation law; neither performs a
+second evaluation to recover observations.

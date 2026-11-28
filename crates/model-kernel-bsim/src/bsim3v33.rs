@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
-    bsim3v33::{Bias, JunctionPreparation, ModelSetup, PreparedInstance},
+    bsim3v33::{Bias, JunctionPreparation, ModelSetup, Point as NativePoint, PreparedInstance},
 };
 use model_kernel_api::{
-    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result,
-    noise::Sink, taylor::TaylorCapability, trial::TrialCapabilities,
+    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel, Parameter, Point,
+    Result, noise::Sink, taylor::TaylorCapability, trial::TrialCapabilities,
 };
 
 use super::{Layout, SeriesNodes, branch, noise::emit};
@@ -33,6 +33,21 @@ pub struct Bsim3V33Prepared {
     physical: PreparedInstance,
     ambient: f64,
     gmin: f64,
+}
+
+/// Prepared physical values needed by native engine trial and history policy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bsim3V33Metadata {
+    /// Intrinsic D/G/S/B coordinates in the artifact equation layout.
+    pub intrinsic_rows: [usize; 4],
+    /// Device polarity, +1 NMOS or -1 PMOS.
+    pub polarity: i8,
+    /// Instance multiplicity; native observations exclude this factor.
+    pub multiplier: f64,
+    /// Instance zero-bias threshold including DELVTO.
+    pub vth0: f64,
+    /// Critical junction voltage for trial limiting.
+    pub vcrit: f64,
 }
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
@@ -229,40 +244,8 @@ impl Kernel for Bsim3V33Kernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
-        let rows = self.rows();
-        let physical = prepared
-            .physical
-            .terminal_point(rows.map(|row| coordinates[row]), prepared.gmin)
-            .map_err(|error| physical_error(&error))?;
-        out.current.fill(0.);
-        out.charge.fill(0.);
-        out.conductance.fill(0.);
-        out.capacitance.fill(0.);
-        let width = self.layout.width;
-        for (i, row) in rows.into_iter().enumerate() {
-            out.current[row] = physical.current[i];
-            out.charge[row] = physical.charge[i];
-            for (j, column) in rows.into_iter().enumerate() {
-                out.conductance[row * width + column] = physical.conductance[i][j];
-                out.capacitance[row * width + column] = physical.capacitance[i][j];
-            }
-        }
-        let setup = prepared.physical.setup();
-        for (external, inner, conductance) in [
-            (0, self.layout.drain, setup.drain_conductance),
-            (2, self.layout.source, setup.source_conductance),
-        ] {
-            let g = setup.multiplier * conductance;
-            branch(
-                out.current,
-                out.conductance,
-                external,
-                inner,
-                g * (coordinates[external] - coordinates[inner]),
-                g,
-            );
-        }
-        Ok(())
+        self.evaluate_observed(prepared, coordinates, out)
+            .map(|_| ())
     }
 
     fn evaluate_noise(
@@ -316,5 +299,63 @@ impl Kernel for Bsim3V33Kernel {
             self.layout.drain,
             self.layout.source,
         )
+    }
+}
+
+impl ObservedKernel for Bsim3V33Kernel {
+    type Metadata = Bsim3V33Metadata;
+    type Observations = NativePoint;
+
+    fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
+        let setup = prepared.physical.setup();
+        Bsim3V33Metadata {
+            intrinsic_rows: self.rows(),
+            polarity: setup.polarity,
+            multiplier: setup.multiplier,
+            vth0: setup.vth0,
+            vcrit: prepared.physical.critical_voltage(),
+        }
+    }
+
+    fn evaluate_observed(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<Self::Observations> {
+        let rows = self.rows();
+        let (physical, observation) = prepared
+            .physical
+            .terminal_point_observed(rows.map(|row| coordinates[row]), prepared.gmin)
+            .map_err(|error| physical_error(&error))?;
+        out.current.fill(0.);
+        out.charge.fill(0.);
+        out.conductance.fill(0.);
+        out.capacitance.fill(0.);
+        let width = self.layout.width;
+        for (i, row) in rows.into_iter().enumerate() {
+            out.current[row] = physical.current[i];
+            out.charge[row] = physical.charge[i];
+            for (j, column) in rows.into_iter().enumerate() {
+                out.conductance[row * width + column] = physical.conductance[i][j];
+                out.capacitance[row * width + column] = physical.capacitance[i][j];
+            }
+        }
+        let setup = prepared.physical.setup();
+        for (external, inner, conductance) in [
+            (0, self.layout.drain, setup.drain_conductance),
+            (2, self.layout.source, setup.source_conductance),
+        ] {
+            let g = setup.multiplier * conductance;
+            branch(
+                out.current,
+                out.conductance,
+                external,
+                inner,
+                g * (coordinates[external] - coordinates[inner]),
+                g,
+            );
+        }
+        Ok(observation)
     }
 }

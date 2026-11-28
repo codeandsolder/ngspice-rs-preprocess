@@ -1,6 +1,6 @@
 //! Conservative intrinsic terminal equations in physical D/G/S/B order.
 
-use super::{Bias, PreparedInstance, Result};
+use super::{Bias, Point, PreparedInstance, Result};
 
 /// Static currents, stored charges and their voltage Jacobians.
 ///
@@ -48,6 +48,20 @@ impl PreparedInstance {
     /// # Errors
     /// Nonphysical inputs, unsupported constitutive mode or nonfinite result.
     pub fn terminal_point(&self, voltage: [f64; 4], gmin: f64) -> Result<TerminalPoint> {
+        self.terminal_point_observed(voltage, gmin)
+            .map(|(terminal, _)| terminal)
+    }
+
+    /// Assemble the terminal residual and return the very same native DC and
+    /// charge sample (before multiplicity and terminal redistribution).
+    ///
+    /// # Errors
+    /// Nonphysical inputs, unsupported constitutive mode or nonfinite result.
+    pub fn terminal_point_observed(
+        &self,
+        voltage: [f64; 4],
+        gmin: f64,
+    ) -> Result<(TerminalPoint, Point)> {
         let [drain, gate, source, bulk] = voltage;
         let sign = f64::from(self.setup().polarity);
         let m = self.setup().multiplier;
@@ -146,6 +160,6 @@ impl PreparedInstance {
                 "nonfinite physical terminal residual or Jacobian".into(),
             ));
         }
-        Ok(result)
+        Ok((result, point))
     }
 }
