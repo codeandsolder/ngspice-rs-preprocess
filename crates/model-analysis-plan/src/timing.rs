@@ -314,7 +314,7 @@ impl TimingLayout {
             })
         };
         let (output, start, legacy_cap) = match self {
-            TimingLayout::Segments { output, start } => (
+            Self::Segments { output, start } => (
                 output
                     .iter()
                     .map(&mut segment)
@@ -322,7 +322,7 @@ impl TimingLayout {
                 start.as_deref().map_or(Ok(0.), &mut resolve)?,
                 None,
             ),
-            TimingLayout::PairOrLegacy { first, second } => {
+            Self::PairOrLegacy { first, second } => {
                 let first = segment(first)?;
                 let second = segment(second)?;
                 // Both legacy positional operands precede the first
