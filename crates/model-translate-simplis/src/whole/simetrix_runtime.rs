@@ -374,6 +374,8 @@ impl Builtins<'_> {
             _ => {
                 if let Some((prefix, expression)) = behavioral_rhs(active) {
                     let expression = self.expression(expression, ExpressionContext::Behavioral)?;
+                    let expression =
+                        lower_simetrix_behavioral_expression(&expression, self.budget)?;
                     Ok(format!("{prefix}{expression}"))
                 } else {
                     self.braced_regions(active)
