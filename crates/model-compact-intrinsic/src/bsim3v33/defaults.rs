@@ -177,6 +177,16 @@ pub struct ModelDefaults {
     pub warnings: Vec<ModelWarning>,
 }
 
+/// Default overlap-capacitance policy. Explicit model coefficients retain
+/// their values under either rule; only omitted coefficients differ.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverlapDefaults {
+    /// Berkeley v3.3 native default: derive the bulk overlap from DWC.
+    Berkeley,
+    /// Zero bulk overlap and nonnegative inferred source/drain overlap.
+    ZeroBulkNonnegative,
+}
+
 impl ModelDefaults {
     /// A numeric model field, including setup defaults and zero initialization.
     /// Flags and VERSION are exposed separately; aliases use the same C ID.
@@ -216,7 +226,27 @@ impl ModelDefaults {
         source: &BoundParameters,
         polarity: MosPolarity,
         nominal_temperature_k: f64,
+        selected: SelectedVersion,
+    ) -> Result<Self> {
+        Self::prepare_with_overlap(
+            source,
+            polarity,
+            nominal_temperature_k,
+            selected,
+            OverlapDefaults::Berkeley,
+        )
+    }
+
+    /// Prepare a model with a separately selected physical overlap-default law.
+    ///
+    /// # Errors
+    /// Wrong variant/scope, invalid nominal temperature, or inconsistent schema.
+    pub fn prepare_with_overlap(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+        nominal_temperature_k: f64,
         _selected: SelectedVersion,
+        overlap_defaults: OverlapDefaults,
     ) -> Result<Self> {
         if source.variant() != ModelVariant::Bsim3V33 || source.scope() != ParameterScope::Model {
             return Err(ModelError::WrongModelScope.into());
@@ -288,12 +318,12 @@ impl ModelDefaults {
         values.cjswg.apply_default(values.cjsw.value);
         values.pbswg.apply_default(values.pbsw.value);
         values.mjswg.apply_default(values.mjsw.value);
-        result.derive_capacitances();
+        result.derive_capacitances(overlap_defaults);
         Ok(result)
     }
 
     // Retain the C rounding order in fringe and overlap calculations.
-    fn derive_capacitances(&mut self) {
+    fn derive_capacitances(&mut self, policy: OverlapDefaults) {
         // A nonpositive TOX/TOXM or negative IJTH is reported by
         // `b3check.c` in the instance phase, with C's own message.
         let tox = self.values.tox.value;
@@ -317,11 +347,17 @@ impl ModelDefaults {
                 } else {
                     0.6 * self.values.xj.value * cox
                 };
-                overlap.value = value;
+                overlap.value = match policy {
+                    OverlapDefaults::Berkeley => value,
+                    OverlapDefaults::ZeroBulkNonnegative => value.max(0.),
+                };
             }
         }
         if !self.values.cgbo.given {
-            self.values.cgbo.value = 2. * self.values.dwc.value * cox;
+            self.values.cgbo.value = match policy {
+                OverlapDefaults::Berkeley => 2. * self.values.dwc.value * cox,
+                OverlapDefaults::ZeroBulkNonnegative => 0.,
+            };
         }
     }
 }

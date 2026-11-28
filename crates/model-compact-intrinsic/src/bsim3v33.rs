@@ -21,10 +21,11 @@ pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
-pub use defaults::{ModelDefaults, ModelWarning, SelectedVersion};
+pub use defaults::{ModelDefaults, ModelWarning, OverlapDefaults, SelectedVersion};
 pub use noise::NoiseDensities;
 pub use setup::{
-    InstanceSetup, JunctionGeometry, JunctionPreparation, ModelSetup, size_dependent_names,
+    InstanceSetup, JunctionGeometry, ModelSetup, OccurrenceModifiers, OccurrencePreparation,
+    size_dependent_names,
 };
 pub use temperature::TemperatureModel;
 
@@ -231,6 +232,12 @@ impl PreparedInstance {
         } else {
             ChargeMode::QuasiStatic
         }
+    }
+
+    /// Absolute temperature of this prepared occurrence, including its offset.
+    #[must_use = "the prepared occurrence temperature is required for thermal evaluation"]
+    pub fn temperature_k(&self) -> f64 {
+        self.temperature.temp
     }
 
     /// The selected model supplies a known channel/flicker noise law.

@@ -18,7 +18,13 @@ pub use model_preprocess_command::{
     AdmissionConfig, AdmittedSource, Cancellation, CommandConfig, ProcessLimits, Resource,
     SourceSession, WorkBudget, WorkLimits,
 };
-pub use model_preprocess_simplis::{LibrarySimulator, ParsedLibrary, source_dialect::PowerTarget};
+pub use model_preprocess_simplis::{
+    LibrarySimulator, ParsedLibrary,
+    source_dialect::{
+        PowerTarget,
+        model_mapping::{HspiceBsim3Deck, ModelTarget},
+    },
+};
 pub use model_translate_simplis::CodeModelRuntime;
 use serde::Serialize;
 use std::{
@@ -184,6 +190,8 @@ pub struct Options {
     pub statistical_sample: Option<StatisticalSample>,
     /// Explicit consumer power-expression contract.
     pub power_target: PowerTarget,
+    /// Explicit prepared-model consumer capability.
+    pub model_target: ModelTarget,
 }
 
 impl Default for Options {
@@ -196,6 +204,7 @@ impl Default for Options {
             device_config: None,
             statistical_sample: None,
             power_target: PowerTarget::NativeNgspice,
+            model_target: ModelTarget::NativeNgspice,
         }
     }
 }
@@ -279,6 +288,8 @@ pub struct PreparedBundle {
     pub format: InputFormat,
     /// Power-expression contract required by the emitted artifact.
     pub power_target: PowerTarget,
+    /// Explicit prepared-model consumer capability.
+    pub model_target: ModelTarget,
     /// Canonical root origin.
     pub origin: PathBuf,
     /// Main artifact (native deck, include, or parsed-library JSON).
@@ -307,6 +318,8 @@ pub struct PreparedBundle {
     /// Exact resistor laws with occurrence-local advisory startup segments.
     /// A consumer must bind the emitted branch anchors before solving.
     pub pwl_resistors: Vec<pwl_resistor::PreparedPwlResistor>,
+    /// Mandatory source-selected BSIM3 model and occurrence recipes.
+    pub bsim3: HspiceBsim3Deck,
 }
 
 impl PreparedBundle {
@@ -569,6 +582,7 @@ fn native_bundle(
     Ok(PreparedBundle {
         format,
         power_target: PowerTarget::NativeNgspice,
+        model_target: ModelTarget::NativeNgspice,
         origin,
         primary: Artifact {
             filename: if kind == RootKind::Deck {
@@ -594,6 +608,7 @@ fn native_bundle(
         analysis_plan: None,
         waveforms,
         pwl_resistors: Vec::new(),
+        bsim3: HspiceBsim3Deck::default(),
     })
 }
 
@@ -681,6 +696,7 @@ pub fn prepare(
         _ => dialect::prepare(&root, request, options, cancellation, &mut session),
     }?;
     result.power_target = options.power_target;
+    result.model_target = options.model_target;
     if request.format == InputFormat::SimetrixDeck
         && options.conditioning == ConditioningPolicy::PrivateDifferentiators
     {

@@ -76,6 +76,7 @@ fn bundle(
     PreparedBundle {
         format,
         power_target: super::PowerTarget::NativeNgspice,
+        model_target: super::ModelTarget::NativeNgspice,
         origin: root.path.clone(),
         primary,
         companions,
@@ -86,6 +87,7 @@ fn bundle(
         analysis_plan: None,
         waveforms: Vec::new(),
         pwl_resistors: Vec::new(),
+        bsim3: super::HspiceBsim3Deck::default(),
     }
 }
 
