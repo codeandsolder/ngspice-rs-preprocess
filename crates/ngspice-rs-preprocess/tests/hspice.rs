@@ -112,13 +112,29 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
     fs::write(&child, "*#PSPICE\n.param other={PWR(-2,2)}\n")?;
     fs::write(
         &root,
-        "Catalog consumption\n.option parhier=local\nV1 in 0 1\nX1 in out test scale=2\nR1 out 0 1k\n.end\n",
+        "Catalog consumption\n.option parhier=local\nV1 in 0 1\nX1 in out test scale=2\nR1 out 0 1k\n.subckt root_unused p n\nR2 p n 2k\n.ends root_unused\n.end\n",
     )?;
     let bundle = compile(&lib, InputFormat::HspiceLibrary)?;
     let parsed = ParsedLibrary::from_json(&bundle.primary.bytes)?;
     assert_eq!(parsed.simulator(), LibrarySimulator::Hspice);
     assert_eq!(parsed.definitions(), 1);
     assert_eq!(parsed.scoped_statements()[0].text, ".param gain='LOG(100)'");
+    let admitted = parsed
+        .source_graph()
+        .context("missing serialized catalog graph")?;
+    assert_eq!(admitted.graph.visits.len(), 2);
+    assert_eq!(admitted.graph.scopes.len(), 2);
+    assert_eq!(admitted.locations.len(), parsed.scoped_statements().len());
+    let mut invalid: serde_json::Value = serde_json::from_slice(&bundle.primary.bytes)?;
+    invalid["source_graph"]["locations"][0]["scope"] = serde_json::json!(1000);
+    assert!(ParsedLibrary::from_json(&serde_json::to_vec(&invalid)?).is_err());
+    let relocated = dir.path().join("relocated");
+    fs::create_dir(&relocated)?;
+    fs::copy(&lib, relocated.join("lib.sp"))?;
+    fs::copy(&child, relocated.join("child.sp"))?;
+    let relocated_bundle = compile(&relocated.join("lib.sp"), InputFormat::HspiceLibrary)?;
+    let relocated_parsed = ParsedLibrary::from_json(&relocated_bundle.primary.bytes)?;
+    assert_eq!(parsed.source_id(), relocated_parsed.source_id());
     let raw_request = Request {
         format: InputFormat::HspiceDeck,
         input: SourceInput::File(root.clone()),
@@ -145,13 +161,46 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
         (actual - 2. * 100_f64.ln()).abs() < 1e-10,
         "{actual} {text}"
     );
-    let Provenance::Native { lines, .. } = &cached.primary.provenance else {
-        anyhow::bail!("missing native spans");
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &cached.primary.provenance
+    else {
+        anyhow::bail!("missing native spans and catalog graph");
     };
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.source.ends_with("child.sp") && line.line == 2)
+    let Provenance::Native {
+        lines: raw_lines,
+        source_graph: Some(raw_graph),
+    } = &raw.primary.provenance
+    else {
+        anyhow::bail!("missing raw catalog graph");
+    };
+    assert_eq!(lines, raw_lines);
+    assert_eq!(graph, raw_graph);
+    assert_eq!(graph.visits.len(), 3);
+    assert_eq!(graph.scopes.len(), 3);
+    let child_origin = lines
+        .iter()
+        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
+        .context("missing child physical origin")?;
+    let child_location = child_origin.linked.context("missing child location")?;
+    let child_visit = &graph.visits[child_location.visit];
+    assert_eq!(child_visit.parent, Some(1));
+    assert_eq!(child_location.scope, 0);
+    let model_scope = graph
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("test"))
+        .context("missing catalog lexical scope")?;
+    assert_eq!(model_scope, 2);
+    assert_eq!(graph.scopes[model_scope].parent, Some(0));
+    assert_eq!(
+        graph.scopes[model_scope]
+            .declaration
+            .as_ref()
+            .context("missing catalog scope declaration")?
+            .visit,
+        1
     );
     Ok(())
 }
@@ -1897,5 +1946,185 @@ R2 b 0 100
     for (&actual, expected) in op[0][1..].iter().zip([0.5, 1. / 3.]) {
         ensure!((actual - expected).abs() < 1e-8, "{op:?}\n{native}");
     }
+    Ok(())
+}
+
+#[test]
+fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("lt.lib");
+    fs::write(
+        &child,
+        r#"*#LTSPICE
+.subckt cell p n w o params: factor=1
+.param local={limit(factor,10,1)}
+R1 p n {1k*local} noiseless
+L1 p o {local*1m} Rser={local*10}
+Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
+.ends cell
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed LTspice waveform and series topology
+.option parhier=global
+.param factor=9
+.inc lt.lib
+V1 p1 0 DC 1 AC 1
+V2 p2 0 DC 1 AC 1
+X1 p1 0 w1 o1 cell factor=2
+X2 p2 0 w2 o2 cell factor=4
+Rload1 o1 0 100
+Rload2 o2 0 100
+Rw1 w1 0 1k
+Rw2 w2 0 1k
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing source graph");
+    };
+    assert_eq!(native.lines().count(), lines.len());
+    let path = child.canonicalize()?;
+    let parasitics = native
+        .lines()
+        .zip(lines)
+        .filter(|(line, _)| line.to_ascii_lowercase().starts_with("r__l1_rser"))
+        .collect::<Vec<_>>();
+    assert_eq!(parasitics.len(), 2, "{native}");
+    for (_, origin) in parasitics {
+        assert_eq!(origin.source, path);
+        assert_eq!(origin.line, 5);
+        let location = origin.linked.context("missing parasitic source location")?;
+        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
+    }
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut resolved = Vec::new();
+    for waveform in &bundle.waveforms {
+        assert_eq!(waveform.scope.len(), 1);
+        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
+        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
+        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        resolved.push((value.startup, value.dc));
+    }
+    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    measure_native(
+        dir.path(),
+        native,
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+    )?;
+    let op = values(dir.path(), "op.dat")?;
+    for (&actual, expected) in op[0][1..].iter().zip([100. / 120., 100. / 140., 12., 14.]) {
+        ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
+    }
+    for row in values(dir.path(), "ac.dat")? {
+        let omega = row[0] * std::f64::consts::TAU;
+        for (index, factor) in [(1, 2.), (3, 4.)] {
+            let re = 10.0_f64.mul_add(factor, 100.);
+            let im = omega * factor * 1e-3;
+            let scale = 100. / re.mul_add(re, im * im);
+            for (&actual, expected) in row[index..index + 2].iter().zip([scale * re, -scale * im]) {
+                ensure!((actual - expected).abs() <= 1e-8, "{row:?}\n{native}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ltspice_deferred_diode_identity_survives_nested_resource_overrides() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, linked_source::SourceDialect, parameter_scope::ModelLibrary,
+    };
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("lt.lib");
+    fs::write(
+        &child,
+        r#"*#LTSPICE
+.subckt foreign p n params: sel=1
+.model same D(Ron=2 Roff=100 Vfwd=1 LEVEL=2 LEVEL={sel})
+D1 p n same
+.ends foreign
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Three diode occurrences
+.option parhier=global
+.param sel=99
+.inc lt.lib
+X1 a 0 foreign sel=1
+X2 b 0 foreign sel=2
+.model same D(IS=1p)
+D3 c 0 same
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(bundle.model_selections.len(), 2);
+    let lt = bundle
+        .model_selections
+        .iter()
+        .find(|selection| selection.context.language == SourceDialect::Ltspice)
+        .context("missing LTspice selection")?;
+    assert_eq!(lt.mapping.device, Device::LtspiceDiode);
+    assert_eq!(lt.scope, ["foreign"]);
+    assert_eq!(lt.declared_level, None);
+    assert_eq!(
+        lt.card
+            .parameters
+            .iter()
+            .filter(|field| field.name.eq_ignore_ascii_case("level"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        lt.linked
+            .context("missing model declaration location")?
+            .scope,
+        1
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut levels = Vec::new();
+    for model in &library.models {
+        if model.card.family.eq_ignore_ascii_case("ltspice_diode") {
+            let setters = model
+                .card
+                .parameters
+                .iter()
+                .filter(|field| field.name.eq_ignore_ascii_case("level"))
+                .collect::<Vec<_>>();
+            assert_eq!(setters.len(), 2);
+            let expression = setters[1]
+                .expression
+                .as_deref()
+                .context("missing bound LEVEL setter")?;
+            levels.push(library.evaluate_scalar(0, expression, &[])?);
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    assert_eq!(levels, [1., 2.], "{native}");
+    assert_eq!(native.matches("ltspice_diode").count(), 2);
+    assert!(
+        native
+            .lines()
+            .any(|line| line.starts_with(".model ") && line.contains("LEVEL=3")),
+        "{native}"
+    );
     Ok(())
 }

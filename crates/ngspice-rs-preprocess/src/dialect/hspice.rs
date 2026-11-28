@@ -17,6 +17,7 @@ use model_normalize_ngspice::{
         parse_parameter_fields,
     },
     statement_token_spans,
+    waveform::PreparedWaveform,
 };
 use model_preprocess_simplis::{
     LibrarySourceGraph, lower_spice_expression, parse_standalone_library,
@@ -33,8 +34,10 @@ use std::{
 mod analysis;
 mod bsim4_catalog;
 mod hierarchy;
+mod ltspice;
 mod models;
 mod mos;
+mod projection;
 mod pspice;
 
 pub(super) const HSPICE: DialectContext = DialectContext {
@@ -497,6 +500,7 @@ fn map_values(
             Some(b'D') => start(4),
             Some(b'W') => start(5),
             Some(b'S') => start(6),
+            Some(b'K') => ranges.last().map_or(text.len(), |range| range.start),
             _ => text.len(),
         },
     };
@@ -632,7 +636,8 @@ fn validate_device(
                     | b'X'
                     | b'D'
                     | b'M'
-            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W'),
+            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W')
+                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K'),
             "HSPICE device {command} requires qualified model/device lowering"
         );
         if language == SourceDialect::Hspice && kind == b'D' {
@@ -658,7 +663,10 @@ fn lower_card(
     ensure!(
         matches!(
             context.language,
-            SourceDialect::Hspice | SourceDialect::Pspice | SourceDialect::Simetrix
+            SourceDialect::Hspice
+                | SourceDialect::Pspice
+                | SourceDialect::Simetrix
+                | SourceDialect::Ltspice
         ),
         "foreign source dialect {:?} requires physical occurrence lowering",
         context.language
@@ -681,7 +689,10 @@ fn lower_card(
     {
         bail!("HSPICE scoped parameters/options require hierarchy lowering");
     }
-    if context.language == SourceDialect::Pspice {
+    if matches!(
+        context.language,
+        SourceDialect::Pspice | SourceDialect::Ltspice
+    ) {
         validate_device(&command, text, &fields, context.language)?;
         ensure!(
             !command.starts_with('.')
@@ -695,8 +706,10 @@ fn lower_card(
                         | ".END"
                         | ".IC"
                         | ".NODESET"
-                ),
-            "unqualified PSpice directive in occurrence-bound deck {command}"
+                )
+                || context.language == SourceDialect::Ltspice && command == ".BACKANNO",
+            "unqualified {:?} directive in occurrence-bound deck {command}",
+            context.language,
         );
         return Ok(text.to_owned());
     }
@@ -788,6 +801,7 @@ struct LoweredExpansion {
     /// Keys index the emitted logical source rows before occurrence binding.
     selections: SelectedModels,
     transfers: BTreeMap<usize, ControlledTransfer>,
+    waveforms: BTreeMap<usize, PreparedWaveform>,
     device_identities: Vec<DeviceIdentity>,
     state: DeckOptions,
 }
@@ -909,6 +923,14 @@ fn lower_expansion(
             && statement.context.language == SourceDialect::Pspice
         {
             statement.text.clone()
+        } else if analysis_plan::command(&statement.text) == ".MODEL"
+            && statement.context.language == SourceDialect::Ltspice
+        {
+            let mut selection = ModelSelection::from_ltspice(statement, &scope, budget)
+                .with_context(|| format!("{}:{}", statement.source, statement.first_line))?;
+            selection.linked = origin.linked;
+            selections.insert(origins.len(), selection);
+            statement.text.clone()
         } else if analysis_plan::command(&statement.text) == ".MODEL" {
             let (text, mut selection) = models::lower(
                 statement,
@@ -960,6 +982,7 @@ fn lower_expansion(
         contexts,
         selections,
         transfers: BTreeMap::new(),
+        waveforms: BTreeMap::new(),
         device_identities: Vec::new(),
         state,
     })
@@ -1114,10 +1137,12 @@ pub(super) fn prepare(
     let original = analysis::original_statements(&statements, &origins, budget)?;
     let lowered = lower_expansion(&statements, origins, options.output_bytes, budget)?;
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
         mut bytes,
         mut origins,
         mut dialects,
+        waveforms,
     } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
     let LoweredExpansion {
         selections,
@@ -1157,6 +1182,7 @@ pub(super) fn prepare(
     )?;
     bundle.model_selections = selections.into_values().collect();
     bundle.device_identities = device_identities;
+    bundle.waveforms.extend(waveforms);
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)
 }

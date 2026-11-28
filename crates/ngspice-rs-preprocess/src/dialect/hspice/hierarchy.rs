@@ -10,6 +10,7 @@ use model_normalize_ngspice::{
     model_card::{parse_assignments, parse_model_card, positional_prefix},
     parameter_scope::{ModelLibrary, SubcircuitIndex},
     statement_token_spans,
+    waveform::{PreparedWaveform, WaveformSpec},
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
@@ -280,6 +281,9 @@ struct Binder<'a> {
     contexts: &'a [DialectContext],
     selections: &'a SelectedModels,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
+    waveforms: &'a BTreeMap<usize, PreparedWaveform>,
+    bound_waveforms: Vec<PreparedWaveform>,
+    native_scopes: Vec<String>,
     transfer_emitter: TransferEmitter<'a>,
     definitions: Vec<Definition>,
     known_functions: Arc<BTreeSet<String>>,
@@ -680,6 +684,7 @@ impl<'a> Binder<'a> {
         let visible = self.visible(scope, parent, root, actuals)?;
         let native_name = self.fresh('s')?;
         self.active.push(scope);
+        self.native_scopes.push(native_name.clone());
         self.enter_models(scope, &visible)?;
         let mut header = format!(".subckt {native_name}");
         for port in &self.source.scopes[scope].ports {
@@ -703,6 +708,7 @@ impl<'a> Binder<'a> {
         }
         body.push(self.account(format!(".ends {native_name}"), closing)?);
         self.active.pop();
+        self.native_scopes.pop();
         self.model_frames.pop();
         self.emitted_definitions.extend(body);
         let mut call = instance.0.to_owned();
@@ -738,6 +744,38 @@ impl<'a> Binder<'a> {
         Ok(Some(result))
     }
 
+    fn bind_waveform(&mut self, line: usize, names: &Scope) -> Result<()> {
+        let Some(declaration) = self.waveforms.get(&line) else {
+            return Ok(());
+        };
+        let mut waveform = declaration.clone();
+        let WaveformSpec::Ltspice(spec) = &mut waveform.spec else {
+            anyhow::bail!("unqualified occurrence waveform projection");
+        };
+        spec.map_scalars(|value| names.expression(value))?;
+        waveform.dc_override = waveform
+            .dc_override
+            .as_deref()
+            .map(|value| names.expression(value))
+            .transpose()?;
+        waveform.idle_in_pop = names.expression(&waveform.idle_in_pop)?;
+        // Specialized definitions are emitted at root, even for nested calls.
+        waveform.scope = self.native_scopes.last().cloned().into_iter().collect();
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(
+            Resource::EmittedBytes,
+            waveform
+                .source
+                .len()
+                .saturating_add(waveform.artifact.len()),
+        )?;
+        for part in &waveform.scope {
+            self.budget.charge(Resource::EmittedBytes, part.len())?;
+        }
+        self.bound_waveforms.push(waveform);
+        Ok(())
+    }
+
     fn card(
         &mut self,
         owner: usize,
@@ -762,13 +800,14 @@ impl<'a> Binder<'a> {
         if let Some(transfer) = self.bind_transfer(line, names, multiplier)? {
             return Ok(transfer);
         }
+        self.bind_waveform(line, names)?;
         let language = self.contexts[line].language;
         let bound = self.model_reference(owner, text, language)?;
         let bound = bind_values(&bound, language, names, self.limit, self.budget)?;
         multiplier_card(&bound, multiplier)
     }
 
-    fn finish(mut self, mos_options: &mos::Options) -> Result<Rows> {
+    fn finish(mut self, mos_options: &mos::Options) -> Result<(Rows, Vec<PreparedWaveform>)> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
@@ -811,7 +850,7 @@ impl<'a> Binder<'a> {
             self.budget,
         )?;
         models::resolve_breakdown(&mut result, self.selections, &library, self.budget)?;
-        Ok(result)
+        Ok((result, self.bound_waveforms))
     }
 }
 
@@ -860,6 +899,7 @@ pub(super) struct BoundExpansion {
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
+    pub waveforms: Vec<PreparedWaveform>,
 }
 
 pub(super) fn bind(
@@ -873,6 +913,7 @@ pub(super) fn bind(
         contexts,
         selections,
         transfers,
+        waveforms,
         state,
         ..
     } = lowered;
@@ -914,6 +955,9 @@ pub(super) fn bind(
         contexts,
         selections,
         transfers,
+        waveforms,
+        bound_waveforms: Vec::new(),
+        native_scopes: Vec::new(),
         transfer_emitter: TransferEmitter::new(bytes, budget),
         definitions,
         known_functions,
@@ -929,12 +973,13 @@ pub(super) fn bind(
         emitted_bytes: 0,
         limit,
     };
-    let rows = binder.finish(&state.mos)?;
-    project_bound_rows(rows, origins, contexts, limit, budget)
+    let (rows, waveforms) = binder.finish(&state.mos)?;
+    project_bound_rows(rows, waveforms, origins, contexts, limit, budget)
 }
 
 fn project_bound_rows(
     rows: Rows,
+    waveforms: Vec<PreparedWaveform>,
     origins: &[OriginLine],
     contexts: &[DialectContext],
     limit: usize,
@@ -962,12 +1007,17 @@ fn project_bound_rows(
             )?;
             output.extend_from_slice(text.as_bytes());
             output.push(b'\n');
-            dialects.push(
-                contexts
-                    .get(line)
-                    .context("missing bound row dialect")?
-                    .language,
-            );
+            let language = contexts
+                .get(line)
+                .context("missing bound row dialect")?
+                .language;
+            // LTspice physical projection already ran; a second application
+            // would add another default inductor resistance.
+            dialects.push(if language == SourceDialect::Ltspice {
+                SourceDialect::Native
+            } else {
+                language
+            });
             mapped.push(
                 origins
                     .get(line)
@@ -980,5 +1030,6 @@ fn project_bound_rows(
         bytes: output,
         origins: mapped,
         dialects,
+        waveforms,
     })
 }
