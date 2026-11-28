@@ -18,6 +18,43 @@ use std::sync::Arc;
 
 type Names = BTreeMap<String, String>;
 
+/// Bind SIMetrix actual arguments in source order using caller-owned aliases.
+/// Each binding sees the previous bindings, and the final binding of a name
+/// wins. The callback materializes a fresh symbolic alias for each actual.
+///
+/// # Errors
+/// Malformed or reserved parameter names, binding failure, or exhausted budget.
+pub fn bind_ordered_actuals(
+    actual_text: &str,
+    caller_names: &BTreeMap<String, String>,
+    budget: &WorkBudget,
+    mut bind: impl FnMut(usize, &str, &str, &BTreeMap<String, String>) -> Result<String>,
+) -> Result<BTreeMap<String, String>> {
+    budget.charge(Resource::GeneratedNodes, caller_names.len())?;
+    for (key, value) in caller_names {
+        budget.charge(
+            Resource::EmittedBytes,
+            key.len().saturating_add(value.len()),
+        )?;
+    }
+    budget.charge(Resource::ScannedBytes, actual_text.len())?;
+    let mut visible = caller_names.clone();
+    let mut actuals = BTreeMap::new();
+    for (index, (name, expression)) in parameter_assignments(actual_text)?.into_iter().enumerate() {
+        validate_simetrix_parameter_name(name)?;
+        budget.charge(Resource::GeneratedNodes, 2)?;
+        let alias = bind(index, name, expression, &visible)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            name.len().saturating_add(alias.len()).saturating_mul(2),
+        )?;
+        let key = name.to_ascii_uppercase();
+        visible.insert(key.clone(), alias.clone());
+        actuals.insert(key, alias);
+    }
+    Ok(actuals)
+}
+
 #[derive(Clone, Debug, Default)]
 struct Symbols {
     parameters: BTreeSet<String>,
@@ -532,38 +569,30 @@ impl RuntimeScope {
         instance: &str,
         actual_text: &str,
     ) -> Result<(String, String)> {
-        self.budget
-            .charge(Resource::GeneratedNodes, self.names.len())?;
-        for (key, value) in &self.names {
-            self.budget.charge(
-                Resource::EmittedBytes,
-                key.len().saturating_add(value.len()),
-            )?;
-        }
-        self.budget
-            .charge(Resource::ScannedBytes, actual_text.len())?;
-        let mut visible = self.names.clone();
-        let mut actuals = BTreeMap::new();
         let mut declarations = String::new();
-        for (index, (name, expression)) in
-            parameter_assignments(actual_text)?.into_iter().enumerate()
-        {
-            self.budget.charge(Resource::GeneratedNodes, 2)?;
-            self.budget
-                .charge(Resource::EmittedBytes, name.len().saturating_add(56))?;
-            let temporary = generated_name("sra", &self.identity, &format!("{instance}:{index}"));
-            let expression = rewrite_expression(expression, &visible, &self.budget)?;
-            self.budget.charge(
-                Resource::EmittedBytes,
-                temporary
-                    .len()
-                    .saturating_add(expression.len())
-                    .saturating_add(11),
-            )?;
-            writeln!(declarations, ".param {temporary}={}", braced(&expression))?;
-            visible.insert(name.to_ascii_uppercase(), temporary.clone());
-            actuals.insert(callee.lookup(name)?, temporary);
-        }
+        let actuals = bind_ordered_actuals(
+            actual_text,
+            &self.names,
+            &self.budget,
+            |index, _, expression, visible| {
+                let temporary =
+                    generated_name("sra", &self.identity, &format!("{instance}:{index}"));
+                let expression = rewrite_expression(expression, visible, &self.budget)?;
+                self.budget.charge(
+                    Resource::EmittedBytes,
+                    temporary
+                        .len()
+                        .saturating_add(expression.len())
+                        .saturating_add(11),
+                )?;
+                writeln!(declarations, ".param {temporary}={}", braced(&expression))?;
+                Ok(temporary)
+            },
+        )?;
+        let actuals = actuals
+            .iter()
+            .map(|(name, temporary)| Ok((callee.lookup(name)?, temporary)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut arguments = String::new();
         for (name, temporary) in actuals {
             self.budget.charge(

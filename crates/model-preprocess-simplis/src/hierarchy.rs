@@ -1517,7 +1517,7 @@ pub fn project_spice_resource(
     Ok((context, statements))
 }
 
-pub use runtime_params::{BoundExpression, FunctionAlias};
+pub use runtime_params::{BoundExpression, FunctionAlias, bind_ordered_actuals};
 
 /// Rewrite distinct scalar and user-function namespaces in source expressions,
 /// collecting call dependencies without substituting function bodies.

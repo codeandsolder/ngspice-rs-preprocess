@@ -291,12 +291,16 @@ impl Scope {
     }
 
     pub(super) fn expression(&self, value: &str) -> Result<String> {
+        self.expression_with_names(value, &self.names)
+    }
+
+    pub(super) fn expression_with_names(&self, value: &str, names: &Names) -> Result<String> {
         if self.known.is_empty() {
-            return rewrite_parameter_symbols(value, &self.names, false, &self.budget);
+            return rewrite_parameter_symbols(value, names, false, &self.budget);
         }
         self.validate(rewrite_bound_symbols(
             value,
-            &self.names,
+            names,
             &self.aliases,
             false,
             &self.budget,

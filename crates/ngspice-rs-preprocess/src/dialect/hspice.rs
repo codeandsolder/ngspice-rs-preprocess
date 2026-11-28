@@ -658,11 +658,6 @@ fn lower_card(
         "foreign source dialect {:?} requires physical occurrence lowering",
         context.language
     );
-    ensure!(
-        context.language != SourceDialect::Simetrix
-            || !(command == ".SUBCKT" || command.starts_with('X')),
-        "SIMetrix hierarchy requires its own occurrence binding"
-    );
     let fields = statement_token_spans(text)?;
     if command == ".SUBCKT" {
         state.depth += 1;

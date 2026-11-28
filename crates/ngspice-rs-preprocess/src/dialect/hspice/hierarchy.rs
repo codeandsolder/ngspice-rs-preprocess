@@ -14,8 +14,9 @@ use model_normalize_ngspice::{
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
-    rewrite_parameter_symbols,
+    bind_ordered_actuals, rewrite_parameter_symbols,
     source_dialect::{DialectContext, SourceDialect, model_mapping::Device},
+    validate_simetrix_parameter_name,
 };
 use std::fmt::Write as _;
 use std::{
@@ -56,6 +57,7 @@ fn collect_parameters(
     fields: &str,
     line: usize,
     actual: bool,
+    language: SourceDialect,
     parameters: &mut Parameters,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -67,6 +69,13 @@ fn collect_parameters(
             name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic),
             "invalid HSPICE parameter name {name}"
         );
+        if language == SourceDialect::Simetrix {
+            validate_simetrix_parameter_name(&name)?;
+            ensure!(
+                !parameters.contains_key(&name),
+                "duplicate SIMetrix parameter {name}"
+            );
+        }
         parameters.insert(
             name,
             Parameter {
@@ -82,6 +91,7 @@ fn collect_parameters(
 fn collect_definitions(
     source: &ModelLibrary,
     lines: &[&str],
+    contexts: &[DialectContext],
     native_functions: &BTreeSet<String>,
     budget: &WorkBudget,
 ) -> Result<Vec<Definition>> {
@@ -111,6 +121,7 @@ fn collect_definitions(
                 fields,
                 line,
                 false,
+                contexts[line].language,
                 &mut definitions[owner].parameters,
                 budget,
             )?;
@@ -129,6 +140,7 @@ fn collect_definitions(
                     tail,
                     line,
                     false,
+                    contexts[line].language,
                     &mut definitions[owner].parameters,
                     budget,
                 )?;
@@ -390,7 +402,10 @@ impl<'a> Binder<'a> {
         // that definition. Only main-circuit declarations are inherited;
         // actual argument expressions still evaluate in the calling instance.
         // PSpice A/D Reference Guide 10.5, .SUBCKT and X, pp. 99–101, 317.
-        let parent = if self.definition_language(scope) == SourceDialect::Pspice {
+        let parent = if matches!(
+            self.definition_language(scope),
+            SourceDialect::Pspice | SourceDialect::Simetrix
+        ) {
             root
         } else {
             caller
@@ -629,6 +644,40 @@ impl<'a> Binder<'a> {
         Ok(output)
     }
 
+    fn call_actuals(&mut self, fields: &str, line: usize, caller: &Scope) -> Result<Parameters> {
+        let language = self.contexts[line].language;
+        if language != SourceDialect::Simetrix {
+            let mut actuals = Parameters::new();
+            collect_parameters(fields, line, true, language, &mut actuals, self.budget)?;
+            return Ok(actuals);
+        }
+        let budget = self.budget;
+        let actuals = bind_ordered_actuals(
+            fields,
+            &caller.names,
+            budget,
+            |_, _, expression, visible| {
+                let expression = caller.expression_with_names(expression, visible)?;
+                let alias = self.fresh('a')?;
+                self.declare(&alias, &expression, line)?;
+                Ok(alias)
+            },
+        )?;
+        Ok(actuals
+            .into_iter()
+            .map(|(name, value)| {
+                (
+                    name,
+                    Parameter {
+                        value,
+                        line,
+                        actual: true,
+                    },
+                )
+            })
+            .collect())
+    }
+
     fn call(
         &mut self,
         owner: usize,
@@ -660,8 +709,7 @@ impl<'a> Binder<'a> {
         );
         let _depth = self.budget.enter()?;
         self.budget.charge(Resource::EvaluationSteps, 1)?;
-        let mut actuals = Parameters::new();
-        collect_parameters(fields, line, true, &mut actuals, self.budget)?;
+        let mut actuals = self.call_actuals(fields, line, parent)?;
         // HSPICE X syntax gives M a separate physical multiplier meaning.
         // PSpice X PARAMS: values are ordinary actual arguments; do not turn
         // them into a multiplier or apply the HSPICE XMULT_IN_EXP option.
@@ -938,7 +986,7 @@ pub(super) fn bind(
         index.duplicates().is_empty(),
         "duplicate HSPICE lexical subcircuit declaration"
     );
-    let definitions = collect_definitions(&source, &lines, native_functions, budget)?;
+    let definitions = collect_definitions(&source, &lines, contexts, native_functions, budget)?;
     let lower = text.to_ascii_lowercase();
     let mut prefix = String::from("hspbind_");
     while lower.contains(&prefix) {

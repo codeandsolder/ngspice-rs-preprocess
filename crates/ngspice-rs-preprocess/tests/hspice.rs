@@ -2475,3 +2475,56 @@ X2 d2 g 0 0 cell gain=4
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_occurrence_actuals_keep_source_order_and_root_visibility() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    // These are the measured SIMetrix runtime-parameter cases, admitted
+    // under an HSPICE root with the opposite (global) parameter policy.
+    for (name, fixture, expected) in [
+        (
+            "duplicate",
+            include_str!("fixtures/runtime-parameters/duplicate-actual.net"),
+            2.5,
+        ),
+        (
+            "forward",
+            include_str!("fixtures/runtime-parameters/forward-actual.net"),
+            10. / 11.,
+        ),
+        (
+            "self",
+            include_str!("fixtures/runtime-parameters/actual-self.net"),
+            10. / 11.,
+        ),
+        (
+            "nested",
+            include_str!("fixtures/runtime-parameters/nested-global-shadow.net"),
+            10. / 6.,
+        ),
+    ] {
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix hierarchy\n.option parhier=global\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(dir.path(), text, "op\nwrdata actual.dat v(x)")?;
+        let observed = values(dir.path(), "actual.dat")?;
+        ensure!(
+            (observed[0][1] - expected).abs() < 1e-8,
+            "{name}: {observed:?} != {expected}\n{text}"
+        );
+    }
+    Ok(())
+}
