@@ -1971,16 +1971,16 @@ Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
     )?;
     fs::write(
         dir.path().join("ps.lib"),
-        "*#PSPICE\n.param ps_gain={PWR(-2,2)}\nEps table_out 0 TABLE {V(p1)} = (0,0) (2,{ps_gain+2}) (3,9)\nRps table_out 0 1k\n",
+        "*#PSPICE\n.param ps_gain={PWR(-2,2)}\nEps table_out 0 TABLE {V(p1)} = (0,0) (2,{ps_gain+2}) (3,9)\nRps table_out 0 1k\nEstep step_out 0 VALUE={STP(V(p1))}\nRstep step_out 0 1k\n",
     )?;
     fs::write(
         &root,
         r#"Mixed LTspice waveform and series topology
 .option parhier=global
 .param factor=9
-.func min(a,b) {42}
-.func pow(a,b) {99}
-Vroot rootval 0 'min(1,2)+pow(2,2)'
+.func u(x) {42}
+.func lt_intrinsic_limit(x,a,b) {99}
+Vroot rootval 0 'u(1)+lt_intrinsic_limit(1,2,3)'
 Rroot rootval 0 1k
 .inc lt.lib
 .inc ps.lib
@@ -2048,12 +2048,13 @@ Rw2 w2 0 1k
     measure_native(
         dir.path(),
         native,
-        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval) v(step_out)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
     )?;
     let op = values(dir.path(), "op.dat")?;
-    for (&actual, expected) in op[0][1..]
-        .iter()
-        .zip([100. / 120., 100. / 140., 12., 14., 3., 141.])
+    for (&actual, expected) in
+        op[0][1..]
+            .iter()
+            .zip([100. / 120., 100. / 140., 12., 14., 3., 141., 1.])
     {
         ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
     }
