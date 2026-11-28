@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
-    bsim3v33::{Bias, ModelSetup, PreparedInstance},
+    bsim3v33::{Bias, JunctionPreparation, ModelSetup, PreparedInstance},
 };
 use model_kernel_api::{
     ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result,
@@ -21,6 +21,7 @@ use super::{Layout, SeriesNodes, branch, noise::emit};
 #[derive(Debug)]
 pub struct Bsim3V33Kernel {
     context: ModelSetup,
+    junctions: Option<Arc<dyn JunctionPreparation>>,
     template: BoundParameters,
     real_names: Vec<&'static str>,
     layout: Layout,
@@ -62,13 +63,49 @@ pub fn artifact(
     gmin: f64,
     fingerprint: [u8; 16],
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+    compile(context, template, gmin, fingerprint, None)
+}
+
+/// Compile a v3.3 channel with an independently selected junction policy.
+/// Both reference and edited candidates run the same preparation law.
+///
+/// # Errors
+/// Invalid inputs, unavailable physical mode or invalid artifact descriptor.
+pub fn artifact_with_junctions(
+    context: &mut ModelSetup,
+    template: &BoundParameters,
+    gmin: f64,
+    fingerprint: [u8; 16],
+    junctions: Arc<dyn JunctionPreparation>,
+) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+    compile(context, template, gmin, fingerprint, Some(junctions))
+}
+
+fn prepare_physical(
+    context: &mut ModelSetup,
+    instance: &BoundParameters,
+    junctions: Option<&dyn JunctionPreparation>,
+) -> Result<PreparedInstance> {
+    let result = if let Some(policy) = junctions {
+        context.prepare_instance_with_junctions(instance, policy)
+    } else {
+        context.prepare_instance(instance)
+    };
+    result.map_err(|error| physical_error(&error))
+}
+
+fn compile(
+    context: &mut ModelSetup,
+    template: &BoundParameters,
+    gmin: f64,
+    fingerprint: [u8; 16],
+    junctions: Option<Arc<dyn JunctionPreparation>>,
+) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
     if !gmin.is_finite() || gmin < 0. {
         return Err(Error::Domain("BSIM3 gmin".into()));
     }
     let mut next = context.clone();
-    let reference = next
-        .prepare_instance(template)
-        .map_err(|error| physical_error(&error))?;
+    let reference = prepare_physical(&mut next, template, junctions.as_deref())?;
     reference
         .validate_quasi_static()
         .map_err(|error| physical_error(&error))?;
@@ -109,6 +146,7 @@ pub fn artifact(
         descriptor,
         Bsim3V33Kernel {
             context: context.clone(),
+            junctions,
             template: template.clone(),
             real_names,
             layout,
@@ -165,9 +203,11 @@ impl Kernel for Bsim3V33Kernel {
             .context
             .at_temperature(ambient_kelvin)
             .map_err(|error| physical_error(&error))?;
-        let physical = context
-            .prepare_instance(&self.candidate(values)?)
-            .map_err(|error| physical_error(&error))?;
+        let physical = prepare_physical(
+            &mut context,
+            &self.candidate(values)?,
+            self.junctions.as_deref(),
+        )?;
         physical
             .validate_quasi_static()
             .map_err(|error| physical_error(&error))?;

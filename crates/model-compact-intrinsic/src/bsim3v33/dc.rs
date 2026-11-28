@@ -186,7 +186,12 @@ impl DcModel<'_> {
     /// # Errors
     /// A nonfinite intermediate that C would silently propagate into the
     /// matrix.
-    pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<DcEvaluation> {
+    pub fn evaluate(
+        &self,
+        bias: Bias,
+        gmin: f64,
+        [drain, source]: [crate::MosJunctionPoint; 2],
+    ) -> Result<DcEvaluation> {
         let p = self.setup;
         let m = self.model;
         let t = self.temperature;
@@ -198,40 +203,10 @@ impl DcModel<'_> {
         let tnom = t.tnom;
         let factor1 = t.factor1;
 
-        // Source/drain junction diode DC model begins.
-        let nvtm = vtm * m.values.nj.value;
-        let source_sat_current = p.source_sat_current;
-        let drain_sat_current = p.drain_sat_current;
-        let vbd_in = bias.vbs - bias.vds;
-
-        let junction = |sat: f64, v: f64, vjsm: f64, isevjsm: f64| {
-            if sat <= 0.0 {
-                return (gmin, gmin * v);
-            }
-            // IJTH==0 and below-breakdown share C's exponential branch.
-            if m.values.ijth.value == 0.0 || v < vjsm {
-                let argument = v / nvtm;
-                // Near zero, exp(x) - 1 loses the entire junction current.
-                // Away from zero keep exp itself: exp_m1(x) + 1 would erase
-                // a small but nonzero reverse-bias differential conductance.
-                let (ev, excess) = if argument.abs() <= std::f64::consts::LN_2 {
-                    let excess = argument.exp_m1();
-                    (1.0 + excess, excess)
-                } else {
-                    let ev = argument.exp();
-                    (ev, ev - 1.0)
-                };
-                (sat * ev / nvtm + gmin, gmin.mul_add(v, sat * excess))
-            } else {
-                let t0 = isevjsm / nvtm;
-                (
-                    t0 + gmin,
-                    gmin.mul_add(v, t0.mul_add(v - vjsm, isevjsm - sat)),
-                )
-            }
-        };
-        let (gbs, cbs) = junction(source_sat_current, bias.vbs, p.vjsm, p.isevjsm);
-        let (gbd, cbd) = junction(drain_sat_current, vbd_in, p.vjdm, p.isevjdm);
+        let gbs = source.conductance_s + gmin;
+        let gbd = drain.conductance_s + gmin;
+        let cbs = gmin.mul_add(bias.vbs, source.current_a);
+        let cbd = gmin.mul_add(bias.vbs - bias.vds, drain.current_a);
 
         // Normal versus inverse mode. The inverse case mirrors gate/drain.
         let (mode, vds, vgs, vbs) = if bias.vds >= 0.0 {

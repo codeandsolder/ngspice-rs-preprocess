@@ -23,7 +23,9 @@ pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
 pub use defaults::{ModelDefaults, ModelWarning};
 pub use noise::NoiseDensities;
-pub use setup::{InstanceSetup, ModelSetup, size_dependent_names};
+pub use setup::{
+    InstanceSetup, JunctionGeometry, JunctionPreparation, ModelSetup, size_dependent_names,
+};
 pub use temperature::TemperatureModel;
 
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
@@ -159,6 +161,7 @@ pub struct PreparedInstance {
     model: Arc<ModelDefaults>,
     temperature: Arc<TemperatureModel>,
     setup: InstanceSetup,
+    junction_noise_compatible: bool,
 }
 
 /// One consistent DC and charge evaluation of the same intrinsic bias.
@@ -201,7 +204,7 @@ impl PreparedInstance {
     /// The selected model supplies a known channel/flicker noise law.
     #[must_use = "noise capability is determined by the selected model"]
     pub fn noise_available(&self) -> bool {
-        (1..=6).contains(&self.model.values.noimod.value)
+        self.junction_noise_compatible && (1..=6).contains(&self.model.values.noimod.value)
     }
 
     /// Evaluate the native physical current and charge equations. Voltages
@@ -221,18 +224,22 @@ impl PreparedInstance {
                 "invalid BSIM3 bias or junction regularization".into(),
             ));
         }
+        let [drain, source] = self.setup.junctions;
+        let junctions = [
+            drain.evaluate(bias.vbs - bias.vds)?,
+            source.evaluate(bias.vbs)?,
+        ];
         let dc = dc::DcModel {
             model: &self.model,
             temperature: &self.temperature,
             setup: &self.setup,
         }
-        .evaluate(bias, gmin)?;
+        .evaluate(bias, gmin, junctions)?;
         let charge = charges::ChargeModel {
             model: &self.model,
-            temperature: &self.temperature,
             setup: &self.setup,
         }
-        .evaluate(&dc, bias)?;
+        .evaluate(&dc, bias, junctions)?;
         Ok(Point { dc, charge })
     }
 
@@ -242,6 +249,12 @@ impl PreparedInstance {
     /// # Errors
     /// Unsupported noise law or nonfinite physical result.
     pub fn noise(&self, bias: Bias, gmin: f64) -> Result<NoiseDensities> {
+        if !self.noise_available() {
+            return Err(Error::unsupported(
+                "BSIM3 noise is not qualified for this physical policy",
+                "BSIM3 noise preparation",
+            ));
+        }
         let point = self.evaluate(bias, gmin)?;
         noise::NoiseModel {
             model: &self.model,
