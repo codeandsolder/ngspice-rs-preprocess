@@ -187,7 +187,7 @@ pub struct Point<'a> {
 impl Point<'_> {
     /// # Errors
     /// Output storage does not match the bound layout.
-    pub fn check_shape(&self, shape: layout::OutputShape) -> Result<()> {
+    pub const fn check_shape(&self, shape: layout::OutputShape) -> Result<()> {
         if self.current.len() != shape.width
             || self.charge.len() != shape.width
             || self.conductance.len() != shape.conductance

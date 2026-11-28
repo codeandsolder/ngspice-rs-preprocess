@@ -1,4 +1,5 @@
 //! Immutable physical Jacobian structure and compiled numerical validation.
+//!
 //! Row/column coordinates are in descriptor order. Packed values use exactly
 //! the declared row-major slots; there is no dense shadow matrix.
 use crate::{Capability, Descriptor, EquationKind, Error, Result};
