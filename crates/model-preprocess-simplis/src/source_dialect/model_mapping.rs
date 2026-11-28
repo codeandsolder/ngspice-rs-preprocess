@@ -20,8 +20,8 @@ use super::{DialectContext, OpaqueSource, ScopedStatement};
 mod bsim3_junction;
 mod bsim4_occurrence;
 pub use bsim3_junction::{
-    HspiceBsim3JunctionInput, HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions,
-    HspiceJunctionSourceOptions,
+    HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
+    HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
 };
 pub use bsim4_occurrence::{Bsim4SeriesInput, HspiceBsim4Occurrence};
 

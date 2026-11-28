@@ -9,7 +9,7 @@ use super::{HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_c
 mod linear_reverse;
 mod occurrence;
 use anyhow::{Context, Result, ensure};
-pub use occurrence::HspiceBsim3OccurrenceOptions;
+pub use occurrence::{HspiceBsim3JunctionPolicy, HspiceBsim3OccurrenceOptions};
 
 use model_compact_intrinsic::{
     Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, MosBottomDensity,
@@ -64,6 +64,7 @@ enum JunctionLaw {
 pub struct HspiceBsim3Junctions {
     law: JunctionLaw,
     geometry: JunctionGeometry,
+    variant: model_compact_intrinsic::ModelVariant,
 }
 
 impl HspiceBsim3Junctions {
@@ -414,6 +415,11 @@ impl ModelSelection {
         Ok(HspiceBsim3Junctions {
             law,
             geometry: c.geometry(scale, ldif)?,
+            variant: if self.effective_version.as_deref() == Some("3.3") {
+                model_compact_intrinsic::ModelVariant::Bsim3V33
+            } else {
+                model_compact_intrinsic::ModelVariant::Bsim3V32
+            },
         })
     }
 }

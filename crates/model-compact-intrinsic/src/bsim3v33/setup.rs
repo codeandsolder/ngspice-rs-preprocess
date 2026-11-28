@@ -22,7 +22,12 @@
 use super::defaults::{ModelDefaults, ModelValues};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
-use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
+use crate::{
+    BoundParameters, Bsim3BerkeleyJunction, ModelError, ModelVariant, MosBottomDensity,
+    MosBottomMeasure, MosDepletionShape, MosDiffusionGeometry, MosJunctionDepletion,
+    MosJunctionSaturation, MosSaturationFallback, MosSidewallRule, ParameterScope, ParameterValue,
+    PreparedBsim3Junction, PreparedMosJunction,
+};
 use std::sync::Arc;
 
 const EXP_THRESHOLD: f64 = 34.0;
@@ -143,18 +148,8 @@ pub struct InstanceSetup {
     pub drain_conductance: f64,
     /// Source series conductance (S).
     pub source_conductance: f64,
-    /// Source junction saturation current (A).
-    pub source_sat_current: f64,
-    /// Drain junction saturation current (A).
-    pub drain_sat_current: f64,
-    /// Source junction breakdown voltage (0 when C leaves it unset).
-    pub vjsm: f64,
-    /// Drain junction breakdown voltage (0 when C leaves it unset).
-    pub vjdm: f64,
-    /// Source junction breakdown current (0 when C leaves it unset).
-    pub isevjsm: f64,
-    /// Drain junction breakdown current (0 when C leaves it unset).
-    pub isevjdm: f64,
+    /// Prepared drain and source junction laws, respectively.
+    pub(super) junctions: [PreparedMosJunction; 2],
     /// Geometry deltas, distinct from the public effective dimensions.
     dl: f64,
     dw: f64,
@@ -477,7 +472,7 @@ impl AdjustedSize {
         model: &ModelDefaults,
         checks: &mut ModelChecks,
         inputs: &InstanceInputs,
-
+        native_junctions: bool,
         warnings: &mut Vec<Diagnostic>,
     ) -> Result<CheckedSize> {
         let Self {
@@ -676,7 +671,8 @@ impl AdjustedSize {
                     "src/spicelib/devices/bsim3/b3check.c",
                 ));
             }
-            if model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0 {
+            if native_junctions && (model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0)
+            {
                 if drain_perimeter < weff {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Pd = {} is less than W.", c_g(drain_perimeter)),
@@ -714,7 +710,7 @@ impl AdjustedSize {
                     "src/spicelib/devices/bsim3/b3check.c",
                 ));
             }
-            if model.values.ijth.value < 0.0 {
+            if native_junctions && model.values.ijth.value < 0.0 {
                 fail(
                     &mut diagnostics,
                     format!(
@@ -1326,6 +1322,28 @@ impl ModelSetup {
         &mut self,
         instance: &BoundParameters,
     ) -> Result<super::PreparedInstance> {
+        self.prepare_with(instance, None)
+    }
+
+    /// Compose a channel with independently prepared drain/source junction laws.
+    /// The callback sees the validated channel geometry and temperature. Source
+    /// parameter binding must have selected the matching channel revision.
+    ///
+    /// # Errors
+    /// Invalid channel parameters or failure to prepare either junction.
+    pub fn prepare_instance_with_junctions(
+        &mut self,
+        instance: &BoundParameters,
+        prepare: &dyn JunctionPreparation,
+    ) -> Result<super::PreparedInstance> {
+        self.prepare_with(instance, Some(prepare))
+    }
+
+    fn prepare_with(
+        &mut self,
+        instance: &BoundParameters,
+        prepare: Option<&dyn JunctionPreparation>,
+    ) -> Result<super::PreparedInstance> {
         if instance.variant() != ModelVariant::Bsim3V33
             || instance.scope() != ParameterScope::Instance
         {
@@ -1337,15 +1355,100 @@ impl ModelSetup {
             );
         }
         let mut checks = self.checks;
-        let setup =
-            InstanceSetup::with_model(&self.defaults, &self.temperature, &mut checks, instance)?;
+        let setup = InstanceSetup::with_model(
+            &self.defaults,
+            &self.temperature,
+            &mut checks,
+            instance,
+            prepare,
+        )?;
         self.checks = checks;
         Ok(super::PreparedInstance {
             model: Arc::clone(&self.defaults),
             temperature: Arc::clone(&self.temperature),
             setup,
+            junction_noise_compatible: prepare.is_none_or(JunctionPreparation::noise_compatible),
         })
     }
+}
+
+/// Channel geometry supplied to a separate junction preparation law.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JunctionGeometry {
+    pub drawn_width_m: f64,
+    pub effective_width_m: f64,
+    pub temperature_k: f64,
+}
+
+/// Candidate-local physical junction preparation, independent of source syntax.
+pub trait JunctionPreparation: std::fmt::Debug + Send + Sync {
+    /// Prepare both junctions in physical drain/source order. Bound instance
+    /// values are in SI; absent fields remain absent. The effective device
+    /// temperature includes any occurrence offset resolved by the caller.
+    ///
+    /// # Errors
+    /// Invalid candidate geometry or junction coefficients.
+    fn prepare(
+        &self,
+        instance: &BoundParameters,
+        geometry: JunctionGeometry,
+    ) -> Result<[PreparedMosJunction; 2]>;
+
+    /// Whether this junction policy is qualified for the channel's noise law.
+    fn noise_compatible(&self) -> bool;
+}
+
+fn native_junction(
+    model: &ModelDefaults,
+    temperature: &TemperatureModel,
+    effective_width_m: f64,
+    area: f64,
+    perimeter: f64,
+    squares: f64,
+) -> Result<PreparedMosJunction> {
+    let geometry = MosDiffusionGeometry {
+        bottom: MosBottomMeasure::AreaM2(area),
+        perimeter_m: perimeter,
+    };
+    let saturation = MosJunctionSaturation {
+        bottom: MosBottomDensity::PerSquareMetre(temperature.jct_temp_sat_cur_density),
+        sidewall_a_per_m: temperature.jct_sidewall_temp_sat_cur_density,
+        fallback: MosSaturationFallback::ZeroGeometry(1e-14),
+    }
+    .prepare(geometry)?;
+    let depletion = MosJunctionDepletion {
+        bottom: MosBottomDensity::PerSquareMetre(temperature.unit_area_temp_jct_cap),
+        bottom_shape: MosDepletionShape {
+            potential_v: temperature.phi_b,
+            grading: model.values.mj.value,
+        },
+        sidewall_f_per_m: temperature.unit_length_sidewall_temp_jct_cap,
+        sidewall_shape: MosDepletionShape {
+            potential_v: temperature.phi_bsw,
+            grading: model.values.mjsw.value,
+        },
+        // Native v3.3 uses the unscaled gate-edge density in its load.
+        gate_edge_f_per_m: model.values.cjswg.value,
+        gate_edge_shape: MosDepletionShape {
+            potential_v: temperature.phi_bswg,
+            grading: model.values.mjswg.value,
+        },
+        fallback_f: 0.,
+    }
+    .prepare(geometry, MosSidewallRule::SplitPerimeter, effective_width_m)?;
+    let conduction = Bsim3BerkeleyJunction::new(
+        saturation,
+        temperature.vtm * model.values.nj.value,
+        model.values.ijth.value,
+        saturation,
+    )?;
+    Ok(PreparedMosJunction::BerkeleyBsim3(
+        PreparedBsim3Junction::from_coefficients(
+            conduction,
+            depletion,
+            (model.values.rsh.value * squares).max(0.),
+        )?,
+    ))
 }
 
 /// Every `b3temp.c` size-dependent parameter keyword, in C order.
@@ -1403,15 +1506,19 @@ impl InstanceSetup {
         temperature: &TemperatureModel,
         checks: &mut ModelChecks,
         instance: &BoundParameters,
+        prepare: Option<&dyn JunctionPreparation>,
     ) -> Result<Self> {
         let mut warnings = Vec::new();
-        checks.prepare(model, &mut warnings)?;
+        if prepare.is_none() {
+            checks.prepare(model, &mut warnings)?;
+        }
         let inputs = InstanceInputs::new(instance, model, &mut warnings)?;
         let geometry = Geometry::new(model, inputs.length, inputs.width)?;
         let checked = AdjustedSize::new(model, temperature, geometry).check(
             model,
             checks,
             &inputs,
+            prepare.is_none(),
             &mut warnings,
         )?;
         let DerivedSize {
@@ -1463,47 +1570,43 @@ impl InstanceSetup {
         let tconst_quirk = u0temp_instance * binned.elm
             / (model.oxide_capacitance * weff_cv * leff_cv * sqrt_length_factor);
 
-        // Series resistances (ACM off): sheet resistance times squares.
-        let sheet_resistance = model.values.rsh.value;
-        let drain_resistance = sheet_resistance * drain_squares;
-        let source_resistance = sheet_resistance * source_squares;
-        let drain_conductance = if drain_resistance > 0.0 {
-            1.0 / drain_resistance
+        let junctions = if let Some(prepare) = prepare {
+            prepare.prepare(
+                instance,
+                JunctionGeometry {
+                    drawn_width_m: width,
+                    effective_width_m: weff,
+                    temperature_k: temperature.temp,
+                },
+            )?
         } else {
-            0.0
+            [
+                native_junction(
+                    model,
+                    temperature,
+                    weff,
+                    drain_area,
+                    drain_perimeter,
+                    drain_squares,
+                )?,
+                native_junction(
+                    model,
+                    temperature,
+                    weff,
+                    source_area,
+                    source_perimeter,
+                    source_squares,
+                )?,
+            ]
         };
-        let source_conductance = if source_resistance > 0.0 {
-            1.0 / source_resistance
-        } else {
-            0.0
-        };
-
-        // Junction saturation currents and breakdown voltages.
-        let vtm = temperature.vtm;
-        let nvtm = vtm * model.values.nj.value;
-        let jct_temp = temperature.jct_temp_sat_cur_density;
-        let jct_sidewall_temp = temperature.jct_sidewall_temp_sat_cur_density;
-        let ijth = model.values.ijth.value;
-        let source_sat_current = if source_area <= 0.0 && source_perimeter <= 0.0 {
-            1.0e-14
-        } else {
-            f64::mul_add(source_perimeter, jct_sidewall_temp, source_area * jct_temp)
-        };
-        let drain_sat_current = if drain_area <= 0.0 && drain_perimeter <= 0.0 {
-            1.0e-14
-        } else {
-            f64::mul_add(drain_perimeter, jct_sidewall_temp, drain_area * jct_temp)
-        };
-        let (mut vjsm, mut isevjsm) = (0.0, 0.0);
-        if source_sat_current > 0.0 && ijth > 0.0 {
-            vjsm = nvtm * (ijth / source_sat_current).ln_1p();
-            isevjsm = source_sat_current * (vjsm / nvtm).exp();
-        }
-        let (mut vjdm, mut isevjdm) = (0.0, 0.0);
-        if drain_sat_current > 0.0 && ijth > 0.0 {
-            vjdm = nvtm * (ijth / drain_sat_current).ln_1p();
-            isevjdm = drain_sat_current * (vjdm / nvtm).exp();
-        }
+        let [drain_conductance, source_conductance] = junctions.map(|junction| {
+            let resistance = junction.resistance_ohm();
+            if resistance > 0. {
+                resistance.recip()
+            } else {
+                0.
+            }
+        });
         let setup = Self {
             length,
             width,
@@ -1536,12 +1639,7 @@ impl InstanceSetup {
             cgdo,
             drain_conductance,
             source_conductance,
-            source_sat_current,
-            drain_sat_current,
-            vjsm,
-            vjdm,
-            isevjsm,
-            isevjdm,
+            junctions,
             dl,
             dw,
             dlc,

@@ -7,7 +7,8 @@
 //! This ports the `capMod == 3` path (C's default, the "charge thickness"
 //! model): the C-V preamble (`VbseffCV`, `CoxWL`, the `noff`/`voffcv`
 //! `Vgsteff`), the CTM charge/capacitance block, bias-dependent overlap
-//! capacitances for `capMod >= 2`, and source/drain junction C-V. `capMod` 0,
+//! capacitances for `capMod >= 2`, and composes independently evaluated
+//! source/drain junction charge. `capMod` 0,
 //! 1 and 2 and every NQS mode are explicit refusals: each is a different
 //! equation set, not a tuning of this one.
 //!
@@ -19,10 +20,6 @@
     reason = "C-translated equation symbols keep their original distinct names for source-level audit"
 )]
 #![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
     clippy::too_many_lines,
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
@@ -30,7 +27,6 @@
 use super::dc::{Bias, DcEvaluation};
 use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
-use super::temperature::TemperatureModel;
 use super::{Error, Result};
 
 const EXP_THRESHOLD: f64 = 34.0;
@@ -161,8 +157,6 @@ pub struct OverlapCharges {
 pub struct ChargeModel<'a> {
     /// The defaulted model (`b3set.c`).
     pub model: &'a ModelDefaults,
-    /// The model-level temperature pass (`b3temp.c`).
-    pub temperature: &'a TemperatureModel,
     /// This instance's effective parameters (`b3temp.c`).
     pub setup: &'a InstanceSetup,
 }
@@ -174,14 +168,17 @@ impl ChargeModel<'_> {
     /// # Errors
     /// A `capMod` other than 3 or any NQS mode (`NotYetPorted` naming the C
     /// file), or a nonfinite result.
-    pub fn evaluate(&self, dc: &DcEvaluation, bias: Bias) -> Result<ChargeEvaluation> {
+    pub fn evaluate(
+        &self,
+        dc: &DcEvaluation,
+        bias: Bias,
+        [drain, source]: [crate::MosJunctionPoint; 2],
+    ) -> Result<ChargeEvaluation> {
         let p = self.setup;
         let m = self.model;
-        let t = self.temperature;
         let cv = &dc.cv;
         // C's junction C-V and overlap charges use the raw terminal bias;
         // the CTM block uses the mode-selected magnitudes (`Vgs`, `Vds`).
-        let vbs = bias.vbs;
         let vgs = bias.vgs;
         let vds = bias.vds;
         let vds_mode = dc.vds;
@@ -593,28 +590,8 @@ impl ChargeModel<'_> {
 
         let cgbo = p.derived.cgbo;
 
-        // ---- Junction C-V (b3ld.c "bulk-drain and bulk-source depletion
-        // capacitances"). C uses the un-temperature-scaled gate-sidewall field
-        // (`BSIM3unitLengthGateSidewallJctCap`, not `...TempJctCap`); that
-        // quirk is reproduced.
-        let (czbd, czbdsw, czbdswg) =
-            junction_zero_bias(t, m, p.drain_area, p.drain_perimeter, p.weff);
-        let (czbs, czbssw, czbsswg) =
-            junction_zero_bias(t, m, p.source_area, p.source_perimeter, p.weff);
-        let mj = m.values.mj.value;
-        let mjsw = m.values.mjsw.value;
-        let mjswg = m.values.mjswg.value;
-        let phib = t.phi_b;
-        let phibsw = t.phi_bsw;
-        let phibswg = t.phi_bswg;
-
-        let vbd = vbs - vds;
-        let (qbs, capbs) = junction_cv(
-            vbs, czbs, czbssw, czbsswg, mj, mjsw, mjswg, phib, phibsw, phibswg,
-        );
-        let (qbd, capbd) = junction_cv(
-            vbd, czbd, czbdsw, czbdswg, mj, mjsw, mjswg, phib, phibsw, phibswg,
-        );
+        let (qbs, capbs) = (source.charge_c, source.capacitance_f);
+        let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
 
         let result = ChargeEvaluation {
             qgate,
@@ -673,26 +650,6 @@ impl ChargeModel<'_> {
     }
 }
 
-/// `b3ld.c`'s zero-bias junction capacitances for one junction, split into the
-/// bottom, sidewall and gate-sidewall parts.
-fn junction_zero_bias(
-    temperature: &TemperatureModel,
-    model: &ModelDefaults,
-    area: f64,
-    perimeter: f64,
-    weff: f64,
-) -> (f64, f64, f64) {
-    let czb = temperature.unit_area_temp_jct_cap * area;
-    let sidewall = temperature.unit_length_sidewall_temp_jct_cap;
-    // C reads the *model* field here (no CJSWG temperature scaling).
-    let gate_sidewall = model.values.cjswg.value;
-    if perimeter < weff {
-        (czb, 0.0, gate_sidewall * perimeter)
-    } else {
-        (czb, sidewall * (perimeter - weff), gate_sidewall * weff)
-    }
-}
-
 /// Bias-dependent overlap charge and its derivative. Rationalized
 /// square-root offsets retain the small correction for large positive bias.
 fn overlap_cv(v: f64, base: f64, extra: f64, kappa: f64) -> (f64, f64) {
@@ -713,56 +670,4 @@ fn overlap_cv(v: f64, base: f64, extra: f64, kappa: f64) -> (f64, f64) {
         (base + extra) * v,
     );
     (capacitance, charge)
-}
-
-/// `b3ld.c`'s source/drain bulk junction C-V for one junction, returning
-/// `(charge, capacitance)`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "keeps the positional interface explicit at the reference solver or device boundary"
-)] // C's three junction regions.
-fn junction_cv(
-    v: f64,
-    czb: f64,
-    czsw: f64,
-    czswg: f64,
-    mj: f64,
-    mjsw: f64,
-    mjswg: f64,
-    phib: f64,
-    phibsw: f64,
-    phibswg: f64,
-) -> (f64, f64) {
-    if v == 0.0 {
-        (0.0, czb + czsw + czswg)
-    } else if v < 0.0 {
-        let mut charge = 0.0;
-        let mut cap = 0.0;
-        for (cz, m, phi) in [
-            (czb, mj, phib),
-            (czsw, mjsw, phibsw),
-            (czswg, mjswg, phibswg),
-        ] {
-            if cz > 0.0 {
-                let relative = -v / phi;
-                let arg = 1.0 + relative;
-                let (sarg, integral) = if m == 0.5 {
-                    let root = arg.sqrt();
-                    // 2*(1 - sqrt(1+x)) = -2*x/(1 + sqrt(1+x)).
-                    (1.0 / root, -2.0 * (relative / (1.0 + root)))
-                } else {
-                    let log = relative.ln_1p();
-                    let exponent = 1.0 - m;
-                    ((-m * log).exp(), -(exponent * log).exp_m1() / exponent)
-                };
-                charge = f64::mul_add(phi * cz, integral, charge);
-                cap = cz.mul_add(sarg, cap);
-            }
-        }
-        (charge, cap)
-    } else {
-        let t0 = czb + czsw + czswg;
-        let t1 = v * (czb * mj / phib + czsw * mjsw / phibsw + czswg * mjswg / phibswg);
-        (v * 0.5f64.mul_add(t1, t0), t0 + t1)
-    }
 }

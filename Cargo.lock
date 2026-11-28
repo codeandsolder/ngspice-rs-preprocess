@@ -261,6 +261,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "model-compact-intrinsic",
+ "model-kernel-api",
+ "model-kernel-bsim",
  "model-kernel-diode",
  "model-normalize-ngspice",
  "model-preprocess-command",

@@ -222,15 +222,28 @@ impl Bsim3JunctionModel {
         )?;
         let resistance_ohm =
             occurrence.prepare_resistance(rules.resistance, self.nominal_temperature_k)?;
-        Ok(PreparedBsim3Junction {
-            conduction,
-            depletion,
-            resistance_ohm,
-        })
+        PreparedBsim3Junction::from_coefficients(conduction, depletion, resistance_ohm)
     }
 }
 
 impl PreparedBsim3Junction {
+    /// Compose already temperature-adjusted physical junction coefficients.
+    /// This also serves native models whose temperature pass owns diagnostics.
+    ///
+    /// # Errors
+    /// Invalid terminal resistance.
+    pub fn from_coefficients(
+        conduction: Bsim3BerkeleyJunction,
+        depletion: [MosDepletionComponent; 3],
+        resistance_ohm: f64,
+    ) -> Result<Self, ModelError> {
+        Ok(Self {
+            conduction,
+            depletion,
+            resistance_ohm: nonnegative(resistance_ohm, "BSIM3 series resistance")?,
+        })
+    }
+
     /// Single-device series resistance, to be divided by parallel multiplicity.
     #[must_use = "the solver uses the resistance to select and stamp series topology"]
     pub const fn resistance_ohm(&self) -> f64 {

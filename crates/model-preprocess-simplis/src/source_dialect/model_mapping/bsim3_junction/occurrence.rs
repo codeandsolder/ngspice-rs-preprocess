@@ -3,7 +3,11 @@
 
 use super::{HspiceBsim3JunctionInput, HspiceBsim3Junctions, JunctionLaw, finite_coefficient};
 use anyhow::{Result, bail, ensure};
-use model_compact_intrinsic::{MosDiffusionRule, MosDiffusionTerminal, MosLinearReverseGeometry};
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, MosDiffusionRule, MosDiffusionTerminal,
+    MosLinearReverseGeometry, ParameterScope, ParameterValue, PreparedMosJunction,
+    bsim3v33::{Error as ChannelError, JunctionGeometry, JunctionPreparation},
+};
 use model_normalize_ngspice::model_card::ModelParameter;
 
 /// Global element options resolved in their own lexical scope.
@@ -98,20 +102,46 @@ impl HspiceBsim3Junctions {
         let shared = resolve_sharing(coefficient("GEO")?.unwrap_or(0.))?;
         let mut diffusion = [MosDiffusionTerminal::default(); 2];
         for (index, (area, perimeter)) in [("AD", "PD"), ("AS", "PS")].into_iter().enumerate() {
-            let mut area_m2 = scaled(coefficient(area)?, area_scale)?;
-            let mut perimeter_m = scaled(coefficient(perimeter)?, scale)?;
-            if self.takes_default_geometry() {
-                area_m2 = area_m2.or(options.default_area_m2[index]);
-                perimeter_m = perimeter_m.or(options.default_perimeter_m[index]);
-            }
             diffusion[index] = MosDiffusionTerminal {
-                area_m2,
-                perimeter_m,
+                area_m2: scaled(coefficient(area)?, area_scale)?,
+                perimeter_m: scaled(coefficient(perimeter)?, scale)?,
                 shared: shared[index],
             };
         }
         let squares = [coefficient("NRD")?, coefficient("NRS")?];
         let operating_temperature_k = options.temperature_k + coefficient("DTEMP")?.unwrap_or(0.);
+        self.apply_geometry_defaults(
+            HspiceBsim3JunctionInput {
+                drawn_width_m,
+                gate_width_m,
+                diffusion,
+                squares,
+                default_squares: options.default_squares,
+                operating_temperature_k,
+            },
+            options,
+        )
+    }
+
+    fn apply_geometry_defaults(
+        &self,
+        mut input: HspiceBsim3JunctionInput,
+        options: HspiceBsim3OccurrenceOptions,
+    ) -> Result<HspiceBsim3JunctionInput> {
+        if self.takes_default_geometry() {
+            for (index, terminal) in input.diffusion.iter_mut().enumerate() {
+                terminal.area_m2 = terminal.area_m2.or(options.default_area_m2[index]);
+                terminal.perimeter_m = terminal.perimeter_m.or(options.default_perimeter_m[index]);
+            }
+        }
+        let HspiceBsim3JunctionInput {
+            drawn_width_m,
+            gate_width_m,
+            diffusion,
+            squares,
+            operating_temperature_k,
+            ..
+        } = input;
         ensure!(
             drawn_width_m.is_finite()
                 && drawn_width_m > 0.
@@ -133,13 +163,115 @@ impl HspiceBsim3Junctions {
                 .all(|value| value.is_finite() && value >= 0.),
             "invalid BSIM3 occurrence geometry or diffusion squares"
         );
-        Ok(HspiceBsim3JunctionInput {
-            drawn_width_m,
-            gate_width_m,
-            diffusion,
-            squares,
-            default_squares: options.default_squares,
-            operating_temperature_k,
+        Ok(input)
+    }
+
+    /// Build a physical junction policy for the selected v3.3 channel.
+    /// The caller has already bound channel coefficients, dimensions and
+    /// effective occurrence temperature. Supply the actual factor used to
+    /// project drawn W into the channel's W (1 when unchanged); junction
+    /// geometry must not apply a lithographic multiplier twice.
+    ///
+    /// # Errors
+    /// Unsupported channel revision or invalid width projection.
+    pub fn candidate_policy(
+        &self,
+        options: HspiceBsim3OccurrenceOptions,
+        channel_width_multiplier: f64,
+    ) -> Result<HspiceBsim3JunctionPolicy> {
+        ensure!(
+            self.variant == ModelVariant::Bsim3V33,
+            "requires qualified BSIM3 v3.3 channel"
+        );
+        ensure!(
+            channel_width_multiplier.is_finite() && channel_width_multiplier > 0.,
+            "invalid BSIM3 channel width projection"
+        );
+        Ok(HspiceBsim3JunctionPolicy {
+            junctions: self.clone(),
+            options,
+            channel_width_multiplier,
         })
+    }
+}
+
+/// Source-selected immutable junction coefficients and occurrence default rules.
+/// Candidate fields are already SI and preserve explicit-zero/omitted semantics.
+#[derive(Clone, Debug)]
+pub struct HspiceBsim3JunctionPolicy {
+    junctions: HspiceBsim3Junctions,
+    options: HspiceBsim3OccurrenceOptions,
+    channel_width_multiplier: f64,
+}
+
+impl HspiceBsim3JunctionPolicy {
+    fn prepare_candidate(
+        &self,
+        instance: &BoundParameters,
+        geometry: JunctionGeometry,
+    ) -> Result<[PreparedMosJunction; 2]> {
+        ensure!(
+            instance.variant() == ModelVariant::Bsim3V33
+                && instance.scope() == ParameterScope::Instance,
+            "wrong BSIM3 channel candidate"
+        );
+        let value = |name| -> Result<Option<&ParameterValue>> {
+            let slot = instance
+                .variant()
+                .parameter(ParameterScope::Instance, name)
+                .ok_or_else(|| anyhow::anyhow!("unknown BSIM3 occurrence field {name}"))?
+                .slot;
+            Ok(instance.get_slot(slot))
+        };
+        let real = |name| -> Result<Option<f64>> {
+            match value(name)? {
+                None => Ok(None),
+                Some(ParameterValue::Real(x)) => Ok(Some(*x)),
+                _ => bail!("invalid BSIM3 real occurrence field {name}"),
+            }
+        };
+        let geo = match value("geo")? {
+            None => 0.,
+            Some(ParameterValue::Integer(geo)) => f64::from(*geo),
+            _ => bail!("invalid BSIM3 GEO occurrence field"),
+        };
+        let shared = resolve_sharing(geo)?;
+        let mut diffusion = [MosDiffusionTerminal::default(); 2];
+        for (index, (area, perimeter)) in [("ad", "pd"), ("as", "ps")].into_iter().enumerate() {
+            diffusion[index] = MosDiffusionTerminal {
+                area_m2: real(area)?,
+                perimeter_m: real(perimeter)?,
+                shared: shared[index],
+            };
+        }
+        let input = self.junctions.apply_geometry_defaults(
+            HspiceBsim3JunctionInput {
+                drawn_width_m: geometry.drawn_width_m / self.channel_width_multiplier,
+                gate_width_m: geometry.effective_width_m,
+                diffusion,
+                squares: [real("nrd")?, real("nrs")?],
+                default_squares: self.options.default_squares,
+                operating_temperature_k: geometry.temperature_k,
+            },
+            self.options,
+        )?;
+        self.junctions.prepare(input)
+    }
+}
+
+impl JunctionPreparation for HspiceBsim3JunctionPolicy {
+    fn prepare(
+        &self,
+        instance: &BoundParameters,
+        geometry: JunctionGeometry,
+    ) -> Result<[PreparedMosJunction; 2], ChannelError> {
+        self.prepare_candidate(instance, geometry)
+            .map_err(|error| ChannelError::Domain(error.to_string()))
+    }
+
+    fn noise_compatible(&self) -> bool {
+        // The native channel noise oracle does not qualify HSPICE junction
+        // or series-resistance noise policies.
+        false
     }
 }
