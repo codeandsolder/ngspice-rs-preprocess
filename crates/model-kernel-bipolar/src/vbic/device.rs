@@ -5,10 +5,14 @@ use super::{
     temperature::{self, Coefficient},
 };
 use crate::{EvaluationError, Temperature};
+use std::sync::Arc;
+mod structure;
 use model_kernel_api::{
     Error, Point,
     noise::{Injection, Sink, Source},
 };
+pub(super) use structure::Plan;
+use structure::{Matrix, Target};
 
 /// Physical source nodes, before nominal exact-short reduction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +170,9 @@ const RS: Pair = Pair(S, Si);
 /// Prepared nominal source equations and fixed geometry.
 /// Thermal coordinates use absolute kelvin; the native temperature-rise voltage
 /// is the difference from the instance effective ambient temperature.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Prepared {
+    plan: Arc<Plan>,
     layout: Layout,
     baseline: temperature::Prepared,
     family: Family,
@@ -211,15 +216,17 @@ struct Contribution<'a> {
     temperature: f64,
 }
 
-struct Stamps<'a, 'b> {
+struct Stamps<'a, M> {
     layout: Layout,
     scale: f64,
     sign: f64,
-    point: &'a mut Point<'b>,
+    current: &'a mut [f64],
+    charge: &'a mut [f64],
+    matrix: &'a mut M,
     coordinates: &'a [f64],
 }
 
-impl Stamps<'_, '_> {
+impl<M: Target> Stamps<'_, M> {
     fn branch(&mut self, pair: Pair, contribution: &Contribution<'_>, kind: StampKind) {
         let (from, to) = pair.slots(self.layout);
         if from == to {
@@ -228,11 +235,10 @@ impl Stamps<'_, '_> {
         if kind == StampKind::Current {
             self.heat(pair, contribution);
         }
-        let width = self.layout.count();
         let (values, matrix) = if kind == StampKind::Charge {
-            (&mut self.point.charge, &mut self.point.capacitance)
+            (&mut self.charge, Matrix::Storage)
         } else {
-            (&mut self.point.current, &mut self.point.conductance)
+            (&mut self.current, Matrix::Static)
         };
         let signed_scale = self.sign * self.scale;
         let value = signed_scale * contribution.value;
@@ -244,15 +250,15 @@ impl Stamps<'_, '_> {
                 continue;
             }
             let slope = self.scale * slope;
-            matrix[from * width + positive] += slope;
-            matrix[from * width + negative] -= slope;
-            matrix[to * width + positive] -= slope;
-            matrix[to * width + negative] += slope;
+            self.matrix.update(matrix, from, positive, |v| v + slope);
+            self.matrix.update(matrix, from, negative, |v| v - slope);
+            self.matrix.update(matrix, to, positive, |v| v - slope);
+            self.matrix.update(matrix, to, negative, |v| v + slope);
         }
         if let Some(thermal) = self.layout.thermal_row() {
             let slope = signed_scale * contribution.temperature;
-            matrix[from * width + thermal] += slope;
-            matrix[to * width + thermal] -= slope;
+            self.matrix.update(matrix, from, thermal, |v| v + slope);
+            self.matrix.update(matrix, to, thermal, |v| v - slope);
         }
     }
 
@@ -267,23 +273,26 @@ impl Stamps<'_, '_> {
         if from == to {
             return;
         }
-        let width = self.layout.count();
         let voltage = pair.voltage(self.layout, self.coordinates, self.sign);
         let power_scale = -self.scale * voltage;
-        self.point.current[row] = power_scale.mul_add(contribution.value, self.point.current[row]);
-        let gradient = &mut self.point.conductance[row * width..(row + 1) * width];
+        self.current[row] = power_scale.mul_add(contribution.value, self.current[row]);
         let direct = -self.scale * self.sign * contribution.value;
-        gradient[from] += direct;
-        gradient[to] -= direct;
+        self.matrix
+            .update(Matrix::Static, row, from, |v| v + direct);
+        self.matrix.update(Matrix::Static, row, to, |v| v - direct);
         for &(control, slope) in contribution.slopes {
             let (positive, negative) = control.slots(self.layout);
             if positive != negative {
                 let derivative = power_scale * self.sign * slope;
-                gradient[positive] += derivative;
-                gradient[negative] -= derivative;
+                self.matrix
+                    .update(Matrix::Static, row, positive, |v| v + derivative);
+                self.matrix
+                    .update(Matrix::Static, row, negative, |v| v - derivative);
             }
         }
-        gradient[row] = power_scale.mul_add(contribution.temperature, gradient[row]);
+        self.matrix.update(Matrix::Static, row, row, |v| {
+            power_scale.mul_add(contribution.temperature, v)
+        });
     }
 
     fn single(&mut self, pair: Pair, value: f64, slope: f64, temperature: f64, kind: StampKind) {
@@ -300,14 +309,15 @@ impl Stamps<'_, '_> {
 
     fn thermal_storage(&mut self, baseline: f64, rth: f64, cth: f64) {
         if let Some(row) = self.layout.thermal_row() {
-            let width = self.layout.count();
             let rise = self.coordinates[row] - baseline;
             let conductance = self.scale / rth;
             let capacity = self.scale * cth;
-            self.point.current[row] = conductance.mul_add(rise, self.point.current[row]);
-            self.point.conductance[row * width + row] += conductance;
-            self.point.charge[row] = capacity * rise;
-            self.point.capacitance[row * width + row] += capacity;
+            self.current[row] = conductance.mul_add(rise, self.current[row]);
+            self.matrix
+                .update(Matrix::Static, row, row, |v| v + conductance);
+            self.charge[row] = capacity * rise;
+            self.matrix
+                .update(Matrix::Storage, row, row, |v| v + capacity);
         }
     }
 
@@ -319,45 +329,50 @@ impl Stamps<'_, '_> {
         td: f64,
     ) {
         let [first, second] = rows;
-        let width = self.layout.count();
         // Internal states are normalized forward currents, not terminal voltages.
-        self.point.current[first] += self
+        self.current[first] += self
             .scale
             .mul_add(-transport.forward.value, coordinates[second]);
-        self.point.current[second] += coordinates[second] - coordinates[first];
-        self.point.charge[first] = td.mul_add(coordinates[first], self.point.charge[first]);
-        self.point.charge[second] =
-            (td / 3.0).mul_add(coordinates[second], self.point.charge[second]);
-        self.point.conductance[first * width + second] += 1.0;
-        self.point.conductance[second * width + second] += 1.0;
-        self.point.conductance[second * width + first] -= 1.0;
-        self.point.capacitance[first * width + first] += td;
-        self.point.capacitance[second * width + second] += td / 3.0;
+        self.current[second] += coordinates[second] - coordinates[first];
+        self.charge[first] = td.mul_add(coordinates[first], self.charge[first]);
+        self.charge[second] = (td / 3.0).mul_add(coordinates[second], self.charge[second]);
+        self.matrix
+            .update(Matrix::Static, first, second, |v| v + 1.0);
+        self.matrix
+            .update(Matrix::Static, second, second, |v| v + 1.0);
+        self.matrix
+            .update(Matrix::Static, second, first, |v| v - 1.0);
+        self.matrix
+            .update(Matrix::Storage, first, first, |v| v + td);
+        self.matrix
+            .update(Matrix::Storage, second, second, |v| v + td / 3.0);
         for (pair, derivative) in [
             (BEI, transport.forward.d_vbei),
             (BCI, transport.forward.d_vbci),
         ] {
             let (positive, negative) = pair.slots(self.layout);
             let slope = self.scale * self.sign * derivative;
-            self.point.conductance[first * width + positive] -= slope;
-            self.point.conductance[first * width + negative] += slope;
+            self.matrix
+                .update(Matrix::Static, first, positive, |v| v - slope);
+            self.matrix
+                .update(Matrix::Static, first, negative, |v| v + slope);
         }
         if let Some(thermal) = self.layout.thermal_row() {
-            let index = first * width + thermal;
-            self.point.conductance[index] = (-self.scale).mul_add(
-                transport.forward.d_temperature,
-                self.point.conductance[index],
-            );
+            self.matrix.update(Matrix::Static, first, thermal, |v| {
+                (-self.scale).mul_add(transport.forward.d_temperature, v)
+            });
         }
         let (collector, emitter) = CEI.slots(self.layout);
-        self.point.current[collector] = self
+        self.current[collector] = self
             .sign
-            .mul_add(coordinates[second], self.point.current[collector]);
-        self.point.current[emitter] = self
+            .mul_add(coordinates[second], self.current[collector]);
+        self.current[emitter] = self
             .sign
-            .mul_add(-coordinates[second], self.point.current[emitter]);
-        self.point.conductance[collector * width + second] += self.sign;
-        self.point.conductance[emitter * width + second] -= self.sign;
+            .mul_add(-coordinates[second], self.current[emitter]);
+        self.matrix
+            .update(Matrix::Static, collector, second, |v| v + self.sign);
+        self.matrix
+            .update(Matrix::Static, emitter, second, |v| v - self.sign);
     }
 }
 
@@ -390,7 +405,7 @@ impl Electrical {
     }
 }
 
-impl Stamps<'_, '_> {
+impl<M: Target> Stamps<'_, M> {
     fn electrical(&mut self, source: &Electrical, x: &[f64], delay: f64) -> f64 {
         let thermal = source.diode.temperature;
         for (pair, branch, slope) in [
@@ -534,10 +549,28 @@ impl Prepared {
         instance: binding::Instance,
         ambient: Temperature,
     ) -> Result<Self, Error> {
+        Self::new_bound(
+            model,
+            instance,
+            ambient,
+            Arc::new(Plan::compile(Layout::new(model))?),
+        )
+    }
+
+    pub(super) fn new_bound(
+        model: &binding::Model,
+        instance: binding::Instance,
+        ambient: Temperature,
+        plan: Arc<Plan>,
+    ) -> Result<Self, Error> {
         let layout = Layout::new(model);
+        if layout != plan.layout {
+            return Err(Error::Schema("VBIC candidate changes topology"));
+        }
         let instance_ambient = instance.ambient(ambient).map_err(domain)?;
         let t = model.nominal().prepare(instance_ambient).map_err(domain)?;
         Ok(Self {
+            plan,
             layout,
             baseline: t,
             family: Family::new(&t)?,
@@ -562,6 +595,21 @@ impl Prepared {
         self.layout
     }
 
+    #[must_use = "the bound shape determines physical output storage"]
+    pub fn shape(&self) -> model_kernel_api::layout::OutputShape {
+        self.plan.shape
+    }
+
+    #[must_use = "the physical coordinate identifies an optional static derivative"]
+    pub fn conductance_slot(&self, row: usize, column: usize) -> Option<usize> {
+        self.plan.slot(Matrix::Static, row, column)
+    }
+
+    #[must_use = "the physical coordinate identifies an optional storage derivative"]
+    pub fn capacitance_slot(&self, row: usize, column: usize) -> Option<usize> {
+        self.plan.slot(Matrix::Storage, row, column)
+    }
+
     /// Fill all reduced electrical, electrothermal and excess-phase residuals and Jacobians,
     /// returning the same operating-point quantities used for noise.
     ///
@@ -572,15 +620,10 @@ impl Prepared {
         x: &[f64],
         point: &mut Point<'_>,
     ) -> Result<noise::OperatingPoint, Error> {
-        let n = self.layout.count();
-        if x.len() != n
-            || point.current.len() != n
-            || point.charge.len() != n
-            || point.conductance.len() != n * n
-            || point.capacitance.len() != n * n
-        {
+        if x.len() != self.layout.count() {
             return Err(Error::Shape("VBIC point"));
         }
+        point.check_shape(self.plan.shape)?;
         if !x.iter().all(|x| x.is_finite()) {
             return Err(domain(EvaluationError::NonFiniteBias));
         }
@@ -598,16 +641,20 @@ impl Prepared {
             &self.family
         };
         let source = self.evaluate_branches(family, x)?;
+        let mut matrix = self.plan.target(point.conductance, point.capacitance);
         let mut stamp = Stamps {
             layout: self.layout,
             scale: self.scale,
             sign: self.sign,
-            point,
+            current: point.current,
+            charge: point.charge,
+            matrix: &mut matrix,
             coordinates: x,
         };
         let net = stamp.electrical(&source, x, self.delay);
         stamp.storage(source.phys.charge);
         stamp.thermal_storage(baseline, self.rth, self.cth);
+        matrix.finish()?;
         if !point
             .current
             .iter()
