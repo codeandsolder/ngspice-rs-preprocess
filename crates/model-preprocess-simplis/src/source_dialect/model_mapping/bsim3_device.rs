@@ -5,7 +5,10 @@
 //! have separate evaluators; numerical candidate slots contain physical
 //! dimensions, never unresolved source units.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
@@ -20,6 +23,9 @@ use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_wi
 use model_normalize_ngspice::model_card::{
     ModelParameter, instance_vector_fields, parse_spice_constant,
 };
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
@@ -121,17 +127,17 @@ fn evaluated_fields(
             "duplicate BSIM3 field {}",
             field.name
         );
-        if !matches!(field.name.as_str(), "version" | "level") {
-            if let Some(raw) = &field.expression {
-                let value = evaluate(raw)
-                    .with_context(|| format!("BSIM3 model coefficient {}", field.name))?;
-                ensure!(
-                    value.is_finite(),
-                    "nonfinite BSIM3 coefficient {}",
-                    field.name
-                );
-                field.expression = Some(format!("{value:e}"));
-            }
+        if !matches!(field.name.as_str(), "version" | "level" | "vlevel")
+            && let Some(raw) = &field.expression
+        {
+            let value =
+                evaluate(raw).with_context(|| format!("BSIM3 model coefficient {}", field.name))?;
+            ensure!(
+                value.is_finite(),
+                "nonfinite BSIM3 coefficient {}",
+                field.name
+            );
+            field.expression = Some(format!("{value:e}"));
         }
         resolved.push(field);
     }
@@ -289,7 +295,8 @@ fn channel_scale_power(
     let physical = match base {
         "tox" | "toxm" | "xj" | "nlx" | "w0" | "b0" | "b1" | "dwg" | "dwb" | "lint" | "wint"
         | "dlc" | "dwc" | "xl" | "xw" | "clc" | "kt1l" | "alpha0" | "xt" | "lintnoi" | "ua"
-        | "ua1" | "vsat" | "at" => 1.,
+        | "ua1" | "vsat" | "at" | "pscbe2" => 1.,
+        "uc" | "uc1" if scalar(fields, &["mobmod"], 1.)? < 3. => 1.,
         "ub" | "ub1" => 2.,
         "cgso" | "cgdo" | "cgbo" | "cgsl" | "cgdl" | "cf" | "dvt0w" | "dvt1w" | "pscbe1" => -1.,
         "cdsc" | "cdscb" | "cdscd" | "cit" => -2.,
@@ -335,7 +342,10 @@ fn channel_parameters(
     let mut slots = BTreeSet::new();
     for field in fields {
         let name = field.name.as_str();
-        if matches!(name, "level" | "version") || junction_field(name) || geometry_field(name) {
+        if matches!(name, "level" | "vlevel" | "version")
+            || junction_field(name)
+            || geometry_field(name)
+        {
             continue;
         }
         let raw = field
@@ -355,11 +365,11 @@ fn channel_parameters(
         let value = model_parameter(spec, raw, fields, &binned_names, scale, binunit)?;
         match (&value, spec.name) {
             (ParameterValue::Integer(3), "capmod")
-            | (ParameterValue::Integer(0), "nqsmod" | "acnqsmod") => (),
+            | (ParameterValue::Integer(0), "nqsmod" | "acnqsmod")
+            | (ParameterValue::Integer(1..=3), "mobmod") => (),
             (_, "capmod" | "nqsmod" | "acnqsmod") => {
                 bail!("unqualified BSIM3 charge mode {name}={raw}")
             }
-            (ParameterValue::Integer(1..=3), "mobmod") => (),
             (_, "mobmod") => bail!("unqualified BSIM3 mobility mode {raw}"),
             _ => (),
         }
@@ -456,7 +466,7 @@ impl ModelSelection {
 }
 
 struct InstanceProjection {
-    parameters: BoundParameters,
+    parameters: Vec<(&'static str, ParameterValue)>,
     modifiers: OccurrenceModifiers,
     drawn: [f64; 2],
 }
@@ -512,7 +522,6 @@ fn instance_parameter(
 fn project_instance(
     fields: &[ModelParameter],
     options: HspiceBsim3CompileOptions,
-    lithography: [f64; 2],
     mut evaluate: impl FnMut(&str) -> Result<f64>,
 ) -> Result<InstanceProjection> {
     let scale = options.occurrence.element_scale;
@@ -568,12 +577,8 @@ fn project_instance(
         drawn.iter().all(|value| value.is_finite() && *value > 0.),
         "invalid BSIM3 drawn geometry"
     );
-    values.extend([
-        ("l", ParameterValue::Real(drawn[0] * lithography[0])),
-        ("w", ParameterValue::Real(drawn[1] * lithography[1])),
-    ]);
     Ok(InstanceProjection {
-        parameters: bind_instance(values)?,
+        parameters: values,
         modifiers,
         drawn,
     })
@@ -609,7 +614,26 @@ impl HspiceBsim3Model {
         options: HspiceBsim3CompileOptions,
         evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim3Artifact> {
-        let projected = project_instance(fields, options, self.lithography, evaluate_instance)?;
+        let projected = project_instance(fields, options, evaluate_instance)?;
+        self.compile_projected(projected, options)
+    }
+
+    fn compile_projected(
+        &mut self,
+        mut projected: InstanceProjection,
+        options: HspiceBsim3CompileOptions,
+    ) -> Result<HspiceBsim3Artifact> {
+        projected.parameters.extend([
+            (
+                "l",
+                ParameterValue::Real(projected.drawn[0] * self.lithography[0]),
+            ),
+            (
+                "w",
+                ParameterValue::Real(projected.drawn[1] * self.lithography[1]),
+            ),
+        ]);
+        let instance = bind_instance(projected.parameters)?;
         let policy = self.junctions.candidate_policy(
             options.occurrence,
             self.lithography[1],
@@ -620,7 +644,7 @@ impl HspiceBsim3Model {
             .at_temperature(options.occurrence.temperature_k)?;
         let artifact = artifact_with_policy(
             &mut context,
-            &projected.parameters,
+            &instance,
             options.gmin,
             options.fingerprint,
             Arc::new(policy),
@@ -629,8 +653,184 @@ impl HspiceBsim3Model {
         self.context = context;
         Ok(HspiceBsim3Artifact {
             artifact,
-            instance: projected.parameters,
+            instance,
             drawn_geometry_m: projected.drawn,
         })
+    }
+}
+
+/// One lexical model candidate in source lookup order.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct HspiceBsim3BinCandidate {
+    /// Unique elaborated model alias in the deck's model table.
+    pub model: String,
+    /// Exact model-name references bypass half-open geometry binning.
+    pub exact: bool,
+}
+
+/// An electrical occurrence's symbolic source preparation recipe.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct HspiceBsim3OccurrenceRecipe {
+    /// Unique prepared-model anchor emitted at this occurrence.
+    pub anchor: String,
+    /// Original electrical instance name, retained for diagnostics.
+    pub instance_name: String,
+    /// Source lookup order, including outer lexical fallback.
+    pub candidates: Vec<HspiceBsim3BinCandidate>,
+    /// Instance fields after lexical alias rewriting, before unit conversion.
+    pub fields: Vec<ModelParameter>,
+}
+
+/// Transportable source preparation data, indexed by elaborated aliases.
+///
+/// Expressions refer to the scalar declarations in the accompanying deck.
+/// A consumer recompiles the selected physical artifact for each candidate;
+/// it must never execute an anchor as a native MOS model.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+pub struct HspiceBsim3Deck {
+    /// Global HSPICE MOS options in their elaborated expression scope.
+    pub options: BTreeMap<String, String>,
+    /// Exact source selections after lexical alias rewriting.
+    pub models: BTreeMap<String, ModelSelection>,
+    /// Occurrences keyed by the unique electrical model anchor.
+    pub occurrences: BTreeMap<String, HspiceBsim3OccurrenceRecipe>,
+    /// Elaborated source order, preserving ordered physical model checks.
+    pub occurrence_order: Vec<String>,
+}
+
+/// Physical context of the simulation candidate, supplied by the consumer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HspiceBsim3CandidateContext {
+    pub temperature_k: f64,
+    pub nominal_temperature_k: f64,
+    pub gmin: f64,
+    /// Consumer-defined identity of the complete parameter candidate.
+    pub fingerprint: [u8; 16],
+}
+
+impl HspiceBsim3Deck {
+    fn option(
+        &self,
+        name: &str,
+        evaluate: &mut impl FnMut(&str) -> Result<f64>,
+    ) -> Result<Option<f64>> {
+        self.options
+            .get(name)
+            .map(|expression| {
+                let value =
+                    evaluate(expression).with_context(|| format!("HSPICE option {name}"))?;
+                ensure!(value.is_finite(), "nonfinite HSPICE option {name}");
+                Ok(value)
+            })
+            .transpose()
+    }
+
+    fn resolve_options(
+        &self,
+        context: HspiceBsim3CandidateContext,
+        evaluate: &mut impl FnMut(&str) -> Result<f64>,
+    ) -> Result<(HspiceJunctionSourceOptions, HspiceBsim3CompileOptions)> {
+        let mut option = |name| self.option(name, evaluate);
+        let aspec = match option("ASPEC")?.unwrap_or(0.) {
+            0. => false,
+            1. => true,
+            value => bail!("invalid HSPICE ASPEC={value}"),
+        };
+        let update = integer(option("UPDATE")?.unwrap_or(0.), "UPDATE")?;
+        ensure!(update >= 0, "negative HSPICE UPDATE");
+        let model = HspiceJunctionSourceOptions {
+            nominal_temperature_k: context.nominal_temperature_k,
+            model_scale: option("SCALM")?.unwrap_or(1.),
+            aspec,
+            update: u32::try_from(update)?,
+        };
+        let occurrence = HspiceBsim3CompileOptions {
+            occurrence: HspiceBsim3OccurrenceOptions {
+                element_scale: option("SCALE")?.unwrap_or(1.),
+                default_width_m: option("DEFW")?.unwrap_or(100e-6),
+                default_area_m2: [option("DEFAD")?, option("DEFAS")?],
+                default_perimeter_m: [option("DEFPD")?, option("DEFPS")?],
+                default_squares: [
+                    option("DEFNRD")?.unwrap_or(0.),
+                    option("DEFNRS")?.unwrap_or(0.),
+                ],
+                temperature_k: context.temperature_k,
+            },
+            default_length_m: option("DEFL")?.unwrap_or(100e-6),
+            gmin: context.gmin,
+            fingerprint: context.fingerprint,
+        };
+        Ok((model, occurrence))
+    }
+
+    /// Compile every occurrence in one candidate with shared model contexts.
+    ///
+    /// The evaluator resolves the elaborated aliases in the deck. Drawn geometry
+    /// is evaluated before model-specific lithography. Model coefficients and
+    /// global options are resolved once per candidate; occurrence-local physical
+    /// checks advance in elaboration order. A failed candidate is discarded.
+    ///
+    /// # Errors
+    /// Inconsistent recipes, invalid expressions, missing bins or unsupported physics.
+    pub fn compile_candidate(
+        &self,
+        context: HspiceBsim3CandidateContext,
+        mut evaluate: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<BTreeMap<String, (String, HspiceBsim3Artifact)>> {
+        let (source, options) = self.resolve_options(context, &mut evaluate)?;
+        let mut models = BTreeMap::<&str, HspiceBsim3Model>::new();
+        let mut result = BTreeMap::new();
+        for anchor in &self.occurrence_order {
+            let occurrence = self
+                .occurrences
+                .get(anchor)
+                .context("missing ordered BSIM3 occurrence")?;
+            ensure!(
+                occurrence.anchor == *anchor && !result.contains_key(anchor),
+                "inconsistent BSIM3 occurrence identity"
+            );
+            let mut local_options = options;
+            // Distinguish electrical occurrences even when their candidate seed
+            // is shared. The seed belongs to the consumer's parameter snapshot.
+            let mut digest = Sha256::new();
+            digest.update(context.fingerprint);
+            digest.update(anchor.as_bytes());
+            local_options
+                .fingerprint
+                .copy_from_slice(&digest.finalize()[..16]);
+            let projected = project_instance(&occurrence.fields, local_options, &mut evaluate)?;
+            let mut selected = None;
+            for candidate in &occurrence.candidates {
+                let model = match models.entry(candidate.model.as_str()) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let selection = self
+                            .models
+                            .get(&candidate.model)
+                            .context("missing prepared BSIM3 model")?;
+                        entry.insert(selection.bind_hspice_bsim3_model(source, &mut evaluate)?)
+                    }
+                };
+                if candidate.exact || model.matches_bin(projected.drawn)? {
+                    selected = Some((
+                        candidate.model.clone(),
+                        model.compile_projected(projected, local_options)?,
+                    ));
+                    break;
+                }
+            }
+            let selected = selected.with_context(|| {
+                format!(
+                    "no HSPICE BSIM3 model bin covers {}",
+                    occurrence.instance_name
+                )
+            })?;
+            result.insert(anchor.clone(), selected);
+        }
+        ensure!(
+            result.len() == self.occurrences.len(),
+            "unordered prepared BSIM3 occurrence"
+        );
+        Ok(result)
     }
 }

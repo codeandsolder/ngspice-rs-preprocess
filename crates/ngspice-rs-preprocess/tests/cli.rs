@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 15);
+    assert_eq!(manifest["version"], 16);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -52,6 +52,8 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
         serde_json::json!({"visit":0,"scope":0})
     );
     assert_eq!(manifest["power_target"], "native-ngspice");
+    assert_eq!(manifest["model_target"], "native-ngspice");
+    assert_eq!(manifest["bsim3"]["occurrence_order"], serde_json::json!([]));
     assert_eq!(manifest["pwl_resistors"], serde_json::json!([]));
     assert_eq!(manifest["required_code_models"], serde_json::json!([]));
     assert_eq!(manifest["input_format"], "native-deck");
@@ -243,5 +245,35 @@ fn linked_logic_runtime_is_declared_by_companion_and_bundle() -> Result<()> {
         .as_str()
         .context("missing filename")?;
     assert!(fs::read_to_string(output.join(filename))?.contains("preprocess_logic_event"));
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
+    use ngspice_rs_preprocess::HspiceBsim3Deck;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.cir");
+    let output = dir.path().join("bundle");
+    fs::write(
+        &source,
+        b"* source BSIM3\n.model n nmos level=53 version=3.3\nM1 d g 0 0 n L=1u W=5u\n.end\n",
+    )?;
+    assert!(!run("hspice-deck", &source, &output, &[])?.status.success());
+    assert!(!output.exists());
+    let execution = run(
+        "hspice-deck",
+        &source,
+        &output,
+        &["--model-target", "prepared-solver-v1"],
+    )?;
+    assert!(execution.status.success(), "{execution:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
+    assert_eq!(manifest["version"], 16);
+    assert_eq!(manifest["model_target"], "prepared-solver-v1");
+    let recipe: HspiceBsim3Deck = serde_json::from_value(manifest["bsim3"].clone())?;
+    assert_eq!(recipe.occurrence_order.len(), 1);
+    let primary = fs::read_to_string(output.join("deck.cir"))?;
+    assert!(primary.contains("prepared_bsim3_v1"));
     Ok(())
 }

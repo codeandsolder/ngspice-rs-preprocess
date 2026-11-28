@@ -2,7 +2,7 @@
 //! parameters at preparation time, so native analysis still owns expressions.
 //! Electrical instance names and terminal identities are never flattened.
 use super::{analysis_plan, map_values, models, mos};
-use crate::OriginLine;
+use crate::{HspiceBsim3Deck, OriginLine};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
     linked_source::RootKind,
@@ -579,7 +579,11 @@ impl Binder<'_> {
         multiplier_card(&bound, multiplier)
     }
 
-    fn finish(mut self, mos_options: &mos::Options) -> Result<Rows> {
+    fn finish(
+        mut self,
+        mos_options: &mos::Options,
+        origins: &[OriginLine],
+    ) -> Result<(Rows, HspiceBsim3Deck)> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
@@ -611,8 +615,14 @@ impl Binder<'_> {
         result.append(&mut self.emitted_definitions);
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
-        mos::finish(&mut result, &self.pending_mos, &mos_options, self.budget)?;
-        Ok(result)
+        let bsim3 = mos::finish(
+            &mut result,
+            &self.pending_mos,
+            &mos_options,
+            origins,
+            self.budget,
+        )?;
+        Ok((result, bsim3))
     }
 }
 
@@ -624,7 +634,7 @@ pub fn bind(
     mos_options: &mos::Options,
     limit: usize,
     budget: &WorkBudget,
-) -> Result<(Vec<u8>, Vec<OriginLine>)> {
+) -> Result<(Vec<u8>, Vec<OriginLine>, HspiceBsim3Deck)> {
     budget.charge(Resource::ScannedBytes, bytes.len())?;
     let text = std::str::from_utf8(bytes)?;
     budget.charge(Resource::Statements, text.lines().count())?;
@@ -674,7 +684,7 @@ pub fn bind(
         emitted_bytes: 0,
         limit,
     };
-    let rows = binder.finish(mos_options)?;
+    let (rows, bsim3) = binder.finish(mos_options, origins)?;
     let mut output = Vec::new();
     let mut mapped = Vec::new();
     for (text, line) in rows {
@@ -702,5 +712,5 @@ pub fn bind(
                 .clone(),
         );
     }
-    Ok((output, mapped))
+    Ok((output, mapped, bsim3))
 }
