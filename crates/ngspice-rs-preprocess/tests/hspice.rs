@@ -2417,3 +2417,61 @@ D3 c 0 same
     );
     Ok(())
 }
+
+#[test]
+fn pspice_ekv_model_is_bound_by_source_identity_in_each_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("ekv.lib"),
+        r#"*#PSPICE
+.subckt cell d g s b params: gain=1
+.model same NMOS(LEVEL=5 KP={gain*50u} VTO=0.6)
+M1 d g s b same L=2u W=10u
+.ends cell
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed EKV model identity
+.option parhier=global
+.param gain=90
+.inc ekv.lib
+.model same D(IS=1p)
+D1 a 0 same
+X1 d1 g 0 0 cell gain=2
+X2 d2 g 0 0 cell gain=4
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let selection = bundle
+        .model_selections
+        .iter()
+        .find(|selection| selection.context.language == SourceDialect::Pspice)
+        .context("missing PSpice model selection")?;
+    assert_eq!(selection.mapping.device, Device::PspiceEkv26);
+    assert_eq!(selection.effective_version.as_deref(), Some("2.6"));
+    assert_eq!(selection.declared_level, Some(5));
+    assert_eq!(selection.scope, ["cell"]);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut gains = Vec::new();
+    for index in 0..library.models.len() {
+        if let Some(model) = library.resolve_ekv(index, &[], Default::default())? {
+            let bound = model.bind([])?;
+            gains.push(bound.device.channel.kp);
+            assert!((bound.device.channel.nominal_temperature - 300.15).abs() < 1e-12);
+        }
+    }
+    gains.sort_by(f64::total_cmp);
+    assert_eq!(gains.len(), 2);
+    for (actual, expected) in gains.into_iter().zip([100e-6, 200e-6]) {
+        assert!((actual - expected).abs() < 1e-18);
+    }
+    Ok(())
+}

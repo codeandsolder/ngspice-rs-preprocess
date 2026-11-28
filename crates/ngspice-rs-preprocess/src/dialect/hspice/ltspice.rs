@@ -1,4 +1,4 @@
-//! Compose the existing LTspice lowerer before occurrence specialization.
+//! Compose the existing `LTspice` lowerer before occurrence specialization.
 use super::LoweredExpansion;
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{linked_source::SourceDialect, ltspice};

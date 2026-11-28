@@ -482,12 +482,11 @@ fn map_values(
         _ if command.starts_with('.') => return Ok(text.to_owned()),
         _ => match command.as_bytes().first() {
             Some(b'X') => assignment_start(),
-            Some(b'M') => start(6),
+            Some(b'M' | b'S') => start(6),
             Some(b'R' | b'C' | b'L' | b'V' | b'I' | b'B') => start(3),
             Some(kind @ (b'E'..=b'H')) => controlled_value_start(text, &ranges, *kind, language)?,
             Some(b'D') => start(4),
             Some(b'W') => start(5),
-            Some(b'S') => start(6),
             Some(b'K') => ranges.last().map_or(text.len(), |range| range.start),
             _ => text.len(),
         },
@@ -852,6 +851,26 @@ fn validate_root_policies(statements: &[ScopedStatement], budget: &WorkBudget) -
     Ok(())
 }
 
+fn lower_model_declaration(
+    statement: &ScopedStatement,
+    scope: &[String],
+    dcap: u8,
+    limit: usize,
+    budget: &WorkBudget,
+) -> Result<(String, Option<ModelSelection>)> {
+    match statement.context.language {
+        SourceDialect::Pspice => Ok((statement.text.clone(), None)),
+        SourceDialect::Ltspice => Ok((
+            statement.text.clone(),
+            Some(ModelSelection::from_ltspice(statement, scope, budget)?),
+        )),
+        _ => {
+            let (text, selection) = models::lower(statement, scope, dcap, limit, budget)?;
+            Ok((text, Some(selection)))
+        }
+    }
+}
+
 fn lower_expansion(
     statements: &[model_preprocess_simplis::source_dialect::ScopedStatement],
     input_origins: Vec<crate::OriginLine>,
@@ -909,20 +928,8 @@ fn lower_expansion(
             } else {
                 statement.text.clone()
             }
-        } else if analysis_plan::command(&statement.text) == ".MODEL"
-            && statement.context.language == SourceDialect::Pspice
-        {
-            statement.text.clone()
-        } else if analysis_plan::command(&statement.text) == ".MODEL"
-            && statement.context.language == SourceDialect::Ltspice
-        {
-            let mut selection = ModelSelection::from_ltspice(statement, &scope, budget)
-                .with_context(|| format!("{}:{}", statement.source, statement.first_line))?;
-            selection.linked = origin.linked;
-            selections.insert(origins.len(), selection);
-            statement.text.clone()
         } else if analysis_plan::command(&statement.text) == ".MODEL" {
-            let (text, mut selection) = models::lower(
+            let (text, selection) = lower_model_declaration(
                 statement,
                 &scope,
                 dcap,
@@ -930,8 +937,10 @@ fn lower_expansion(
                 budget,
             )
             .with_context(|| format!("{}:{}", statement.source, statement.first_line))?;
-            selection.linked = origin.linked;
-            selections.insert(origins.len(), selection);
+            if let Some(mut selection) = selection {
+                selection.linked = origin.linked;
+                selections.insert(origins.len(), selection);
+            }
             text
         } else {
             match analysis_plan::command(&statement.text).as_str() {

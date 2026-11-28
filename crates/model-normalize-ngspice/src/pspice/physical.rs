@@ -122,8 +122,11 @@ pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalK
         && let Some(expected) = kind.version()
     {
         let version = version.trim_matches(['\'', '"']);
+        ensure!(
+            kind != PhysicalKind::Ekv26,
+            "PSpice EKV has no explicit VERSION selector"
+        );
         let accepted = match kind {
-            PhysicalKind::Ekv26 => matches!(version, "2.6" | "2.60"),
             PhysicalKind::Bsim3V324 => matches!(version, "3.2.4" | "3.24"),
             PhysicalKind::Bsim4V450 => matches!(version, "4.5.0" | "4.5" | "4.50"),
             _ => false,
