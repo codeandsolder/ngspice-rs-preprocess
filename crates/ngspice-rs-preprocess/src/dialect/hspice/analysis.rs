@@ -141,7 +141,7 @@ impl RootTargets {
                 ".ENDS" => {
                     depth = depth
                         .checked_sub(1)
-                        .context("missing enclosing subcircuit")?
+                        .context("missing enclosing subcircuit")?;
                 }
                 ".PARAM" if depth == 0 => {
                     let tail = line
