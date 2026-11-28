@@ -2,7 +2,7 @@
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Parameter, Point, PointBuffer, Result,
+    ObservedKernel, Parameter, Point, PointBuffer, Result,
     batch::{BatchOutput, PreparedTile},
     noise::{Injection, Sink, Source},
 };
@@ -68,6 +68,59 @@ impl Kernel for Linear {
             ],
         })
     }
+}
+
+impl ObservedKernel for Linear {
+    type Metadata = f64;
+    type Observations = f64;
+
+    fn metadata(&self, prepared: &f64) -> f64 {
+        *prepared
+    }
+
+    fn evaluate_observed(&self, prepared: &f64, x: &[f64], out: &mut Point<'_>) -> Result<f64> {
+        self.evaluate(prepared, x, out)?;
+        Ok(out.current[0])
+    }
+}
+
+#[test]
+fn observed_evaluation_uses_the_same_validated_contract() -> Result<()> {
+    let model = Artifact::new(descriptor(), Linear)?;
+    let foreign = Artifact::new(descriptor(), Linear)?;
+    let candidate = model.prepare(&[2.], 300.)?;
+    let mut buffer = PointBuffer::new(3)?;
+    let x = [2., 1., 310.];
+    assert_eq!(model.metadata(&candidate)?, 2.);
+    assert_eq!(foreign.metadata(&candidate), Err(Error::ForeignArtifact));
+    assert_eq!(
+        foreign.evaluate_observed(&candidate, &x, &mut buffer.point()),
+        Err(Error::ForeignArtifact)
+    );
+    assert!(matches!(
+        model.evaluate_observed(&candidate, &x[..2], &mut buffer.point()),
+        Err(Error::Shape(_))
+    ));
+    assert!(matches!(
+        model.evaluate_observed(&candidate, &[f64::NAN, 1., 310.], &mut buffer.point()),
+        Err(Error::Domain(_))
+    ));
+    let mut short = PointBuffer::new(2)?;
+    assert!(matches!(
+        model.evaluate_observed(&candidate, &x, &mut short.point()),
+        Err(Error::Shape(_))
+    ));
+    // A finite input can still cause overflow: observations must not escape
+    // output validation even when the kernel returned success.
+    assert!(matches!(
+        model.evaluate_observed(&candidate, &[f64::MAX, 0., 310.], &mut buffer.point()),
+        Err(Error::Domain(_))
+    ));
+    assert_eq!(
+        model.evaluate_observed(&candidate, &x, &mut buffer.point())?,
+        2.
+    );
+    Ok(())
 }
 
 fn descriptor() -> Descriptor {

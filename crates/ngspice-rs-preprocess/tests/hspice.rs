@@ -121,7 +121,7 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
     assert_eq!(parsed.scoped_statements()[0].text, ".param gain='LOG(100)'");
     let raw_request = Request {
         format: InputFormat::HspiceDeck,
-        input: SourceInput::File(root.clone()),
+        input: SourceInput::File(root),
         libraries: vec![LibraryInput::Source(SourceInput::File(lib.clone()))],
         search_paths: Vec::new(),
     };
@@ -142,7 +142,7 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
     measure_native(dir.path(), text, "op\nwrdata op.dat v(out)")?;
     let actual = values(dir.path(), "op.dat")?[0][1];
     ensure!(
-        (actual - 2. * 100_f64.ln()).abs() < 1e-10,
+        2.0_f64.mul_add(-100_f64.ln(), actual).abs() < 1e-10,
         "{actual} {text}"
     );
     let Provenance::Native { lines, .. } = &cached.primary.provenance else {
@@ -167,13 +167,27 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
             "recursive HSPICE subcircuit",
         ),
         (".option XMULT_IN_EXP=maybe", "invalid HSPICE XMULT_IN_EXP"),
-        (".model mos NMOS LEVEL=49", "qualified native mapping"),
+        (
+            ".model mos NMOS LEVEL=49",
+            "requires an exact supported VERSION",
+        ),
+        (
+            ".model mos NMOS LEVEL=49 VERSION=3.24",
+            "has no qualified native lowering",
+        ),
+        (
+            ".model mos NMOS LEVEL=53 VERSION=3.3 ACM=4",
+            "unsupported HSPICE ACM selector",
+        ),
         (".temp 25 50", "multiple-temperature"),
         (
             ".tran 1n 10n 2n 8n START=0",
             "invalid or non-progressing transient timing segment",
         ),
-        (".dc gain 1 2 1", "parameter/temperature sweep"),
+        (
+            ".dc gain 1 2 1",
+            "unknown or unqualified HSPICE sweep target",
+        ),
         (
             ".ac lin 1 1k 2k SWEEP gain 1 2",
             "unsupported HSPICE SWEEP coordinate syntax",
@@ -181,7 +195,9 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
         (".option post=2", "unqualified HSPICE option"),
     ] {
         fs::write(&root, format!("test\n{card}\n.end\n"))?;
-        let error = compile(&root, InputFormat::HspiceDeck).expect_err("unsupported semantics");
+        let error = compile(&root, InputFormat::HspiceDeck)
+            .err()
+            .context("expected rejection: unsupported semantics")?;
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
     Ok(())
@@ -245,7 +261,7 @@ fn documented_hspice_precedence_examples_and_actual_isolation() -> Result<()> {
         let text = numeric_deck(
             dir.path(),
             &format!(
-                r#"Hierarchy
+                r"Hierarchy
 .option parhier={policy}
 .param Val=1
 Vchain n0 0 1
@@ -270,7 +286,7 @@ R1 a b Val
 .ends Cell
 .op
 .end
-"#
+"
             ),
             "op\nwrdata op.dat i(vchain) i(vdefault) i(vactual)",
         )?;
@@ -292,7 +308,7 @@ fn nested_multiplier_composes_existing_element_values_in_dc_and_ac() -> Result<(
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"Nested multiplier
+        r"Nested multiplier
 V1 a 0 dc 1 ac 1
 .param factor=2
 X1 a 0 outer m={factor}
@@ -306,16 +322,22 @@ C1 p n 2u m=4
 .dc V1 0 2 1
 .ac lin 2 1000 2000
 .end
-"#,
+",
         "dc V1 0 2 1\nwrdata dc.dat i(v1)\nac lin 2 1000 2000\nwrdata ac.dat i(v1)",
     )?;
     for row in values(dir.path(), "dc.dat")? {
-        ensure!((row[1] + row[0] * 2.5).abs() < 1e-10, "DC {row:?}\n{text}");
+        ensure!(
+            row[0].mul_add(2.5, row[1]).abs() < 1e-10,
+            "DC {row:?}\n{text}"
+        );
     }
     for row in values(dir.path(), "ac.dat")? {
         ensure!((row[1] + 2.5).abs() < 1e-10, "AC {row:?}");
         ensure!(
-            (row[2] + std::f64::consts::TAU * row[0] * 48e-6).abs() < 1e-10,
+            (std::f64::consts::TAU * row[0])
+                .mul_add(48e-6, row[2])
+                .abs()
+                < 1e-10,
             "AC {row:?}\n{text}"
         );
     }
@@ -327,7 +349,7 @@ fn nested_multiplier_and_quoted_values_preserve_transient_time_constant() -> Res
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"Multiplied capacitor transient
+        r"Multiplied capacitor transient
 V1 src 0 PULSE(0 1 0 1n 1n 10m 20m)
 R1 src out 1k
 X1 out 0 outer m=2
@@ -339,7 +361,7 @@ C1 p n 'cval/2' m=2
 .ends inner
 .tran 10u 6m
 .end
-"#,
+",
         "tran 10u 6m 0 10u\nwrdata tran.dat v(out)",
     )?;
     let rows = values(dir.path(), "tran.dat")?;
@@ -360,14 +382,14 @@ fn standalone_diode_breakdown_and_area_scaling() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"HSPICE dimensionless junction
+        r"HSPICE dimensionless junction
 V1 a 0 -5
 V2 b 0 -5
 D1 a 0 junction AREA=1
 D2 b 0 junction AREA=7 M=2
 .model junction D (IS=1p BV=5 IBV=100u)
 .end
-"#,
+",
         "op\nwrdata op.dat i(v1) i(v2)",
     )?;
     let row = &values(dir.path(), "op.dat")?[0];
@@ -383,7 +405,7 @@ fn depletion_modes_and_lexical_model_occurrences() -> Result<()> {
         let text = numeric_deck(
             dir.path(),
             &format!(
-                r#"HSPICE junction charge
+                r"HSPICE junction charge
 .option parhier=local
 V1 a 0 dc 0.2 ac 1
 V2 b 0 dc 0.2 ac 1
@@ -398,7 +420,7 @@ Xinside p n inner
 .ends outer
 .option dcap={mode}
 .end
-"#
+"
             ),
             "ac lin 1 1000 1000\nwrdata ac.dat i(v1) i(v2)",
         )?;
@@ -543,7 +565,7 @@ fn zero_breakdown_sentinel_resolves_in_each_occurrence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"Instance-specific breakdown
+        r"Instance-specific breakdown
 .option parhier=local
 V1 a 0 -5
 V2 b 0 -5
@@ -554,7 +576,7 @@ X2 b 0 junction bv=5
 D1 p n dm
 .ends junction
 .end
-"#,
+",
         "op\nwrdata op.dat i(v1) i(v2)",
     )?;
     let row = &values(dir.path(), "op.dat")?[0];
@@ -569,7 +591,7 @@ fn bsim4_occurrence_bins_match_independent_native_reference() -> Result<()> {
     let reference = tempfile::tempdir()?;
     // HSPICE MOS reference J-2014.09, chapter 1: half-open geometry,
     // first matching declaration, per-finger W by default, lexical fallback.
-    let source = r#"MOS bins
+    let source = r"MOS bins
 .option parhier=local
 .param edge=1u
 Vg g 0 dc 1 ac 1
@@ -594,10 +616,10 @@ M1 d g 0 0 n L=ll W=ww NF=2
 .model n.wide NMOS LEVEL=54 VERSION=4.7.0 VTH0=0.55 LMIN=0.5u LMAX=2u WMIN=2u WMAX=4u
 .model n.overlap NMOS LEVEL=54 VERSION=4.7.0 VTH0=0.8 LMIN=0.5u LMAX=2u WMIN=0.5u WMAX=4u
 .end
-"#;
+";
     let script = "dc Vg 0.5 1.5 0.1\nwrdata dc.dat i(va) i(vb) i(vc) i(vd) i(ve) i(vf)\nop\nac lin 2 1k 1meg\nwrdata ac.dat i(va) i(vb) i(vc) i(vd) i(ve) i(vf)";
     let text = numeric_deck(dir.path(), source, script)?;
-    let expected = r#"Explicit model selection
+    let expected = r"Explicit model selection
 .options TNOM=25
 .temp 25
 Vg g 0 dc 1 ac 1
@@ -618,7 +640,7 @@ Mf f g 0 0 early W=2u L=0.9u NF=2
 .model next NMOS LEVEL=14 VERSION=4.70 VTH0=0.45
 .model wide NMOS LEVEL=14 VERSION=4.70 VTH0=0.55
 .end
-"#;
+";
     measure_native(reference.path(), expected, script)?;
     for file in ["dc.dat", "ac.dat"] {
         let actual = values(dir.path(), file)?;
@@ -628,7 +650,7 @@ Mf f g 0 0 early W=2u L=0.9u NF=2
             assert_eq!(actual.len(), expected.len());
             for (&a, e) in actual.iter().zip(expected) {
                 ensure!(
-                    (a - e).abs() <= e.abs() * 1e-7 + 1e-13,
+                    (a - e).abs() <= e.abs().mul_add(1e-7, 1e-13),
                     "{file}: {a:e} != {e:e}\n{text}"
                 );
             }
@@ -643,7 +665,7 @@ fn bsim4_reference_offsets_and_global_finger_option() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"MOS offset bins
+        r"MOS offset bins
 .option WNFLAG=0 DEFL=0.9u DEFW=2u
 Vg g 0 1
 Vd d 0 0.8
@@ -651,13 +673,13 @@ M1 d g 0 0 n NF=2
 .model n.low NMOS LEVEL=54 VERSION=4.64 VTH0=0.25 LMIN=0.5u LMAX=1u WMIN=1u WMAX=3u XL=0.1u XLREF=0
 .model n.high NMOS LEVEL=54 VERSION=4.64 VTH0=0.6 LMIN=1u LMAX=2u WMIN=1u WMAX=3u XL=0.1u XLREF=0
 .end
-"#,
+",
         "op\nwrdata op.dat i(vd)",
     )?;
     let expected = tempfile::tempdir()?;
     measure_native(
         expected.path(),
-        r#"Selected upper bin
+        r"Selected upper bin
 .options TNOM=25
 .temp 25
 Vg g 0 1
@@ -665,13 +687,13 @@ Vd d 0 0.8
 M1 d g 0 0 selected L=0.9u W=2u NF=2
 .model selected NMOS LEVEL=14 VERSION=4.64 VTH0=0.6 XL=0.1u
 .end
-"#,
+",
         "op\nwrdata op.dat i(vd)",
     )?;
     let a = values(dir.path(), "op.dat")?[0][1];
     let e = values(expected.path(), "op.dat")?[0][1];
     ensure!(
-        (a - e).abs() <= e.abs() * 1e-7 + 1e-13,
+        (a - e).abs() <= e.abs().mul_add(1e-7, 1e-13),
         "{a:e} != {e:e}\n{text}"
     );
     Ok(())
@@ -713,6 +735,11 @@ fn bsim4_unqualified_versions_parameters_and_bin_gaps_reject() -> Result<()> {
             "L=1u W=2u HSPICEONLY=3",
             "unqualified HSPICE BSIM4 instance parameter",
         ),
+        (
+            "LEVEL=54 VERSION=4.7",
+            "L=1u W=2u DELVTO=0.1 DELVT0=0.2",
+            "duplicate HSPICE MOS instance parameter DELVTO",
+        ),
     ] {
         fs::write(
             &root,
@@ -720,7 +747,9 @@ fn bsim4_unqualified_versions_parameters_and_bin_gaps_reject() -> Result<()> {
                 "MOS rejection\nV1 d 0 1\nM1 d d 0 0 n {instance}\n.model n.1 NMOS ({model})\n.end\n"
             ),
         )?;
-        let error = compile(&root, InputFormat::HspiceDeck).expect_err("unqualified MOS semantics");
+        let error = compile(&root, InputFormat::HspiceDeck)
+            .err()
+            .context("expected rejection: unqualified MOS semantics")?;
         ensure!(
             format!("{error:#}").contains(expected),
             "{model} {instance}: {error:#}"
@@ -756,7 +785,7 @@ fn polynomial_controls_are_not_scalar_parameters() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"Structural controls
+        r"Structural controls
 .option parhier=local
 V1 ctrl 0 2
 V2 ctrl2 0 3
@@ -766,7 +795,7 @@ R1 result 0 1k
 E1 out 0 VCVS POLY(2) a 0 b 0 1 coefficient 3 4 5 6
 .ends cell
 .end
-"#,
+",
         "op\nwrdata op.dat v(result)",
     )?;
     // 1 + 2*2 + 3*3 + 4*2^2 + 5*2*3 + 6*3^2
@@ -776,18 +805,118 @@ E1 out 0 VCVS POLY(2) a 0 b 0 1 coefficient 3 4 5 6
 }
 
 #[test]
-fn dc_sweep_target_must_be_an_independent_source() -> Result<()> {
+fn dc_sweep_binds_declared_targets_and_preserves_execution_policy() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::{
+        Directive,
+        sweep::{SweepExecution, SweepTarget},
+    };
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("sweep.sp");
     fs::write(
         &root,
-        "Parameter sweep\n.param vgain=1\nV1 a 0 1\nR1 a 0 1k\n.dc vgain 1 2 1\n.end\n",
+        concat!(
+            "Parameter sweep\n.param vgain=1 np=3 increment=0.5\nV1 a 0 1\nV2 b 0 2\nR1 a 0 1k\n",
+            ".dc vgain START=1 STOP=2 STEP=increment SWEEP TEMP LIN 3 25 75\n",
+            ".dc V1 0,2,1 V2 1,3,1\n",
+            ".dc TEMP POI np 25 -55 25\n",
+            ".dc vgain DEC 2 1 100\n",
+            ".end\n",
+        ),
     )?;
-    let error = compile(&root, InputFormat::HspiceDeck).expect_err("parameter sweep");
-    ensure!(
-        format!("{error:#}").contains("not a root independent source"),
-        "{error:#}"
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let parameter = SweepTarget::Parameter {
+        name: "vgain".into(),
+    };
+    let expected = [
+        vec![(parameter.clone(), vec![1., 1.5, 2.])],
+        vec![
+            (SweepTarget::Source { name: "V1".into() }, vec![0., 1., 2.]),
+            (SweepTarget::Source { name: "V2".into() }, vec![1., 2., 3.]),
+        ],
+        vec![(SweepTarget::Temperature, vec![25., -55., 25.])],
+        vec![(
+            parameter,
+            vec![1., 10_f64.sqrt(), 10., 1000_f64.sqrt(), 100.],
+        )],
+    ];
+    let resolve = |raw: &str| match raw.trim_matches(['{', '}']).to_ascii_lowercase().as_str() {
+        "np" => Ok(3.),
+        "increment" => Ok(0.5),
+        _ => parse_spice_constant(raw),
+    };
+    let work = WorkBudget::default();
+    assert_eq!(plan.entries.len(), expected.len());
+    for (entry, expected_axes) in plan.entries.iter().zip(expected) {
+        let Directive::DcSweep { axes } = &entry.directive else {
+            anyhow::bail!("expected DC sweep");
+        };
+        assert_eq!(axes.len(), expected_axes.len());
+        for (axis, (target, values)) in axes.iter().zip(expected_axes) {
+            assert_eq!(axis.target, target);
+            assert_eq!(axis.execution, SweepExecution::Continuation);
+            let bound = axis.bind(resolve, &work)?;
+            assert_eq!(bound.len(), values.len());
+            for (index, expected) in values.into_iter().enumerate() {
+                let actual = bound.value(index).context("missing coordinate")?;
+                assert!((actual - expected).abs() <= 1e-12 * expected.abs().max(1.));
+            }
+        }
+    }
+    let outer = &plan.entries[0].independent_axes[0];
+    assert_eq!(outer.target, SweepTarget::Temperature);
+    assert_eq!(outer.execution, SweepExecution::Independent);
+    assert_eq!(outer.bind(resolve, &work)?.value(2), Some(75.));
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(
+        !native
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with(".dc "))
     );
+    Ok(())
+}
+
+#[test]
+fn dc_sweep_rejects_unbound_and_ambiguous_names_and_wrong_point_counts() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::analysis_plan::Directive;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("sweep.sp");
+    for (body, expected) in [
+        ("V1 a 0 1\n.dc Vmissing 0 1 1", "unknown or unqualified"),
+        (".param v1=1\nV1 a 0 1\n.dc V1 0 1 1", "ambiguous"),
+        (
+            "V1 a 0 1\n.dc V1 0 1 1 SWEEP missing 0 1 1",
+            "unknown or unqualified",
+        ),
+        (
+            ".subckt cell a b x=1\nR1 a b 1k\n.ends cell\n.dc x 0 1 1",
+            "unknown or unqualified",
+        ),
+    ] {
+        fs::write(&root, format!("invalid\n{body}\n.end\n"))?;
+        let error = compile(&root, InputFormat::HspiceDeck)
+            .err()
+            .context("expected rejection: invalid sweep target")?;
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+    fs::write(
+        &root,
+        "count mismatch\nV1 a 0 1\n.dc TEMP POI 3 25 50\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let plan = bundle.analysis_plan.context("missing plan")?;
+    let Directive::DcSweep { axes } = &plan.entries[0].directive else {
+        anyhow::bail!("missing DC sweep");
+    };
+    let error = axes[0]
+        .bind(parse_spice_constant, &WorkBudget::default())
+        .err()
+        .context("expected rejection: point count mismatch")?;
+    assert!(error.to_string().contains("point-list count"));
     Ok(())
 }
 
@@ -798,7 +927,7 @@ fn bsim4_initial_vector_preserves_all_three_startup_voltages() -> Result<()> {
     // ngspice 47 interprets a parenthesized vector differently, so the
     // preparation stage must emit a comma vector of individual scalars.
     let reference = tempfile::tempdir()?;
-    let circuit = r#"MOS vector initial condition
+    let circuit = r"MOS vector initial condition
 Vdd supply 0 1
 Vg g 0 PULSE(0 1 2n 1n 1n 5n 20n)
 R1 supply d 1k
@@ -806,7 +935,7 @@ C1 d 0 1p IC=0.15
 M1 d g 0 0 selected L=1u W=2u IC=0.15,0.85,-0.05
 .model selected NMOS LEVEL=14 VERSION=4.70 VTH0=0.4
 .end
-"#;
+";
     let script = "tran 0.1n 12n uic\nwrdata tran.dat v(d) i(vdd)";
     let expected = circuit.replacen('\n', "\n.options TNOM=25\n.temp 25\n", 1);
     measure_native(reference.path(), &expected, script)?;
@@ -832,7 +961,7 @@ M1 d g 0 0 selected L=1u W=2u IC=0.15,0.85,-0.05
             assert_eq!(actual.len(), expected.len());
             for (&a, &e) in actual.iter().zip(expected) {
                 ensure!(
-                    (a - e).abs() <= e.abs() * 1e-9 + 1e-15,
+                    (a - e).abs() <= e.abs().mul_add(1e-9, 1e-15),
                     "{vector}: {a:e} != {e:e}\n{text}"
                 );
             }
@@ -860,7 +989,7 @@ fn hspice_parameter_functions_bind_to_each_occurrence() -> Result<()> {
         let text = numeric_deck(
             dir.path(),
             &format!(
-                r#"Function occurrences
+                r"Function occurrences
 .option parhier={policy}
 .param gain=3 f (x)= 'gain*x' g(x)='f(x)+1'
 + rootval='g(4)+2'
@@ -877,7 +1006,7 @@ V2 q 0 'actual'
 X3 third ignored stage gain=7
 .op
 .end
-"#
+"
             ),
             "op\nwrdata op.dat v(root) v(first) v(second) v(third) v(fromcaller)",
         )?;
@@ -900,7 +1029,7 @@ fn hspice_function_actuals_and_runtime_probes_preserve_caller_context() -> Resul
     let dir = tempfile::tempdir()?;
     let text = numeric_deck(
         dir.path(),
-        r#"Function runtime
+        r"Function runtime
 .option parhier=local
 .param gain=2 f(x)='gain*x'
 V1 in 0 dc 1 ac 1 PULSE(0 1 0 1n 1n 10m 20m)
@@ -915,12 +1044,12 @@ B1 b 0 V='fun(V(a))'
 .ac lin 2 1000 2000
 .tran 10u 1m
 .end
-"#,
+",
         "op\nwrdata op.dat v(out) v(p)\nac lin 2 1000 2000\nwrdata ac.dat v(out)\ntran 10u 1m 0 10u\nwrdata tran.dat v(out) v(p)",
     )?;
     let rows = values(dir.path(), "op.dat")?;
     ensure!(
-        (rows[0][1] - (4. * rows[0][2] + 6.)).abs() < 1e-10,
+        (rows[0][1] - (4.0_f64.mul_add(rows[0][2], 6.))).abs() < 1e-10,
         "{rows:?}\n{text}"
     );
     for row in values(dir.path(), "ac.dat")? {
@@ -931,7 +1060,7 @@ B1 b 0 V='fun(V(a))'
     }
     for row in values(dir.path(), "tran.dat")? {
         ensure!(
-            (row[1] - (4. * row[2] + 6.)).abs() < 1e-8,
+            (row[1] - (4.0_f64.mul_add(row[2], 6.))).abs() < 1e-8,
             "{row:?}\n{text}"
         );
     }
@@ -952,7 +1081,9 @@ fn hspice_function_malformed_and_cyclic_declarations_are_rejected() -> Result<()
         (".param f(x)='f(x)'", "recursive HSPICE function"),
     ] {
         fs::write(&root, format!("Function errors\n{source}\n.end\n"))?;
-        let error = compile(&root, InputFormat::HspiceDeck).expect_err("malformed function");
+        let error = compile(&root, InputFormat::HspiceDeck)
+            .err()
+            .context("expected rejection: malformed function")?;
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
     Ok(())
@@ -965,7 +1096,7 @@ fn hspice_function_geometry_and_model_parameters_match_explicit_native() -> Resu
     let script = "dc Vg 0.5 1.5 0.1\nwrdata dc.dat i(va) i(vb)";
     let text = numeric_deck(
         dir.path(),
-        r#"Function-based bins
+        r"Function-based bins
 .option parhier=local
 .param width(x)='x*1u' length(x)='x*1u'
 .param edge=1u threshold(x)='x/10'
@@ -980,12 +1111,12 @@ M1 d g 0 0 n W='width(2)' L='length(ll)'
 .model n.b NMOS LEVEL=54 VERSION=4.7 VTH0='threshold(6)' LMIN=edge LMAX=2u WMIN=1u WMAX=3u
 .ends cell
 .end
-"#,
+",
         script,
     )?;
     measure_native(
         reference.path(),
-        r#"Explicit bins
+        r"Explicit bins
 .options TNOM=25
 .temp 25
 Vg g 0 1
@@ -996,7 +1127,7 @@ Mb b g 0 0 high W=2u L=1.1u
 .model low NMOS LEVEL=14 VERSION=4.70 VTH0=0.3
 .model high NMOS LEVEL=14 VERSION=4.70 VTH0=0.6
 .end
-"#,
+",
         script,
     )?;
     let actual = values(dir.path(), "dc.dat")?;
@@ -1006,7 +1137,7 @@ Mb b g 0 0 high W=2u L=1.1u
         assert_eq!(actual.len(), expected.len());
         for (&a, e) in actual.iter().zip(expected) {
             ensure!(
-                (a - e).abs() <= e.abs() * 1e-7 + 1e-13,
+                (a - e).abs() <= e.abs().mul_add(1e-7, 1e-13),
                 "{a:e} != {e:e}\n{text}"
             );
         }
@@ -1020,18 +1151,18 @@ fn hspice_function_linked_continuations_and_scope_isolation() -> Result<()> {
     let root = dir.path().join("root.sp");
     fs::write(
         &root,
-        r#"Linked functions
+        r"Linked functions
 .option parhier=local
 .inc 'functions.lib'
 V1 a 0 dc 1 ac 1
 X1 a b cell
 X2 a c other
 .end
-"#,
+",
     )?;
     fs::write(
         dir.path().join("functions.lib"),
-        r#".subckt cell a b
+        r".subckt cell a b
 .param twice (x)='2*x'
 + gain=3
 Vsense a n 0
@@ -1043,7 +1174,7 @@ B1 b 0 V='probe (V(a))'
 .param twice(x)='3*x'
 B1 b 0 V='twice(V(a))'
 .ends other
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -1079,19 +1210,141 @@ B1 b 0 V='twice(V(a))'
     }
     fs::write(
         &root,
-        r#"Invisible function
+        r"Invisible function
 .option parhier=local
 .inc 'functions.lib'
 .param outside(x)='twice(x)'
 V1 a 0 'outside(2)'
 .end
-"#,
+",
     )?;
-    let error = compile(&root, InputFormat::HspiceDeck).expect_err("local function escapes scope");
+    let error = compile(&root, InputFormat::HspiceDeck)
+        .err()
+        .context("expected rejection: local function escapes scope")?;
     assert!(
         format!("{error:#}").contains("not visible in this occurrence"),
         "{error:#}"
     );
+    Ok(())
+}
+
+#[test]
+fn bsim4_lithography_scaling_preserves_occurrence_scope_and_drawn_bin_selection() -> Result<()> {
+    let actual = tempfile::tempdir()?;
+    let expected = tempfile::tempdir()?;
+    let source = r"Model lithography scaling
+.option parhier=local
+Vg g 0 dc 0.8 ac 1 PULSE(0.3 1 1n 0.5n 0.5n 2n 5n)
+Vd d 0 0.7
+Ve e 0 0.7
+Vf f 0 0.7
+Vh h 0 0.7
+X1 d g cell f=0.5
+X2 e g cell f=0.75
+X3 f g cell f=-1
+M4 h g 0 0 shrink L=1u W=4u NF=2
+.subckt cell d g f=1
+M1 d g 0 0 local L=1u W=4u NF=2
+.model local NMOS LEVEL=54 VERSION=4.7 VTH0=0.4 XL=0.03u XW=0.05u LMLT='f' WMLT='f'
+.ends cell
+.model shrink.1 NMOS LEVEL=54 VERSION=4.7 VTH0=0.7 LMIN=0.1u LMAX=0.9u WMIN=0.1u WMAX=4u
+.model shrink.2 NMOS LEVEL=54 VERSION=4.7 VTH0=0.4 XL=0.03u XW=0.05u LMIN=0.9u LMAX=2u WMIN=0.1u WMAX=4u LMLT=0.5 WMLT=0.5
+.end
+";
+    let reference = r"Explicit scaled channel dimensions
+.options TNOM=25
+.temp 25
+Vg g 0 dc 0.8 ac 1 PULSE(0.3 1 1n 0.5n 0.5n 2n 5n)
+Vd d 0 0.7
+Ve e 0 0.7
+Vf f 0 0.7
+Vh h 0 0.7
+Md d g 0 0 model L=0.5u W=2u NF=2
+Me e g 0 0 model L=0.75u W=3u NF=2
+Mf f g 0 0 model L=1u W=4u NF=2
+Mh h g 0 0 model L=0.5u W=2u NF=2
+.model model NMOS LEVEL=14 VERSION=4.70 VTH0=0.4 XL=0.03u XW=0.05u
+.end
+";
+    let script = "dc Vg 0.4 1.2 0.1\nwrdata dc.dat i(vd) i(ve) i(vf) i(vh)\nop\nac lin 2 1k 1meg\nwrdata ac.dat i(vd) i(ve) i(vf) i(vh)\ntran 0.1n 10n 0 0.1n\nlinearize i(vd) i(ve) i(vf) i(vh)\nwrdata tran.dat i(vd) i(ve) i(vf) i(vh)";
+    for (version, native) in [("4.5", "4.5"), ("4.6.4", "4.64"), ("4.7", "4.70")] {
+        let source = source.replace("VERSION=4.7", &format!("VERSION={version}"));
+        let reference = reference.replace("VERSION=4.70", &format!("VERSION={native}"));
+        let text = numeric_deck(actual.path(), &source, script)?;
+        measure_native(expected.path(), &reference, script)?;
+        for file in ["dc.dat", "ac.dat", "tran.dat"] {
+            let rows = values(actual.path(), file)?;
+            let reference_values = values(expected.path(), file)?;
+            assert_eq!(rows.len(), reference_values.len());
+            for (row, reference) in rows.iter().zip(reference_values) {
+                assert_eq!(row.len(), reference.len());
+                for (&actual, expected) in row.iter().zip(reference) {
+                    ensure!(
+                        (actual - expected).abs() <= expected.abs().mul_add(1e-7, 1e-13),
+                        "{file}: {actual:e} != {expected:e}\n{text}"
+                    );
+                }
+            }
+        }
+        assert!(!text.contains("LMLT") && !text.contains("WMLT"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn bsim4_mobility_reset_and_threshold_alias_preserve_occurrence_scope() -> Result<()> {
+    let actual = tempfile::tempdir()?;
+    let expected = tempfile::tempdir()?;
+    let source = r"Occurrence mobility and threshold modifiers
+.option parhier=local
+Vg g 0 dc 0.8 ac 1 PULSE(0.3 1 1n 0.5n 0.5n 2n 5n)
+Vd d 0 0.7
+Ve e 0 0.7
+Vf f 0 0.7
+X1 d g cell u=0.5 dv=0.03
+X2 e g cell u=-0.75 dv=-0.02
+M3 f g 0 0 n L=1u W=4u NF=2 MULU0=-2 DELVTO=0.01
+.subckt cell d g u=1 dv=0
+M1 d g 0 0 n L=1u W=4u NF=2 MULU0='u' DELVT0='dv'
+.ends cell
+.model n NMOS LEVEL=54 VERSION=4.7 VTH0=0.4
+.end
+";
+    let reference = r"Explicit occurrence modifiers
+.options TNOM=25
+.temp 25
+Vg g 0 dc 0.8 ac 1 PULSE(0.3 1 1n 0.5n 0.5n 2n 5n)
+Vd d 0 0.7
+Ve e 0 0.7
+Vf f 0 0.7
+Md d g 0 0 model L=1u W=4u NF=2 MULU0=0.5 DELVTO=0.03
+Me e g 0 0 model L=1u W=4u NF=2 MULU0=1 DELVTO=-0.02
+Mf f g 0 0 model L=1u W=4u NF=2 MULU0=1 DELVTO=0.01
+.model model NMOS LEVEL=14 VERSION=4.70 VTH0=0.4
+.end
+";
+    let script = "dc Vg 0.4 1.2 0.1\nwrdata dc.dat i(vd) i(ve) i(vf)\nop\nac lin 2 1k 1meg\nwrdata ac.dat i(vd) i(ve) i(vf)\ntran 0.1n 10n 0 0.1n\nlinearize i(vd) i(ve) i(vf)\nwrdata tran.dat i(vd) i(ve) i(vf)";
+    for (version, native) in [("4.5", "4.5"), ("4.6.4", "4.64"), ("4.7", "4.70")] {
+        let source = source.replace("VERSION=4.7", &format!("VERSION={version}"));
+        let reference = reference.replace("VERSION=4.70", &format!("VERSION={native}"));
+        let text = numeric_deck(actual.path(), &source, script)?;
+        measure_native(expected.path(), &reference, script)?;
+        for file in ["dc.dat", "ac.dat", "tran.dat"] {
+            let rows = values(actual.path(), file)?;
+            let reference_values = values(expected.path(), file)?;
+            assert_eq!(rows.len(), reference_values.len());
+            for (row, reference) in rows.iter().zip(reference_values) {
+                assert_eq!(row.len(), reference.len());
+                for (&actual, expected) in row.iter().zip(reference) {
+                    ensure!(
+                        (actual - expected).abs() <= expected.abs().mul_add(1e-7, 1e-13),
+                        "{file}: {actual:e} != {expected:e}\n{text}"
+                    );
+                }
+            }
+        }
+        assert!(!text.contains("DELVT0"), "{text}");
+    }
     Ok(())
 }
 

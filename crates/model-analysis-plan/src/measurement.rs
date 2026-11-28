@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(target.expression, "TARG V(out)=0.5");
         let duration = MeasurementIntent::parse_ltspice(".meas tran duration")?;
         assert_eq!(duration.operation, MeasurementOperation::TriggerTarget);
-        assert!(duration.expression.is_empty());
+        assert_eq!(duration.expression, "");
         let position = MeasurementIntent::parse_ltspice(".meas tran position AT=1m")?;
         assert_eq!(position.operation, MeasurementOperation::At);
         assert_eq!(position.expression, "AT=1m");
