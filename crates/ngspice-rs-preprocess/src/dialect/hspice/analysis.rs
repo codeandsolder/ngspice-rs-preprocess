@@ -148,9 +148,15 @@ impl RootTargets {
                         .split_once(char::is_whitespace)
                         .context("empty parameter declaration")?
                         .1;
-                    for field in model_normalize_ngspice::model_card::parse_assignments(tail)? {
+                    for declaration in
+                        model_normalize_ngspice::model_card::parse_parameter_declarations(tail)?
+                    {
                         budget.charge(Resource::GeneratedNodes, 1)?;
-                        targets.parameters.insert(field.name.to_ascii_uppercase());
+                        if declaration.function.is_none() {
+                            targets
+                                .parameters
+                                .insert(declaration.field.name.to_ascii_uppercase());
+                        }
                     }
                 }
                 _ if depth == 0 && name.starts_with(['V', 'I']) => {
@@ -287,6 +293,14 @@ pub fn lower(text: &str) -> Result<String> {
     let args = arguments(text)?;
     let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
     let syntax = sweep_syntax(kind, &fields)?;
+    ensure!(
+        syntax.independent.is_empty()
+            || matches!(
+                kind,
+                AnalysisKind::Ac | AnalysisKind::DcSweep | AnalysisKind::Transient
+            ),
+        "unqualified HSPICE analysis sweep"
+    );
     match kind {
         AnalysisKind::Transient => {
             timing::hspice(&args[..syntax.base_len])?;
