@@ -56,7 +56,7 @@ fn forward_reverse_topology_and_rejected_trials() -> Result<()> {
         let critical = VT * (VT / (2_f64.sqrt() * 1e-14)).ln();
         assert!((output[intrinsic] - 12. - critical).abs() < 1e-12);
         let accepted = output.clone();
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(compiled.layout().shape())?;
         assert!(
             compiled
                 .evaluate(&candidate, &raw, &mut buffer.point())
@@ -157,7 +157,7 @@ fn tile_policy_and_physical_evaluation_agree_with_scalar() -> Result<()> {
     let mut outcomes = [TrialOutcome::Exact; 2];
     tile.linearize_trials(&inputs, &mut points, &mut outcomes)?;
     assert_eq!(outcomes, [TrialOutcome::Limited; 2]);
-    let mut batch = BatchOutput::new(2, 2)?;
+    let mut batch = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(2)?, 2)?;
     tile.evaluate(&points, &mut batch)?;
     for (index, prepared) in [&first, &second].into_iter().enumerate() {
         let mut output = [0.; 2];
@@ -172,7 +172,7 @@ fn tile_policy_and_physical_evaluation_agree_with_scalar() -> Result<()> {
             outcomes[index]
         );
         assert_eq!(lane, output);
-        let mut scalar = PointBuffer::new(2)?;
+        let mut scalar = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
         compiled.evaluate(prepared, &output, &mut scalar.point())?;
         let a = scalar.point();
         let b = batch.point(index)?;
@@ -206,8 +206,8 @@ fn additional_convergence_tests_the_exact_nonlinear_residual() -> Result<()> {
         [2; 16],
     )?;
     let prepared = compiled.prepare(&PARAMS, 300.15)?;
-    let mut old = PointBuffer::new(2)?;
-    let mut new = PointBuffer::new(2)?;
+    let mut old = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
+    let mut new = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
     let x = [0.6, 0.];
     compiled.evaluate(&prepared, &x, &mut old.point())?;
     for (y, expected) in [
@@ -248,8 +248,8 @@ impl LoadLine<'_> {
         let accepted = [self.accepted, 0.];
         let mut proposed = [self.source, 0.];
         let mut previous = accepted;
-        let mut old = PointBuffer::new(2)?;
-        let mut current = PointBuffer::new(2)?;
+        let mut old = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
+        let mut current = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
         let mut limited = 0;
         for iteration in 0..100 {
             let phase = if iteration == 0 {
@@ -526,8 +526,8 @@ fn selective_trial_lane_uses_committed_candidate_and_retains_rejected_state() ->
     );
     assert_eq!(point, expected);
     assert!(tile.linearize_lane_trial(2, trial, &mut point).is_err());
-    let mut old = PointBuffer::new(2)?;
-    let mut new = PointBuffer::new(2)?;
+    let mut old = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
+    let mut new = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
     let candidate = [0.601, 0.];
     tile.evaluate_lane(1, &accepted, &mut old.point())?;
     tile.evaluate_lane(1, &candidate, &mut new.point())?;

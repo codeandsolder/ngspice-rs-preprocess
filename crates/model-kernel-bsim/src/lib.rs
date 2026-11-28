@@ -297,6 +297,7 @@ pub fn legacy_bsim_artifact(
             .into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: layout.equations(),
             parameters,

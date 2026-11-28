@@ -131,6 +131,7 @@ fn compile(
         family: "bsim3v33".into(),
         fingerprint,
         abi: ABI_VERSION,
+        jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
         taylor: TaylorCapability::Unavailable,
         equations: layout.equations(),
         parameters,

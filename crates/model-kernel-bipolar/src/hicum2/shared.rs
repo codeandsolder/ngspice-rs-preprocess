@@ -149,6 +149,7 @@ pub fn artifact(
             family: "hicum2".into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: equations(layout)?,
             parameters,

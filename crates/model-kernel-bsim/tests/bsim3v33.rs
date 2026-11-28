@@ -99,7 +99,7 @@ fn sample(
     candidate: &Prepared<Bsim3V33Kernel>,
     bias: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(bias.len())?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(bias.len())?)?;
     let mut out = buffer.point();
     artifact.evaluate(candidate, bias, &mut out)?;
     Ok(Sample {

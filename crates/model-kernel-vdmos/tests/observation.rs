@@ -418,8 +418,12 @@ fn observation_metadata_preserves_complete_artifact_residual_and_storage() -> Re
                     })
                 })
                 .collect::<std::result::Result<Vec<_>, String>>()?;
-            let mut left = PointBuffer::new(coordinates.len())?;
-            let mut right = PointBuffer::new(coordinates.len())?;
+            let mut left = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(
+                coordinates.len(),
+            )?)?;
+            let mut right = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(
+                coordinates.len(),
+            )?)?;
             annotated.evaluate(&aa, &coordinates, &mut left.point())?;
             ordinary.evaluate(&bb, &coordinates, &mut right.point())?;
             let l = left.point();

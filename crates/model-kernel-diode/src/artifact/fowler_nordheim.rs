@@ -10,7 +10,7 @@ use model_kernel_api::{
     Point, Result, noise::Sink, trial::TrialCapabilities,
 };
 
-use super::{branch, domain, noise_branch, parameter};
+use super::{BranchStamp, domain, noise_branch, parameter};
 use crate::fowler_nordheim::{Instance, Model, PreparedInstance};
 
 /// Physical family identity after occurrence-specific source dispatch.
@@ -44,6 +44,7 @@ pub fn artifact(
             family: FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: ["anode", "cathode"]
                 .into_iter()
@@ -114,19 +115,15 @@ impl Kernel for FowlerNordheimKernel {
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
-        branch(
+        BranchStamp::dense(2, 0, 1).add(
             out.current,
             out.conductance,
-            0,
-            1,
             value.current,
             value.conductance,
         );
-        branch(
+        BranchStamp::dense(2, 0, 1).add(
             out.charge,
             out.capacitance,
-            0,
-            1,
             value.charge,
             value.capacitance,
         );

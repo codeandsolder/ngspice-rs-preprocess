@@ -75,6 +75,7 @@ fn descriptor() -> Descriptor {
         family: "linear".into(),
         fingerprint: [1; 16],
         abi: ABI_VERSION,
+        jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
         taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
         equations: [
             ("positive", EquationKind::Electrical),
@@ -105,7 +106,7 @@ fn independent_candidates_and_contiguous_tile() -> Result<()> {
     let first = model.prepare(&[2.], 300.)?;
     let second = model.prepare(&[3.], 310.)?;
     let foreign = Artifact::new(descriptor(), Linear)?;
-    let mut buffer = PointBuffer::new(3)?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
     let coords = [2., 1., 310.];
     assert_eq!(
         foreign.evaluate(&first, &coords, &mut buffer.point()),
@@ -118,7 +119,7 @@ fn independent_candidates_and_contiguous_tile() -> Result<()> {
     model.evaluate(&first, &coords, &mut buffer.point())?;
     assert_eq!(buffer.point().current, first_current);
     let tile = PreparedTile::new(&model, &[(&[2.], 300.), (&[3.], 310.)])?;
-    let mut out = BatchOutput::new(3, 2)?;
+    let mut out = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(3)?, 2)?;
     tile.evaluate(&[2., 1., 310., 2., 1., 310.], &mut out)?;
     assert_eq!(out.point(0)?.current, first_current);
     assert_eq!(out.point(1)?.current[0].to_bits(), 3_f64.to_bits());
@@ -130,20 +131,20 @@ fn independent_candidates_and_contiguous_tile() -> Result<()> {
 
 #[test]
 fn conservation_rejects_overflow_and_missing_columns() -> Result<()> {
-    let mut buffer = PointBuffer::new(3)?;
-    let d = descriptor();
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
+    let a = Artifact::new(descriptor(), Linear)?;
     let mut point = buffer.point();
     point.reset(Capability::Computed);
-    assert!(point.validate(&d).is_err());
+    assert!(point.validate(a.layout()).is_err());
     point.current.copy_from_slice(&[f64::MAX, f64::MAX, 0.]);
     point.conductance.fill(0.);
     point.charge.fill(0.);
     point.capacitance.fill(0.);
-    assert_eq!(point.validate(&d), Err(Error::Conservation));
+    assert_eq!(point.validate(a.layout()), Err(Error::Conservation));
     point.current.copy_from_slice(&[f64::MAX, -f64::MAX, 1.]);
-    point.validate(&d)?;
+    point.validate(a.layout())?;
     point.conductance[6] = 1.;
-    assert_eq!(point.validate(&d), Err(Error::Conservation));
+    assert_eq!(point.validate(a.layout()), Err(Error::Conservation));
     Ok(())
 }
 
@@ -306,16 +307,22 @@ fn physical_taylor_contract_rejects_bad_inputs_and_unavailable_kernels() -> Resu
     invalid.taylor = TaylorCapability::Computed { max_order: 2 };
     invalid.charge = Capability::Unavailable;
     assert!(Artifact::new(invalid, Linear).is_err());
-    assert!(TaylorBuffer::new(0, 0).is_err());
-    assert!(TaylorBuffer::new(usize::MAX, 1).is_err());
-    assert!(TaylorBuffer::new(1000, MAX_ORDER).is_err());
+    assert!(model_kernel_api::layout::OutputShape::dense(0).is_err());
+    assert!(model_kernel_api::layout::OutputShape::dense(usize::MAX).is_err());
+    assert!(
+        TaylorBuffer::new(
+            model_kernel_api::layout::OutputShape::dense(1000)?,
+            MAX_ORDER
+        )
+        .is_err()
+    );
     let model = Artifact::new(descriptor(), Linear)?;
     let prepared = model.prepare(&[2.], 300.)?;
     let input = TaylorInput {
         order: 1,
         coefficients: &[2., 1., 300., 0.1, 0., -2.],
     };
-    let mut out = TaylorBuffer::new(3, 1)?;
+    let mut out = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?, 1)?;
     assert!(matches!(
         model.evaluate_taylor(&prepared, input, &mut out.point()),
         Err(Error::Unsupported(_))
@@ -484,7 +491,7 @@ fn physical_taylor_checks_every_degree_and_known_zero_charge() -> Result<()> {
         order: 1,
         coefficients: &[2., 1., 300., 0.1, 0., 0.],
     };
-    let mut buffer = TaylorBuffer::new(3, 1)?;
+    let mut buffer = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?, 1)?;
     for witness in [
         TaylorWitness::Valid,
         TaylorWitness::Incomplete,
@@ -537,7 +544,7 @@ fn executed_guard_trace_is_one_sided_and_reusable_across_tiles() -> Result<()> {
     let a = Artifact::new(descriptor.clone(), TaylorWitness::GuardValid)?;
     let p = a.prepare(&[2.], 300.)?;
     let tile = PreparedTile::new(&a, &[(&[2.], 300.), (&[3.], 300.)])?;
-    let mut buffer = TaylorBuffer::new(3, 1)?;
+    let mut buffer = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?, 1)?;
     for slope in [-1., 0., 1.] {
         let input = TaylorInput {
             order: 1,
@@ -576,4 +583,146 @@ fn executed_guard_trace_is_one_sided_and_reusable_across_tiles() -> Result<()> {
     )?;
     assert!(buffer.point().guards.records().is_empty());
     Ok(())
+}
+
+/// Mixed electrical, thermal and internal coordinates with independent
+/// static/storage structure. Derivatives omitted from either list are
+/// physical zeros, not missing outputs.
+#[derive(Debug)]
+struct PackedWitness;
+
+impl Kernel for PackedWitness {
+    type Prepared = ();
+
+    fn prepare(&self, _: &[f64], _: f64) -> Result<()> {
+        Ok(())
+    }
+
+    fn evaluate(&self, _: &(), x: &[f64], out: &mut Point<'_>) -> Result<()> {
+        let v = x[0] - x[2];
+        let scale = x[1];
+        out.current
+            .copy_from_slice(&[v * scale, x[1] + v, -v * scale, x[3] - v]);
+        out.conductance.copy_from_slice(&[
+            scale, v, -scale, 1., 1., -1., -scale, -v, scale, -1., 1., 1.,
+        ]);
+        out.charge.copy_from_slice(&[v, 0., -v, x[3]]);
+        out.capacitance.copy_from_slice(&[1., -1., -1., 1., 1.]);
+        Ok(())
+    }
+}
+
+fn packed_descriptor() -> Descriptor {
+    use model_kernel_api::layout::{JacobianStructure, MatrixStructure};
+    let mut d = descriptor();
+    d.equations = [
+        ("positive", EquationKind::Electrical),
+        ("temperature", EquationKind::Thermal),
+        ("negative", EquationKind::Electrical),
+        ("internal", EquationKind::Internal),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Equation {
+        name: name.into(),
+        kind,
+        binding: Binding::Terminal,
+    })
+    .collect();
+    d.jacobians = JacobianStructure {
+        conductance: MatrixStructure::Packed(vec![
+            [0, 0],
+            [0, 1],
+            [0, 2],
+            [1, 0],
+            [1, 1],
+            [1, 2],
+            [2, 0],
+            [2, 1],
+            [2, 2],
+            [3, 0],
+            [3, 2],
+            [3, 3],
+        ]),
+        capacitance: MatrixStructure::Packed(vec![[0, 0], [0, 2], [2, 0], [2, 2], [3, 3]]),
+    };
+    d
+}
+
+#[test]
+fn packed_mixed_domain_conservation_and_tile_storage() -> Result<()> {
+    let a = Artifact::new(packed_descriptor(), PackedWitness)?;
+    let p = a.prepare(&[2.], 300.)?;
+    let x = [2., 300., 1., 0.5];
+    let layout = a.layout();
+    assert_eq!(layout.shape().width(), 4);
+    assert_eq!(layout.conductance().len(), 12);
+    assert_eq!(layout.capacitance().len(), 5);
+    assert_eq!(layout.conductance().slot(3, 3), Some(11));
+    assert_eq!(layout.conductance().slot(0, 3), None);
+    assert_eq!(layout.capacitance().slot(1, 1), None);
+    for (slot, [row, col]) in layout.conductance().entries().enumerate() {
+        assert_eq!(layout.conductance().slot(row, col), Some(slot));
+    }
+    let mut buffer = PointBuffer::new(layout.shape())?;
+    a.evaluate(&p, &x, &mut buffer.point())?;
+    let tile = PreparedTile::new(&a, &[(&[2.], 300.), (&[2.], 300.)])?;
+    let mut batch = BatchOutput::new(layout.shape(), 2)?;
+    tile.evaluate(&x.repeat(2), &mut batch)?;
+    for lane in 0..2 {
+        let scalar = buffer.point();
+        let other = batch.point(lane)?;
+        assert_eq!(scalar.current, other.current);
+        assert_eq!(scalar.charge, other.charge);
+        assert_eq!(scalar.conductance, other.conductance);
+        assert_eq!(scalar.capacitance, other.capacitance);
+    }
+    let mut point = buffer.point();
+    point.conductance[1] = f64::NAN;
+    assert!(matches!(point.validate(layout), Err(Error::Domain(_))));
+    point.conductance[1] = 2.;
+    // A cross-domain derivative participates in electrical KCL by column.
+    assert_eq!(point.validate(layout), Err(Error::Conservation));
+    point.conductance[1] = 1.;
+    point.conductance[9] = 0.;
+    // An internal equation must still be electrical-reference invariant.
+    assert_eq!(point.validate(layout), Err(Error::Conservation));
+    point.conductance[9] = -1.;
+    point.validate(layout)?;
+    point.current.copy_from_slice(&[f64::MAX, 0., f64::MAX, 0.]);
+    assert_eq!(point.validate(layout), Err(Error::Conservation));
+    point
+        .current
+        .copy_from_slice(&[f64::from_bits(1), 0., f64::from_bits(1), 0.]);
+    assert_eq!(point.validate(layout), Err(Error::Conservation));
+    point
+        .current
+        .copy_from_slice(&[f64::MAX, 0., -f64::MAX, 0.]);
+    point.validate(layout)?;
+    assert!(
+        a.evaluate(
+            &p,
+            &x,
+            &mut PointBuffer::new(model_kernel_api::layout::OutputShape::dense(4)?)?.point()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn packed_layout_rejects_unsorted_duplicate_and_out_of_bounds_coordinates() {
+    use model_kernel_api::layout::MatrixStructure;
+    for invalid in [
+        vec![[0, 1], [0, 0]],
+        vec![[0, 0], [0, 0]],
+        vec![[4, 0]],
+        vec![[0, 4]],
+    ] {
+        let mut d = packed_descriptor();
+        d.jacobians.conductance = MatrixStructure::Packed(invalid);
+        assert!(matches!(
+            Artifact::new(d, PackedWitness),
+            Err(Error::Schema(_))
+        ));
+    }
 }

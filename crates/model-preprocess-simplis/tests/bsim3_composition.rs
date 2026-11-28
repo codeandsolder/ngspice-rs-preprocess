@@ -218,7 +218,8 @@ fn sample(
     prepared: &Prepared<Bsim3V33Kernel>,
     voltage: &[f64],
 ) -> Result<Vec<f64>> {
-    let mut buffer = PointBuffer::new(voltage.len())?;
+    let mut buffer =
+        PointBuffer::new(model_kernel_api::layout::OutputShape::dense(voltage.len())?)?;
     let mut point = buffer.point();
     artifact.evaluate(prepared, voltage, &mut point)?;
     for values in [&*point.current, &*point.charge] {
@@ -239,7 +240,7 @@ fn verify_jacobian(
     voltage: [f64; 6],
 ) -> Result<()> {
     let n = voltage.len();
-    let mut buffer = PointBuffer::new(n)?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(n)?)?;
     let mut point = buffer.point();
     artifact.evaluate(prepared, &voltage, &mut point)?;
     for column in 0..n {

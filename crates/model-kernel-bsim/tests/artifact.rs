@@ -122,7 +122,9 @@ fn sample(
     instance: &Prepared<LegacyBsimKernel>,
     coordinates: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(coordinates.len())?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(
+        coordinates.len(),
+    )?)?;
     let mut out = buffer.point();
     artifact.evaluate(instance, coordinates, &mut out)?;
     Ok(Sample {

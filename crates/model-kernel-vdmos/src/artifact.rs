@@ -124,6 +124,7 @@ pub fn artifact(
             family: "vdmos".into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             taylor: TaylorCapability::Computed {
                 max_order: MAX_ORDER,
             },

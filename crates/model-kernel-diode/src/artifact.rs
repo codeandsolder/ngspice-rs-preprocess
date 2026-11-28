@@ -12,6 +12,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    layout::{JacobianStructure, MatrixStructure, OutputShape},
     noise::{Injection, Sink, Source},
     taylor::{
         MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
@@ -27,6 +28,8 @@ use super::{Instance, ModelError, PreparedInstance, PreparedModel};
 pub struct DiodeKernel {
     model: PreparedModel,
     series: bool,
+    shape: OutputShape,
+    junction: JunctionStamps,
     absolute_temperature: bool,
 }
 
@@ -78,11 +81,18 @@ pub fn artifact(
     if let Some(temperature) = reference.absolute_temperature {
         parameters.push(parameter("absolute_temperature", temperature));
     }
+    let intrinsic = if series { 2 } else { 0 };
+    let width = equations.len();
+    let junctions = [(intrinsic, series)];
+    let jacobians = junction_structure(width, &junctions);
+    let shape = jacobians.shape(width)?;
+    let junction = JunctionStamps::bind(width, &jacobians, intrinsic, series)?;
     Artifact::new(
         Descriptor {
             family: super::MODEL_FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians,
             taylor: TaylorCapability::Computed {
                 max_order: MAX_ORDER,
             },
@@ -99,6 +109,8 @@ pub fn artifact(
         DiodeKernel {
             model,
             series,
+            shape,
+            junction,
             absolute_temperature,
         },
     )
@@ -150,23 +162,105 @@ impl DiodeKernel {
     }
 }
 
-// One oriented conservative two-terminal contribution to the generalized
-// residual or storage equation and its analytic Jacobian.
-fn branch(
-    residual: &mut [f64],
-    jacobian: &mut [f64],
-    positive: usize,
-    negative: usize,
-    value: f64,
-    derivative: f64,
-) {
-    let width = residual.len();
-    residual[positive] += value;
-    residual[negative] -= value;
-    jacobian[positive * width + positive] += derivative;
-    jacobian[positive * width + negative] -= derivative;
-    jacobian[negative * width + positive] -= derivative;
-    jacobian[negative * width + negative] += derivative;
+// Build the exact union of two-terminal branch coordinates before any load.
+// Coalesced nodes share slots, but the branch accumulation order is unchanged.
+fn branch_structure(
+    width: usize,
+    branches: impl IntoIterator<Item = [usize; 2]>,
+) -> MatrixStructure {
+    let mut coordinates: Vec<_> = branches
+        .into_iter()
+        .flat_map(|[p, n]| [[p, p], [p, n], [n, p], [n, n]])
+        .collect();
+    coordinates.sort_unstable();
+    coordinates.dedup();
+    if coordinates.len() == width * width {
+        MatrixStructure::Dense
+    } else {
+        MatrixStructure::Packed(coordinates)
+    }
+}
+
+fn junction_structure(width: usize, junctions: &[(usize, bool)]) -> JacobianStructure {
+    JacobianStructure {
+        conductance: branch_structure(
+            width,
+            junctions.iter().flat_map(|&(node, series)| {
+                std::iter::once([node, 1]).chain(series.then_some([0, node]))
+            }),
+        ),
+        capacitance: branch_structure(width, junctions.iter().map(|&(node, _)| [node, 1])),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BranchStamp {
+    nodes: [usize; 2],
+    slots: [usize; 4],
+}
+
+impl BranchStamp {
+    const fn dense(width: usize, p: usize, n: usize) -> Self {
+        Self {
+            nodes: [p, n],
+            slots: [p * width + p, p * width + n, n * width + p, n * width + n],
+        }
+    }
+
+    fn bind(width: usize, structure: &MatrixStructure, p: usize, n: usize) -> Result<Self> {
+        match structure {
+            MatrixStructure::Dense => Ok(Self::dense(width, p, n)),
+            MatrixStructure::Packed(coordinates) => {
+                let mut slots = [0; 4];
+                for (slot, coordinate) in slots.iter_mut().zip([[p, p], [p, n], [n, p], [n, n]]) {
+                    *slot = coordinates
+                        .binary_search(&coordinate)
+                        .map_err(|_| Error::Schema("missing diode branch derivative"))?;
+                }
+                Ok(Self {
+                    nodes: [p, n],
+                    slots,
+                })
+            }
+        }
+    }
+
+    fn add(self, residual: &mut [f64], jacobian: &mut [f64], value: f64, derivative: f64) {
+        let [p, n] = self.nodes;
+        let [pp, pn, np, nn] = self.slots;
+        residual[p] += value;
+        residual[n] -= value;
+        jacobian[pp] += derivative;
+        jacobian[pn] -= derivative;
+        jacobian[np] -= derivative;
+        jacobian[nn] += derivative;
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JunctionStamps {
+    static_law: BranchStamp,
+    storage: BranchStamp,
+    series: Option<BranchStamp>,
+}
+
+impl JunctionStamps {
+    fn bind(
+        width: usize,
+        structure: &JacobianStructure,
+        node: usize,
+        series: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            static_law: BranchStamp::bind(width, &structure.conductance, node, 1)?,
+            storage: BranchStamp::bind(width, &structure.capacitance, node, 1)?,
+            series: if series {
+                Some(BranchStamp::bind(width, &structure.conductance, 0, node)?)
+            } else {
+                None
+            },
+        })
+    }
 }
 
 fn noise_branch(
@@ -237,43 +331,30 @@ impl Kernel for DiodeKernel {
         out: &mut Point<'_>,
     ) -> Result<()> {
         let voltage = self.junction_voltage(coordinates)?;
-        let width = coordinates.len();
-        if out.current.len() != width
-            || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
-        {
-            return Err(Error::Shape("diode point"));
-        }
+        out.check_shape(self.shape)?;
         let evaluation = prepared.evaluate(voltage).map_err(domain)?;
         out.current.fill(0.);
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
         let intrinsic = self.junction_anode();
-        branch(
+        self.junction.static_law.add(
             out.current,
             out.conductance,
-            intrinsic,
-            1,
             evaluation.current,
             evaluation.conductance,
         );
-        branch(
+        self.junction.storage.add(
             out.charge,
             out.capacitance,
-            intrinsic,
-            1,
             evaluation.charge,
             evaluation.capacitance,
         );
-        if self.series {
+        if let Some(stamp) = self.junction.series {
             let conductance = series_conductance(prepared)?;
-            branch(
+            stamp.add(
                 out.current,
                 out.conductance,
-                0,
-                intrinsic,
                 (coordinates[0] - coordinates[intrinsic]) * conductance,
                 conductance,
             );
@@ -309,11 +390,12 @@ impl Kernel for DiodeKernel {
         // Direct trait callers receive the same checked dimensions as the
         // artifact interface. There is no partially indexed output on failure.
         let rows = width * (input.order + 1);
-        let matrices = rows * width;
+        let g_entries = self.shape.conductance_entries();
+        let c_entries = self.shape.capacitance_entries();
         if out.current.len() != rows
             || out.charge.len() != rows
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
+            || out.conductance.len() != (input.order + 1) * g_entries
+            || out.capacitance.len() != (input.order + 1) * c_entries
         {
             return Err(Error::Shape("diode Taylor point"));
         }
@@ -323,32 +405,27 @@ impl Kernel for DiodeKernel {
         out.capacitance.fill(0.);
         for degree in 0..=input.order {
             let row = degree * width;
-            let matrix = row * width;
+            let g_offset = degree * g_entries;
+            let c_offset = degree * c_entries;
             let residual = &mut out.current[row..row + width];
-            let jacobian = &mut out.conductance[matrix..matrix + width * width];
-            branch(
+            let jacobian = &mut out.conductance[g_offset..g_offset + g_entries];
+            self.junction.static_law.add(
                 residual,
                 jacobian,
-                intrinsic,
-                1,
                 evaluation.current.coefficient(degree),
                 evaluation.conductance.coefficient(degree),
             );
-            if let Some((current, conductance)) = &series {
-                branch(
+            if let (Some((current, conductance)), Some(stamp)) = (&series, self.junction.series) {
+                stamp.add(
                     residual,
                     jacobian,
-                    0,
-                    intrinsic,
                     current.coefficient(degree),
                     conductance.coefficient(degree),
                 );
             }
-            branch(
+            self.junction.storage.add(
                 &mut out.charge[row..row + width],
-                &mut out.capacitance[matrix..matrix + width * width],
-                intrinsic,
-                1,
+                &mut out.capacitance[c_offset..c_offset + c_entries],
                 evaluation.charge.coefficient(degree),
                 evaluation.capacitance.coefficient(degree),
             );

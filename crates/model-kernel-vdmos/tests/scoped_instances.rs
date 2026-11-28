@@ -99,7 +99,9 @@ fn prepared_currents(topology: &Topology<'_>) -> Result<Vec<f64>> {
                 other => Err(format!("unexpected coordinate {other}")),
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut buffer = PointBuffer::new(coordinates.len())?;
+        let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(
+            coordinates.len(),
+        )?)?;
         compiled.evaluate(&prepared, &coordinates, &mut buffer.point())?;
         currents.push(buffer.point().current[0]);
     }

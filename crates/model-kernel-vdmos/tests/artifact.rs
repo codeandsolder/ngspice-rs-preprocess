@@ -71,11 +71,12 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     .count(),
                 if thermal { 5 } else { 3 }
             );
-            let mut nominal = PointBuffer::new(width)?;
+            let mut nominal =
+                PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
             artifact.evaluate(&prepared, &coordinates, &mut nominal.point())?;
             let mut perturbed = coordinates.clone();
-            let mut plus = PointBuffer::new(width)?;
-            let mut minus = PointBuffer::new(width)?;
+            let mut plus = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+            let mut minus = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
             for (column, equation) in descriptor.equations.iter().enumerate() {
                 let step = match equation.kind {
                     EquationKind::Electrical => 1e-6,
@@ -175,7 +176,7 @@ fn recovery_row_transformation_preserves_physical_current()
                 temperature: 330.,
             })?;
         let recovery = raw.diode.recovery.ok_or(Error::Shape("missing recovery"))?;
-        let mut out = PointBuffer::new(width)?;
+        let mut out = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
         artifact.evaluate(&instance, &x, &mut out.point())?;
         let point = out.point();
         let expected_source = raw.series.shunt.mul_add(
@@ -236,9 +237,9 @@ fn artifact_tiles_and_noise_preserve_native_model_laws()
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 3);
     let x = [2., 5., 0.];
-    let mut output = BatchOutput::new(width, 2)?;
+    let mut output = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
     tile.evaluate(&[2., 5., 0., 2., 5., 0.], &mut output)?;
-    let mut point = PointBuffer::new(width)?;
+    let mut point = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
     for (lane, prepared) in [&one, &two].into_iter().enumerate() {
         artifact.evaluate(prepared, &x, &mut point.point())?;
         assert_eq!(output.point(lane)?.current, point.point().current);
@@ -281,8 +282,8 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
         let unchanged = artifact.prepare(&[1.], 300.)?;
         let changed = artifact.prepare(&[2.], 310.)?;
         let expected = artifact.prepare(&[3.], 375.)?;
-        let mut out = BatchOutput::new(3, 3)?;
-        let mut point = PointBuffer::new(3)?;
+        let mut out = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(3)?, 3)?;
+        let mut point = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
         let mut tile = PreparedTile::from_prepared(
             &artifact,
             vec![
@@ -309,7 +310,7 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
             assert_eq!(scalar.conductance, batch.conductance);
             assert_eq!(scalar.charge, batch.charge);
             assert_eq!(scalar.capacitance, batch.capacitance);
-            let mut other = PointBuffer::new(3)?;
+            let mut other = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?;
             tile.evaluate_lane(lane, &x, &mut other.point())?;
             let other = other.point();
             assert_eq!(scalar.current, other.current);
@@ -388,7 +389,8 @@ fn changing_temperature_backward_euler_recovery_is_equivalent()
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut out = PointBuffer::new(coords.len())?;
+        let mut out =
+            PointBuffer::new(model_kernel_api::layout::OutputShape::dense(coords.len())?)?;
         kernel.evaluate(&instance, &coords, &mut out.point())?;
         let source = out.point().current[2];
         let expected = (next.series.shunt * 0.5).mul_add(
@@ -444,7 +446,8 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                     coefficients[width + i] = slope;
                     coefficients[2 * width + i] = curvature;
                 }
-                let mut series_buffer = TaylorBuffer::new(width, ORDER)?;
+                let mut series_buffer =
+                    TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, ORDER)?;
                 compiled.evaluate_taylor(
                     &prepared,
                     TaylorInput {
@@ -466,7 +469,8 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         1e-8,
                     );
                 }
-                let mut scalar = PointBuffer::new(width)?;
+                let mut scalar =
+                    PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
                 for tau in [0., -0.25, 0.25, 0.5] {
                     let reconstruct = |coeff: &[f64], stride: usize, i: usize| -> f64 {
                         (0..=ORDER)
@@ -567,7 +571,7 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
         // Both tanh and atan have the same first and third coefficients;
         // they diverge at degree five. Q is their physical antiderivative.
         let scale = (gate.cgdmax - gate.cgdmin) / (1. + std::f64::consts::FRAC_PI_2);
-        let mut out = TaylorBuffer::new(width, 6)?;
+        let mut out = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 6)?;
         let sign = polarity.sign();
         for direction in [-1., 1.] {
             let mut x = [0.; 21];
@@ -630,7 +634,8 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
         let tile = PreparedTile::new(&a, &[(&[1.], 300.15)])?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 6);
-        let mut buffer = TaylorBuffer::new(width, 2)?;
+        let mut buffer =
+            TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
         for direction in [-1., 1.] {
             // Normalized drain, gate, thermal slope; independent expected
             // signed surface slope. Each case lands on a distinct join.
@@ -766,7 +771,8 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
             let tile = PreparedTile::new(&a, &[(&[1.], T)])?;
             let width = a.descriptor().equations.len();
             assert_eq!(width, 6);
-            let mut buffer = TaylorBuffer::new(width, 2)?;
+            let mut buffer =
+                TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?, 2)?;
             for direction in [-1., 1.] {
                 let drain = if site == 7 { -0.5 } else { 6. };
                 let x = [
