@@ -135,6 +135,29 @@ pub struct ModelWarning {
     pub c_reference: &'static str,
 }
 
+/// Explicit witness that source dispatch selected the v3.3 physical family.
+/// VERSION's later setter values are diagnostic data, not another dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedVersion(());
+
+impl SelectedVersion {
+    /// Select the native directory from the first source VERSION token.
+    ///
+    /// # Errors
+    /// The source selected a distinct, unqualified physical revision.
+    pub fn select(first: Option<&str>) -> Result<Self> {
+        if let Some(version) = first
+            && !version.starts_with("3.3")
+        {
+            return Err(Error::unsupported(
+                format!("BSIM3 v3.3 kernel cannot evaluate selected VERSION={version}"),
+                "src/spicelib/parser/inpfindv.c (model revision)",
+            ));
+        }
+        Ok(Self(()))
+    }
+}
+
 /// BSIM3 model defaults before geometry or temperature processing.
 ///
 /// Model fields as the model-only part of `b3set.c` leaves them, not a
@@ -193,6 +216,7 @@ impl ModelDefaults {
         source: &BoundParameters,
         polarity: MosPolarity,
         nominal_temperature_k: f64,
+        _selected: SelectedVersion,
     ) -> Result<Self> {
         if source.variant() != ModelVariant::Bsim3V33 || source.scope() != ParameterScope::Model {
             return Err(ModelError::WrongModelScope.into());
@@ -201,14 +225,6 @@ impl ModelDefaults {
             return Err(ModelError::InvalidNominalTemperature.into());
         }
         let version = bound(source, "version")?;
-        if let Some(ParameterValue::Text(value)) = version
-            && !matches!(value.as_str(), "3.3" | "3.30" | "3.3.0")
-        {
-            return Err(Error::unsupported(
-                format!("BSIM3 v3.3 kernel cannot evaluate VERSION={value}"),
-                "src/spicelib/devices/bsim3/b3set.c (model revision)",
-            ));
-        }
         let mut result = Self {
             values: ModelValues::from_bound(source)?,
             version_given: version.is_some(),

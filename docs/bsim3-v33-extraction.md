@@ -46,3 +46,7 @@ missing storage with `None`; unavailable ABI buffers remain NaN, not fabricated
 zero capacitance. Mode selectors are structural and immutable across numeric
 candidate preparation. The shared DC/junction evaluation is still performed
 once, and the charge law is evaluated only for a qualified storage mode.
+
+### Native binding ownership and diagnostics
+
+`SelectedVersion` witnesses the first source VERSION selector before defaulting; the last setter remains diagnostic data. Artifact compilation returns its already validated reference candidate and typed `CompileError`, preserving missing-law references and model/geometry diagnostics. Numeric edits still prepare against the immutable prior-check snapshot, not the state after the reference occurrence. `ObservedNoiseKernel` exposes bias-dependent frequency-independent generator coefficients with exact artifact and coordinate validation; ordinary spectral evaluation shares the same noise-law calculation. The native engine can retain its original noise frequency integration and names without recalculating the physical bias at each frequency. Prepared junction diagnostic accessors return the actual saturation and optional knee law, not copied equations.

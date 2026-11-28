@@ -16,7 +16,7 @@ mod berkeley;
 mod linear_reverse;
 mod temperature;
 pub use berkeley::{
-    Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference,
+    Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, ForwardKnee,
     PreparedBsim3Junction,
 };
 pub use linear_reverse::{

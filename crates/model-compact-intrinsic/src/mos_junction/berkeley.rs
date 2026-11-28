@@ -14,10 +14,10 @@ use super::{
 use crate::ModelError;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ForwardKnee {
-    voltage_v: f64,
-    current_a: f64,
-    conductance_s: f64,
+pub struct ForwardKnee {
+    pub voltage_v: f64,
+    pub current_a: f64,
+    pub conductance_s: f64,
 }
 
 /// Berkeley BSIM3 conduction with an optional forward-current knee.
@@ -74,6 +74,18 @@ impl Bsim3BerkeleyJunction {
             emission_thermal_voltage_v: thermal,
             knee,
         })
+    }
+
+    /// Physical saturation current prior to parallel multiplicity.
+    #[must_use = "the value describes the prepared junction"]
+    pub const fn saturation_current_a(&self) -> f64 {
+        self.saturation_current_a
+    }
+
+    /// Forward continuation coefficients, absent when limiting is disabled.
+    #[must_use = "the option distinguishes the physical knee from an unlimited exponential"]
+    pub const fn forward_knee(&self) -> Option<ForwardKnee> {
+        self.knee
     }
 
     fn conduction(self, voltage_v: f64) -> (f64, f64) {
@@ -242,6 +254,12 @@ impl PreparedBsim3Junction {
             depletion,
             resistance_ohm: nonnegative(resistance_ohm, "BSIM3 series resistance")?,
         })
+    }
+
+    /// Actual prepared current law, including its saturation and knee.
+    #[must_use = "the returned law describes the prepared physical junction"]
+    pub const fn conduction_law(&self) -> Bsim3BerkeleyJunction {
+        self.conduction
     }
 
     /// Single-device series resistance, to be divided by parallel multiplicity.

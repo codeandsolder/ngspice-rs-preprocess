@@ -5,7 +5,8 @@ use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope,
     ParameterValue::{Integer, Real},
     bsim3v33::{
-        Bias, JunctionGeometry, JunctionPreparation, ModelDefaults, ModelSetup, bind_instance,
+        Bias, JunctionGeometry, JunctionPreparation, ModelDefaults, ModelSetup, SelectedVersion,
+        bind_instance,
     },
 };
 use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared};
@@ -73,7 +74,12 @@ fn channel(polarity: MosPolarity, temperature: f64) -> Result<ModelSetup> {
         ],
     )?;
     Ok(ModelSetup::new(
-        ModelDefaults::prepare(&coefficients, polarity, 300.15)?,
+        ModelDefaults::prepare(
+            &coefficients,
+            polarity,
+            300.15,
+            SelectedVersion::select(None)?,
+        )?,
         temperature,
     )?)
 }
@@ -280,7 +286,7 @@ fn verify_artifact(
     policy: &Arc<dyn JunctionPreparation>,
     polarity: MosPolarity,
 ) -> Result<()> {
-    let artifact = artifact_with_junctions(
+    let (artifact, _) = artifact_with_junctions(
         model,
         template,
         0.,
@@ -368,7 +374,7 @@ fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
     let source = junctions(".model m NMOS LEVEL=53 VERSION=3.3 ACM=10 RSH=25")?;
     let policy = source.candidate_policy(options(), 1.)?;
     let template = occurrence(10e-6, 0)?;
-    let artifact = artifact_with_junctions(
+    let (artifact, _) = artifact_with_junctions(
         &mut channel(MosPolarity::Nmos, 325.15)?,
         &template,
         0.,

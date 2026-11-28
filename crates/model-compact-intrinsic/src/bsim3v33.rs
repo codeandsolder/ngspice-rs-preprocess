@@ -21,7 +21,7 @@ pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
-pub use defaults::{ModelDefaults, ModelWarning};
+pub use defaults::{ModelDefaults, ModelWarning, SelectedVersion};
 pub use noise::NoiseDensities;
 pub use setup::{
     InstanceSetup, JunctionGeometry, JunctionPreparation, ModelSetup, size_dependent_names,

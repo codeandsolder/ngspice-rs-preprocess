@@ -1,12 +1,12 @@
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
-    bsim3v33::{ModelDefaults, ModelSetup, bind_instance},
+    bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
 };
 use model_kernel_api::{
     Artifact, Capability, Error, PointBuffer, Prepared,
     noise::{Sink, Source},
 };
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact};
+use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, CompileError, artifact};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 use ParameterValue::{Integer, Real, Text};
@@ -42,7 +42,7 @@ fn model(polarity: MosPolarity, noi_mod: i32, cap_mod: i32) -> TestResult<ModelS
         ],
     )?;
     Ok(ModelSetup::new(
-        ModelDefaults::prepare(&source, polarity, 300.15)?,
+        ModelDefaults::prepare(&source, polarity, 300.15, SelectedVersion::select(None)?)?,
         300.15,
     )?)
 }
@@ -136,7 +136,7 @@ fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
         .is_err()
     );
     assert_eq!(context, original);
-    let artifact = artifact(
+    let (artifact, a) = artifact(
         &mut context,
         &template,
         1e-12,
@@ -153,9 +153,23 @@ fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
             .any(|slot| slot.name == "mulu0")
     );
     let initial = values(&artifact);
-    let a = artifact.prepare(&initial, 300.15)?;
     let bias = [0.8, 1.6, 0., -0.4, 0.79, 0.01];
     let expected = sample(&artifact, &a, &bias)?;
+    assert_eq!(
+        expected,
+        sample(&artifact, &artifact.prepare(&initial, 300.15)?, &bias)?
+    );
+    let (foreign, _) = model_kernel_bsim::bsim3v33::artifact(
+        &mut context,
+        &template,
+        1e-12,
+        [1; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
+    assert!(matches!(
+        foreign.noise_observations(&a, &bias),
+        Err(Error::ForeignArtifact)
+    ));
     let mut candidate = initial.clone();
     edit(&artifact, &mut candidate, "w", 7e-6)?;
     edit(&artifact, &mut candidate, "nrd", 5.)?;
@@ -194,7 +208,14 @@ fn unavailable_modes_are_refused_before_binding() -> TestResult {
         ParameterScope::Model,
         [("version", Text("3.2.4".into()))],
     )?;
-    assert!(ModelDefaults::prepare(&raw, MosPolarity::Nmos, 300.15).is_err());
+    assert!(SelectedVersion::select(Some("3.2.4")).is_err());
+    let selected = ModelDefaults::prepare(
+        &raw,
+        MosPolarity::Nmos,
+        300.15,
+        SelectedVersion::select(Some("3.3.0"))?,
+    )?;
+    assert_eq!(selected.version, "3.2.4");
     let mut context = model(MosPolarity::Nmos, 1, 3)?;
     let nqs = bind_instance([("nqsmod", Integer(1))])?;
     assert!(
@@ -208,7 +229,7 @@ fn unavailable_modes_are_refused_before_binding() -> TestResult {
         .is_err()
     );
     let mut no_noise = model(MosPolarity::Nmos, 7, 3)?;
-    let unavailable = artifact(
+    let (unavailable, _) = artifact(
         &mut no_noise,
         &template,
         1e-12,
@@ -263,7 +284,7 @@ fn all_series_layouts_both_polarities_and_modes() -> TestResult {
             -1.
         };
         for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
-            let artifact = artifact(
+            let (artifact, _) = artifact(
                 &mut model(polarity, 1, 3)?,
                 &instance(squares, 2.)?,
                 1e-12,
@@ -305,7 +326,7 @@ impl Sink for Sources {
 #[test]
 fn noise_scaling_and_injection_nodes_for_all_six_native_modes() -> TestResult {
     for mode in 1..=6 {
-        let artifact = artifact(
+        let (artifact, _) = artifact(
             &mut model(MosPolarity::Nmos, mode, 3)?,
             &instance([2., 3.], 1.)?,
             1e-12,
@@ -325,6 +346,30 @@ fn noise_scaling_and_injection_nodes_for_all_six_native_modes() -> TestResult {
         artifact.evaluate_noise(&a, &coordinates, 1000., &mut high)?;
         artifact.evaluate_noise(&b, &coordinates, 100., &mut parallel)?;
         assert_eq!(low.0.len(), 4);
+        let noise = artifact.noise_observations(&a, &coordinates)?;
+        let thermal = 4. * 1.380_648_52e-23 * 320.;
+        let [fa, fb, fc] = noise.flicker_factors;
+        for (index, expected) in [
+            thermal * noise.drain_conductance,
+            thermal * noise.source_conductance,
+            thermal * noise.channel,
+            noise.flicker_numerator / (100_f64.powf(noise.flicker_exponent) * fa * fb * fc),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(low.0[index].1.to_bits(), expected.to_bits());
+        }
+        assert!(matches!(
+            artifact.noise_observations(&a, &coordinates[..4]),
+            Err(Error::Shape(_))
+        ));
+        let mut bad = coordinates;
+        bad[2] = f64::NAN;
+        assert!(matches!(
+            artifact.noise_observations(&a, &bad),
+            Err(Error::Domain(_))
+        ));
         for (index, (name, density, rows)) in low.0.iter().enumerate() {
             assert_eq!(
                 rows,
@@ -582,7 +627,7 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
         let capacitance = NativeCapRow::parse(cv)?;
         for line in group {
             let native = NativeRow::parse(line)?;
-            let artifact = artifact(
+            let (artifact, _) = artifact(
                 &mut model(native.polarity, 1, 3)?,
                 &instance(native.squares, 2.)?,
                 1e-12,
@@ -627,7 +672,7 @@ fn native_noise_spectra() -> TestResult {
             MosPolarity::Pmos
         };
         let mode = mode.parse::<i32>()?;
-        let artifact = artifact(
+        let (artifact, _) = artifact(
             &mut model(polarity, mode, 3)?,
             &instance([0., 0.], 2.)?,
             1e-12,
@@ -701,7 +746,7 @@ fn native_transient_terminal_currents() -> TestResult {
         } else {
             MosPolarity::Pmos
         };
-        let artifact = artifact(
+        let (artifact, _) = artifact(
             &mut model(polarity, 1, 3)?,
             &instance([0., 0.], 2.)?,
             1e-12,
@@ -746,7 +791,7 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
             let mut context = model(polarity, 1, 3)?;
             let template = instance(squares, 2.)?;
             let physical = context.clone().prepare_instance(&template)?;
-            let model = artifact(
+            let (model, _) = artifact(
                 &mut context,
                 &template,
                 1e-12,
@@ -795,7 +840,7 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
         } else {
             -1.
         };
-        let qs = artifact(
+        let (qs, _) = artifact(
             &mut model(polarity, 1, 3)?,
             &instance([1., 2.], 2.)?,
             1e-12,
@@ -837,7 +882,7 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
                 .is_err()
             );
             assert_eq!(context, before);
-            let static_model = artifact(
+            let (static_model, _) = artifact(
                 &mut context,
                 &template,
                 1e-12,
@@ -902,5 +947,36 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn compile_errors_preserve_physical_diagnostics() -> TestResult {
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V33,
+        ParameterScope::Model,
+        [("acm", Integer(1))],
+    )?;
+    let mut model = ModelSetup::new(
+        ModelDefaults::prepare(
+            &source,
+            MosPolarity::Nmos,
+            300.15,
+            SelectedVersion::select(None)?,
+        )?,
+        300.15,
+    )?;
+    let before = model.clone();
+    let result = artifact(
+        &mut model,
+        &instance([0., 0.], 1.)?,
+        1e-12,
+        [31; 16],
+        ChargeRequirement::StaticAllowed,
+    );
+    assert!(
+        matches!(result, Err(CompileError::Physical(model_compact_intrinsic::bsim3v33::Error::Unsupported { reference, .. })) if reference.contains("ACM_SourceDrainResistances"))
+    );
+    assert_eq!(model, before);
     Ok(())
 }

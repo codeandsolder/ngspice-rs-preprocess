@@ -9,12 +9,14 @@ use std::sync::Arc;
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
     bsim3v33::{
-        Bias, ChargeMode, JunctionPreparation, ModelSetup, Point as NativePoint, PreparedInstance,
+        Bias, ChargeMode, JunctionPreparation, ModelSetup, NoiseDensities, Point as NativePoint,
+        PreparedInstance,
     },
 };
 use model_kernel_api::{
-    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel, Parameter, Point,
-    Result, noise::Sink, taylor::TaylorCapability, trial::TrialCapabilities,
+    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel,
+    ObservedNoiseKernel, Parameter, Point, Prepared, Result, noise::Sink, taylor::TaylorCapability,
+    trial::TrialCapabilities,
 };
 
 use super::{Layout, SeriesNodes, branch, noise::emit};
@@ -67,6 +69,35 @@ fn layout_for(physical: &PreparedInstance) -> Layout {
     })
 }
 
+/// A compilation failure retains physical diagnostics separately from the ABI.
+#[derive(Debug)]
+pub enum CompileError {
+    Physical(model_compact_intrinsic::bsim3v33::Error),
+    Interface(Error),
+}
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Physical(error) => error.fmt(formatter),
+            Self::Interface(error) => error.fmt(formatter),
+        }
+    }
+}
+impl std::error::Error for CompileError {}
+impl From<model_compact_intrinsic::bsim3v33::Error> for CompileError {
+    fn from(error: model_compact_intrinsic::bsim3v33::Error) -> Self {
+        Self::Physical(error)
+    }
+}
+impl From<Error> for CompileError {
+    fn from(error: Error) -> Self {
+        Self::Interface(error)
+    }
+}
+
+/// The exact compiled artifact and its already prepared reference occurrence.
+pub type Compiled = (Arc<Artifact<Bsim3V33Kernel>>, Prepared<Bsim3V33Kernel>);
+
 /// Required physical capabilities at artifact compilation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeRequirement {
@@ -92,7 +123,7 @@ pub fn artifact(
     gmin: f64,
     fingerprint: [u8; 16],
     requirement: ChargeRequirement,
-) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+) -> std::result::Result<Compiled, CompileError> {
     compile(context, template, gmin, fingerprint, None, requirement)
 }
 
@@ -108,7 +139,7 @@ pub fn artifact_with_junctions(
     fingerprint: [u8; 16],
     junctions: Arc<dyn JunctionPreparation>,
     requirement: ChargeRequirement,
-) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
         template,
@@ -123,13 +154,12 @@ fn prepare_physical(
     context: &mut ModelSetup,
     instance: &BoundParameters,
     junctions: Option<&dyn JunctionPreparation>,
-) -> Result<PreparedInstance> {
-    let result = if let Some(policy) = junctions {
+) -> model_compact_intrinsic::bsim3v33::Result<PreparedInstance> {
+    if let Some(policy) = junctions {
         context.prepare_instance_with_junctions(instance, policy)
     } else {
         context.prepare_instance(instance)
-    };
-    result.map_err(|error| physical_error(&error))
+    }
 }
 
 fn compile(
@@ -139,17 +169,15 @@ fn compile(
     fingerprint: [u8; 16],
     junctions: Option<Arc<dyn JunctionPreparation>>,
     requirement: ChargeRequirement,
-) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
+) -> std::result::Result<Compiled, CompileError> {
     if !gmin.is_finite() || gmin < 0. {
-        return Err(Error::Domain("BSIM3 gmin".into()));
+        return Err(Error::Domain("BSIM3 gmin".into()).into());
     }
     let mut next = context.clone();
     let reference = prepare_physical(&mut next, template, junctions.as_deref())?;
     let charge_mode = reference.charge_mode();
     if requirement == ChargeRequirement::QuasiStatic {
-        charge_mode
-            .require()
-            .map_err(|error| physical_error(&error))?;
+        charge_mode.require()?;
     }
     let layout = layout_for(&reference);
     let mut parameters = Vec::new();
@@ -188,7 +216,7 @@ fn compile(
         },
         trial: TrialCapabilities::ENGINE,
     };
-    let compiled = Artifact::new(
+    let compiled = Artifact::new_seeded(
         descriptor,
         Bsim3V33Kernel {
             context: context.clone(),
@@ -197,6 +225,11 @@ fn compile(
             real_names,
             layout,
             charge_mode,
+        },
+        Bsim3V33Prepared {
+            physical: reference,
+            ambient: context.temperature_kelvin(),
+            gmin,
         },
     )?;
     *context = next;
@@ -254,7 +287,8 @@ impl Kernel for Bsim3V33Kernel {
             &mut context,
             &self.candidate(values)?,
             self.junctions.as_deref(),
-        )?;
+        )
+        .map_err(|error| physical_error(&error))?;
         if physical.charge_mode() != self.charge_mode {
             return Err(Error::Unsupported(
                 "BSIM3 charge-mode edit requires a new artifact",
@@ -289,17 +323,7 @@ impl Kernel for Bsim3V33Kernel {
         frequency: f64,
         sink: &mut dyn Sink,
     ) -> Result<()> {
-        let [drain, gate, source, bulk] = self.rows().map(|row| coordinates[row]);
-        let sign = f64::from(prepared.physical.setup().polarity);
-        let bias = Bias {
-            vds: sign * (drain - source),
-            vgs: sign * (gate - source),
-            vbs: sign * (bulk - source),
-        };
-        let noise = prepared
-            .physical
-            .noise(bias, prepared.gmin)
-            .map_err(|error| physical_error(&error))?;
+        let noise = self.noise_observations(prepared, coordinates)?;
         let thermal = 4. * 1.380_648_52e-23 * prepared.ambient;
         for (name, density, a, b) in [
             (
@@ -333,6 +357,28 @@ impl Kernel for Bsim3V33Kernel {
             self.layout.drain,
             self.layout.source,
         )
+    }
+}
+
+impl ObservedNoiseKernel for Bsim3V33Kernel {
+    type NoiseObservations = NoiseDensities;
+
+    fn noise_observations(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+    ) -> Result<NoiseDensities> {
+        let [drain, gate, source, bulk] = self.rows().map(|row| coordinates[row]);
+        let sign = f64::from(prepared.physical.setup().polarity);
+        let bias = Bias {
+            vds: sign * (drain - source),
+            vgs: sign * (gate - source),
+            vbs: sign * (bulk - source),
+        };
+        prepared
+            .physical
+            .noise(bias, prepared.gmin)
+            .map_err(|error| physical_error(&error))
     }
 }
 

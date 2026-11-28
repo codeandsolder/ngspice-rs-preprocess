@@ -427,6 +427,22 @@ pub trait ObservedKernel: Kernel {
     ) -> Result<Self::Observations>;
 }
 
+/// Optional bias-dependent, frequency-independent noise-law observations.
+///
+/// The family supplies the same physical coefficients used by its ordinary
+/// spectral evaluation; the engine may retain them at a fixed solved bias.
+pub trait ObservedNoiseKernel: Kernel {
+    type NoiseObservations;
+
+    /// # Errors
+    /// Invalid physical state or unavailable noise equations.
+    fn noise_observations(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+    ) -> Result<Self::NoiseObservations>;
+}
+
 /// Immutable validated model identity and its family implementation.
 #[derive(Debug)]
 pub struct Artifact<K: Kernel> {
@@ -471,12 +487,51 @@ impl<K: ObservedKernel> Artifact<K> {
     }
 }
 
+impl<K: ObservedNoiseKernel> Artifact<K> {
+    /// Read frequency-independent noise coefficients at a validated bias.
+    ///
+    /// # Errors
+    /// Foreign artifact, invalid coordinates or unavailable noise law.
+    pub fn noise_observations(
+        &self,
+        instance: &Prepared<K>,
+        coordinates: &[f64],
+    ) -> Result<K::NoiseObservations> {
+        self.check(instance)?;
+        self.check_coordinates(coordinates)?;
+        if self.descriptor.noise != Capability::Computed {
+            return Err(Error::Unsupported("observed noise law"));
+        }
+        self.kernel.noise_observations(&instance.data, coordinates)
+    }
+}
+
 impl<K: Kernel> Artifact<K> {
     /// # Errors
     /// Invalid metadata.
     pub fn new(descriptor: Descriptor, kernel: K) -> Result<Arc<Self>> {
         descriptor.validate()?;
         Ok(Arc::new(Self { descriptor, kernel }))
+    }
+
+    /// Bind an already prepared reference candidate to its exact artifact.
+    /// The family compiler supplies the seed corresponding to the descriptor's
+    /// defaults and reference ambient; it must already have validated that data.
+    /// This avoids repeating physical preparation solely to establish identity.
+    ///
+    /// # Errors
+    /// Invalid descriptor metadata.
+    pub fn new_seeded(
+        descriptor: Descriptor,
+        kernel: K,
+        data: K::Prepared,
+    ) -> Result<(Arc<Self>, Prepared<K>)> {
+        let artifact = Self::new(descriptor, kernel)?;
+        let seed = Prepared {
+            artifact: Arc::clone(&artifact),
+            data,
+        };
+        Ok((artifact, seed))
     }
 
     #[must_use = "the descriptor defines the artifact binding contract"]

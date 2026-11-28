@@ -1,7 +1,7 @@
 use ParameterValue::{Integer, Real, RealVector};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
-    bsim3v33::{Bias, ModelDefaults, ModelSetup, bind_instance},
+    bsim3v33::{Bias, ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
 };
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ fn defaults(
         ParameterScope::Model,
         input.iter().cloned(),
     )?;
-    ModelDefaults::prepare(&source, polarity, 300.15)
+    ModelDefaults::prepare(&source, polarity, 300.15, SelectedVersion::select(None)?)
 }
 
 fn close(name: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
@@ -470,6 +470,65 @@ fn terminal_jacobians_cover_both_polarities_and_modes() -> TestResult {
                         );
                     }
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_junction_diagnostics_are_the_actual_current_law() -> TestResult {
+    for ijth in [0., 0.1] {
+        let mut setup = ModelSetup::new(
+            defaults(
+                &[
+                    ("ijth", Real(ijth)),
+                    ("js", Real(1e-4)),
+                    ("jsw", Real(1e-10)),
+                ],
+                MosPolarity::Nmos,
+            )?,
+            300.15,
+        )?;
+        let prepared = setup.prepare_instance(&bind_instance([
+            ("l", Real(1e-6)),
+            ("w", Real(2e-6)),
+            ("ad", Real(1e-12)),
+            ("pd", Real(2e-6)),
+        ])?)?;
+        let [drain, source] = prepared.setup().junctions();
+        for (junction, expected) in [(drain, 1e-12 * 1e-4 + 2e-6 * 1e-10), (source, 1e-14)] {
+            let model_compact_intrinsic::PreparedMosJunction::BerkeleyBsim3(junction) = junction
+            else {
+                return Err("expected native Berkeley junction".into());
+            };
+            let law = junction.conduction_law();
+            close(
+                "saturation",
+                law.saturation_current_a(),
+                expected,
+                1e-13,
+                1e-30,
+            );
+            if let Some(knee) = law.forward_knee() {
+                assert!(ijth > 0.);
+                let point = junction.evaluate(knee.voltage_v)?;
+                close(
+                    "knee current",
+                    point.current_a,
+                    knee.current_a,
+                    1e-13,
+                    1e-30,
+                );
+                close(
+                    "knee slope",
+                    point.conductance_s,
+                    knee.conductance_s,
+                    1e-13,
+                    1e-30,
+                );
+            } else {
+                assert_eq!(ijth, 0.);
             }
         }
     }

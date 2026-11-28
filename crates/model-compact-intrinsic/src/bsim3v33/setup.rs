@@ -1305,6 +1305,12 @@ impl ModelSetup {
         &self.defaults
     }
 
+    /// Absolute reference temperature of this model-check snapshot.
+    #[must_use = "the reference temperature is needed to bind an already prepared occurrence"]
+    pub fn temperature_kelvin(&self) -> f64 {
+        self.temperature.temp
+    }
+
     /// The model-level temperature pass.
     #[must_use = "the returned temperature pass supplies model-level quantities used for instance setup"]
     pub fn temperature(&self) -> &TemperatureModel {
@@ -1458,6 +1464,12 @@ pub fn size_dependent_names() -> Vec<&'static str> {
 }
 
 impl InstanceSetup {
+    /// Actual prepared drain/source junction laws (no solver regularization).
+    #[must_use = "the returned junction laws identify the physical preparation"]
+    pub const fn junctions(&self) -> &[PreparedMosJunction; 2] {
+        &self.junctions
+    }
+
     /// A size-dependent/derived parameter by keyword, e.g. `phi` or `rdsw`.
     #[must_use = "the returned option distinguishes a derived instance parameter from an unsupported keyword"]
     pub fn pparam(&self, name: &str) -> Option<f64> {
