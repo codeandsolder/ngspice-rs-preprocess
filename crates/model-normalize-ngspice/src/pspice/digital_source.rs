@@ -448,7 +448,7 @@ mod tests {
             .context("missing U-device declaration")?;
         assert_eq!(declaration.instance.location.scope, ["cell"]);
         assert_eq!(declaration.timing.len(), 2);
-        assert!(declaration.timing[0].location.scope.is_empty());
+        assert_eq!(declaration.timing[0].location.scope, [] as [String; 0]);
         assert_eq!(declaration.timing[1].location.scope, ["cell"]);
         assert_eq!(
             declaration.timing[0].declaration.assignments[0]
@@ -617,14 +617,14 @@ U1 BUF p g a y t io IO_LEVEL=1 IO_LEVEL=2
                     Ok(0.)
                 }
                 "DRVL" => {
-                    assert!(location.scope.is_empty());
+                    assert_eq!(location.scope, [] as [String; 0]);
                     Ok(70.)
                 }
                 _ => anyhow::bail!("unexpected numeric I/O field {}", field.name),
             },
             |location, field| match field.name.to_ascii_uppercase().as_str() {
                 "ATOD2" => {
-                    assert!(location.scope.is_empty());
+                    assert_eq!(location.scope, [] as [String; 0]);
                     Ok("rx".to_owned())
                 }
                 "DTOA2" => {
