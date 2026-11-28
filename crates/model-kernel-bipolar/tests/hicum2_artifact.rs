@@ -1,6 +1,7 @@
 //! Prepared kernel artifact acceptance tests. This stands outside the
 //! ngspice-rs-fast netlist parser and sparse solver intentionally.
 
+use model_kernel_bipolar::hicum2::nodal::DenseMatrices;
 use model_kernel_bipolar::{
     EvaluationError, ModelError, Temperature,
     hicum2::{
@@ -237,7 +238,7 @@ fn immutable_artifact_trial_matches_direct_physical_device_on_all_topologies() -
             let trial = Trial {
                 unknowns: &unknowns,
             };
-            let frame = prepared.evaluate(trial)?;
+            let frame = prepared.evaluate(trial, DenseMatrices::default())?;
             let direct = instance::Bound::new(&nominal, ambient, option(2.0, 3.0))?
                 .prepare(0.0)?
                 .device_kernel()?;
@@ -250,7 +251,7 @@ fn immutable_artifact_trial_matches_direct_physical_device_on_all_topologies() -
             let source = direct.source_stamps(&frame.operating)?;
             let expected = instance
                 .layout()
-                .reduce(&source)?
+                .reduce(&source, DenseMatrices::default())?
                 .complete_from_operating(&frame.operating, None)?;
             assert_eq!(frame.local.layout, instance.layout());
             for row in 0..instance.layout().count() {
@@ -258,18 +259,18 @@ fn immutable_artifact_trial_matches_direct_physical_device_on_all_topologies() -
                 assert_eq!(frame.local.charge[row], expected.charge[row]);
                 for col in 0..instance.layout().count() {
                     assert_eq!(
-                        frame.local.conductance[row][col],
-                        expected.conductance[row][col]
+                        frame.local.matrices.conductance[row][col],
+                        expected.matrices.conductance[row][col]
                     );
                     assert_eq!(
-                        frame.local.capacitance[row][col],
-                        expected.capacitance[row][col]
+                        frame.local.matrices.capacitance[row][col],
+                        expected.matrices.capacitance[row][col]
                     );
                 }
             }
             // Trial inputs stay borrowed and the operating point is not
             // accepted implicitly; repeat evaluation is deterministic.
-            let again = prepared.evaluate(trial)?;
+            let again = prepared.evaluate(trial, DenseMatrices::default())?;
             assert_eq!(again.operating, frame.operating);
             assert_eq!(operating, frame.operating);
             checks += 1;
@@ -295,19 +296,25 @@ fn borrowed_batch_reuses_output_slots_and_never_owns_accepted_state() -> TestRes
     ];
     let mut outputs = [None; 3];
     assert!(matches!(
-        prepared.evaluate_batch(&inputs, &mut outputs[..2]),
+        prepared.evaluate_batch::<DenseMatrices>(&inputs, &mut outputs[..2]),
         Err(EvaluationError::LengthMismatch)
     ));
     assert!(outputs.iter().all(Option::is_none));
-    prepared.evaluate_batch(&inputs, &mut outputs)?;
+    prepared.evaluate_batch::<DenseMatrices>(&inputs, &mut outputs)?;
     for (trial, output) in inputs.iter().zip(outputs) {
         let frame = output.ok_or("missing borrowed batch frame")?;
-        let separate = prepared.evaluate(*trial)?;
+        let separate = prepared.evaluate(*trial, DenseMatrices::default())?;
         assert_eq!(frame.operating, separate.operating);
         assert_eq!(frame.local.current, separate.local.current);
         assert_eq!(frame.local.charge, separate.local.charge);
-        assert_eq!(frame.local.conductance, separate.local.conductance);
-        assert_eq!(frame.local.capacitance, separate.local.capacitance);
+        assert_eq!(
+            frame.local.matrices.conductance,
+            separate.local.matrices.conductance
+        );
+        assert_eq!(
+            frame.local.matrices.capacitance,
+            separate.local.matrices.capacitance
+        );
         let frequency = 1e6;
         let noise = prepared.evaluate_noise(&frame.operating, frequency)?;
         let direct = instance::Bound::new(
@@ -325,7 +332,7 @@ fn borrowed_batch_reuses_output_slots_and_never_owns_accepted_state() -> TestRes
     let inputs = [Trial { unknowns: &first }, Trial { unknowns: &failed }];
     let mut output = [None; 2];
     assert!(matches!(
-        prepared.evaluate_batch(&inputs, &mut output),
+        prepared.evaluate_batch::<DenseMatrices>(&inputs, &mut output),
         Err(EvaluationError::NonFiniteBias)
     ));
     assert!(output[0].is_some());
@@ -333,11 +340,11 @@ fn borrowed_batch_reuses_output_slots_and_never_owns_accepted_state() -> TestRes
     let mut invalid = third;
     invalid.push(0.0);
     assert!(matches!(
-        prepared.evaluate(Trial { unknowns: &invalid }),
+        prepared.evaluate(Trial { unknowns: &invalid }, DenseMatrices::default()),
         Err(EvaluationError::LengthMismatch)
     ));
     assert!(matches!(
-        prepared.evaluate(Trial { unknowns: &[] }),
+        prepared.evaluate(Trial { unknowns: &[] }, DenseMatrices::default()),
         Err(EvaluationError::LengthMismatch)
     ));
     Ok(())
@@ -363,9 +370,12 @@ fn borrowed_nqs_unknowns_are_distinct_and_source_residual_is_differentiable() ->
     candidate[layout.nqs_slot(0).ok_or("missing first NQS unknown")?] = 1e-4;
     candidate[layout.nqs_slot(1).ok_or("missing second NQS unknown")?] = 2e-4;
     candidate[layout.nqs_slot(2).ok_or("missing stored-charge unknown")?] = 1e-14;
-    let center = prepared.evaluate(Trial {
-        unknowns: &candidate,
-    })?;
+    let center = prepared.evaluate(
+        Trial {
+            unknowns: &candidate,
+        },
+        DenseMatrices::default(),
+    )?;
     assert!(center.operating.nqs.active);
     for (slot, delta) in [(0, 1e-7), (1, 1e-7), (2, 1e-17)] {
         let col = layout.nqs_slot(slot).ok_or("missing source NQS column")?;
@@ -373,18 +383,18 @@ fn borrowed_nqs_unknowns_are_distinct_and_source_residual_is_differentiable() ->
         let mut low = candidate.clone();
         high[col] += delta;
         low[col] -= delta;
-        let upper = prepared.evaluate(Trial { unknowns: &high })?;
-        let lower = prepared.evaluate(Trial { unknowns: &low })?;
+        let upper = prepared.evaluate(Trial { unknowns: &high }, DenseMatrices::default())?;
+        let lower = prepared.evaluate(Trial { unknowns: &low }, DenseMatrices::default())?;
         for row in 0..layout.count() {
             let derivative = (upper.local.current[row] - lower.local.current[row]) / (2.0 * delta);
-            let predicted = center.local.conductance[row][col];
+            let predicted = center.local.matrices.conductance[row][col];
             let tolerance = 1e-6f64.mul_add(derivative.abs().max(predicted.abs()), 1e-9);
             assert!(
                 (derivative - predicted).abs() <= tolerance,
                 "NQS row={row}, slot={slot}, derivative={derivative}, predicted={predicted}"
             );
             let dynamic = (upper.local.charge[row] - lower.local.charge[row]) / (2.0 * delta);
-            let capacitance = center.local.capacitance[row][col];
+            let capacitance = center.local.matrices.capacitance[row][col];
             let tolerance = 1e-6f64.mul_add(dynamic.abs().max(capacitance.abs()), 1e-12);
             assert!(
                 (dynamic - capacitance).abs() <= tolerance,
@@ -394,7 +404,7 @@ fn borrowed_nqs_unknowns_are_distinct_and_source_residual_is_differentiable() ->
     }
     let mut changed = candidate;
     changed[layout.nqs_slot(0).ok_or("missing source NQS slot")?] *= 1.3;
-    let new_frame = prepared.evaluate(Trial { unknowns: &changed })?;
+    let new_frame = prepared.evaluate(Trial { unknowns: &changed }, DenseMatrices::default())?;
     assert_ne!(center.operating.nqs, new_frame.operating.nqs);
     Ok(())
 }
@@ -416,24 +426,33 @@ fn self_heating_computes_thermal_column_and_requires_fresh_preparation() -> Test
     assert_eq!(device.identity().structure.0 & (1 << 6), 1 << 6);
     let previous = device.prepare(0.0)?;
     let mut candidate = layout_unknowns(&device, 0.72, 1.2);
-    previous.evaluate(Trial {
-        unknowns: &candidate,
-    })?;
+    previous.evaluate(
+        Trial {
+            unknowns: &candidate,
+        },
+        DenseMatrices::default(),
+    )?;
     let slot = device
         .layout()
         .thermal_slot()
         .ok_or("missing thermal unknown")?;
     candidate[slot] = 6.0;
     assert!(matches!(
-        previous.evaluate(Trial {
-            unknowns: &candidate,
-        }),
+        previous.evaluate(
+            Trial {
+                unknowns: &candidate,
+            },
+            DenseMatrices::default()
+        ),
         Err(EvaluationError::InvalidPhysicalDomain)
     ));
     let next = device.prepare(6.0)?;
-    next.evaluate(Trial {
-        unknowns: &candidate,
-    })?;
+    next.evaluate(
+        Trial {
+            unknowns: &candidate,
+        },
+        DenseMatrices::default(),
+    )?;
     assert!(matches!(
         device.prepare(f64::NAN),
         Err(ModelError::InvalidParameter("thermal_rise"))
@@ -633,18 +652,18 @@ fn benchmark_prepared_artifact_binding_and_trial_throughput() -> TestResult {
     let values = layout_unknowns(&bound, 0.73, 1.2);
     let trial = Trial { unknowns: &values };
     for _ in 0..256 {
-        black_box(evaluator.evaluate(black_box(trial))?);
+        black_box(evaluator.evaluate(black_box(trial), DenseMatrices::default())?);
     }
     let count = 20_000u128;
     let started = Instant::now();
     for _ in 0..count {
-        black_box(evaluator.evaluate(black_box(trial))?);
+        black_box(evaluator.evaluate(black_box(trial), DenseMatrices::default())?);
     }
     let evaluation_ns = started.elapsed().as_nanos() / count;
     let direct = instance::Bound::new(&nominal, ambient, options)?
         .prepare(0.0)?
         .device_kernel()?;
-    let baseline = evaluator.evaluate(trial)?;
+    let baseline = evaluator.evaluate(trial, DenseMatrices::default())?;
     let bias = model_kernel_bipolar::hicum2::device::Bias {
         nodes: baseline.operating.nodes,
         nqs: model_kernel_bipolar::hicum2::nqs::State::default(),
@@ -663,7 +682,9 @@ fn benchmark_prepared_artifact_binding_and_trial_throughput() -> TestResult {
     let source = direct.source_stamps(&operating)?;
     let measured = Instant::now();
     for _ in 0..count {
-        let partial = bound.layout().reduce(black_box(&source))?;
+        let partial = bound
+            .layout()
+            .reduce(black_box(&source), DenseMatrices::default())?;
         black_box(partial.complete_from_operating(&operating, None)?);
     }
     let reduction_ns = measured.elapsed().as_nanos() / count;

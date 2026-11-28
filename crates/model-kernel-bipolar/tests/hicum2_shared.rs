@@ -2,6 +2,7 @@ use model_kernel_api::{
     Binding, EquationKind, Error, PointBuffer, Result as KernelResult,
     noise::{Injection, Sink, Source},
 };
+use model_kernel_bipolar::hicum2::nodal::DenseMatrices;
 use model_kernel_bipolar::{
     Temperature,
     hicum2::{
@@ -97,23 +98,39 @@ fn every_reduced_topology_reuses_native_physics() -> TestResult {
                         x[row] = value;
                     }
                 }
-                let expected = direct.prepare(0.)?.evaluate(Trial { unknowns: &x })?.local;
-                let mut buffer =
-                    PointBuffer::new(model_kernel_api::layout::OutputShape::dense(x.len())?)?;
+                let expected = direct
+                    .prepare(0.)?
+                    .evaluate(Trial { unknowns: &x }, DenseMatrices::default())?
+                    .local;
+                let mut buffer = PointBuffer::new(artifact.layout().shape())?;
                 let mut point = buffer.point();
                 artifact.evaluate(&instance, &x, &mut point)?;
                 let n = x.len();
                 assert_eq!(point.current, &expected.current[..n]);
                 assert_eq!(point.charge, &expected.charge[..n]);
                 for row in 0..n {
-                    assert_eq!(
-                        &point.conductance[row * n..(row + 1) * n],
-                        &expected.conductance[row][..n]
-                    );
-                    assert_eq!(
-                        &point.capacitance[row * n..(row + 1) * n],
-                        &expected.capacitance[row][..n]
-                    );
+                    for column in 0..n {
+                        assert_eq!(
+                            artifact
+                                .layout()
+                                .conductance()
+                                .slot(row, column)
+                                .map_or(0., |slot| point.conductance[slot])
+                                .to_bits(),
+                            expected.matrices.conductance[row][column].to_bits(),
+                            "static row={row}, col={column}, mask={mask}, nqs={nqs}, polarity={polarity:?}",
+                        );
+                        assert_eq!(
+                            artifact
+                                .layout()
+                                .capacitance()
+                                .slot(row, column)
+                                .map_or(0., |slot| point.capacitance[slot])
+                                .to_bits(),
+                            expected.matrices.capacitance[row][column].to_bits(),
+                            "storage row={row}, col={column}, mask={mask}, nqs={nqs}, polarity={polarity:?}",
+                        );
+                    }
                 }
             }
         }
@@ -161,7 +178,9 @@ fn correlated_noise_preserves_complex_spectrum_and_physical_nodes() -> TestResul
         };
     }
     let prepared = direct.prepare(0.)?;
-    let operating = prepared.evaluate(Trial { unknowns: &x })?.operating;
+    let operating = prepared
+        .evaluate(Trial { unknowns: &x }, DenseMatrices::default())?
+        .operating;
     for frequency in [1., 1e6, 1e9, 1e12] {
         let expected = prepared.evaluate_noise(&operating, frequency)?;
         let mut sink = Noise::default();
@@ -331,12 +350,9 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                             }
                         }
                         x[thermal] = kelvin;
-                        let mut center =
-                            PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
-                        let mut above =
-                            PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
-                        let mut below =
-                            PointBuffer::new(model_kernel_api::layout::OutputShape::dense(width)?)?;
+                        let mut center = PointBuffer::new(artifact.layout().shape())?;
+                        let mut above = PointBuffer::new(artifact.layout().shape())?;
+                        let mut below = PointBuffer::new(artifact.layout().shape())?;
                         let mut point = center.point();
                         artifact.evaluate(&instance, &x, &mut point)?;
                         let mut high = x.clone();
@@ -352,14 +368,22 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                             for (name, exact, numeric, floor) in [
                                 (
                                     "G",
-                                    point.conductance[row * width + thermal],
+                                    artifact
+                                        .layout()
+                                        .conductance()
+                                        .slot(row, thermal)
+                                        .map_or(0., |slot| point.conductance[slot]),
                                     (high_point.current[row] - low_point.current[row])
                                         / (2. * step),
                                     1e-10,
                                 ),
                                 (
                                     "C",
-                                    point.capacitance[row * width + thermal],
+                                    artifact
+                                        .layout()
+                                        .capacitance()
+                                        .slot(row, thermal)
+                                        .map_or(0., |slot| point.capacitance[slot]),
                                     (high_point.charge[row] - low_point.charge[row]) / (2. * step),
                                     1e-21,
                                 ),
@@ -376,9 +400,32 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                         let mut source = x;
                         source[thermal] = rise;
                         let prepared = direct.prepare(rise)?;
-                        let frame = prepared.evaluate(Trial { unknowns: &source })?;
+                        let frame = prepared
+                            .evaluate(Trial { unknowns: &source }, DenseMatrices::default())?;
                         assert_eq!(point.current, &frame.local.current[..width]);
                         assert_eq!(point.charge, &frame.local.charge[..width]);
+                        for row in 0..width {
+                            for column in 0..width {
+                                assert_eq!(
+                                    artifact
+                                        .layout()
+                                        .conductance()
+                                        .slot(row, column)
+                                        .map_or(0., |slot| point.conductance[slot])
+                                        .to_bits(),
+                                    frame.local.matrices.conductance[row][column].to_bits()
+                                );
+                                assert_eq!(
+                                    artifact
+                                        .layout()
+                                        .capacitance()
+                                        .slot(row, column)
+                                        .map_or(0., |slot| point.capacitance[slot])
+                                        .to_bits(),
+                                    frame.local.matrices.capacitance[row][column].to_bits()
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -458,7 +505,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         let artifact = shared::artifact(&model, ambient, Options::default())?;
         let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
         let mut x = [1.2, 0.68, 0., -0.1, ambient.kelvin()];
-        let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(x.len())?)?;
+        let mut buffer = PointBuffer::new(artifact.layout().shape())?;
         let mut previous_time = 0.;
         let mut previous_heat = 0.;
         let mut previous_energy = 0.;
@@ -496,7 +543,17 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                         converged = true;
                         break;
                     }
-                    let slope = inverse_step.mul_add(point.capacitance[24], point.conductance[24]);
+                    let g = artifact
+                        .layout()
+                        .conductance()
+                        .slot(4, 4)
+                        .ok_or("missing thermal static diagonal")?;
+                    let c = artifact
+                        .layout()
+                        .capacitance()
+                        .slot(4, 4)
+                        .ok_or("missing thermal storage diagonal")?;
+                    let slope = inverse_step.mul_add(point.capacitance[c], point.conductance[g]);
                     x[4] -= (residual / slope).clamp(-10., 10.);
                 }
                 assert!(converged, "thermal trapezoidal step failed: {line}");

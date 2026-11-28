@@ -293,9 +293,9 @@ pub struct Trial<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Frame {
+pub struct Frame<M> {
     pub operating: device::Output,
-    pub local: nodal::Complete,
+    pub local: nodal::Complete<M>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -317,7 +317,11 @@ impl Prepared {
     /// # Errors
     /// Wrong vector size, stale thermal coefficients or failed physical
     /// law or coupled derivative.
-    pub fn evaluate(&self, trial: Trial<'_>) -> Result<Frame, EvaluationError> {
+    pub fn evaluate<M: nodal::Matrices>(
+        &self,
+        trial: Trial<'_>,
+        matrices: M,
+    ) -> Result<Frame<M>, EvaluationError> {
         if trial.unknowns.len() != self.layout.count() {
             return Err(EvaluationError::LengthMismatch);
         }
@@ -360,7 +364,7 @@ impl Prepared {
         };
         let local = self
             .layout
-            .reduce(&source)?
+            .reduce(&source, matrices)?
             .complete_from_operating(&operating, thermal)?;
         Ok(Frame { operating, local })
     }
@@ -371,13 +375,13 @@ impl Prepared {
     ///
     /// # Errors
     /// Length mismatch or first rejected physical trial.
-    pub fn evaluate_batch(
+    pub fn evaluate_batch<M: nodal::Matrices + Default>(
         &self,
         inputs: &[Trial<'_>],
-        outputs: &mut [Option<Frame>],
+        outputs: &mut [Option<Frame<M>>],
     ) -> Result<(), EvaluationError> {
         crate::evaluate_lanes(inputs.iter().copied(), outputs, |trial| {
-            self.evaluate(trial).map(Some)
+            self.evaluate(trial, M::default()).map(Some)
         })
     }
 

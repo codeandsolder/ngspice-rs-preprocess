@@ -11,6 +11,10 @@ use super::{
 };
 use crate::EvaluationError;
 
+mod matrices;
+pub use matrices::{DenseMatrices, Kind, Matrices};
+pub(super) mod structure;
+
 pub const MAX_UNKNOWN: usize = Node::COUNT + 3 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,14 +83,36 @@ impl Layout {
         self.topology
     }
 
+    /// Exact normalized HICCR Tf voltage gradient -> physical named
+    /// source-node gradient. The resistor-raw voltage axes are not
+    /// polarity multiplied; only the intrinsic BE and BC contribute.
+    #[must_use = "the gradient contributes to the source-node Jacobian"]
+    pub fn transit_time_gradient(polarity: Polarity, intrinsic: [f64; 2]) -> [f64; Node::COUNT] {
+        let sign = if matches!(polarity, Polarity::Npn) {
+            1.0
+        } else {
+            -1.0
+        };
+        let mut gradient = [0.0; Node::COUNT];
+        gradient[Node::Bi.index()] = sign * (intrinsic[0] + intrinsic[1]);
+        gradient[Node::Ei.index()] = -sign * intrinsic[0];
+        gradient[Node::Ci.index()] = -sign * intrinsic[1];
+        gradient
+    }
+
     /// Reduce all source branches with the same signs as their Verilog-A
     /// incidences. The physical solver owns the global node mapping.
     ///
     /// # Errors
     /// Rejects active state columns without source NQS slots,
     /// inconsistent nominal shorts and finite-precision overflow.
-    pub fn reduce(self, source: &stamps::Output) -> Result<Partials, EvaluationError> {
-        let mut out = Partials::new(self);
+    pub fn reduce<M: Matrices>(
+        self,
+        source: &stamps::Output,
+        mut matrices: M,
+    ) -> Result<Partials<M>, EvaluationError> {
+        matrices.clear(self.count())?;
+        let mut out = Partials::new(self, matrices);
         for branch in Branch::ALL {
             let data = source.branch(branch);
             if let Some(resistor) = branch.resistor()
@@ -114,8 +140,12 @@ impl Layout {
         }
         if let Some(row) = self.thermal_slot {
             out.add_source(row, source.thermal.current, source.thermal.charge, 1.0)?;
-            out.conductance[row][row] += source.thermal.d_rise_at_fixed_electrical;
-            out.capacitance[row][row] += source.thermal.heat_capacitance;
+            out.matrices.update(Kind::Static, row, row, |v| {
+                v + source.thermal.d_rise_at_fixed_electrical
+            })?;
+            out.matrices.update(Kind::Storage, row, row, |v| {
+                v + source.thermal.heat_capacitance
+            })?;
         }
         if !out.is_finite() {
             return Err(EvaluationError::NonFiniteResult);
@@ -127,24 +157,22 @@ impl Layout {
 /// Physical nodal partials at fixed Tf and fixed effective temperature.
 /// Complete the rank-one Tf and electrothermal columns before solving.
 #[derive(Clone, Copy, Debug)]
-pub struct Partials {
+pub struct Partials<M> {
     pub layout: Layout,
     pub current: [f64; MAX_UNKNOWN],
     pub charge: [f64; MAX_UNKNOWN],
-    pub conductance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
-    pub capacitance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
+    pub matrices: M,
     pub d_current_d_tf: [f64; MAX_UNKNOWN],
     pub d_charge_d_tf: [f64; MAX_UNKNOWN],
 }
 
-impl Partials {
-    const fn new(layout: Layout) -> Self {
+impl<M: Matrices> Partials<M> {
+    const fn new(layout: Layout, matrices: M) -> Self {
         Self {
             layout,
             current: [0.0; MAX_UNKNOWN],
             charge: [0.0; MAX_UNKNOWN],
-            conductance: [[0.0; MAX_UNKNOWN]; MAX_UNKNOWN],
-            capacitance: [[0.0; MAX_UNKNOWN]; MAX_UNKNOWN],
+            matrices,
             d_current_d_tf: [0.0; MAX_UNKNOWN],
             d_charge_d_tf: [0.0; MAX_UNKNOWN],
         }
@@ -172,14 +200,12 @@ impl Partials {
         sign: f64,
         dc: bool,
     ) -> Result<(), EvaluationError> {
-        let matrix = if dc {
-            &mut self.conductance
-        } else {
-            &mut self.capacitance
-        };
+        let matrix = if dc { Kind::Static } else { Kind::Storage };
         for node in Node::ALL {
             let col = self.layout.node(node);
-            matrix[row][col] = sign.mul_add(gradient.nodes[node.index()], matrix[row][col]);
+            self.matrices.update(matrix, row, col, |v| {
+                sign.mul_add(gradient.nodes[node.index()], v)
+            })?;
         }
         let states = [
             gradient.states.current_first,
@@ -188,7 +214,8 @@ impl Partials {
         ];
         for (position, value) in states.into_iter().enumerate() {
             if let Some(col) = self.layout.nqs_slot(position) {
-                matrix[row][col] = sign.mul_add(value, matrix[row][col]);
+                self.matrices
+                    .update(matrix, row, col, |v| sign.mul_add(value, v))?;
             } else if value != 0.0 {
                 return Err(EvaluationError::InvalidPhysicalDomain);
             }
@@ -206,11 +233,7 @@ impl Partials {
         ]
         .iter()
         .all(|x| x[..n].iter().all(|v| v.is_finite()))
-            && [&self.conductance, &self.capacitance].iter().all(|matrix| {
-                matrix[..n]
-                    .iter()
-                    .all(|row| row[..n].iter().all(|v| v.is_finite()))
-            })
+            && self.matrices.is_finite(n)
     }
 
     /// Complete with the exact HICCR forward-transit-time derivative
@@ -227,29 +250,12 @@ impl Partials {
         self,
         operating: &device::Output,
         temperature: Option<TemperatureCoupling>,
-    ) -> Result<Complete, EvaluationError> {
-        let gradient = Self::transit_time_gradient(
+    ) -> Result<Complete<M>, EvaluationError> {
+        let gradient = Layout::transit_time_gradient(
             operating.polarity,
             operating.transfer.forward_transit_time_gradient,
         );
         self.complete(Some(gradient), temperature)
-    }
-
-    /// Exact normalized HICCR Tf voltage gradient -> physical named
-    /// source-node gradient. The resistor-raw voltage axes are not
-    /// polarity multiplied; only the intrinsic BE and BC contribute.
-    #[must_use = "the gradient contributes to the source-node Jacobian"]
-    pub fn transit_time_gradient(polarity: Polarity, intrinsic: [f64; 2]) -> [f64; Node::COUNT] {
-        let sign = if matches!(polarity, Polarity::Npn) {
-            1.0
-        } else {
-            -1.0
-        };
-        let mut gradient = [0.0; Node::COUNT];
-        gradient[Node::Bi.index()] = sign * (intrinsic[0] + intrinsic[1]);
-        gradient[Node::Ei.index()] = -sign * intrinsic[0];
-        gradient[Node::Ci.index()] = -sign * intrinsic[1];
-        gradient
     }
 
     /// Supply exact dTf/d(named node) and full electrothermal coupling.
@@ -266,7 +272,7 @@ impl Partials {
         mut self,
         d_tf_d_nodes: Option<[f64; Node::COUNT]>,
         temperature: Option<TemperatureCoupling>,
-    ) -> Result<Complete, EvaluationError> {
+    ) -> Result<Complete<M>, EvaluationError> {
         let n = self.layout.count();
         let needs_tf =
             (0..n).any(|row| self.d_current_d_tf[row] != 0.0 || self.d_charge_d_tf[row] != 0.0);
@@ -283,10 +289,12 @@ impl Partials {
             for node in Node::ALL {
                 let col = self.layout.node(node);
                 for row in 0..n {
-                    self.conductance[row][col] = self.d_current_d_tf[row]
-                        .mul_add(gradient[node.index()], self.conductance[row][col]);
-                    self.capacitance[row][col] = self.d_charge_d_tf[row]
-                        .mul_add(gradient[node.index()], self.capacitance[row][col]);
+                    self.matrices.update(Kind::Static, row, col, |v| {
+                        self.d_current_d_tf[row].mul_add(gradient[node.index()], v)
+                    })?;
+                    self.matrices.update(Kind::Storage, row, col, |v| {
+                        self.d_charge_d_tf[row].mul_add(gradient[node.index()], v)
+                    })?;
                 }
             }
         }
@@ -300,12 +308,18 @@ impl Partials {
                     return Err(EvaluationError::NonFiniteBias);
                 }
                 for row in 0..col {
-                    self.conductance[row][col] +=
-                        self.d_current_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.current[row]);
-                    self.capacitance[row][col] +=
-                        self.d_charge_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.charge[row]);
+                    self.matrices.update(Kind::Static, row, col, |v| {
+                        v + self.d_current_d_tf[row]
+                            .mul_add(thermal.d_tf_d_rise, thermal.current[row])
+                    })?;
+                    self.matrices.update(Kind::Storage, row, col, |v| {
+                        v + self.d_charge_d_tf[row]
+                            .mul_add(thermal.d_tf_d_rise, thermal.charge[row])
+                    })?;
                 }
-                self.conductance[col][col] += thermal.d_thermal_current_d_rise_from_power;
+                self.matrices.update(Kind::Static, col, col, |v| {
+                    v + thermal.d_thermal_current_d_rise_from_power
+                })?;
             } else {
                 return Err(EvaluationError::InvalidPhysicalDomain);
             }
@@ -317,8 +331,7 @@ impl Partials {
             layout: self.layout,
             current: self.current,
             charge: self.charge,
-            conductance: self.conductance,
-            capacitance: self.capacitance,
+            matrices: self.matrices,
         })
     }
 }
@@ -341,10 +354,9 @@ pub struct TemperatureCoupling {
 /// Complete physical local DC and charge Jacobians, ready for global
 /// sparse insertion and solver-owned AC/transient time integration.
 #[derive(Clone, Copy, Debug)]
-pub struct Complete {
+pub struct Complete<M> {
     pub layout: Layout,
     pub current: [f64; MAX_UNKNOWN],
     pub charge: [f64; MAX_UNKNOWN],
-    pub conductance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
-    pub capacitance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
+    pub matrices: M,
 }

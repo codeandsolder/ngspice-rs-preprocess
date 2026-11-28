@@ -1,3 +1,4 @@
+use model_kernel_bipolar::hicum2::nodal::DenseMatrices;
 use model_kernel_bipolar::{
     EvaluationError, Temperature,
     hicum2::{
@@ -74,10 +75,10 @@ fn stamp(
     kernel: &device::Prepared,
     layout: Layout,
     bias: &device::Bias,
-) -> Result<(device::Output, nodal::Partials), Box<dyn std::error::Error>> {
+) -> Result<(device::Output, nodal::Partials<DenseMatrices>), Box<dyn std::error::Error>> {
     let op = kernel.evaluate(bias)?;
     let branches = kernel.source_stamps(&op)?;
-    Ok((op, layout.reduce(&branches)?))
+    Ok((op, layout.reduce(&branches, DenseMatrices::default())?))
 }
 
 #[test]
@@ -117,17 +118,17 @@ fn all_32_resistor_short_combinations_reduce_and_conserve_kcl_and_charge() -> Te
             branches.branches[kind.index()].charge.gradient.nodes[Node::Ci.index()] =
                 amount * 0.125;
         }
-        let reduced = layout.reduce(&branches)?;
+        let reduced = layout.reduce(&branches, DenseMatrices::default())?;
         let sum_current: f64 = reduced.current[..layout.count()].iter().sum();
         let sum_charge: f64 = reduced.charge[..layout.count()].iter().sum();
         close(sum_current, 0.0, 0.0, 2e-13);
         close(sum_charge, 0.0, 0.0, 4e-13);
         for col in 0..layout.count() {
             let g_sum = (0..layout.count())
-                .map(|row| reduced.conductance[row][col])
+                .map(|row| reduced.matrices.conductance[row][col])
                 .sum::<f64>();
             let c_sum = (0..layout.count())
-                .map(|row| reduced.capacitance[row][col])
+                .map(|row| reduced.matrices.capacitance[row][col])
                 .sum::<f64>();
             close(g_sum, 0.0, 0.0, 5e-13);
             close(c_sum, 0.0, 0.0, 5e-13);
@@ -194,8 +195,8 @@ fn missing_thermal_or_transit_derivative_is_explicitly_rejected() -> TestResult 
             d_thermal_current_d_rise_from_power: 0.0,
         }),
     )?;
-    assert!(with_coupling.conductance[12][12] > 0.0);
-    assert_eq!(with_coupling.capacitance[12][12], p.auxiliary.cth);
+    assert!(with_coupling.matrices.conductance[12][12] > 0.0);
+    assert_eq!(with_coupling.matrices.capacitance[12][12], p.auxiliary.cth);
     Ok(())
 }
 
@@ -229,13 +230,13 @@ fn reduced_full_nqs_newton_jacobian_matches_independent_device_perturbations() -
         let col = layout.node(node);
         for row in 0..n {
             close(
-                full.conductance[row][col],
+                full.matrices.conductance[row][col],
                 (above.current[row] - below.current[row]) / (2.0 * h),
                 8e-3,
                 2e-8,
             );
             close(
-                full.capacitance[row][col],
+                full.matrices.capacitance[row][col],
                 (above.charge[row] - below.charge[row]) / (2.0 * h),
                 8e-3,
                 1e-17,
@@ -288,7 +289,7 @@ fn thermal_and_nqs_complete_matrix_matches_full_temperature_trial_differences() 
             .mul_add(-tf_rise, (top.charge[row] - bottom.charge[row]) / (2.0 * h));
     }
     let power_slope = (top.current[thermal_row] - bottom.current[thermal_row]) / (2.0 * h)
-        - source.conductance[thermal_row][thermal_row];
+        - source.matrices.conductance[thermal_row][thermal_row];
     assert!(power_slope.abs() > 1e-15);
     let thermal = TemperatureCoupling {
         current: source_thermal_current,
@@ -312,26 +313,26 @@ fn thermal_and_nqs_complete_matrix_matches_full_temperature_trial_differences() 
     assert_eq!(complete.layout.count(), 13);
     for row in 0..layout.count() {
         close(
-            complete.conductance[row][thermal_row],
+            complete.matrices.conductance[row][thermal_row],
             (top.current[row] - bottom.current[row]) / (2.0 * h),
             2e-3,
             2e-11,
         );
         close(
-            complete.capacitance[row][thermal_row],
+            complete.matrices.capacitance[row][thermal_row],
             (top.charge[row] - bottom.charge[row]) / (2.0 * h),
             2e-3,
             2e-17,
         );
     }
     close(
-        complete.conductance[thermal_row][thermal_row],
+        complete.matrices.conductance[thermal_row][thermal_row],
         (top.current[thermal_row] - bottom.current[thermal_row]) / (2.0 * h),
         2e-3,
         2e-11,
     );
     close(
-        complete.capacitance[thermal_row][thermal_row],
+        complete.matrices.capacitance[thermal_row][thermal_row],
         nominal.auxiliary.cth,
         0.0,
         0.0,
@@ -349,7 +350,7 @@ fn thermal_and_nqs_complete_matrix_matches_full_temperature_trial_differences() 
 // small-signal matrix. This deliberately uses *assembled* nodal G and
 // C rather than the source NQS closed-form frequency-response function.
 fn solve_nqs_ac(
-    complete: &nodal::Complete,
+    complete: &nodal::Complete<DenseMatrices>,
     frequency_hz: f64,
     excited: usize,
 ) -> Result<[(f64, f64); 3], Box<dyn std::error::Error>> {
@@ -357,17 +358,17 @@ fn solve_nqs_ac(
     let mut rows = [[0.0_f64; 7]; 6];
     for target in 0..3 {
         let r = complete.layout.nqs_slot(target).ok_or("NQS slot absent")?;
-        rows[target][6] = -complete.conductance[r][excited];
-        rows[target + 3][6] = -omega * complete.capacitance[r][excited];
+        rows[target][6] = -complete.matrices.conductance[r][excited];
+        rows[target + 3][6] = -omega * complete.matrices.capacitance[r][excited];
         for source in 0..3 {
             let c = complete
                 .layout
                 .nqs_slot(source)
                 .ok_or("NQS source absent")?;
-            rows[target][source] = complete.conductance[r][c];
-            rows[target][source + 3] = -omega * complete.capacitance[r][c];
-            rows[target + 3][source] = omega * complete.capacitance[r][c];
-            rows[target + 3][source + 3] = complete.conductance[r][c];
+            rows[target][source] = complete.matrices.conductance[r][c];
+            rows[target][source + 3] = -omega * complete.matrices.capacitance[r][c];
+            rows[target + 3][source] = omega * complete.matrices.capacitance[r][c];
+            rows[target + 3][source + 3] = complete.matrices.conductance[r][c];
         }
     }
     // Dense partial-pivot elimination over only 6 unknowns, independent
@@ -493,7 +494,7 @@ fn analytic_transit_gradient_completes_all_npn_pnp_nqs_matrix_columns() -> TestR
                 }
                 let (op, center) = stamp(&kernel, map, &bias)?;
                 let complete = center.complete_from_operating(&op, None)?;
-                let predicted = nodal::Partials::transit_time_gradient(
+                let predicted = nodal::Layout::transit_time_gradient(
                     polarity,
                     op.transfer.forward_transit_time_gradient,
                 );
@@ -515,13 +516,13 @@ fn analytic_transit_gradient_completes_all_npn_pnp_nqs_matrix_columns() -> TestR
                     );
                     for row in 0..map.count() {
                         close(
-                            complete.conductance[row][map.node(node)],
+                            complete.matrices.conductance[row][map.node(node)],
                             (upper_stamps.current[row] - lower_stamps.current[row]) / (2.0 * delta),
                             1e-2,
                             2e-8,
                         );
                         close(
-                            complete.capacitance[row][map.node(node)],
+                            complete.matrices.capacitance[row][map.node(node)],
                             (upper_stamps.charge[row] - lower_stamps.charge[row]) / (2.0 * delta),
                             1e-2,
                             1e-17,
@@ -595,9 +596,12 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
         x[layout.node(Node::B)] = number(4)?;
         x[layout.node(Node::S)] = -0.1;
         x[thermal] = rise;
-        let trial = prepared.evaluate(Trial {
-            unknowns: &x[..layout.count()],
-        })?;
+        let trial = prepared.evaluate(
+            Trial {
+                unknowns: &x[..layout.count()],
+            },
+            DenseMatrices::default(),
+        )?;
         if trial.operating.nqs.active {
             let transfer = trial.operating.transfer;
             for (state, value) in [
@@ -611,9 +615,12 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
                 x[layout.nqs_slot(state).ok_or("NQS row")?] = value;
             }
         }
-        let frame = prepared.evaluate(Trial {
-            unknowns: &x[..layout.count()],
-        })?;
+        let frame = prepared.evaluate(
+            Trial {
+                unknowns: &x[..layout.count()],
+            },
+            DenseMatrices::default(),
+        )?;
         let local = &frame.local;
         for (row, reference) in [0, 1, 2, 3, thermal].into_iter().zip(7..12) {
             let expected = number(reference)?;
@@ -636,10 +643,10 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
             [(0., 0.); 3]
         };
         for (row, column) in [0, 1, thermal].into_iter().zip(18..21) {
-            let mut slope = local.conductance[row][excited];
+            let mut slope = local.matrices.conductance[row][excited];
             for (state, (value, _)) in static_states.into_iter().enumerate() {
                 if let Some(col) = layout.nqs_slot(state) {
-                    slope += local.conductance[row][col] * value;
+                    slope += local.matrices.conductance[row][col] * value;
                 }
             }
             let expected = number(column)?;
@@ -656,12 +663,12 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
             [(0., 0.); 3]
         };
         for (row, reference) in [0, 1, thermal].into_iter().zip([12, 14, 16]) {
-            let mut re = local.conductance[row][excited];
-            let mut im = omega * local.capacitance[row][excited];
+            let mut re = local.matrices.conductance[row][excited];
+            let mut im = omega * local.matrices.capacitance[row][excited];
             for (state, (a, b)) in states.into_iter().enumerate() {
                 if let Some(col) = layout.nqs_slot(state) {
-                    let g = local.conductance[row][col];
-                    let c = omega * local.capacitance[row][col];
+                    let g = local.matrices.conductance[row][col];
+                    let c = omega * local.matrices.capacitance[row][col];
                     re += g * a - c * b;
                     im += g * b + c * a;
                 }
