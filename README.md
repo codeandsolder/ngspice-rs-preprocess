@@ -194,8 +194,9 @@ in the catalog digest, while resource relocation does not.
 The root deck owns `PARHIER`, `XMULT_IN_EXP`, temperature defaults and
 model-selection policies. HSPICE definitions use its parameter precedence
 policy; PSpice definitions instead inherit root globals and bind private
-local declarations, while LTspice definitions use local precedence. Actual
-expressions are evaluated in the calling occurrence. HSPICE X-call multipliers are distinct from PSpice X-call
+local declarations. SIMetrix definitions likewise see root declarations,
+with actual arguments evaluated in source order; LTspice definitions use
+local precedence. Actual expressions are evaluated in the calling occurrence. HSPICE X-call multipliers are distinct from PSpice X-call
 parameters named M. Source parameter and model aliases preserve electrical
 terminal names, nested multiplier products, and source spans. Mixed
 scalar/function `.PARAM` declarations and `.FUNC` macros use the same
@@ -225,10 +226,23 @@ specialized occurrence. LTspice diode declarations retain ordered LEVEL
 setters for deferred consumer dispatch, rather than selecting a model from
 the final card spelling. Generated intrinsic bodies refer to native
 functions independently of source macro shadowing. Foreign implicit nominal
-temperatures remain distinct from HSPICE's root default.
+temperatures remain distinct from HSPICE's root default. SIMetrix runtime
+intrinsics use the same source-specific lowering as standalone preparation,
+with helper names and temperature evaluation bound to the root analysis policy.
+
+For a consumer implementing prepared-model ABI v6, explicitly select
+`--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
+CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
+mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
+v16). The default `native-ngspice` target continues to reject these cards.
+Recipes retain the source expressions, lexical model alternatives, and
+elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
+against the current simulation parameter snapshot and produces the physical
+artifacts. A native ngspice executable cannot consume the prepared anchors.
+See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.
 
 This is not blanket HSPICE equivalence. Unqualified physical variants,
-SIMetrix physical model/hierarchy composition, HSPICE controlled PWL smoothing
+SIMetrix model families requiring auxiliary topology, HSPICE controlled PWL smoothing
 and FREQ response, and unqualified analysis/output policies are diagnosed
 rather than guessed. The remaining consumer contracts include
 [LTspice diode dispatch #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258)
@@ -313,8 +327,8 @@ The CLI publishes the complete artifact directory only after successful
 preparation, using a temporary sibling directory and a rename. The parent
 directory must already exist; the output directory must not exist. A
 versioned `manifest.json` records format, primary filename, artifact byte
-counts, dependencies and provenance. The manifest records the explicit `power_target` capability and
-includes typed PWL resistor declarations as well as
+counts, dependencies and provenance. The manifest records the explicit `power_target` and `model_target` capabilities,
+mandatory BSIM3 source recipes, and typed PWL resistor declarations as well as
 `required_code_models` for each artifact and the deduplicated union for
 the whole bundle. The Rust API exposes the same requirements through
 `Artifact::required_code_models` and `PreparedBundle::required_code_models()`.

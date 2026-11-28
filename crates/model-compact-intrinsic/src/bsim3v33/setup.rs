@@ -1331,10 +1331,10 @@ impl ModelSetup {
     ///
     /// # Errors
     /// Invalid channel parameters or failure to prepare either junction.
-    pub fn prepare_instance_with_junctions(
+    pub fn prepare_instance_with_policy(
         &mut self,
         instance: &BoundParameters,
-        prepare: &dyn JunctionPreparation,
+        prepare: &dyn OccurrencePreparation,
     ) -> Result<super::PreparedInstance> {
         self.prepare_with(instance, Some(prepare))
     }
@@ -1342,7 +1342,7 @@ impl ModelSetup {
     fn prepare_with(
         &mut self,
         instance: &BoundParameters,
-        prepare: Option<&dyn JunctionPreparation>,
+        prepare: Option<&dyn OccurrencePreparation>,
     ) -> Result<super::PreparedInstance> {
         if instance.variant() != ModelVariant::Bsim3V33
             || instance.scope() != ParameterScope::Instance
@@ -1354,20 +1354,32 @@ impl ModelSetup {
                 ModelError::UnsupportedInstanceParameter("unexpanded BSIM3 IC vector").into(),
             );
         }
+        let modifiers = prepare.map_or(
+            OccurrenceModifiers::IDENTITY,
+            OccurrencePreparation::modifiers,
+        );
+        modifiers.validate()?;
+        let effective_temperature = self.temperature.temp + modifiers.temperature_offset_k;
+        let temperature = if modifiers.temperature_offset_k == 0. {
+            Arc::clone(&self.temperature)
+        } else {
+            Arc::new(self.defaults.at_temperature(effective_temperature)?)
+        };
         let mut checks = self.checks;
         let setup = InstanceSetup::with_model(
             &self.defaults,
-            &self.temperature,
+            &temperature,
             &mut checks,
             instance,
             prepare,
+            modifiers,
         )?;
         self.checks = checks;
         Ok(super::PreparedInstance {
             model: Arc::clone(&self.defaults),
-            temperature: Arc::clone(&self.temperature),
+            temperature,
             setup,
-            junction_noise_compatible: prepare.is_none_or(JunctionPreparation::noise_compatible),
+            junction_noise_compatible: prepare.is_none_or(OccurrencePreparation::noise_compatible),
         })
     }
 }
@@ -1380,21 +1392,57 @@ pub struct JunctionGeometry {
     pub temperature_k: f64,
 }
 
-/// Candidate-local physical junction preparation, independent of source syntax.
-pub trait JunctionPreparation: std::fmt::Debug + Send + Sync {
+/// Physical occurrence-local modifiers, independent of source syntax.
+///
+/// Multipliers act on the temperature-adjusted, size-binned mobility terms.
+/// Temperature is a delta from the circuit's candidate ambient temperature.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OccurrenceModifiers {
+    pub temperature_offset_k: f64,
+    pub ua_multiplier: f64,
+    pub ub_multiplier: f64,
+}
+
+impl OccurrenceModifiers {
+    pub const IDENTITY: Self = Self {
+        temperature_offset_k: 0.,
+        ua_multiplier: 1.,
+        ub_multiplier: 1.,
+    };
+
+    fn validate(self) -> Result<()> {
+        if ![
+            self.temperature_offset_k,
+            self.ua_multiplier,
+            self.ub_multiplier,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err(Error::Domain("nonfinite BSIM3 occurrence modifier".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Candidate-local physical occurrence preparation, independent of source syntax.
+pub trait OccurrencePreparation: std::fmt::Debug + Send + Sync {
     /// Prepare both junctions in physical drain/source order. Bound instance
     /// values are in SI; absent fields remain absent. The effective device
     /// temperature includes any occurrence offset resolved by the caller.
     ///
     /// # Errors
     /// Invalid candidate geometry or junction coefficients.
-    fn prepare(
+    fn prepare_junctions(
         &self,
         instance: &BoundParameters,
         geometry: JunctionGeometry,
     ) -> Result<[PreparedMosJunction; 2]>;
 
-    /// Whether this junction policy is qualified for the channel's noise law.
+    /// Resolved physical modifiers for this occurrence.
+    fn modifiers(&self) -> OccurrenceModifiers;
+
+    /// Whether this occurrence policy is qualified for the channel's noise law.
     fn noise_compatible(&self) -> bool;
 }
 
@@ -1506,7 +1554,8 @@ impl InstanceSetup {
         temperature: &TemperatureModel,
         checks: &mut ModelChecks,
         instance: &BoundParameters,
-        prepare: Option<&dyn JunctionPreparation>,
+        prepare: Option<&dyn OccurrencePreparation>,
+        modifiers: OccurrenceModifiers,
     ) -> Result<Self> {
         let mut warnings = Vec::new();
         if prepare.is_none() {
@@ -1514,13 +1563,10 @@ impl InstanceSetup {
         }
         let inputs = InstanceInputs::new(instance, model, &mut warnings)?;
         let geometry = Geometry::new(model, inputs.length, inputs.width)?;
-        let checked = AdjustedSize::new(model, temperature, geometry).check(
-            model,
-            checks,
-            &inputs,
-            prepare.is_none(),
-            &mut warnings,
-        )?;
+        let mut adjusted = AdjustedSize::new(model, temperature, geometry);
+        adjusted.binned.ua *= modifiers.ua_multiplier;
+        adjusted.binned.ub *= modifiers.ub_multiplier;
+        let checked = adjusted.check(model, checks, &inputs, prepare.is_none(), &mut warnings)?;
         let DerivedSize {
             geometry,
             binned,
@@ -1571,7 +1617,7 @@ impl InstanceSetup {
             / (model.oxide_capacitance * weff_cv * leff_cv * sqrt_length_factor);
 
         let junctions = if let Some(prepare) = prepare {
-            prepare.prepare(
+            prepare.prepare_junctions(
                 instance,
                 JunctionGeometry {
                     drawn_width_m: width,

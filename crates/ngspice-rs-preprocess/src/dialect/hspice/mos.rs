@@ -4,8 +4,8 @@ use super::{SelectedModels, bsim4_catalog};
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
     model_card::{
-        ModelCard, ModelParameter, instance_fields, instance_vector_fields, parse_model_card,
-        parse_spice_constant,
+        ModelCard, ModelParameter, instance_fields, instance_vector_fields, parse_assignments,
+        parse_model_card, parse_parameter_fields, parse_spice_constant,
     },
     parameter_scope::ModelLibrary,
     statement_token_spans,
@@ -13,7 +13,13 @@ use model_normalize_ngspice::{
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
     lower_spice_expression,
-    source_dialect::model_mapping::{Device, HspiceMosJunctionMode, ModelSelection},
+    source_dialect::{
+        SourceDialect,
+        model_mapping::{
+            Device, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext, HspiceBsim3Deck,
+            HspiceBsim3OccurrenceRecipe, HspiceMosJunctionMode, ModelSelection, MosBinAxis,
+        },
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -181,15 +187,15 @@ fn scalar(library: &ModelLibrary, fields: &Fields, name: &str) -> Result<Option<
         .transpose()
 }
 
-fn instance_parameters(
+fn raw_instance_parameters(
     text: &str,
     start: usize,
     options: &Options,
     library: &ModelLibrary,
-) -> Result<Fields> {
+) -> Result<Vec<ModelParameter>> {
     let tail = &text[start..];
     let spans = statement_token_spans(tail)?;
-    let mut fields = Fields::new();
+    let mut fields = Vec::new();
     let order = if options.flag("WL", false, library)? {
         ["W", "L"]
     } else {
@@ -209,10 +215,21 @@ fn instance_parameters(
         // A positional geometry value must be scalar, including a symbolic
         // expression that was bound to a generated parameter.
         library.evaluate_scalar(0, token, &[])?;
-        fields.insert(name.to_owned(), Some(token.to_owned()));
+        fields.extend(parse_assignments(&format!("{name}={token}"))?);
         consumed = span.end;
     }
-    for parameter in instance_fields(&tail[consumed..], 3)? {
+    fields.extend(instance_fields(&tail[consumed..], 3)?);
+    Ok(fields)
+}
+
+fn instance_parameters(
+    text: &str,
+    start: usize,
+    options: &Options,
+    library: &ModelLibrary,
+) -> Result<Fields> {
+    let mut fields = Fields::new();
+    for parameter in raw_instance_parameters(text, start, options, library)? {
         let mut name = parameter.name.to_ascii_uppercase();
         if name == "DELVT0" {
             "DELVTO".clone_into(&mut name);
@@ -263,15 +280,7 @@ fn axis_matches(
     let max = bound("MAX")?.with_context(|| format!("missing MOS bin {axis}MAX"))?;
     let bias = scalar(library, fields, &format!("X{axis}"))?.unwrap_or(0.);
     let reference = scalar(library, fields, &format!("X{axis}REF"))?.unwrap_or(bias);
-    ensure!(
-        min >= 0. && max > min,
-        "invalid HSPICE MOS {axis} bin bounds"
-    );
-    // Evaluate the offset difference first. Equal bias/reference must cancel
-    // exactly rather than introducing a rounding error at a half-open boundary.
-    let coordinate = dimension + (bias - reference);
-    ensure!(coordinate.is_finite(), "nonfinite HSPICE MOS bin geometry");
-    Ok(min <= coordinate && coordinate < max)
+    MosBinAxis::new(min, max, bias, reference)?.contains(dimension)
 }
 
 fn required_scalar(library: &ModelLibrary, fields: &Fields, name: &str) -> Result<f64> {
@@ -452,20 +461,209 @@ fn bind_instance(
     Ok(out)
 }
 
+fn source_bsim3(selection: &ModelSelection) -> bool {
+    selection.context.language == SourceDialect::Hspice
+        && selection.hspice_bsim3_defaults().is_some()
+}
+
+fn nominal_context(
+    rows: &[(String, usize)],
+    library: &ModelLibrary,
+) -> Result<HspiceBsim3CandidateContext> {
+    let mut context = HspiceBsim3CandidateContext {
+        temperature_k: 298.15,
+        nominal_temperature_k: 298.15,
+        gmin: 1e-12,
+        fingerprint: [1; 16],
+    };
+    for (row, _) in rows.iter().skip(1) {
+        let command = super::analysis_plan::command(row);
+        if command == ".TEMP" {
+            let raw = row
+                .split_once(char::is_whitespace)
+                .context("missing .TEMP")?
+                .1;
+            context.temperature_k = library.evaluate_scalar(0, raw, &[])? + 273.15;
+        } else if matches!(command.as_str(), ".OPTION" | ".OPTIONS" | ".OPT") {
+            let raw = row
+                .split_once(char::is_whitespace)
+                .context("missing .OPTION fields")?
+                .1;
+            for field in parse_parameter_fields(raw, &[])? {
+                let (destination, offset) = match field.name.to_ascii_uppercase().as_str() {
+                    "TNOM" => (&mut context.nominal_temperature_k, 273.15),
+                    "TEMP" => (&mut context.temperature_k, 273.15),
+                    "GMIN" => (&mut context.gmin, 0.),
+                    _ => continue,
+                };
+                *destination = library.evaluate_scalar(
+                    0,
+                    field
+                        .expression
+                        .as_deref()
+                        .context("missing option value")?,
+                    &[],
+                )? + offset;
+            }
+        }
+    }
+    Ok(context)
+}
+
+struct Bsim3Preparation<'a> {
+    models: &'a BTreeMap<String, &'a ModelCard>,
+    library: &'a ModelLibrary,
+    options: &'a Options,
+    budget: &'a WorkBudget,
+}
+
+impl Bsim3Preparation<'_> {
+    fn add_occurrence(
+        &self,
+        deck: &mut HspiceBsim3Deck,
+        text: &str,
+        model_end: usize,
+        pending: &BinBinding<'_>,
+    ) -> Result<String> {
+        let spans = statement_token_spans(text)?;
+        let anchor = text[spans
+            .get(5)
+            .context("missing prepared MOS model anchor")?
+            .clone()]
+        .to_ascii_lowercase();
+        let mut candidates = Vec::new();
+        for candidate in &pending.candidates {
+            self.budget.charge(Resource::EvaluationSteps, 1)?;
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            self.budget
+                .charge(Resource::EmittedBytes, candidate.model.alias.len())?;
+            let alias = candidate.model.alias.to_ascii_lowercase();
+            let card = self.models.get(&alias).context("missing BSIM3 candidate")?;
+            ensure!(
+                source_bsim3(candidate.model.selection),
+                "mixed BSIM3/native MOS model-bin candidates"
+            );
+            if !deck.models.contains_key(&alias) {
+                // Preserve the typed source selector and lexical origin. Only
+                // the card's scalar fields and bound name change on elaboration.
+                let mut selection = candidate.model.selection.clone();
+                self.budget.charge(
+                    Resource::EmittedBytes,
+                    selection
+                        .original
+                        .len()
+                        .saturating_add(selection.source.len()),
+                )?;
+                self.budget
+                    .charge(Resource::GeneratedNodes, card.parameters.len())?;
+                let source_line = selection.card.source_line;
+                selection.card = (**card).clone();
+                selection.card.source_line = source_line;
+                deck.models.insert(alias.clone(), selection);
+            }
+            candidates.push(HspiceBsim3BinCandidate {
+                model: alias,
+                exact: candidate.exact,
+            });
+        }
+        let fields = raw_instance_parameters(text, model_end, self.options, self.library)?;
+        self.budget.charge(Resource::GeneratedNodes, fields.len())?;
+        self.budget.charge(Resource::EmittedBytes, text.len())?;
+        let recipe = HspiceBsim3OccurrenceRecipe {
+            anchor: anchor.clone(),
+            instance_name: text[spans[0].clone()].to_owned(),
+            candidates,
+            fields,
+        };
+        ensure!(
+            deck.occurrences.insert(anchor.clone(), recipe).is_none(),
+            "duplicate prepared BSIM3 anchor {anchor}"
+        );
+        deck.occurrence_order.push(anchor.clone());
+        Ok(anchor)
+    }
+}
+
+fn bound_selections<'a>(
+    rows: &'a [(String, usize)],
+    selections: &'a SelectedModels,
+) -> impl Iterator<Item = &'a ModelSelection> {
+    rows.iter().filter_map(|(row, declaration)| {
+        (super::analysis_plan::command(row) == ".MODEL")
+            .then(|| selections.get(declaration))
+            .flatten()
+    })
+}
+
+fn validate_global_model_options(
+    rows: &[(String, usize)],
+    options: &Options,
+    selections: &SelectedModels,
+    has_bsim3: bool,
+) -> Result<()> {
+    let model_options = options
+        .values
+        .keys()
+        .any(|key| matches!(key.as_str(), "SCALE" | "SCALM" | "ASPEC" | "UPDATE"));
+    if model_options {
+        ensure!(
+            has_bsim3
+                && !bound_selections(rows, selections).any(|selection| !source_bsim3(selection)),
+            "global HSPICE BSIM3 model options require exclusively qualified BSIM3 model declarations"
+        );
+        // SCALE also applies to geometry-valued non-MOS device fields; the
+        // existing scalar passive path has no source geometry projection.
+        if options.values.contains_key("SCALE") {
+            for (row, _) in rows.iter().skip(1) {
+                let command = super::analysis_plan::command(row);
+                if command.starts_with(['R', 'C', 'L']) {
+                    let tokens = statement_token_spans(row)?;
+                    ensure!(
+                        !tokens.iter().skip(3).any(|token| matches!(
+                            row[token.clone()].to_ascii_uppercase().as_str(),
+                            "L" | "W" | "AREA" | "PJ"
+                        )),
+                        "HSPICE SCALE with geometric passives is not qualified"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finish(
-    rows: &mut [(String, usize)],
+    rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
     selections: &SelectedModels,
     library: &ModelLibrary,
     options: &Options,
     budget: &WorkBudget,
-) -> Result<()> {
+) -> Result<HspiceBsim3Deck> {
     budget.charge(Resource::Statements, rows.len())?;
     let models = library
         .models
         .iter()
         .map(|model| (model.card.name.to_ascii_lowercase(), &model.card))
         .collect::<BTreeMap<_, _>>();
+    let mut deck = HspiceBsim3Deck::default();
+    let has_bsim3 = bound_selections(rows, selections).any(source_bsim3);
+    validate_global_model_options(rows, options, selections, has_bsim3)?;
+    if has_bsim3 {
+        deck.options = options.values.clone();
+    }
+    let context = if has_bsim3 {
+        Some(nominal_context(rows, library)?)
+    } else {
+        None
+    };
+    let preparation = Bsim3Preparation {
+        models: &models,
+        library,
+        options,
+        budget,
+    };
+    let mut markers = Vec::new();
     for (row, declaration) in rows.iter_mut().skip(1) {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, row.len())?;
@@ -478,8 +676,21 @@ pub(super) fn finish(
                 .context("unbound HSPICE MOS occurrence")?;
             match pending {
                 Pending::Hspice(binding) => {
-                    *row =
-                        bind_instance(row, range.end, binding, &models, library, options, budget)?;
+                    if binding
+                        .candidates
+                        .iter()
+                        .any(|candidate| source_bsim3(candidate.model.selection))
+                    {
+                        let anchor =
+                            preparation.add_occurrence(&mut deck, row, range.end, binding)?;
+                        markers.push((format!(".model {anchor} prepared_bsim3_v1"), *declaration));
+                        row.truncate(range.start);
+                        row.push_str(&anchor);
+                    } else {
+                        *row = bind_instance(
+                            row, range.end, binding, &models, library, options, budget,
+                        )?;
+                    }
                 }
                 Pending::Native(model) => {
                     budget.charge(Resource::EmittedBytes, model.alias.len())?;
@@ -487,20 +698,28 @@ pub(super) fn finish(
                 }
             }
         } else if command == ".MODEL"
-            && selections.get(declaration).is_some_and(|selection| {
-                selection.context.language
-                    == model_preprocess_simplis::source_dialect::SourceDialect::Hspice
-                    && selection.mapping.device == Device::Bsim4
-            })
+            && let Some(selection) = selections.get(declaration)
         {
-            let mut card = parse_model_card(row, 0, &[])?;
-            card.parameters.retain(|field: &ModelParameter| {
-                !SOURCE_ONLY_FIELDS
-                    .iter()
-                    .any(|name| field.name.eq_ignore_ascii_case(name))
-            });
-            *row = super::models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))?;
+            if source_bsim3(selection) {
+                let card = parse_model_card(row, 0, &[])?;
+                *row = format!("* prepared BSIM3 source declaration {}", card.name);
+            } else if selection.context.language == SourceDialect::Hspice
+                && selection.mapping.device == Device::Bsim4
+            {
+                let mut card = parse_model_card(row, 0, &[])?;
+                card.parameters.retain(|field: &ModelParameter| {
+                    !SOURCE_ONLY_FIELDS
+                        .iter()
+                        .any(|name| field.name.eq_ignore_ascii_case(name))
+                });
+                *row =
+                    super::models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))?;
+            }
         }
     }
-    Ok(())
+    if let Some(context) = context {
+        deck.compile_candidate(context, |raw| library.evaluate_scalar(0, raw, &[]))?;
+    }
+    rows.splice(1..1, markers);
+    Ok(deck)
 }

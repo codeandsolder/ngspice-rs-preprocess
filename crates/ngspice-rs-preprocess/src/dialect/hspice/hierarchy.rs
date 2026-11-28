@@ -2,7 +2,7 @@
 //! parameters at preparation time, so native analysis still owns expressions.
 //! Electrical instance names and terminal identities are never flattened.
 use super::{LoweredExpansion, SelectedModels, analysis_plan, map_values, models, mos, simetrix};
-use crate::OriginLine;
+use crate::{HspiceBsim3Deck, OriginLine};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
     controlled_transfer::{ControlledTransfer, TransferEmitter},
@@ -275,7 +275,8 @@ impl<'a> ModelFrame<'a> {
             "duplicate HSPICE model {name}"
         );
         if alias.selection.context.language == SourceDialect::Hspice
-            && alias.selection.mapping.device == Device::Bsim4
+            && (alias.selection.mapping.device == Device::Bsim4
+                || alias.selection.hspice_bsim3_defaults().is_some())
             && let Some((base, extension)) = name.split_once('.')
         {
             ensure!(
@@ -891,7 +892,10 @@ impl<'a> Binder<'a> {
         multiplier_card(&bound, multiplier)
     }
 
-    fn finish(mut self, mos_options: &mos::Options) -> Result<(Rows, Vec<PreparedWaveform>)> {
+    fn finish(
+        mut self,
+        mos_options: &mos::Options,
+    ) -> Result<(Rows, Vec<PreparedWaveform>, HspiceBsim3Deck)> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
@@ -924,7 +928,7 @@ impl<'a> Binder<'a> {
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         let library = bound_model_library(&result, self.budget)?;
-        mos::finish(
+        let bsim3 = mos::finish(
             &mut result,
             &self.pending_mos,
             self.selections,
@@ -933,7 +937,7 @@ impl<'a> Binder<'a> {
             self.budget,
         )?;
         models::resolve_breakdown(&mut result, self.selections, &library, self.budget)?;
-        Ok((result, self.bound_waveforms))
+        Ok((result, self.bound_waveforms, bsim3))
     }
 }
 
@@ -983,6 +987,7 @@ pub(super) struct BoundExpansion {
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
     pub waveforms: Vec<PreparedWaveform>,
+    pub bsim3: HspiceBsim3Deck,
 }
 
 pub(super) fn bind(
@@ -1057,13 +1062,14 @@ pub(super) fn bind(
         emitted_bytes: 0,
         limit,
     };
-    let (rows, waveforms) = binder.finish(&state.mos)?;
-    project_bound_rows(rows, waveforms, origins, contexts, limit, budget)
+    let (rows, waveforms, bsim3) = binder.finish(&state.mos)?;
+    project_bound_rows(rows, waveforms, bsim3, origins, contexts, limit, budget)
 }
 
 fn project_bound_rows(
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
+    bsim3: HspiceBsim3Deck,
     origins: &[OriginLine],
     contexts: &[DialectContext],
     limit: usize,
@@ -1115,5 +1121,6 @@ fn project_bound_rows(
         origins: mapped,
         dialects,
         waveforms,
+        bsim3,
     })
 }

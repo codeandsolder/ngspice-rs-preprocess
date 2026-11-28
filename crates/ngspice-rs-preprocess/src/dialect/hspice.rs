@@ -3,9 +3,9 @@
 //! compatibility flag is set by this producer.
 use super::analysis_plan;
 use crate::{
-    AdmittedSource, Cancellation, LinkedLocation, NativeProjection, Options, OriginLine,
-    PreparedBundle, Request, Resource, SourceGraph, SourceSession, WorkBudget, display_path,
-    native_bundle,
+    AdmittedSource, Cancellation, LinkedLocation, ModelTarget, NativeProjection, Options,
+    OriginLine, PreparedBundle, Request, Resource, SourceGraph, SourceSession, WorkBudget,
+    display_path, native_bundle,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
@@ -218,6 +218,7 @@ struct DeckOptions {
     parhier: Option<hierarchy::Precedence>,
     xmult_in_exp: Option<bool>,
     mos: mos::Options,
+    model_target: ModelTarget,
 }
 
 fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -> Result<String> {
@@ -278,6 +279,20 @@ fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -
                         .as_deref()
                         .or_else(|| (key == "WL").then_some("1"))
                         .context("missing MOS option value")?,
+                    budget,
+                )?;
+                continue;
+            }
+            "SCALE" | "SCALM" | "ASPEC" | "UPDATE"
+                if state.model_target == ModelTarget::PreparedSolverV1 =>
+            {
+                state.mos.set(
+                    &key,
+                    field
+                        .expression
+                        .as_deref()
+                        .or_else(|| (key == "ASPEC").then_some("1"))
+                        .context("missing HSPICE model option value")?,
                     budget,
                 )?;
                 continue;
@@ -851,6 +866,7 @@ fn lower_model_declaration(
     statement: &ScopedStatement,
     scope: &[String],
     dcap: u8,
+    target: ModelTarget,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<(String, Option<ModelSelection>)> {
@@ -865,7 +881,7 @@ fn lower_model_declaration(
             Ok((text, Some(selection)))
         }
         _ => {
-            let (text, selection) = models::lower(statement, scope, dcap, limit, budget)?;
+            let (text, selection) = models::lower(statement, scope, dcap, target, limit, budget)?;
             Ok((text, Some(selection)))
         }
     }
@@ -874,6 +890,7 @@ fn lower_model_declaration(
 fn lower_expansion(
     statements: &[model_preprocess_simplis::source_dialect::ScopedStatement],
     input_origins: Vec<crate::OriginLine>,
+    target: ModelTarget,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<LoweredExpansion> {
@@ -891,7 +908,10 @@ fn lower_expansion(
     let mut bytes = Vec::new();
     let mut origins = Vec::new();
     let mut contexts = Vec::new();
-    let mut state = DeckOptions::default();
+    let mut state = DeckOptions {
+        model_target: target,
+        ..DeckOptions::default()
+    };
     for (index, (statement, origin)) in statements.iter().zip(input_origins).enumerate() {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
@@ -933,6 +953,7 @@ fn lower_expansion(
                 statement,
                 &scope,
                 dcap,
+                target,
                 limit.saturating_sub(bytes.len()),
                 budget,
             )
@@ -1140,7 +1161,13 @@ pub(super) fn prepare(
         statements.iter().map(|statement| statement.text.as_str()),
         budget,
     )?;
-    let lowered = lower_expansion(&statements, origins, options.output_bytes, budget)?;
+    let lowered = lower_expansion(
+        &statements,
+        origins,
+        options.model_target,
+        options.output_bytes,
+        budget,
+    )?;
     let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
     let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
@@ -1149,6 +1176,7 @@ pub(super) fn prepare(
         mut origins,
         mut dialects,
         waveforms,
+        bsim3,
     } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
     let LoweredExpansion {
         selections,
@@ -1193,6 +1221,7 @@ pub(super) fn prepare(
     bundle.waveforms.extend(waveforms);
     passes.append(&mut bundle.normalization);
     bundle.normalization = passes;
+    bundle.bsim3 = bsim3;
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)
 }

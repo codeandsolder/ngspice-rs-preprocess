@@ -1,0 +1,213 @@
+use anyhow::{Context, Result};
+use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3CandidateContext;
+use ngspice_rs_preprocess::{
+    Cancellation, HspiceBsim3Deck, InputFormat, ModelTarget, Options, PreparedBundle, Request,
+    SourceInput, prepare,
+};
+use std::{fs, path::Path};
+
+fn compile(path: &Path, target: ModelTarget) -> Result<PreparedBundle> {
+    prepare(
+        &Request {
+            format: InputFormat::HspiceDeck,
+            input: SourceInput::File(path.to_path_buf()),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: target,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )
+}
+
+const fn context() -> HspiceBsim3CandidateContext {
+    HspiceBsim3CandidateContext {
+        temperature_k: 325.15,
+        nominal_temperature_k: 300.15,
+        gmin: 1e-12,
+        fingerprint: [2; 16],
+    }
+}
+
+#[test]
+fn prepared_model_contract_reselects_bins_on_candidate_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bins.cir");
+    fs::write(&root, b"* BSIM3 source bins\n.param width=3u\n.model n.1 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=1u wmax=5u vth0=.5 wmlt=2\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u vth0=.8 wmlt=.5\nM1 d g 0 0 n L=1u W={width} AD=0 NRD=0\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    assert!(compile(&root, ModelTarget::NativeNgspice).is_err());
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.model_target, ModelTarget::PreparedSolverV1);
+    assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    assert_eq!(bundle.bsim3.models.len(), 2);
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let (anchor, recipe) = bundle
+        .bsim3
+        .occurrences
+        .first_key_value()
+        .context("missing occurrence")?;
+    assert_eq!(recipe.instance_name, "M1");
+    assert!(
+        text.contains(&format!(".model {anchor} prepared_bsim3_v1")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("M1 d g 0 0 {anchor}")), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("level=53"));
+    let roundtrip: HspiceBsim3Deck = serde_json::from_slice(&serde_json::to_vec(&bundle.bsim3)?)?;
+    assert_eq!(roundtrip, bundle.bsim3);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (width, index, physical) in [(3e-6, 0, 6e-6), (5e-6, 1, 2.5e-6), (9e-6, 1, 4.5e-6)] {
+        let mut candidate = roundtrip.compile_candidate(context(), |raw| {
+            library.evaluate_scalar(0, raw, &[(0, "width", width)])
+        })?;
+        let (selected, artifact) = candidate
+            .remove(anchor)
+            .context("missing compiled occurrence")?;
+        assert_eq!(selected, recipe.candidates[index].model);
+        assert!((artifact.drawn_geometry_m[1] - width).abs() < 1e-18);
+        let descriptor = artifact.artifact.descriptor();
+        let w = descriptor
+            .parameters
+            .iter()
+            .find(|field| field.name == "w")
+            .context("missing physical width")?;
+        assert!(
+            (w.default - physical).abs() < 1e-18,
+            "{} != {physical}",
+            w.default
+        );
+    }
+    assert!(
+        roundtrip
+            .compile_candidate(context(), |raw| library.evaluate_scalar(
+                0,
+                raw,
+                &[(0, "width", 10e-6)]
+            ))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn prepared_model_contract_preserves_local_models_and_omissions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("scope.cir");
+    fs::write(&root, b"* BSIM3 source hierarchy\n.option parhier=local defad=9p defnrd=2\n.subckt cell d g s params: width=3u vt=.5\n.model local nmos level=53 version=3.3 acm=10 vth0={vt} rsh=100\nM1 d g s s local L=1u W={width} NRD=1 NRS=2 DTEMP=15\n.ends cell\nX1 a g 0 cell width=3u vt=.5 m=2\nX2 b g 0 cell width=6u vt=.8 m=3\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 2);
+    assert_eq!(bundle.bsim3.models.len(), 2);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut widths = Vec::new();
+    let mut candidate = bundle
+        .bsim3
+        .compile_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+    for (anchor, recipe) in &bundle.bsim3.occurrences {
+        assert_eq!(recipe.instance_name, "M1");
+        assert_eq!(recipe.candidates.len(), 1);
+        assert!(recipe.candidates[0].exact);
+        assert!(
+            !recipe
+                .fields
+                .iter()
+                .any(|field| field.name.eq_ignore_ascii_case("AD"))
+        );
+        let (_, artifact) = candidate
+            .remove(anchor)
+            .context("missing compiled occurrence")?;
+        widths.push(artifact.drawn_geometry_m[1]);
+        assert_eq!(artifact.artifact.descriptor().equations.len(), 6);
+    }
+    widths.sort_by(f64::total_cmp);
+    assert!((widths[0] - 3e-6).abs() < 1e-18);
+    assert!((widths[1] - 6e-6).abs() < 1e-18);
+    Ok(())
+}
+
+#[test]
+fn shared_model_coefficients_are_resolved_once_per_candidate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("shared.cir");
+    fs::write(&root, b"* shared model\n.param threshold=.6\n.model n nmos level=53 version=3.3 vth0={threshold}\nM2 a g 0 0 n L=1u W=2u\nM1 b g 0 0 n L=1u W=3u\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim3.models.len(), 1);
+    let ordered = &bundle.bsim3.occurrence_order;
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(bundle.bsim3.occurrences[&ordered[0]].instance_name, "M2");
+    assert_eq!(bundle.bsim3.occurrences[&ordered[1]].instance_name, "M1");
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let expression = bundle
+        .bsim3
+        .models
+        .values()
+        .next()
+        .context("missing shared model")?
+        .card
+        .parameters
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case("vth0"))
+        .and_then(|field| field.expression.as_deref())
+        .context("missing threshold expression")?;
+    let mut threshold_reads = 0;
+    let candidate = bundle.bsim3.compile_candidate(context(), |raw| {
+        if raw == expression {
+            threshold_reads += 1;
+        }
+        library.evaluate_scalar(0, raw, &[])
+    })?;
+    assert_eq!(threshold_reads, 1);
+    assert_ne!(
+        candidate[&ordered[0]].1.artifact.descriptor().fingerprint,
+        candidate[&ordered[1]].1.artifact.descriptor().fingerprint
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Result<()> {
+    use model_normalize_ngspice::linked_source::SourceDialect;
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    fs::write(dir.path().join("hs.lib"), b"* HSPICE resource\n.subckt hcell d g s params: width=3u vt=.5\n.model same nmos level=53 version=3.3 vth0={vt}\nM1 d g s s same L=1u W={width}\n.ends\n")?;
+    fs::write(dir.path().join("ps.lib"), b"*#PSPICE\n.subckt pcell d g s params: width=2u\n.model same NMOS(LEVEL=1 VTO=.6 KP=50u)\nM1 d g s s same L=1u W={width}\n.ends\n")?;
+    fs::write(&root, b"* Mixed source MOS\n.option parhier=local\n.inc hs.lib\n.inc ps.lib\nX1 a g 0 hcell width=3u vt=.5\nX2 b g 0 hcell width=6u vt=.8\nX3 c g 0 pcell width=2u\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 2);
+    assert_eq!(bundle.bsim3.models.len(), 2);
+    for selection in bundle.bsim3.models.values() {
+        assert_eq!(selection.context.language, SourceDialect::Hspice);
+        assert_eq!(
+            selection.mapping.device,
+            Device::Bsim3HspiceBerkeleyJunction
+        );
+        assert_eq!(selection.scope, ["hcell"]);
+        assert!(selection.linked.is_some());
+        assert!(selection.source.ends_with("hs.lib"));
+        assert!(selection.original.contains("level=53"));
+    }
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(
+                |selection| selection.context.language == SourceDialect::Pspice
+                    && selection.mapping.device == Device::Mos1
+            )
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let compiled = bundle
+        .bsim3
+        .compile_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+    let mut widths = compiled
+        .values()
+        .map(|(_, artifact)| artifact.drawn_geometry_m[1])
+        .collect::<Vec<_>>();
+    widths.sort_by(f64::total_cmp);
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - 3e-6).abs() < 1e-18);
+    assert!((widths[1] - 6e-6).abs() < 1e-18);
+    Ok(())
+}

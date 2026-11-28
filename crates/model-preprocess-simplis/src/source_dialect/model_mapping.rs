@@ -19,13 +19,30 @@ use serde::{Deserialize, Serialize};
 
 use super::{DialectContext, OpaqueSource, ScopedStatement};
 
+mod bsim3_device;
 mod bsim3_junction;
 mod bsim4_occurrence;
+pub use bsim3_device::{
+    HspiceBsim3Artifact, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext,
+    HspiceBsim3CompileOptions, HspiceBsim3Deck, HspiceBsim3Model, HspiceBsim3OccurrenceRecipe,
+    MosBinAxis,
+};
 pub use bsim3_junction::{
     HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
 };
 pub use bsim4_occurrence::{Bsim4SeriesInput, HspiceBsim4Occurrence};
+
+/// Explicit consumer capability for source-selected physical model artifacts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelTarget {
+    /// Portable native models only.
+    #[default]
+    NativeNgspice,
+    /// Consumer binds the mandatory prepared model occurrence recipes.
+    PreparedSolverV1,
+}
 
 /// Simulator implementation identity. Different charge, temperature and
 /// geometry laws must not share an identity solely because a native
@@ -624,10 +641,11 @@ impl MappingTable {
     /// Select a qualified standalone HSPICE model, not a `SIMetrix` deck preset.
     ///
     /// # Errors
-    /// The family, level or version has no qualified native lowering.
+    /// The family, level or version has no qualified implementation for the target.
     pub fn select_standalone_hspice(
         line: &ScopedStatement,
         scope: &[String],
+        target: ModelTarget,
         budget: &WorkBudget,
     ) -> Result<ModelSelection> {
         let table = Self {
@@ -650,11 +668,15 @@ impl MappingTable {
                     .map(|v| v.trim_matches(['\'', '"'])),
                 Some("4.5" | "4.50" | "4.5.0" | "4.64" | "4.6.4" | "4.7" | "4.70" | "4.7.0")
             );
+        let mut prepared_bsim3 = false;
         if let Some(defaults) = selection.hspice_bsim3_defaults() {
             let junction = selection
                 .hspice_mos_junction()?
                 .context("missing BSIM3 junction selection")?;
-            bail!(
+            prepared_bsim3 = target == ModelTarget::PreparedSolverV1
+                && selection.effective_version.as_deref() == Some("3.3");
+            ensure!(
+                prepared_bsim3,
                 "HSPICE BSIM3 level {} VERSION={} (junction {:?}, default ACM={}, CAPMOD={}) has no qualified native lowering",
                 selection.mapping.key.level,
                 selection.effective_version.as_deref().unwrap_or("unknown"),
@@ -664,7 +686,7 @@ impl MappingTable {
             );
         }
         ensure!(
-            diode || bsim4,
+            diode || bsim4 || prepared_bsim3,
             "HSPICE model {} has no qualified native mapping (BSIM4 requires an exact supported VERSION)",
             selection.card.name
         );
