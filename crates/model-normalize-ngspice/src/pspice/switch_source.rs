@@ -6,13 +6,17 @@
 
 use super::{
     digital_source::{Capture, Located, Location},
-    scope::charge_card,
+    scope::{Scopes, charge_card},
     temperature,
 };
-use crate::model_card::{ModelCard, ModelParameter, parse_spice_constant, positional_prefix};
+use crate::{
+    IdentifierAllocator,
+    model_card::{ModelCard, ModelParameter, parse_spice_constant, positional_prefix},
+};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum SwitchLaw {
@@ -71,16 +75,108 @@ impl SwitchLaw {
             (false, false) => Self::ContinuousCurrent,
         }))
     }
+}
 
-    pub(super) fn from_static_model(card: &ModelCard) -> Result<Option<Self>> {
-        let law = Self::classify(&card.family, card.parameters.iter())?;
-        if law.is_some() {
+/// Source-selected switch law and effective model in its declaration scope.
+struct SwitchModel {
+    law: SwitchLaw,
+    card: ModelCard,
+}
+
+pub(super) struct SwitchAlias {
+    pub(super) name: String,
+    pub(super) expression: String,
+}
+
+/// Unique generated parameter bindings for inherited expressions. A model
+/// derived in a different lexical scope reads the alias in the declaring
+/// scope instead of reinterpreting a base expression in the child scope.
+#[derive(Default)]
+pub(super) struct SwitchModels {
+    models: BTreeMap<usize, SwitchModel>,
+    aliases: BTreeMap<usize, Vec<SwitchAlias>>,
+}
+
+impl SwitchModels {
+    pub(super) fn collect(scopes: &Scopes, identifiers: &mut IdentifierAllocator) -> Result<Self> {
+        let mut result = Self::default();
+        let mut names = BTreeMap::<(usize, String), String>::new();
+        for (line, family) in scopes.model_declarations() {
+            if !family.eq_ignore_ascii_case("vswitch") && !family.eq_ignore_ascii_case("iswitch") {
+                continue;
+            }
+            let chain = scopes.model_chain(line)?;
+            let target = chain.last().context("missing PSpice switch model")?;
             ensure!(
-                !needs_delayed_kernel(card.parameters.iter()),
-                "PSpice nonzero threshold-switch delay requires a timed switch kernel"
+                chain
+                    .iter()
+                    .all(|model| model.card.family.eq_ignore_ascii_case(family)),
+                "PSpice switch inheritance changes model family"
             );
+            let fields = chain.iter().flat_map(|layer| layer.card.parameters.iter());
+            let law = SwitchLaw::classify(family, fields)?.context("missing switch law")?;
+            let mut effective = Vec::new();
+            let mut seen = BTreeSet::new();
+            for layer in chain.iter().rev() {
+                charge_card(&layer.card, scopes.budget())?;
+                for field in layer.card.parameters.iter().rev() {
+                    let key = field.name.to_ascii_lowercase();
+                    if !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    let mut field = field.clone();
+                    let raw = field
+                        .expression
+                        .as_deref()
+                        .context("missing switch field")?;
+                    if layer.scope != target.scope
+                        && parse_spice_constant(temperature::expression(raw)).is_err()
+                    {
+                        let source = layer.card.source_line;
+                        let alias = (source, key);
+                        let name = if let Some(name) = names.get(&alias) {
+                            name.clone()
+                        } else {
+                            let name = String::from_utf8(
+                                identifiers
+                                    .fresh(format!("__ps_sw_{source}_{}", alias.1).as_bytes())?,
+                            )?;
+                            result.aliases.entry(source).or_default().push(SwitchAlias {
+                                name: name.clone(),
+                                expression: raw.to_owned(),
+                            });
+                            names.insert(alias, name.clone());
+                            name
+                        };
+                        field.expression = Some(format!("{{{name}}}"));
+                    }
+                    effective.push(field);
+                }
+            }
+            effective.reverse();
+            let mut card = target.card.clone();
+            card.parameters = effective;
+            result.models.insert(line, SwitchModel { law, card });
         }
-        Ok(law)
+        Ok(result)
+    }
+
+    pub(super) fn law(&self, line: usize) -> Option<SwitchLaw> {
+        self.models.get(&line).map(|model| model.law)
+    }
+
+    pub(super) fn card(&self, line: usize, budget: &WorkBudget) -> Result<Option<ModelCard>> {
+        self.models
+            .get(&line)
+            .map(|model| {
+                charge_card(&model.card, budget)?;
+                Ok(model.card.clone())
+            })
+            .transpose()
+    }
+
+    pub(super) fn take_aliases(&mut self, line: usize) -> Vec<SwitchAlias> {
+        self.aliases.remove(&line).unwrap_or_default()
     }
 }
 

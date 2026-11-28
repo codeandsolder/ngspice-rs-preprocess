@@ -88,11 +88,21 @@ pending-event behavior. The reference does not establish cancellation
 on recrossing, and an independent vendor witness is required for it.
 See [solver #254](https://github.com/codeandsolder/ngspice-rs-fast/issues/254).
 
-Source normalization rejects unbound digital devices and delayed
-switches explicitly. It neither drops these declarations nor emits
-a nominally similar native primitive. The existing zero-delay switch lowering still requires integration against
-the documented asymmetric equality rule; continuous switch lowering
-is independent of this extension.
+Short-transition model lowering uses the native `preprocess_timed_switch`
+descriptor with `instantaneous=1 inclusive_rise=1 delay_policy=0`.
+Both directional TD setters retain the same source expression. The native
+binder accepts exactly zero and rejects any nonzero candidate delay until
+a source-specific cancellation policy is independently qualified. This
+is a native solver descriptor, not a C reference runtime model.
+
+The generated voltage control shunt is noiseless and uses the selected
+GMIN. Current-controlled switches read the existing named voltage-source
+branch directly; no new ammeter is inserted. Device identities are
+mapped to the original source declarations. Inherited symbolic model
+fields crossing lexical scopes use collision-free parameter aliases in
+the original declaration scope, so a descendant's local symbols do not
+rebind a base-model expression. Unbound U-devices and optional port
+topologies remain explicit errors until consumer integration.
 
 ## Evidence
 
