@@ -9,7 +9,7 @@ use std::sync::Arc;
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue,
     bsim3v33::{
-        Bias, ChargeMode, JunctionPreparation, ModelSetup, Point as NativePoint, PreparedInstance,
+        Bias, ChargeMode, ModelSetup, OccurrencePreparation, Point as NativePoint, PreparedInstance,
     },
 };
 use model_kernel_api::{
@@ -23,7 +23,7 @@ use super::{Layout, SeriesNodes, branch, noise::emit};
 #[derive(Debug)]
 pub struct Bsim3V33Kernel {
     context: ModelSetup,
-    junctions: Option<Arc<dyn JunctionPreparation>>,
+    junctions: Option<Arc<dyn OccurrencePreparation>>,
     template: BoundParameters,
     real_names: Vec<&'static str>,
     layout: Layout,
@@ -101,12 +101,12 @@ pub fn artifact(
 ///
 /// # Errors
 /// Invalid inputs, unavailable physical mode or invalid artifact descriptor.
-pub fn artifact_with_junctions(
+pub fn artifact_with_policy(
     context: &mut ModelSetup,
     template: &BoundParameters,
     gmin: f64,
     fingerprint: [u8; 16],
-    junctions: Arc<dyn JunctionPreparation>,
+    junctions: Arc<dyn OccurrencePreparation>,
     requirement: ChargeRequirement,
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
     compile(
@@ -122,10 +122,10 @@ pub fn artifact_with_junctions(
 fn prepare_physical(
     context: &mut ModelSetup,
     instance: &BoundParameters,
-    junctions: Option<&dyn JunctionPreparation>,
+    junctions: Option<&dyn OccurrencePreparation>,
 ) -> Result<PreparedInstance> {
     let result = if let Some(policy) = junctions {
-        context.prepare_instance_with_junctions(instance, policy)
+        context.prepare_instance_with_policy(instance, policy)
     } else {
         context.prepare_instance(instance)
     };
@@ -137,7 +137,7 @@ fn compile(
     template: &BoundParameters,
     gmin: f64,
     fingerprint: [u8; 16],
-    junctions: Option<Arc<dyn JunctionPreparation>>,
+    junctions: Option<Arc<dyn OccurrencePreparation>>,
     requirement: ChargeRequirement,
 ) -> Result<Arc<Artifact<Bsim3V33Kernel>>> {
     if !gmin.is_finite() || gmin < 0. {
@@ -265,9 +265,10 @@ impl Kernel for Bsim3V33Kernel {
                 "BSIM3 series-node edit requires a new artifact",
             ));
         }
+        let temperature = physical.temperature_k();
         Ok(Bsim3V33Prepared {
             physical,
-            ambient: ambient_kelvin,
+            ambient: temperature,
             gmin,
         })
     }
