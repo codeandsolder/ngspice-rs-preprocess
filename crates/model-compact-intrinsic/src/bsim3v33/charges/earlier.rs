@@ -8,7 +8,7 @@ use crate::differential::Jet;
 use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DELTA_4, DcEvaluation};
 
 /// Physical gate, drain and body derivatives in the mode-selected coordinates.
-fn gate(dc: &DcEvaluation) -> Jet {
+const fn gate(dc: &DcEvaluation) -> Jet {
     Jet {
         value: dc.cv.vgs_eff,
         gradient: [dc.cv.d_vgs_eff_dvg, 0., 0.],

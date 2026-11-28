@@ -2,9 +2,9 @@
 
 The native Berkeley v3.3 constitutive equations and setup stages are being moved from the qualified solver implementation at revision `439ea0903380e7f5e2a651653f595150bad61e9e` to `model-compact-intrinsic::bsim3v33`. The port uses the existing generated model parameter catalog, native typed given bits, and absolute Kelvin operating temperature. Raw native TNOM retains its Celsius input convention. The caller supplies resolved ordered model polarity and SI instance geometry. Ordered IC vectors are expanded before instance preparation.
 
-`ModelSetup` owns the model check state and prepares immutable occurrences that share the defaulted model and temperature tables. The combined physical point evaluates DC and charge at the same normalized intrinsic bias. No numerical history, node numbering, limiting or load matrix is part of this producer module. Native capMod 3 / quasi-static / ACM 0 is the initial extraction boundary, not a substitute for other source families or versions. The existing in-tree solver remains authoritative until the new producer is independently verified and consumed; do not run both implementations in production.
+`ModelSetup` owns the model check state and prepares immutable occurrences that share the defaulted model and temperature tables. The combined physical point evaluates DC and charge at the same normalized intrinsic bias. No numerical history, node numbering, limiting or load matrix is part of this producer module. Native quasi-static CAPMOD 0–3 and native ACM 0 use this physical producer; the separately selected HSPICE junction policy composes the same channel. The existing in-tree solver remains authoritative until its migration is accepted; do not run both implementations in production.
 
-The next stage must assemble the physical residual and charge through the common model-kernel ABI, including source/drain exchange and explicit series branches, then migrate native consumers and reconcile the separately qualified extrinsic junction laws. Other capMod, NQS, and revision implementations must retain independent identities.
+The common model-kernel ABI assembles the physical residual and charge, source/drain exchange and explicit series branches. Native consumer migration, NQS and older revision implementations remain distinct work; source families retain their exact qualified identities.
 
 Terminal assembly now gives physical D/G/S/B currents, stored charges and conservative analytic Jacobians, including source/drain exchange and multiplicity. A finite-difference terminal witness exposed a native CTM derivative bug: for negative `T0`, `VdseffCV = VdsatCV * T4`, and the body derivative must contain `dT0_dVb * (T4 - T5)`, not the original `dT0_dVb * (1 - T5)`. The corrected term leaves charge and DC unchanged. Native witnesses compare charge and the six unaffected intrinsic capacitance entries; the affected body/source columns are checked against the constitutive law independently. Other native derivative discrepancies near the body-bias smoothing clamp still require qualification before common ABI admission. The native oracle writes a real deck file, avoiding ngspice's stdin title consumption; verifies the applied intrinsic bias when no series nodes intervene.
 
@@ -37,9 +37,9 @@ second evaluation to recover observations.
 
 ### Static-only capability
 
-The existing native DC equations are valid independently of the unported
-CAPMOD 0/1/2 and NQS storage laws. Compilation now requires an explicit
-`ChargeRequirement`: `QuasiStatic` rejects these selectors transactionally;
+The native DC equations are valid independently of unsupported
+CAPMOD selectors, disabled XPART and NQS storage laws. Compilation requires an explicit
+`ChargeRequirement`: `QuasiStatic` rejects those selectors transactionally;
 `StaticAllowed` publishes the same DC law with `Capability::Unavailable`
 for charge and noise. The native observation and terminal sample represent
 missing storage with `None`; unavailable ABI buffers remain NaN, not fabricated
@@ -63,6 +63,22 @@ Negative XPART disables the storage law (explicit static-only capability);
 unsupported CAPMOD and NQS selectors remain static-only or rejected when
 quasi-static storage is required.
 
-Initial checkpoint: independent finite differences across 2,160 operating
-points and the first 32 native DC/AC/charge witnesses pass. Full native
-reference qualification is in progress.
+Independent finite differences exercise 2,160 operating points across all
+nine CAPMOD/XPART combinations, both polarities and signed drain biases,
+two temperatures, poly-gate depletion, overlap and body-bias regions.
+The native reference fixture contains 576 DC operating points and stored
+terminal charge vectors, 576 independently differentiated charge matrices,
+and 2,304 AC excitations (2,016 corrected complex AC comparisons on the
+unclamped DC body branch). It spans both geometries and all partition
+regimes, from accumulation through saturation. Native charge is compared
+directly; the AC comparison uses the independently measured dQ/dV rather
+than accepting known derivative mistakes in the native raw AC stamp.
+The generator batches ideal-terminal perturbations and AC excitations
+in a single ngspice deck, with one OpenMP thread per one-device deck.
+The compact fixture records the real supply AC matrix separately from
+the measured raw capacitance matrix and omits repeated DC coordinates.
+Run the CI-only generator with `--earlier`, `--earlier-transient`, or
+`--earlier-noise` and ngspice 47. Optional start/stop indices on
+`--earlier` select a contiguous subset. Source-specific HSPICE
+CAPMOD 0–2 admission remains a separate qualification; this change
+does not silently enable source model mappings.

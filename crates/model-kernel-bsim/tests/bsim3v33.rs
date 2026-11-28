@@ -275,33 +275,35 @@ fn jacobian(
 
 #[test]
 fn all_series_layouts_both_polarities_and_modes() -> TestResult {
-    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
-        let sign = if polarity == MosPolarity::Nmos {
-            1.
-        } else {
-            -1.
-        };
-        for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
-            let artifact = artifact(
-                &mut model(polarity, 1, 3)?,
-                &instance(squares, 2.)?,
-                1e-12,
-                [5; 16],
-                ChargeRequirement::QuasiStatic,
-            )?;
-            let candidate = artifact.prepare(&values(&artifact), 340.)?;
-            for drain in [0.8f64, -0.8] {
-                let mut bias = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
-                if squares[0] > 0. {
-                    bias.push(drain - 0.01);
+    for capmod in 0..=3 {
+        for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+            let sign = if polarity == MosPolarity::Nmos {
+                1.
+            } else {
+                -1.
+            };
+            for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
+                let artifact = artifact(
+                    &mut model(polarity, 1, capmod)?,
+                    &instance(squares, 2.)?,
+                    1e-12,
+                    [5; 16],
+                    ChargeRequirement::QuasiStatic,
+                )?;
+                let candidate = artifact.prepare(&values(&artifact), 340.)?;
+                for drain in [0.8f64, -0.8] {
+                    let mut bias = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
+                    if squares[0] > 0. {
+                        bias.push(drain - 0.01);
+                    }
+                    if squares[1] > 0. {
+                        bias.push(0.01);
+                    }
+                    for voltage in &mut bias {
+                        *voltage *= sign;
+                    }
+                    jacobian(&artifact, &candidate, &bias)?;
                 }
-                if squares[1] > 0. {
-                    bias.push(0.01);
-                }
-                for voltage in &mut bias {
-                    *voltage *= sign;
-                }
-                jacobian(&artifact, &candidate, &bias)?;
             }
         }
     }
@@ -622,136 +624,189 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ChargeCase {
+    capmod: i32,
+    xpart: f64,
+    geometry: [f64; 2],
+    overlap_doping: [f64; 3],
+}
+
+impl ChargeCase {
+    const CTM: Self = Self {
+        capmod: 3,
+        xpart: 0.,
+        geometry: [1e-6, 5e-6],
+        overlap_doping: [0.; 3],
+    };
+
+    fn parse(data: &[f64]) -> TestResult<Self> {
+        let capmod = (0..=3)
+            .find(|mode| f64::from(*mode).to_bits() == data[0].to_bits())
+            .ok_or("invalid CAPMOD")?;
+        Ok(Self {
+            capmod,
+            xpart: data[1],
+            geometry: data[2..4].try_into()?,
+            overlap_doping: data[4..7].try_into()?,
+        })
+    }
+
+    fn compile(
+        self,
+        polarity: MosPolarity,
+        noise: i32,
+        squares: [f64; 2],
+    ) -> TestResult<std::sync::Arc<Artifact<Bsim3V33Kernel>>> {
+        let [cgdl, cgsl, ngate] = self.overlap_doping;
+        artifact(
+            &mut model_with_parameters(
+                polarity,
+                noise,
+                self.capmod,
+                [
+                    ("xpart", Real(self.xpart)),
+                    ("cgdl", Real(cgdl)),
+                    ("cgsl", Real(cgsl)),
+                    ("ngate", Real(ngate)),
+                ],
+            )?,
+            &instance_geometry(squares, 2., self.geometry)?,
+            1e-12,
+            [33; 16],
+            ChargeRequirement::QuasiStatic,
+        )
+        .map_err(Into::into)
+    }
+}
+
+fn witness_fields(line: &str) -> TestResult<Vec<f64>> {
+    Ok(line
+        .split_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn witness_rows(source: &str) -> impl Iterator<Item = TestResult<Vec<f64>>> {
+    source
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(witness_fields)
+}
+
+fn check_noise(case: ChargeCase, fields: &[f64]) -> TestResult {
+    let [
+        sign,
+        temperature,
+        mode,
+        frequency,
+        drain,
+        gate,
+        source,
+        bulk,
+        channel,
+        flicker,
+    ] = *fields
+    else {
+        return Err("invalid noise fixture".into());
+    };
+    let polarity = if sign > 0. {
+        MosPolarity::Nmos
+    } else {
+        MosPolarity::Pmos
+    };
+    let mode = (1..=6)
+        .find(|m| f64::from(*m).to_bits() == mode.to_bits())
+        .ok_or("invalid NOIMOD")?;
+    let artifact = case.compile(polarity, mode, [0.; 2])?;
+    let prepared = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+    let coordinates = [drain, gate, source, bulk];
+    let mut sources = Sources::default();
+    artifact.evaluate_noise(&prepared, &coordinates, frequency, &mut sources)?;
+    for (name, reference) in [("id", channel), ("1overf", flicker)] {
+        let density = sources
+            .0
+            .iter()
+            .find(|entry| entry.0 == name)
+            .ok_or("missing generator")?
+            .1;
+        close(
+            &format!("native noise {name}, {case:?} {polarity:?} mode {mode} {coordinates:?}"),
+            density,
+            reference,
+            2e-6,
+            1e-35,
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn native_noise_spectra() -> TestResult {
     let mut count = 0;
-    for line in include_str!("fixtures/bsim3v33-noise-ngspice47.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-    {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        let [
-            sign,
-            temperature,
-            mode,
-            frequency,
-            drain,
-            gate,
-            source,
-            bulk,
-            channel,
-            flicker,
-        ] = fields.as_slice()
-        else {
-            return Err("invalid noise fixture".into());
-        };
-        let polarity = if *sign == "1" {
-            MosPolarity::Nmos
-        } else {
-            MosPolarity::Pmos
-        };
-        let mode = mode.parse::<i32>()?;
-        let artifact = artifact(
-            &mut model(polarity, mode, 3)?,
-            &instance([0., 0.], 2.)?,
-            1e-12,
-            [8; 16],
-            ChargeRequirement::QuasiStatic,
-        )?;
-        let prepared =
-            artifact.prepare(&values(&artifact), temperature.parse::<f64>()? + 273.15)?;
-        let coordinates = [
-            drain.parse()?,
-            gate.parse()?,
-            source.parse()?,
-            bulk.parse()?,
-        ];
-        let mut sources = Sources::default();
-        artifact.evaluate_noise(&prepared, &coordinates, frequency.parse()?, &mut sources)?;
-        for (name, reference) in [("id", channel), ("1overf", flicker)] {
-            let density = sources
-                .0
-                .iter()
-                .find(|entry| entry.0 == name)
-                .ok_or("missing generator")?
-                .1;
-            close(
-                &format!("native noise {name}, {polarity:?} mode {mode} {coordinates:?}"),
-                density,
-                reference.parse()?,
-                2e-6,
-                1e-35,
-            );
-        }
+    for fields in witness_rows(include_str!("fixtures/bsim3v33-noise-ngspice47.txt")) {
+        check_noise(ChargeCase::CTM, &fields?)?;
         count += 1;
     }
     assert_eq!(count, 192);
     Ok(())
 }
 
+fn check_transient(case: ChargeCase, fields: &[f64]) -> TestResult {
+    let [
+        sign,
+        temperature,
+        time,
+        drain,
+        gate,
+        source,
+        bulk,
+        drain_rate,
+        gate_rate,
+        source_rate,
+        bulk_rate,
+        id,
+        ig,
+        is,
+        ib,
+    ] = *fields
+    else {
+        return Err("invalid transient fixture".into());
+    };
+    let polarity = if sign > 0. {
+        MosPolarity::Nmos
+    } else {
+        MosPolarity::Pmos
+    };
+    let artifact = case.compile(polarity, 1, [0.; 2])?;
+    let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+    let coordinates = [drain, gate, source, bulk];
+    let rate = [drain_rate, gate_rate, source_rate, bulk_rate];
+    let point = sample(&artifact, &candidate, &coordinates)?;
+    for (row, reference) in [id, ig, is, ib].into_iter().enumerate() {
+        let current = point.capacitance[row * 4..row * 4 + 4]
+            .iter()
+            .zip(rate)
+            .fold(point.current[row], |sum, (cap, dvdt)| {
+                cap.mul_add(dvdt, sum)
+            });
+        // Native transient companion differentiation is finite-step, unlike Jq * dV/dt.
+        close(
+            &format!("native transient {case:?} {polarity:?} {coordinates:?} t={time:e} row={row}"),
+            current,
+            -reference,
+            1e-4,
+            1e-10,
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn native_transient_terminal_currents() -> TestResult {
     let mut count = 0;
-    for line in include_str!("fixtures/bsim3v33-transient-ngspice47.txt")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-    {
-        let fields = line
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let [
-            sign,
-            temperature,
-            time,
-            drain,
-            gate,
-            source,
-            bulk,
-            drain_rate,
-            gate_rate,
-            source_rate,
-            bulk_rate,
-            id,
-            ig,
-            is,
-            ib,
-        ] = fields.as_slice()
-        else {
-            return Err("invalid transient fixture".into());
-        };
-        let polarity = if *sign > 0. {
-            MosPolarity::Nmos
-        } else {
-            MosPolarity::Pmos
-        };
-        let artifact = artifact(
-            &mut model(polarity, 1, 3)?,
-            &instance([0., 0.], 2.)?,
-            1e-12,
-            [9; 16],
-            ChargeRequirement::QuasiStatic,
-        )?;
-        let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
-        let coordinates = [*drain, *gate, *source, *bulk];
-        let rate = [*drain_rate, *gate_rate, *source_rate, *bulk_rate];
-        let point = sample(&artifact, &candidate, &coordinates)?;
-        for (row, reference) in [*id, *ig, *is, *ib].into_iter().enumerate() {
-            let current = point.capacitance[row * 4..row * 4 + 4]
-                .iter()
-                .zip(rate)
-                .fold(point.current[row], |sum, (cap, dvdt)| {
-                    cap.mul_add(dvdt, sum)
-                });
-            // Native transient companion differentiation is finite-step, unlike Jq * dV/dt.
-            close(
-                &format!("native transient {polarity:?} {coordinates:?} t={time:e} row={row}"),
-                current,
-                -reference,
-                1e-4,
-                1e-10,
-            );
-        }
+    for fields in witness_rows(include_str!("fixtures/bsim3v33-transient-ngspice47.txt")) {
+        check_transient(ChargeCase::CTM, &fields?)?;
         count += 1;
     }
     assert_eq!(count, 56);
@@ -1003,10 +1058,7 @@ fn negative_partition_disables_storage_and_noise() -> TestResult {
 }
 
 struct EarlierChargeRow {
-    capmod: i32,
-    xpart: f64,
-    geometry: [f64; 2],
-    overlap_doping: [f64; 3],
+    case: ChargeCase,
     native: [NativeRow; 4],
     charge: [f64; 4],
     capacitance: NativeCapRow,
@@ -1018,32 +1070,40 @@ impl EarlierChargeRow {
             .split_whitespace()
             .map(str::parse::<f64>)
             .collect::<Result<Vec<_>, _>>()?;
-        if data.len() != 139 {
+        if data.len() != 72 {
             return Err("invalid earlier charge fixture width".into());
         }
-        let capmod = [0, 1, 2]
-            .into_iter()
-            .find(|mode| f64::from(*mode).to_bits() == data[0].to_bits())
-            .ok_or("invalid CAPMOD")?;
-        let native = data[51..]
-            .as_chunks::<22>()
-            .0
-            .iter()
-            .copied()
-            .map(NativeRow::from_values)
-            .collect::<TestResult<Vec<_>>>()?;
+        let key: [f64; 8] = data[7..15].try_into()?;
+        let raw: [[f64; 4]; 4] =
+            std::array::from_fn(|r| std::array::from_fn(|c| data[19 + 4 * r + c]));
+        let frequency = data[51];
+        let supply_dc: [f64; 4] = data[52..56].try_into()?;
+        let native = std::array::from_fn(|excitation| NativeRow {
+            polarity: if key[0] > 0. {
+                MosPolarity::Nmos
+            } else {
+                MosPolarity::Pmos
+            },
+            temperature: key[1] + 273.15,
+            squares: [key[2], key[3]],
+            voltage: [key[4], key[5], key[6], key[7]],
+            excitation,
+            frequency,
+            dc: supply_dc,
+            ac: std::array::from_fn(|r| {
+                [
+                    data[56 + 4 * r + excitation],
+                    -raw[r][excitation] * std::f64::consts::TAU * frequency,
+                ]
+            }),
+        });
         Ok(Self {
-            capmod,
-            xpart: data[1],
-            geometry: data[2..4].try_into()?,
-            overlap_doping: data[4..7].try_into()?,
-            native: native
-                .try_into()
-                .map_err(|_| "invalid AC excitation count")?,
+            case: ChargeCase::parse(&data[..7])?,
+            native,
             charge: data[15..19].try_into()?,
             capacitance: NativeCapRow {
-                key: data[7..15].try_into()?,
-                raw: std::array::from_fn(|r| std::array::from_fn(|c| data[19 + 4 * r + c])),
+                key,
+                raw,
                 derivative: std::array::from_fn(|r| std::array::from_fn(|c| data[35 + 4 * r + c])),
             },
         })
@@ -1051,35 +1111,17 @@ impl EarlierChargeRow {
 
     fn verify(&self) -> TestResult {
         let native = &self.native[0];
-        let [cgdl, cgsl, ngate] = self.overlap_doping;
-        let mut model = model_with_parameters(
-            native.polarity,
-            1,
-            self.capmod,
-            [
-                ("xpart", Real(self.xpart)),
-                ("cgdl", Real(cgdl)),
-                ("cgsl", Real(cgsl)),
-                ("ngate", Real(ngate)),
-            ],
-        )?;
-        let artifact = artifact(
-            &mut model,
-            &instance_geometry(native.squares, 2., self.geometry)?,
-            1e-12,
-            [33; 16],
-            ChargeRequirement::QuasiStatic,
-        )?;
+        let artifact = self.case.compile(native.polarity, 1, native.squares)?;
         let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
         let (coordinates, _) = native.coordinates();
         let point = sample(&artifact, &prepared, &coordinates)?;
         let label = format!(
             "CAPMOD={} XPART={} {:?} T={} geometry={:?} bias={:?}",
-            self.capmod,
-            self.xpart,
+            self.case.capmod,
+            self.case.xpart,
             native.polarity,
             native.temperature,
-            self.geometry,
+            self.case.geometry,
             native.voltage
         );
         for (row, charge) in self.charge.into_iter().enumerate() {
@@ -1134,8 +1176,39 @@ fn earlier_charge_models_match_native_dc_ac_and_independent_charge_derivatives()
     let rows = include_str!("fixtures/bsim3v33-earlier-ngspice47.txt")
         .lines()
         .filter(|line| !line.starts_with('#'));
+    let mut count = 0;
     for row in rows {
         EarlierChargeRow::parse(row)?.verify()?;
+        count += 1;
     }
+    assert_eq!(count, 576);
+    Ok(())
+}
+
+#[test]
+fn earlier_charge_models_match_native_transient() -> TestResult {
+    let mut count = 0;
+    for fields in witness_rows(include_str!(
+        "fixtures/bsim3v33-earlier-transient-ngspice47.txt"
+    )) {
+        let fields = fields?;
+        check_transient(ChargeCase::parse(&fields[..7])?, &fields[7..])?;
+        count += 1;
+    }
+    assert_eq!(count, 504);
+    Ok(())
+}
+
+#[test]
+fn earlier_charge_models_match_native_noise() -> TestResult {
+    let mut count = 0;
+    for fields in witness_rows(include_str!(
+        "fixtures/bsim3v33-earlier-noise-ngspice47.txt"
+    )) {
+        let fields = fields?;
+        check_noise(ChargeCase::parse(&fields[..7])?, &fields[7..])?;
+        count += 1;
+    }
+    assert_eq!(count, 1728);
     Ok(())
 }

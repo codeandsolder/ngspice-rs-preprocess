@@ -205,6 +205,7 @@ impl ChannelCharge {
 
 /// Common C-V overdrive and effective body-potential intermediates.
 /// Derivatives here use the DC core's effective body coordinate.
+#[derive(Clone, Copy)]
 struct CvPreamble {
     body: f64,
     body_slope: f64,
