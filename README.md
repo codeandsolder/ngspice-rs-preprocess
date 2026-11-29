@@ -229,12 +229,28 @@ functions independently of source macro shadowing. Foreign implicit nominal
 temperatures remain distinct from HSPICE's root default. SIMetrix runtime
 intrinsics use the same source-specific lowering as standalone preparation,
 with helper names and temperature evaluation bound to the root analysis policy.
+Ordinary level-1/2/3 SIMetrix MOS models project absolute RG/RB resistance
+in the declaring model occurrence's parameter scope. The discrete level-17
+and qualified legacy level-7 signature use the same physical network
+emitter as standalone SIMetrix preparation, including nonlinear terminal
+charge and temperature-dependent drain resistance. Generated resistors
+retain instance multiplicity. Qualified PSpice and LTspice root decks can
+also consume these resources with their own analysis policies.
+
+Static physical decisions must not depend transitively on swept root
+parameters. This includes auxiliary MOS topology coefficients, HSPICE
+native geometry-bin selection and diode breakdown omission. A symbolic
+coefficient that remains in the emitted native equations is not rejected
+merely because it varies. Candidate-dependent topology or model selection
+requires candidate re-preparation; the producer diagnoses unsupported
+static decisions rather than freezing their nominal value.
+
 
 For a consumer implementing prepared-model ABI v6, explicitly select
 `--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
 CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
 mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
-v16). The default `native-ngspice` target continues to reject these cards.
+v17). The default `native-ngspice` target continues to reject these cards.
 Recipes retain the source expressions, lexical model alternatives, and
 elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
 against the current simulation parameter snapshot and produces the physical
@@ -242,7 +258,7 @@ artifacts. A native ngspice executable cannot consume the prepared anchors.
 See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.
 
 This is not blanket HSPICE equivalence. Unqualified physical variants,
-SIMetrix model families requiring auxiliary topology, HSPICE controlled PWL smoothing
+other unqualified SIMetrix model families, HSPICE controlled PWL smoothing
 and FREQ response, and unqualified analysis/output policies are diagnosed
 rather than guessed. The remaining consumer contracts include
 [LTspice diode dispatch #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258)
@@ -278,7 +294,16 @@ level-3 diode implementation for cards declared `D LEVEL=1`. The
 manifest's `model_selections` list records original projected card text,
 source identity, lexical scope, dialect, declared and effective version,
 and selection origin. Model selections retain the admitted physical line
-span, including continuations. A new alias requires an explicit `LETTER`.
+span, including continuations. The mixed-deck occurrence binder additionally
+publishes `model_bindings` in manifest v17. Each binding indexes
+`model_selections`, records the enclosing electrical instance path and
+identifies the unique specialized model alias. Its kind distinguishes a
+native model, a projected MOS network, and a prepared BSIM3 recipe candidate.
+These identities do not authorize a consumer to change an arbitrary source
+field directly on the native alias: a physical projection may require
+candidate re-preparation. Unreferenced prepared declarations retain their
+source selection but have no model binding. A new source model mapping alias
+requires an explicit `LETTER`.
 The analysis plan records consumed model options with the
 `model_selection` disposition; native option emission skips them.
 Selected SIMetrix level-1 diodes are emitted as
