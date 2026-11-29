@@ -5,9 +5,14 @@
 
 #![forbid(unsafe_code)]
 
+mod depletion;
+mod epilayer;
+mod math;
 mod parameters;
 mod temperature;
 
+pub use depletion::{Depletion, JunctionBias};
+pub use epilayer::{CollectorBias, Epilayer};
 pub use parameters::{
     Avalanche, BaseTransport, Charge, CollectorTransport, Junctions, Model, Noise, Polarity,
     Resistances, ReverseGain, Substrate, TemperatureCoefficients, Thermal,
