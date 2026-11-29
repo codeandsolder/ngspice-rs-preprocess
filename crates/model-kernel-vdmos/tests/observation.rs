@@ -171,7 +171,7 @@ fn omission_and_native_power_default_are_not_conflated_with_zero() -> Result<()>
 }
 
 fn oracle(fixture: &str) -> Result<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let path = Path::new("tests/fixtures");
     let mut child = Command::new("ngspice")
         .args(["-b", "-n"])
         .current_dir(path)
@@ -292,9 +292,7 @@ fn independent_native_diagnostic_warning_oracle() -> Result<()> {
     ];
     for (fixture, polarity, vgs, vds, temperature) in fixtures {
         let output = oracle(fixture)?;
-        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(fixture);
+        let file = Path::new("tests/fixtures").join(fixture);
         let cards = parse_model_cards(&std::fs::read(file)?)?;
         let parsed = vdmos_literals(cards.first().ok_or("no model")?)?.ok_or("not VDMOS")?;
         let model = compile_ngspice(polarity, parsed.parameters)?;

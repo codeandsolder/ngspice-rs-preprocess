@@ -383,9 +383,7 @@ fn difficult_bias_and_transient_against_independent_load_line() -> Result<()> {
 }
 
 fn ngspice_output(fixture: &str) -> Result<String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(fixture);
+    let path = std::path::Path::new("tests/fixtures").join(fixture);
     let output = std::process::Command::new("ngspice")
         .args(["-n", "-b"])
         .arg(path)
