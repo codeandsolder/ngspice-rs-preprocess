@@ -3202,7 +3202,7 @@ struct InitTree {
 }
 
 impl InitTree {
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.local.is_empty() && self.children.is_empty()
     }
 
