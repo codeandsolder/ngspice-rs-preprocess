@@ -16,9 +16,17 @@ fn capacitor_coefficients(card: &mut Card<'_>, budget: &WorkBudget) -> Result<Ve
     let text = &card.statement.text;
     let fields = &card.fields;
     let mut result = Vec::new();
-    for index in 4..fields.len() {
+    let mut retained = fields[..4].to_vec();
+    let mut index = 4;
+    while index < fields.len() {
         let span = &fields[index];
-        if !is_keyword(&text[span.clone()], b"tc") || text[fields[index - 1].clone()] == *b"=" {
+        if !is_keyword(&text[span.clone()], b"tc")
+            || retained
+                .last()
+                .is_some_and(|previous| text[previous.clone()] == *b"=")
+        {
+            retained.push(span.clone());
+            index += 1;
             continue;
         }
         let equals = fields
@@ -57,7 +65,11 @@ fn capacitor_coefficients(card: &mut Card<'_>, budget: &WorkBudget) -> Result<Ve
             result.push(format!("{{{parameter}}}"));
         }
         card.replacements.push((span.start..end, Vec::new()));
+        index = end_index;
     }
+    // Subsequent scalar and flag scans must not see the consumed vector's
+    // assignment delimiter, particularly when the vector is empty.
+    card.fields = retained;
     Ok(result)
 }
 
@@ -75,18 +87,19 @@ fn inductor_coefficients(card: &mut Card<'_>) -> Result<Vec<String>> {
 /// Main storage uses the thermal polynomial, while loss and auxiliary
 /// storage retain their written values.
 pub(super) fn storage(card: &mut Card<'_>, inductor: bool, budget: &WorkBudget) -> Result<()> {
-    card.reject(b"dtemp")?;
     let coefficients = if inductor {
         for key in [b"lser".as_slice(), b"rlshunt", b"tc", b"tc3"] {
             card.reject(key)?;
         }
         inductor_coefficients(card)?
     } else {
+        let coefficients = capacitor_coefficients(card, budget)?;
         for key in [b"tc1".as_slice(), b"tc2", b"tnom"] {
             card.reject(key)?;
         }
-        capacitor_coefficients(card, budget)?
+        coefficients
     };
+    card.reject(b"dtemp")?;
     if !coefficients.is_empty() {
         card.push("pn_storage_tc", &coefficients.join(" "));
     }
@@ -109,11 +122,9 @@ pub(super) fn noise(card: &mut Card<'_>, supported: bool) -> Result<()> {
         if !is_keyword(field, b"noiseless") && !is_keyword(field, b"noisy") {
             continue;
         }
-        // A flag immediately following an empty TC list is a separate
-        // source token; other scalar assignment values remain untouched.
-        if text[card.fields[index - 1].clone()] == *b"="
-            && (index < 2 || !is_keyword(&text[card.fields[index - 2].clone()], b"tc"))
-        {
+        // Vector tokens were consumed before flag scanning; scalar
+        // assignment values remain untouched.
+        if text[card.fields[index - 1].clone()] == *b"=" {
             continue;
         }
         ensure!(
@@ -168,7 +179,7 @@ mod tests {
 
     #[test]
     fn thermal_vectors_keep_occurrence_binding_and_independent_loss() -> Result<()> {
-        let input = b"title\n.subckt cell p n params: k=.02 q=.0001 ref=50\nC1 p n 2u tc=(.01,.0001,.000001) tc={k},,{q}, Rser=5\n+ Lser=3m noiseless\nC2 p n 2u tc={k} tc= Rpar=0\nC3 p n 2u tc={k**2} {q} Rpar=20\nL1 p n 3m tc1={k} tc2={q} tnom={ref} temp=127 Rser=5 noiseless\nL2 p n 3m tc2={q}\nC4 p n 2u tc=0,0,0,0,0,0,0,1e-16\n.ends\n.end\n";
+        let input = b"title\n.subckt cell p n params: k=.02 q=.0001 ref=50\nC1 p n 2u tc=(.01,.0001,.000001) tc={k},,{q}, Rser=5\n+ Lser=3m noiseless\nC2 p n 2u tc={k} tc= tc={q} tc= Rpar=0\nC3 p n 2u tc={k**2} {q} Rpar=20\nL1 p n 3m tc1={k} tc2={q} tnom={ref} temp=127 Rser=5 noiseless\nL2 p n 3m tc2={q}\nC4 p n 2u tc=0,0,0,0,0,0,0,1e-16\nC5 p n 2u tc= tc={k} tc= noiseless Rpar=0\nC6 p n 2u tc= tc={q} Rpar=20\n.ends\n.end\n";
         let normalized = normalize_mapped(
             input,
             RootKind::Deck,
@@ -186,6 +197,8 @@ mod tests {
                 ("L1", vec![k, 0.0001]),
                 ("L2", vec![0., 0.0001]),
                 ("C4", vec![0., 0., 0., 0., 0., 0., 0., 1e-16]),
+                ("C5", vec![]),
+                ("C6", vec![0.0001]),
             ] {
                 let card = cards
                     .iter()
@@ -208,7 +221,7 @@ mod tests {
                 );
                 assert_eq!(
                     text.contains("pn_noiseless=1"),
-                    matches!(name, "C1" | "L1"),
+                    matches!(name, "C1" | "L1" | "C5"),
                     "{text}"
                 );
                 if name == "L1" {
@@ -238,6 +251,9 @@ mod tests {
     fn malformed_temperature_and_noise_fields_are_diagnostic() -> Result<()> {
         for card in [
             "C1 p 0 2u tc=.01,not_a_scalar",
+            "C1 p 0 2u tc= dtemp=10",
+            "C1 p 0 2u tc= tc1=.01",
+            "C1 p 0 2u tc= tnom=27",
             "C1 p 0 2u noiseless=0",
             "L1 p 0 3m noiseless=1",
             "C1 p 0 2u noisy",

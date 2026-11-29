@@ -210,14 +210,15 @@ fn storage_initialization(
     let rser = card.scalar(b"rser")?.map(expression);
     let g = if inductor {
         let m = expression(multiplicity);
-        let parallel = if let Some(rpar) = card.scalar(b"rpar")? {
-            let r = expression(rpar);
-            format!("ternary_fcn(({r})==0,0,({m})/ternary_fcn(({r})==0,1,({r})))")
-        } else {
-            // The primary-bound nominal inverse shunt remains active during
-            // startup; do not duplicate that constitutive law in the bias.
-            "0".to_owned()
-        };
+        // With omitted Rpar the primary-bound nominal inverse shunt
+        // remains active during startup, rather than duplicating its law.
+        let parallel = card.scalar(b"rpar")?.map_or_else(
+            || "0".to_owned(),
+            |rpar| {
+                let r = expression(rpar);
+                format!("ternary_fcn(({r})==0,0,({m})/ternary_fcn(({r})==0,1,({r})))")
+            },
+        );
         if let Some(rser) = rser {
             format!("({parallel})+ternary_fcn(({rser})==0,1e-5,0)")
         } else {
