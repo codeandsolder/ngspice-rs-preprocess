@@ -6,7 +6,7 @@ use std::{fs, path::Path, process::Command};
 
 #[test]
 fn simetrix_runtime_parameter_reference_cases() -> Result<()> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-parameters");
+    let fixtures = Path::new("tests/fixtures/runtime-parameters").to_path_buf();
     for line in include_str!("fixtures/runtime-parameters/outcomes.tsv").lines() {
         let (name, outcome) = line.split_once('\t').context("invalid fixture row")?;
         run_case(&fixtures, name, outcome, 1e-9, 0.).with_context(|| format!("case {name}"))?;
@@ -25,7 +25,7 @@ fn simetrix_legacy_bjt_reference_cases() -> Result<()> {
 }
 
 fn run_builtin_reference_cases(legacy_bjt: bool) -> Result<()> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-builtins");
+    let fixtures = Path::new("tests/fixtures/runtime-builtins").to_path_buf();
     for line in include_str!("fixtures/runtime-builtins/outcomes.tsv").lines() {
         let fields = line.split('\t').collect::<Vec<_>>();
         let [name, outcome, abs, rel] = fields.as_slice() else {
@@ -504,7 +504,7 @@ fn nominal_preparation_rejects_ambiguous_temperature_and_statistical_analysis() 
 
 #[test]
 fn simetrix_jfet_gate_current_temperature_reference() -> Result<()> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jfet-temperature");
+    let fixtures = Path::new("tests/fixtures/jfet-temperature").to_path_buf();
     for temperature in [27, 65, 85] {
         let name = format!("temp-{temperature}");
         run_case(&fixtures, &name, "pass", 1e-13, 1e-3)

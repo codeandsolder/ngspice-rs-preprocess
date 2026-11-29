@@ -9,7 +9,7 @@ use std::{
 };
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-expressions")
+    Path::new("tests/fixtures/runtime-expressions").to_path_buf()
 }
 
 fn prepare_bundle(

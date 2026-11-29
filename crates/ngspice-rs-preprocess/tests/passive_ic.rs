@@ -10,7 +10,7 @@ use ngspice_rs_preprocess::{
 use std::{fs, path::Path};
 
 fn fixtures() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/passive-ic")
+    Path::new("tests/fixtures/passive-ic").to_path_buf()
 }
 
 fn prepare_fixture(name: &str) -> Result<ngspice_rs_preprocess::PreparedBundle> {
