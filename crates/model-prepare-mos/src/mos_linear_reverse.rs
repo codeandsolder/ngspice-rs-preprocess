@@ -11,7 +11,7 @@ use model_compact_intrinsic::{
 
 /// Family-specific source defaults for the common chapter-2 junction model.
 #[derive(Clone, Copy)]
-pub(super) struct LinearReverseDefaults {
+pub struct LinearReverseDefaults {
     pub bottom_capacitance: BottomCapacitanceDefault,
     pub bottom_potential: f64,
     pub sidewall_potential: Option<f64>,
@@ -19,7 +19,7 @@ pub(super) struct LinearReverseDefaults {
 
 /// The source default is selected independently from explicit CJ units.
 #[derive(Clone, Copy)]
-pub(super) enum BottomCapacitanceDefault {
+pub enum BottomCapacitanceDefault {
     Fixed(f64),
     /// Generic area-based MOS diode default, with the selected compact
     /// model family's nominal substrate-doping default.

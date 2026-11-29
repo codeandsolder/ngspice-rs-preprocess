@@ -130,7 +130,7 @@ impl MosModelRecipe {
                 capmod: 3,
                 xpart: 0,
             }),
-            _ => None,
+            MosSourceKind::Bsim4 => None,
         }
     }
 
@@ -143,11 +143,7 @@ impl MosModelRecipe {
     /// Duplicate, nonliteral or unsupported structural selectors.
     pub fn hspice_mos_junction(&self) -> Result<HspiceMosJunctionSelection> {
         let bsim3 = self.hspice_bsim3_defaults();
-        let default_acm = if let Some(defaults) = bsim3 {
-            f64::from(defaults.acm)
-        } else {
-            12.
-        };
+        let default_acm = bsim3.map_or(12., |defaults| f64::from(defaults.acm));
         let acm = unique_assignment(&self.card.parameters, "ACM")?
             .map(parse_spice_constant)
             .transpose()?
