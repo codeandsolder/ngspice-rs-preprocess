@@ -700,9 +700,10 @@ pub(super) fn finish(
                     if let Some(series) = model.series {
                         let stem = row[range.clone()].to_owned();
                         row.replace_range(range.clone(), &model.alias);
-                        let expanded = series.lower_occurrence(row, &stem)?;
+                        let mut expanded = series.lower_occurrence(row, &stem)?;
                         budget.charge(Resource::EmittedBytes, expanded.len())?;
-                        *row = expanded.trim_end_matches('\n').to_owned();
+                        expanded.truncate(expanded.trim_end_matches('\n').len());
+                        *row = expanded;
                     } else {
                         row.replace_range(range.clone(), &model.alias);
                     }
