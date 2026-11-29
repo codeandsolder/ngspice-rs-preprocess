@@ -701,7 +701,7 @@ pub fn lower_simetrix_linked_runtime(
 pub fn project_simetrix_occurrence_rows(
     input: &[u8],
     dialects: &[SourceDialect],
-    default_temperature: f64,
+    default_temperature: Option<f64>,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
     let source = std::str::from_utf8(input)?;
@@ -741,6 +741,9 @@ pub fn project_simetrix_occurrence_rows(
     let mut prelude = Vec::new();
     let mut native_functions = BTreeSet::new();
     if let Some(origin) = temperature_origin {
+        let default_temperature = default_temperature.context(
+            "SIMetrix static temperature requires binding to each analysis temperature coordinate",
+        )?;
         let temp = root_temperature(&items, default_temperature)?;
         prelude.push((builtins.temperature_definition(temp), origin));
     }

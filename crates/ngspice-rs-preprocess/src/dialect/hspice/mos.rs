@@ -469,10 +469,11 @@ fn source_bsim3(selection: &ModelSelection) -> bool {
 fn nominal_context(
     rows: &[(String, usize)],
     library: &ModelLibrary,
+    default_temperature: f64,
 ) -> Result<HspiceBsim3CandidateContext> {
     let mut context = HspiceBsim3CandidateContext {
-        temperature_k: 298.15,
-        nominal_temperature_k: 298.15,
+        temperature_k: default_temperature + 273.15,
+        nominal_temperature_k: default_temperature + 273.15,
         gmin: 1e-12,
         fingerprint: [1; 16],
     };
@@ -638,6 +639,7 @@ pub(super) fn finish(
     selections: &SelectedModels,
     library: &ModelLibrary,
     options: &Options,
+    default_temperature: f64,
     budget: &WorkBudget,
 ) -> Result<HspiceBsim3Deck> {
     budget.charge(Resource::Statements, rows.len())?;
@@ -653,7 +655,7 @@ pub(super) fn finish(
         deck.options = options.values.clone();
     }
     let context = if has_bsim3 {
-        Some(nominal_context(rows, library)?)
+        Some(nominal_context(rows, library, default_temperature)?)
     } else {
         None
     };

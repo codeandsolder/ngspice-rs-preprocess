@@ -492,6 +492,29 @@ fn native(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    if kind == RootKind::Deck
+        && linked.visits.first().is_some_and(|visit| {
+            matches!(
+                visit.dialect,
+                SourceDialect::Pspice | SourceDialect::Ltspice
+            )
+        })
+        && linked.visits.iter().any(|visit| {
+            matches!(
+                visit.dialect,
+                SourceDialect::Hspice | SourceDialect::Simetrix
+            )
+        })
+    {
+        return dialect::hspice::prepare_foreign_root(
+            &origin,
+            request.format,
+            linked,
+            &origins,
+            options,
+            session.budget(),
+        );
+    }
     let analysis_plan = analysis_plan::source_capture::capture_linked(
         &mut linked,
         kind,

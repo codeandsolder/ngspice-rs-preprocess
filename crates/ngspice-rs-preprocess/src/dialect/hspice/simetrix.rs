@@ -46,7 +46,10 @@ pub(super) fn project(
                 .then_some(row)
         })
         .collect::<BTreeSet<_>>();
-    let mapped = project_simetrix_occurrence_rows(&input.bytes, &dialects, 25.0, budget)?;
+    let default_temperature =
+        (!input.state.temperature_sweep).then(|| input.state.default_temperature());
+    let mapped =
+        project_simetrix_occurrence_rows(&input.bytes, &dialects, default_temperature, budget)?;
     input.remap(
         mapped,
         &nominal_defaults,

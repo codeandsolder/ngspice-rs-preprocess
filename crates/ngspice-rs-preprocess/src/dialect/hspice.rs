@@ -103,16 +103,24 @@ pub(super) fn linked_resource(
         inherited.separator,
         session,
     )?;
+    project_expansion(linked, kind, None, session.budget())
+}
+
+fn project_expansion(
+    linked: LinkedSource,
+    kind: RootKind,
+    mapped: Option<&[OriginLine]>,
+    budget: &WorkBudget,
+) -> Result<LinkedExpansion> {
     let root = linked.visits.first().context("missing root source visit")?;
     let context = DialectContext {
         language: root.dialect,
         separator: root.separator,
     };
-    let budget = session.budget();
     let mut statements = Vec::new();
     let mut origins = Vec::new();
     for row in linked.logical_statements(kind, budget)? {
-        let (statement, origin) = project_linked_row(&linked, row, kind, budget)?;
+        let (statement, origin) = project_linked_row(&linked, row, kind, mapped, budget)?;
         statements.push(statement);
         origins.push(origin);
     }
@@ -139,6 +147,7 @@ fn project_linked_row(
     linked: &LinkedSource,
     row: SourceStatement,
     kind: RootKind,
+    mapped: Option<&[OriginLine]>,
     budget: &WorkBudget,
 ) -> Result<(ScopedStatement, OriginLine)> {
     let first = linked
@@ -177,7 +186,22 @@ fn project_linked_row(
             first.line
         );
     }
-    let source = display_path(&first.path);
+    let (path, first_line, last_line) = if let Some(mapped) = mapped {
+        let start = mapped
+            .get(row.first_line - 1)
+            .context("missing mapped source origin")?;
+        let end = mapped
+            .get(row.last_line - 1)
+            .context("missing mapped continuation origin")?;
+        ensure!(
+            start.source == end.source && end.last_line >= start.line,
+            "logical source span crosses schematic resources"
+        );
+        (&start.source, start.line, end.last_line)
+    } else {
+        (&first.path, first.line, last.line)
+    };
+    let source = display_path(path);
     budget.charge(Resource::GeneratedNodes, 2)?;
     budget.charge(
         Resource::EmittedBytes,
@@ -194,14 +218,14 @@ fn project_linked_row(
             language: visit.dialect,
             separator: visit.separator,
         },
-        first_line: first.line,
-        last_line: last.line,
+        first_line,
+        last_line,
         text,
     };
     let origin = OriginLine {
-        source: first.path.clone(),
-        line: first.line,
-        last_line: last.line,
+        source: path.clone(),
+        line: first_line,
+        last_line,
         linked: Some(LinkedLocation {
             visit: first.visit,
             scope: first.scope,
@@ -212,6 +236,8 @@ fn project_linked_row(
 
 #[derive(Default)]
 struct DeckOptions {
+    root_language: SourceDialect,
+    temperature_sweep: bool,
     nominal_temperature: bool,
     temperature: bool,
     depth: usize,
@@ -219,6 +245,36 @@ struct DeckOptions {
     xmult_in_exp: Option<bool>,
     mos: mos::Options,
     model_target: ModelTarget,
+}
+
+impl DeckOptions {
+    const fn default_temperature(&self) -> f64 {
+        if matches!(self.root_language, SourceDialect::Hspice) {
+            25.
+        } else {
+            27.
+        }
+    }
+
+    fn observe_root_policy(&mut self, statement: &ScopedStatement) -> Result<()> {
+        if statement.context.language != self.root_language {
+            return Ok(());
+        }
+        let command = analysis_plan::command(&statement.text);
+        if matches!(command.as_str(), ".OPTION" | ".OPTIONS" | ".OPT") {
+            let tail = statement
+                .text
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, tail)| tail);
+            for field in parse_parameter_fields(tail, &[])? {
+                self.nominal_temperature |= field.name.eq_ignore_ascii_case("TNOM");
+                self.temperature |= field.name.eq_ignore_ascii_case("TEMP");
+            }
+        } else if command == ".TEMP" {
+            self.temperature = true;
+        }
+        Ok(())
+    }
 }
 
 fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -> Result<String> {
@@ -716,7 +772,12 @@ fn lower_card(
                         | ".IC"
                         | ".NODESET"
                 )
-                || context.language == SourceDialect::Ltspice && command == ".BACKANNO",
+                || context.language == SourceDialect::Ltspice && command == ".BACKANNO"
+                || context.language == state.root_language
+                    && matches!(
+                        command.as_str(),
+                        ".OPTIONS" | ".OPTION" | ".OPT" | ".TEMP" | ".OP" | ".DC" | ".AC" | ".TRAN"
+                    ),
             "unqualified {:?} directive in occurrence-bound deck {command}",
             context.language,
         );
@@ -841,19 +902,22 @@ fn append_lowered_line(
 // local to a resource. A foreign language override or an independent catalog
 // cannot silently acquire authority over the receiving deck's analysis.
 fn root_policy(text: &str) -> bool {
-    matches!(
-        analysis_plan::command(text).as_str(),
-        ".OPTION" | ".OPTIONS" | ".OPT" | ".TEMP" | ".OP" | ".DC" | ".AC" | ".TRAN"
-    )
+    let command = analysis_plan::command(text);
+    analysis_plan::tracked(&command) && !matches!(command.as_str(), ".IC" | ".NODESET")
 }
 
-fn validate_policy(statement: &ScopedStatement, independent_catalog: bool) -> Result<()> {
+fn validate_policy(
+    statement: &ScopedStatement,
+    root_language: SourceDialect,
+    independent_catalog: bool,
+) -> Result<()> {
     ensure!(
         !root_policy(&statement.text)
-            || (!independent_catalog && statement.context.language == SourceDialect::Hspice),
-        "{}:{}: circuit-wide policy belongs to the HSPICE root deck, not {:?} {}",
+            || (!independent_catalog && statement.context.language == root_language),
+        "{}:{}: circuit-wide policy belongs to the {:?} root deck, not {:?} {}",
         statement.source,
         statement.first_line,
+        root_language,
         statement.context.language,
         if independent_catalog {
             "catalog resource"
@@ -864,11 +928,14 @@ fn validate_policy(statement: &ScopedStatement, independent_catalog: bool) -> Re
     Ok(())
 }
 
-fn validate_root_policies(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<()> {
+fn validate_root_policies(
+    statements: &[ScopedStatement],
+    root_language: SourceDialect,
+    budget: &WorkBudget,
+) -> Result<()> {
     for statement in statements.iter().skip(1) {
-        budget.charge(Resource::EvaluationSteps, 1)?;
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        validate_policy(statement, false)?;
+        validate_policy(statement, root_language, false)?;
     }
     Ok(())
 }
@@ -940,7 +1007,7 @@ impl ExpansionBuilder<'_> {
             return Ok(());
         }
         let text = if command == ".MODEL" {
-            let (text, selection) = lower_model_declaration(
+            let (mut text, selection) = lower_model_declaration(
                 statement,
                 &self.scope,
                 self.dcap,
@@ -949,6 +1016,12 @@ impl ExpansionBuilder<'_> {
                 self.budget,
             )?;
             if let Some(mut selection) = selection {
+                if selection.context.language == SourceDialect::Hspice
+                    && self.output.state.root_language != SourceDialect::Hspice
+                    && !self.output.state.nominal_temperature
+                {
+                    text = projection::nominal_temperature(&text, 25., self.budget)?;
+                }
                 selection.linked = origin.linked;
                 self.output
                     .selections
@@ -986,10 +1059,16 @@ fn lower_expansion(
     statements: &[ScopedStatement],
     input_origins: Vec<OriginLine>,
     target: ModelTarget,
+    temperature_sweep: bool,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<LoweredExpansion> {
-    validate_root_policies(statements, budget)?;
+    let root_language = statements
+        .first()
+        .context("missing deck title")?
+        .context
+        .language;
+    validate_root_policies(statements, root_language, budget)?;
     let dcap = depletion_mode(
         statements.get(1..).context("missing HSPICE deck title")?,
         budget,
@@ -1011,6 +1090,8 @@ fn lower_expansion(
             passes: Vec::new(),
             state: DeckOptions {
                 model_target: target,
+                root_language,
+                temperature_sweep,
                 ..DeckOptions::default()
             },
         },
@@ -1019,6 +1100,10 @@ fn lower_expansion(
         limit,
         budget,
     };
+    for statement in statements.iter().skip(1) {
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        builder.output.state.observe_root_policy(statement)?;
+    }
     for (index, (statement, origin)) in statements.iter().zip(input_origins).enumerate() {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
@@ -1075,7 +1160,7 @@ fn add_catalog(
             .transpose()?;
         for (index, statement) in member.scoped_statements().iter().enumerate() {
             budget.charge(Resource::Statements, 1)?;
-            validate_policy(statement, true)?;
+            validate_policy(statement, SourceDialect::Hspice, true)?;
             budget.charge(Resource::ScannedBytes, statement.text.len())?;
             size = size.saturating_add(statement.text.len()).saturating_add(1);
             ensure!(
@@ -1125,6 +1210,9 @@ fn insert_root_defaults(
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<()> {
+    if state.root_language != SourceDialect::Hspice {
+        return Ok(());
+    }
     // HSPICE defaults to 25 C for both device nominal and analysis
     // temperatures. Native ngspice defaults to 27 C.
     let mut defaults = Vec::new();
@@ -1194,15 +1282,108 @@ pub(super) fn prepare(
         options.output_bytes,
         budget,
     )?;
-    let original = analysis::original_statements(&statements, &origins, budget)?;
-    let targets = analysis::RootTargets::collect(
-        statements.iter().map(|statement| statement.text.as_str()),
+    let expansion = LinkedExpansion {
+        context,
+        statements,
+        origins,
+        graph,
+        sources: BTreeSet::new(),
+    };
+    prepare_expansion(&root.path, request.format, expansion, options, None, budget)
+}
+
+/// Route a native-admitted foreign-root deck through the same occurrence
+/// compiler without replacing its source-specific analysis capture.
+pub(crate) fn prepare_foreign_root(
+    root: &std::path::Path,
+    format: crate::InputFormat,
+    mut linked: LinkedSource,
+    origins: &[OriginLine],
+    options: &Options,
+    budget: &WorkBudget,
+) -> Result<PreparedBundle> {
+    let root_language = linked
+        .visits
+        .first()
+        .context("missing root source visit")?
+        .dialect;
+    ensure!(
+        matches!(
+            root_language,
+            SourceDialect::Pspice | SourceDialect::Ltspice
+        ),
+        "unqualified mixed occurrence root {root_language:?}"
+    );
+    // Check foreign global directives before the root analysis pass can
+    // neutralize their electrical spelling.
+    for row in linked
+        .logical_statements(RootKind::Deck, budget)?
+        .into_iter()
+        .skip(1)
+    {
+        let (statement, _) =
+            project_linked_row(&linked, row, RootKind::Deck, Some(origins), budget)?;
+        validate_policy(&statement, root_language, false)?;
+    }
+    let captured = analysis_plan::source_capture::capture_linked(
+        &mut linked,
+        RootKind::Deck,
+        origins,
         budget,
     )?;
+    let expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
+    prepare_expansion(root, format, expansion, options, captured, budget)
+}
+
+fn temperature_sweep(plan: Option<&analysis_plan::AnalysisPlan>) -> bool {
+    use model_analysis_plan::{Directive, sweep::SweepTarget};
+    plan.is_some_and(|plan| {
+        plan.entries.iter().any(|entry| {
+            let temperature = |axis: &model_analysis_plan::sweep::SweepAxis| {
+                axis.target == SweepTarget::Temperature
+            };
+            entry.independent_axes.iter().any(temperature)
+                || match &entry.directive {
+                    Directive::Sweep { axis } => temperature(axis),
+                    Directive::DcSweep { axes } => axes.iter().any(temperature),
+                    _ => false,
+                }
+        })
+    })
+}
+
+fn prepare_expansion(
+    root: &std::path::Path,
+    format: crate::InputFormat,
+    expansion: LinkedExpansion,
+    options: &Options,
+    captured: Option<analysis_plan::AnalysisPlan>,
+    budget: &WorkBudget,
+) -> Result<PreparedBundle> {
+    let LinkedExpansion {
+        context,
+        statements,
+        origins,
+        graph,
+        ..
+    } = expansion;
+    let hspice = context.language == SourceDialect::Hspice;
+    let original = hspice
+        .then(|| analysis::original_statements(&statements, &origins, budget))
+        .transpose()?;
+    let targets = hspice
+        .then(|| {
+            analysis::RootTargets::collect(
+                statements.iter().map(|statement| statement.text.as_str()),
+                budget,
+            )
+        })
+        .transpose()?;
     let lowered = lower_expansion(
         &statements,
         origins,
         options.model_target,
+        temperature_sweep(captured.as_ref()),
         options.output_bytes,
         budget,
     )?;
@@ -1228,26 +1409,28 @@ pub(super) fn prepare(
         &mut origins,
         &mut dialects,
         &state,
-        &root.path,
+        root,
         options.output_bytes,
         budget,
     )?;
-    let (electrical, analysis_plan) = analysis::extract(
-        &bytes,
-        &origins,
-        &original,
-        &targets,
-        &statements
-            .first()
-            .context("missing HSPICE deck title")?
-            .text,
-        options.output_bytes,
-        budget,
-    )?;
-    bytes = electrical;
+    let analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
+        let (electrical, plan) = analysis::extract(
+            &bytes,
+            &origins,
+            &original,
+            &targets,
+            &statements.first().context("missing deck title")?.text,
+            options.output_bytes,
+            budget,
+        )?;
+        bytes = electrical;
+        plan
+    } else {
+        captured
+    };
     let mut bundle = native_bundle(
-        root.path.clone(),
-        request.format,
+        root.to_owned(),
+        format,
         RootKind::Deck,
         NativeProjection::bound(&bytes, RootKind::Deck, &dialects, budget)?,
         &origins,

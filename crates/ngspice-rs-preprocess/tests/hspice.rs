@@ -2851,3 +2851,177 @@ fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn reverse_root_composition_preserves_temperature_and_analysis_policy() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    use ngspice_rs_preprocess::analysis_plan::AnalysisDialect;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("hs.lib"),
+        r#"*#HSPICE
+.subckt hs d sat=1p
+.model junction D(IS='sat' N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+D1 d 0 junction AREA=2
+.ends hs
+"#,
+    )?;
+    fs::write(
+        dir.path().join("ps.lib"),
+        r#"*#PSPICE
+.subckt ps d params: sat=2p
+.model junction D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+D1 d 0 junction 2
+.ends ps
+"#,
+    )?;
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.param ambient=TEMP\n",
+    )?;
+    for (format, dialect) in [
+        (InputFormat::PspiceDeck, AnalysisDialect::Pspice),
+        (InputFormat::LtspiceDeck, AnalysisDialect::Ltspice),
+    ] {
+        for (root_policy, temperature, hs_nom, ps_nom) in [
+            ("", 27, 25, 27),
+            (".temp 85\n", 85, 25, 27),
+            (".temp 85\n.option TNOM=40\n", 85, 40, 40),
+        ] {
+            fs::write(
+                &root,
+                format!(
+                    r#"Mixed foreign root
+{root_policy}.inc hs.lib
+.inc ps.lib
+.inc sim.lib
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vt ambient_probe 0 {{ambient}}
+Xh hd hs
+Xp pd ps sat=2p
+.op
+.ac lin 3 1k 3k
+.end
+"#
+                ),
+            )?;
+            let bundle = compile(&root, format)?;
+            let plan = bundle
+                .analysis_plan
+                .as_ref()
+                .context("missing root analysis plan")?;
+            assert_eq!(plan.dialect, dialect);
+            assert!(
+                plan.entries
+                    .iter()
+                    .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
+            );
+            assert_eq!(bundle.model_selections.len(), 2);
+            assert!(
+                bundle
+                    .model_selections
+                    .iter()
+                    .any(|selection| selection.mapping.device == Device::Diode3)
+            );
+            assert!(
+                bundle
+                    .model_selections
+                    .iter()
+                    .any(|selection| selection.mapping.device == Device::NativeDiode)
+            );
+            let native = std::str::from_utf8(&bundle.primary.bytes)?;
+            let script = "op\nwrdata actual.dat i(vd1) i(vd2) v(ambient_probe)\ndc Vd1 0.1 0.7 0.1\nwrdata dc.dat i(vd1) i(vd2)\nac lin 3 1k 3k\nwrdata ac.dat i(vd1) i(vd2)";
+            measure_native(dir.path(), native, script)?;
+            let reference = tempfile::tempdir()?;
+            measure_native(
+                reference.path(),
+                &format!(
+                    r#"Independent root and model temperatures
+.temp {temperature}
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vt ambient_probe 0 {temperature}
+D1 hd 0 hdiode AREA=2
+D2 pd 0 pdiode AREA=2
+.model hdiode D(LEVEL=3 IS=1p N=1.2 BV=5 IBV=1m CJ=2p TT=2n RS=2 FC=0 FCS=0 VJ=0.8 PHP=0.8 TNOM={hs_nom})
+.model pdiode D(IS=2p N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2 TNOM={ps_nom})
+.end
+"#
+                ),
+                script,
+            )?;
+            for file in ["actual.dat", "dc.dat", "ac.dat"] {
+                let actual = values(dir.path(), file)?;
+                let expected = values(reference.path(), file)?;
+                assert_eq!(actual.len(), expected.len());
+                for (row, reference) in actual.iter().zip(expected) {
+                    assert_eq!(row.len(), reference.len());
+                    for (&a, e) in row.iter().zip(reference) {
+                        ensure!(
+                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            "{format:?} {file}: {a:e} != {e:e}\n{native}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_rejects_foreign_global_policy_before_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("hs.lib");
+    fs::write(
+        &root,
+        "Foreign global policy\n.inc hs.lib\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n",
+    )?;
+    for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
+        for directive in [
+            ".temp 100",
+            ".op",
+            ".tran 1n 10n",
+            ".option reltol=1e-3",
+            ".step param p list 1 2",
+        ] {
+            fs::write(&child, format!("*#HSPICE\n{directive}\n"))?;
+            let err = compile(&root, format).expect_err("foreign global policy");
+            let text = format!("{err:#}");
+            assert!(text.contains("circuit-wide policy belongs"), "{text}");
+            assert!(text.contains("hs.lib:2"), "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_sim_temperature_sweep_does_not_freeze_static_temperature() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.param ambient=TEMP\n",
+    )?;
+    for (format, sweep) in [
+        (InputFormat::PspiceDeck, ".temp 25 85"),
+        (InputFormat::LtspiceDeck, ".step temp list 25 85"),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Mixed temperature sweep\n.inc sim.lib\n{sweep}\nV1 a 0 {{ambient}}\nR1 a 0 1k\n.op\n.end\n"
+            ),
+        )?;
+        let err = compile(&root, format).expect_err("unbound temperature sweep");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("static temperature requires binding"),
+            "{text}"
+        );
+    }
+    Ok(())
+}
