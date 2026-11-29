@@ -2,15 +2,14 @@
 // revision 439ea0903380e7f5e2a651653f595150bad61e9e. See package LICENSE.
 //! BSIM3v3.3 charge (C-V) model, a port of `b3ld.c`'s charge block.
 //!
-//! The supported charge path is BSIM3 `capMod == 3`.
+//! Each quasi-static CAPMOD selects its own constitutive law.
 //!
 //! This ports the `capMod == 3` path (C's default, the "charge thickness"
 //! model): the C-V preamble (`VbseffCV`, `CoxWL`, the `noff`/`voffcv`
 //! `Vgsteff`), the CTM charge/capacitance block, bias-dependent overlap
 //! capacitances for `capMod >= 2`, and composes independently evaluated
-//! source/drain junction charge. `capMod` 0,
-//! 1 and 2 and every NQS mode are explicit refusals: each is a different
-//! equation set, not a tuning of this one.
+//! source/drain junction charge. CAPMOD 0, 1 and 2 use the earlier
+//! partitioned channel laws, with constant, abrupt, or smoothed overlap.
 //!
 //! Every output keeps C's sign convention: charges on the gate, bulk and
 //! drain and the nine `c*xb` capacitance derivatives, before the multiplicity
@@ -28,6 +27,9 @@ use super::dc::{Bias, DcEvaluation};
 use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 use super::{Error, Result};
+use crate::differential::Jet;
+
+mod earlier;
 
 const EXP_THRESHOLD: f64 = 34.0;
 const MIN_EXP: f64 = 1.713_908_431e-15;
@@ -44,13 +46,11 @@ const DELTA_4: f64 = 0.02;
 /// Intrinsic charges, the nine capacitance derivatives and the junction C-V
 /// of one `b3ld.c` charge evaluation at a fixed bias.
 ///
-/// Charges are C's instance values before the multiplicity multiplier and
-/// before the overlap-charge (`qgdo`/`qgso`/`cgbo`) adjustment: `qgate`,
-/// `qbulk` and `qdrn` are the CTM results, exactly as C has them when the
-/// `capMod == 3` block ends. `qbs`/`qbd` are C's `CKTstate0` junction charges.
+/// Charges are the mode-selected intrinsic instance values before the
+/// multiplicity multiplier and the overlap-charge adjustment. `qbs`/`qbd` are C's `CKTstate0` junction charges.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChargeEvaluation {
-    /// Intrinsic gate charge (C `qgate` at the end of the CTM block).
+    /// Intrinsic gate charge (C `qgate` after the selected charge block).
     pub qgate: f64,
     /// Intrinsic bulk charge (C `qbulk`).
     pub qbulk: f64,
@@ -161,13 +161,64 @@ pub struct ChargeModel<'a> {
     pub setup: &'a InstanceSetup,
 }
 
+/// Intrinsic charges and their source-referenced derivatives before overlap.
+struct ChannelCharge {
+    qgate: f64,
+    qbulk: f64,
+    qdrn: f64,
+    qsrc: f64,
+    cggb: f64,
+    cgdb: f64,
+    cgsb: f64,
+    cdgb: f64,
+    cddb: f64,
+    cdsb: f64,
+    cbgb: f64,
+    cbdb: f64,
+    cbsb: f64,
+    qinv: f64,
+}
+
+impl ChannelCharge {
+    fn differentiated(gate: Jet, bulk: Jet, drain: Jet, source: Jet, qinv: f64) -> Self {
+        let [cggb, cgdb, cgb] = gate.gradient;
+        let [cdgb, cddb, cdb] = drain.gradient;
+        let [cbgb, cbdb, cbb] = bulk.gradient;
+        Self {
+            qgate: gate.value,
+            qbulk: bulk.value,
+            qdrn: drain.value,
+            qsrc: source.value,
+            cggb,
+            cgdb,
+            cgsb: -(cggb + cgdb + cgb),
+            cdgb,
+            cddb,
+            cdsb: -(cdgb + cddb + cdb),
+            cbgb,
+            cbdb,
+            cbsb: -(cbgb + cbdb + cbb),
+            qinv,
+        }
+    }
+}
+
+/// Common C-V overdrive and effective body-potential intermediates.
+/// Derivatives here use the DC core's effective body coordinate.
+#[derive(Clone, Copy)]
+struct CvPreamble {
+    body: f64,
+    body_slope: f64,
+    overdrive: f64,
+    gradient: [f64; 3],
+}
+
 impl ChargeModel<'_> {
     /// Evaluate the charge model at `bias`, reusing the DC evaluation's
     /// intermediates.
     ///
     /// # Errors
-    /// A `capMod` other than 3 or any NQS mode (`NotYetPorted` naming the C
-    /// file), or a nonfinite result.
+    /// An unsupported charge selector or a nonfinite result.
     pub fn evaluate(
         &self,
         dc: &DcEvaluation,
@@ -175,14 +226,102 @@ impl ChargeModel<'_> {
         [drain, source]: [crate::MosJunctionPoint; 2],
     ) -> Result<ChargeEvaluation> {
         let p = self.setup;
-        let m = self.model;
-        let cv = &dc.cv;
-        // C's junction C-V and overlap charges use the raw terminal bias;
-        // the CTM block uses the mode-selected magnitudes (`Vgs`, `Vds`).
+        let capmod = self.model.values.capmod.value;
         let vgs = bias.vgs;
         let vds = bias.vds;
-        let vds_mode = dc.vds;
+        let channel = match capmod {
+            0 => self.capmod_zero(dc, bias),
+            1 | 2 => self.capmod_one_two(dc, self.cv_preamble(dc), capmod),
+            3 => self.ctm(dc, self.cv_preamble(dc)),
+            _ => {
+                return Err(Error::unsupported(
+                    "unqualified BSIM3 charge selector",
+                    "b3ld.c",
+                ));
+            }
+        };
+        // Shared overlap and junction assembly, independently of intrinsic law.
+        let cgdo_param = p.cgdo;
+        let cgso_param = p.cgso;
+        let ck = p.binned.ckappa;
+        let vgd = vgs - vds;
 
+        let overlap = |voltage, base, extra| match capmod {
+            0 => (base, base * voltage),
+            1 => earlier::abrupt_overlap(voltage, base, extra, ck),
+            _ => overlap_cv(voltage, base, extra, ck),
+        };
+        let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl);
+        let (cgso, qgso) = overlap(vgs, cgso_param, p.weff_cv * p.binned.cgsl);
+
+        let cgbo = p.derived.cgbo;
+
+        let (qbs, capbs) = (source.charge_c, source.capacitance_f);
+        let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
+
+        let result = ChargeEvaluation {
+            qgate: channel.qgate,
+            qbulk: channel.qbulk,
+            qdrn: channel.qdrn,
+            qsrc: channel.qsrc,
+            cggb: channel.cggb,
+            cgdb: channel.cgdb,
+            cgsb: channel.cgsb,
+            cdgb: channel.cdgb,
+            cddb: channel.cddb,
+            cdsb: channel.cdsb,
+            cbgb: channel.cbgb,
+            cbdb: channel.cbdb,
+            cbsb: channel.cbsb,
+            cgdo,
+            cgso,
+            cgbo,
+            qgdo,
+            qgso,
+            capbs,
+            capbd,
+            qbs,
+            qbd,
+            qinv: channel.qinv,
+        };
+        for (name, value) in [
+            ("qgate", result.qgate),
+            ("qbulk", result.qbulk),
+            ("qdrn", result.qdrn),
+            ("qsrc", result.qsrc),
+            ("qbs", result.qbs),
+            ("qbd", result.qbd),
+            ("capbs", result.capbs),
+            ("capbd", result.capbd),
+            ("cggb", result.cggb),
+            ("cgdb", result.cgdb),
+            ("cgsb", result.cgsb),
+            ("cdgb", result.cdgb),
+            ("cddb", result.cddb),
+            ("cdsb", result.cdsb),
+            ("cbgb", result.cbgb),
+            ("cbdb", result.cbdb),
+            ("cbsb", result.cbsb),
+            ("cgdo", result.cgdo),
+            ("cgso", result.cgso),
+            ("cgbo", result.cgbo),
+            ("qgdo", result.qgdo),
+            ("qgso", result.qgso),
+            ("qinv", result.qinv),
+        ] {
+            if !value.is_finite() {
+                return Err(Error::Numerical {
+                    context: "BSIM3 charge evaluation (bsim3/b3ld.c)".into(),
+                    message: format!("{name} is not finite"),
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    fn cv_preamble(&self, dc: &DcEvaluation) -> CvPreamble {
+        let p = self.setup;
+        let cv = &dc.cv;
         // ---- b3ld.c C-V preamble: VbseffCV, CoxWL and the noff VgsteffCV.
         let (vbseff_cv, dvbseff_cv_dvb) = if cv.vbseff < 0.0 {
             (cv.vbseff, 1.0)
@@ -190,9 +329,6 @@ impl ChargeModel<'_> {
             // C `VbseffCV = phi - Phis`.
             (cv.phi - cv.phis, -cv.d_phis_dvb)
         };
-        let cox = m.oxide_capacitance;
-        let cox_wl = cox * p.weff_cv * p.leff_cv;
-
         let noff = cv.n * p.binned.noff;
         let dnoff_dvd = p.binned.noff * cv.d_n_dvd;
         let dnoff_dvb = p.binned.noff * cv.d_n_dvb;
@@ -225,6 +361,27 @@ impl ChargeModel<'_> {
             (vgsteff, dvg * cv.d_vgs_eff_dvg, dvd, dvb)
         };
 
+        CvPreamble {
+            body: vbseff_cv,
+            body_slope: dvbseff_cv_dvb,
+            overdrive: vgsteff,
+            gradient: [dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb],
+        }
+    }
+
+    fn ctm(&self, dc: &DcEvaluation, preamble: CvPreamble) -> ChannelCharge {
+        let p = self.setup;
+        let m = self.model;
+        let cv = &dc.cv;
+        let vds_mode = dc.vds;
+        let cox = m.oxide_capacitance;
+        let cox_wl = cox * p.weff_cv * p.leff_cv;
+        let CvPreamble {
+            body: vbseff_cv,
+            body_slope: dvbseff_cv_dvb,
+            overdrive: vgsteff,
+            gradient: [dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb],
+        } = preamble;
         // ---- capMod == 3, the charge-thickness model (CTM).
         let vfbzb = p.vfbzb;
         let v3 = vfbzb - cv.vgs_eff + vbseff_cv - DELTA_3;
@@ -579,21 +736,7 @@ impl ChargeModel<'_> {
         let cbsb = -(cbg + cbd + cbb);
         let cbdb = cbd;
 
-        // ---- Overlap capacitances (capMod 3 uses the capMod >= 2 branch).
-        let cgdo_param = p.cgdo;
-        let cgso_param = p.cgso;
-        let ck = p.binned.ckappa;
-        let vgd = vgs - vds;
-
-        let (cgdo, qgdo) = overlap_cv(vgd, cgdo_param, p.weff_cv * p.binned.cgdl, ck);
-        let (cgso, qgso) = overlap_cv(vgs, cgso_param, p.weff_cv * p.binned.cgsl, ck);
-
-        let cgbo = p.derived.cgbo;
-
-        let (qbs, capbs) = (source.charge_c, source.capacitance_f);
-        let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
-
-        let result = ChargeEvaluation {
+        ChannelCharge {
             qgate,
             qbulk,
             qdrn,
@@ -607,46 +750,8 @@ impl ChargeModel<'_> {
             cbgb,
             cbdb,
             cbsb,
-            cgdo,
-            cgso,
-            cgbo,
-            qgdo,
-            qgso,
-            capbs,
-            capbd,
-            qbs,
-            qbd,
             qinv: -qinoi,
-        };
-        for (name, value) in [
-            ("qgate", result.qgate),
-            ("qbulk", result.qbulk),
-            ("qdrn", result.qdrn),
-            ("qsrc", result.qsrc),
-            ("qbs", result.qbs),
-            ("qbd", result.qbd),
-            ("capbs", result.capbs),
-            ("capbd", result.capbd),
-            ("cggb", result.cggb),
-            ("cgdb", result.cgdb),
-            ("cgsb", result.cgsb),
-            ("cdgb", result.cdgb),
-            ("cddb", result.cddb),
-            ("cdsb", result.cdsb),
-            ("cbgb", result.cbgb),
-            ("cbdb", result.cbdb),
-            ("cbsb", result.cbsb),
-            ("cgdo", result.cgdo),
-            ("cgso", result.cgso),
-        ] {
-            if !value.is_finite() {
-                return Err(Error::Numerical {
-                    context: "BSIM3 charge evaluation (bsim3/b3ld.c)".into(),
-                    message: format!("{name} is not finite"),
-                });
-            }
         }
-        Ok(result)
     }
 }
 

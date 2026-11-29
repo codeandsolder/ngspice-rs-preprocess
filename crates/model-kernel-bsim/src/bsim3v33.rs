@@ -216,6 +216,7 @@ fn compile(
         },
         trial: TrialCapabilities::ENGINE,
     };
+    let ambient = reference.temperature_k();
     let compiled = Artifact::new_seeded(
         descriptor,
         Bsim3V33Kernel {
@@ -228,7 +229,7 @@ fn compile(
         },
         Bsim3V33Prepared {
             physical: reference,
-            ambient: context.temperature_kelvin(),
+            ambient,
             gmin,
         },
     )?;

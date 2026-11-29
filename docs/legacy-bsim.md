@@ -54,7 +54,7 @@ Existing v3.3 numerical evidence includes `c_bsim3_dc_reference`,
 BSIM3 unit and integration suites. Native BSIM4 remains a separate,
 extensively tested 4.8.x device and is not an alias for BSIM3.
 
-The catalogs are an input schema only. BSIM1 and BSIM2 additionally have immutable model and size-dependent instance preparation (see below). BSIM1 and BSIM2 have distinct constitutive laws in a shared generalized physical artifact in `model-kernel-bsim`. Neither is registered in the consuming solver yet. In particular the
+The catalogs are an input schema only. BSIM3 v3.3 now additionally has immutable common-ABI physical preparation and native CAPMOD 0–3 storage laws (see [BSIM3 v3.3 extraction](bsim3-v33-extraction.md)). BSIM1 and BSIM2 additionally have immutable model and size-dependent instance preparation (see below). BSIM1 and BSIM2 have distinct constitutive laws in a shared generalized physical artifact in `model-kernel-bsim`. Neither is registered in the consuming solver yet. In particular the
 new v33 input metadata does not transfer ownership of the existing
 working solver implementation. The producer should eventually own
 immutable physical preparation, while the consuming solver continues

@@ -171,6 +171,7 @@ pub struct PreparedInstance {
 pub enum ChargeMode {
     QuasiStatic,
     CapMod(i32),
+    DisabledPartition,
     NonQuasiStatic { nqs_mod: i32, acnqs_mod: i32 },
 }
 
@@ -186,10 +187,12 @@ impl ChargeMode {
         match self {
             Self::QuasiStatic => Ok(()),
             Self::CapMod(cap_mod) => Err(Error::unsupported(
-                format!(
-                    "BSIM3 capMod={cap_mod} charge model (only capMod=3 is ported; set capMod=3 or omit it)"
-                ),
-                "src/spicelib/devices/bsim3/b3ld.c (capMod 0/1/2 charge blocks)",
+                format!("BSIM3 capMod={cap_mod} charge model (requires capMod 0–3)"),
+                "src/spicelib/devices/bsim3/b3ld.c (charge model selector)",
+            )),
+            Self::DisabledPartition => Err(Error::unsupported(
+                "BSIM3 negative XPART disables storage",
+                "b3ld.c (charge computation bypass)",
             )),
             Self::NonQuasiStatic { .. } => Err(Error::unsupported(
                 "BSIM3 NQS charge model (nqsMod/acnqsMod)",
@@ -222,13 +225,15 @@ impl PreparedInstance {
     #[must_use = "the mode determines whether charge and noise can be evaluated"]
     pub fn charge_mode(&self) -> ChargeMode {
         let cap_mod = self.model.values.capmod.value;
-        if cap_mod != 3 {
+        if !(0..=3).contains(&cap_mod) {
             ChargeMode::CapMod(cap_mod)
         } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
             ChargeMode::NonQuasiStatic {
                 nqs_mod: self.setup.nqs_mod,
                 acnqs_mod: self.setup.acnqs_mod,
             }
+        } else if self.model.values.xpart.value < 0. {
+            ChargeMode::DisabledPartition
         } else {
             ChargeMode::QuasiStatic
         }
