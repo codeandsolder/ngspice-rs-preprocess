@@ -4,7 +4,10 @@
 //! (b4v5geo.c, b4v6geo.c and b4v7geo.c). Explicit perimeter handling
 //! differs by revision. No circuit nodes or artificial conductance are created.
 
-use super::{Bsim4JunctionGeometry, Bsim4JunctionRevision, finite, nonnegative, positive};
+use super::{
+    Bsim4JunctionGeometry, Bsim4JunctionPerimeter, Bsim4JunctionRevision, finite, nonnegative,
+    positive,
+};
 use crate::ModelError;
 
 /// Explicit diffusion parameters, already expressed in SI before parallel M.
@@ -265,7 +268,7 @@ impl Bsim4NativeLayout {
         let mut result = Bsim4NativeDiffusion {
             junctions: [Bsim4JunctionGeometry {
                 area_m2: 0.,
-                sidewall_m: 0.,
+                perimeter: Bsim4JunctionPerimeter::NativeSidewall(0.),
                 junction_width_per_finger_m: width,
                 fingers,
             }; 2],
@@ -307,8 +310,9 @@ impl Bsim4NativeLayout {
                 perimeter
             };
             result.junctions[index].area_m2 = nonnegative(area, "BSIM4 effective diffusion area")?;
-            result.junctions[index].sidewall_m =
-                nonnegative(perimeter, "BSIM4 effective sidewall")?;
+            result.junctions[index].perimeter = Bsim4JunctionPerimeter::NativeSidewall(
+                nonnegative(perimeter, "BSIM4 effective sidewall")?,
+            );
             let resistance = match fields.squares {
                 Some(value) => sheet * nonnegative(value, "BSIM4 explicit diffusion squares")?,
                 None if self.automatic_resistance => {

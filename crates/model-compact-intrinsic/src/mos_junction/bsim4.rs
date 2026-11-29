@@ -424,28 +424,75 @@ pub struct Bsim4JunctionComponent {
     pub tunneling: Bsim4Tunneling,
 }
 
+/// Perimeter ownership is part of the selected physical geometry law.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bsim4JunctionPerimeter {
+    /// Native BSIM4: isolation-edge perimeter excludes the full gate edge.
+    NativeSidewall(f64),
+    /// Legacy Berkeley ACM: explicit total perimeter includes the gate edge.
+    /// The electrically effective gate width bounds the gate-edge allocation.
+    LegacyTotal {
+        length_m: f64,
+        effective_gate_width_m: f64,
+    },
+}
+
 /// Effective geometry of an entire finger group, before parallel M.
-/// The gate-edge width per finger is the BSIM4 effective junction width,
-/// not the drawn gate width or the effective channel width.
+/// The junction width per finger also determines the native JTWEFF correction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim4JunctionGeometry {
     pub area_m2: f64,
-    pub sidewall_m: f64,
+    pub perimeter: Bsim4JunctionPerimeter,
     pub junction_width_per_finger_m: f64,
     pub fingers: f64,
 }
 
 impl Bsim4JunctionGeometry {
+    /// Resolve separate isolation-edge and gate-edge lengths.
+    ///
+    /// # Errors
+    /// Invalid or nonrepresentable junction geometry.
+    pub fn sidewall_lengths(self) -> Result<super::MosSidewallLengths, ModelError> {
+        let width = positive(self.junction_width_per_finger_m, "BSIM4 junction width")?;
+        let fingers = positive(self.fingers, "BSIM4 finger count")?;
+        let (sidewall_m, gate_edge_m) = match self.perimeter {
+            Bsim4JunctionPerimeter::NativeSidewall(sidewall) => (
+                nonnegative(sidewall, "BSIM4 effective junction perimeter")?,
+                positive(width * fingers, "BSIM4 total gate-edge length")?,
+            ),
+            Bsim4JunctionPerimeter::LegacyTotal {
+                length_m,
+                effective_gate_width_m,
+            } => {
+                let perimeter = nonnegative(length_m, "BSIM4 legacy total perimeter")?;
+                let gate = positive(effective_gate_width_m, "BSIM4 legacy effective gate width")?
+                    .min(perimeter);
+                (perimeter - gate, gate)
+            }
+        };
+        Ok(super::MosSidewallLengths {
+            sidewall_m,
+            gate_edge_m,
+        })
+    }
+
     fn measures(self) -> Result<[f64; 3], ModelError> {
+        let lengths = self.sidewall_lengths()?;
         Ok([
             nonnegative(self.area_m2, "BSIM4 effective junction area")?,
-            nonnegative(self.sidewall_m, "BSIM4 effective junction perimeter")?,
-            positive(
-                positive(self.junction_width_per_finger_m, "BSIM4 junction width")?
-                    * positive(self.fingers, "BSIM4 finger count")?,
-                "BSIM4 total gate-edge length",
-            )?,
+            lengths.sidewall_m,
+            lengths.gate_edge_m,
         ])
+    }
+
+    /// The native zero-geometry test uses the isolation-edge perimeter;
+    /// legacy geometry instead tests the supplied total perimeter.
+    const fn has_diffusion(self) -> bool {
+        self.area_m2 > 0.
+            || match self.perimeter {
+                Bsim4JunctionPerimeter::NativeSidewall(length_m)
+                | Bsim4JunctionPerimeter::LegacyTotal { length_m, .. } => length_m > 0.,
+            }
     }
 }
 
@@ -623,7 +670,7 @@ impl Bsim4JunctionModel {
         } else {
             1. + (width.max(0.) / geometry.junction_width_per_finger_m).sqrt()
         };
-        let saturation = if measures[0] == 0. && measures[1] == 0. {
+        let saturation = if !geometry.has_diffusion() {
             self.revision.zero_geometry_saturation()
         } else {
             self.components

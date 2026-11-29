@@ -161,8 +161,16 @@ The manual's numerical area-density CJ default and doping-derived ASPEC=0
 formula do not establish the exact level-54 omitted-density behavior for
 all supported releases, especially ACM1's F/m units. Reject unresolved CJ
 rather than invent a release-specific default. No Berkeley BSIM3 law is
-substituted for BSIM4. ACM10/11/13 remain explicitly unqualified until the
-legacy Berkeley geometry/perimeter ownership is established. The consumer
+substituted for BSIM4. ACM10/11/13 use explicit physical diffusion geometry and the Berkeley
+total-perimeter split (X-2005.09, pp. 402–403, 442). Omitted area and
+perimeter are zero; CALCACM, WMLT and native PERMOD do not recalculate
+them. The consumer supplies total electrical gate width for the split.
+The three-component BSIM4 constitutive kernel consumes the resulting
+isolation/gate-edge lengths; the native zero-geometry saturation check
+uses isolation perimeter, while the legacy check uses total perimeter.
+ACM12 keeps the independent native full gate-edge allocation. The
+legacy geometry contract is based on the documented cross-reference,
+not a live HSPICE executable comparison. The consumer
 receives a dialect-neutral junction enum, resolved geometry, extrinsic
 series resistance and modified primary channel coefficients. Full device
 admission still requires consumer integration.
@@ -171,3 +179,13 @@ The non-Berkeley composition witness covers the four modes in all three
 qualified channel releases, independent geometry/current/charge/resistance
 equations and finite-difference derivatives for both terminals. It is an
 equation-level test, not a live vendor-executable comparison.
+
+The legacy source equation witness covers 90 combinations (three exact
+releases, ACM10/11/13, both CALCACM values and five geometry cases),
+900 terminal operating points, explicit and omitted zero dimensions,
+perimeters below/at/above gate width, asymmetric densities and independent
+terminal temperatures. It compares current, conductance, charge and
+capacitance against independently evaluated equations and verifies the
+corresponding nominal resistance, per-finger contacts and temperature
+correction. The native geometry and constitutive reference suites pass
+unchanged.

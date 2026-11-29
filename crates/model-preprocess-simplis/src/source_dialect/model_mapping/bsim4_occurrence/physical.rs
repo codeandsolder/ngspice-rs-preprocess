@@ -14,11 +14,12 @@ use crate::source_dialect::model_mapping::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
-    Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionModel,
-    Bsim4JunctionRevision, Bsim4ModifiedChannel, Bsim4ModifiedSeries, Bsim4NativeDiffusion,
-    Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4PrimaryCoefficients, Bsim4Tunneling,
-    MosDepletionShape, MosDepletionTemperatureCoefficients, MosDiffusionGeometry,
-    MosDiffusionTerminal, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
+    Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4ModifiedChannel,
+    Bsim4ModifiedSeries, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,
+    Bsim4PrimaryCoefficients, Bsim4Tunneling, MosDepletionShape,
+    MosDepletionTemperatureCoefficients, MosDiffusionGeometry, MosDiffusionTerminal,
+    MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
     PreparedBsim4PhysicalJunction,
 };
 use model_normalize_ngspice::model_card::ModelParameter;
@@ -114,9 +115,15 @@ impl NativeLayoutSettings {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct NativeJunctionPolicy {
+struct BerkeleyJunctionPolicy {
     models: [Bsim4JunctionModel; 2],
-    layout: NativeLayoutSettings,
+    geometry: BerkeleyGeometry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BerkeleyGeometry {
+    Native(NativeLayoutSettings),
+    Explicit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +136,7 @@ struct LinearReversePolicy {
 
 #[derive(Clone, Debug, PartialEq)]
 enum JunctionPolicy {
-    Native(Box<NativeJunctionPolicy>),
+    Berkeley(Box<BerkeleyJunctionPolicy>),
     LinearReverse(Box<LinearReversePolicy>),
 }
 
@@ -145,6 +152,8 @@ pub struct HspiceBsim4PhysicalPolicy {
 pub struct Bsim4PhysicalOccurrenceInput {
     pub drawn_width_m: f64,
     pub junction_width_per_finger_m: f64,
+    /// Total electrical gate width for the legacy Berkeley perimeter split.
+    pub electrical_gate_width_m: f64,
     pub fingers: f64,
     /// Drain/source order, preserving omitted dimensions and squares.
     pub diffusion: [Bsim4DiffusionOverrides; 2],
@@ -159,6 +168,7 @@ pub struct Bsim4PhysicalOccurrenceInput {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bsim4PreparedGeometry {
     Native(Bsim4NativeDiffusion),
+    LegacyBerkeley([Bsim4JunctionGeometry; 2]),
     LinearReverse([MosDiffusionGeometry; 2]),
 }
 
@@ -173,24 +183,43 @@ pub struct PreparedBsim4PhysicalOccurrence {
     pub junctions: [PreparedBsim4PhysicalJunction; 2],
 }
 
-impl NativeJunctionPolicy {
+impl BerkeleyJunctionPolicy {
     fn prepare(
         &self,
         input: &Bsim4PhysicalOccurrenceInput,
     ) -> Result<(Bsim4PreparedGeometry, [PreparedBsim4PhysicalJunction; 2])> {
-        let layout = self
-            .layout
-            .resolve(input.junction_width_per_finger_m, input.fingers);
-        let diffusion = layout.prepare(input.diffusion)?;
+        let (geometry, junctions) = match self.geometry {
+            BerkeleyGeometry::Native(settings) => {
+                let diffusion = settings
+                    .resolve(input.junction_width_per_finger_m, input.fingers)
+                    .prepare(input.diffusion)?;
+                (
+                    Bsim4PreparedGeometry::Native(diffusion),
+                    diffusion.junctions,
+                )
+            }
+            BerkeleyGeometry::Explicit => {
+                // CALCACM only applies to ACM12. For ACM10/11/13 the
+                // source area/perimeter are explicit physical SI values;
+                // do not apply the chapter-2 geometry rules or WMLT.
+                let junctions = input.diffusion.map(|fields| Bsim4JunctionGeometry {
+                    area_m2: fields.area_m2.unwrap_or_default(),
+                    perimeter: Bsim4JunctionPerimeter::LegacyTotal {
+                        length_m: fields.perimeter_m.unwrap_or_default(),
+                        effective_gate_width_m: input.electrical_gate_width_m,
+                    },
+                    junction_width_per_finger_m: input.junction_width_per_finger_m,
+                    fingers: input.fingers,
+                });
+                (Bsim4PreparedGeometry::LegacyBerkeley(junctions), junctions)
+            }
+        };
         let prepare = |i: usize| {
             self.models[i]
-                .prepare(diffusion.junctions[i], input.operating_temperature_k[i])
+                .prepare(junctions[i], input.operating_temperature_k[i])
                 .map(PreparedBsim4PhysicalJunction::Berkeley)
         };
-        Ok((
-            Bsim4PreparedGeometry::Native(diffusion),
-            [prepare(0)?, prepare(1)?],
-        ))
+        Ok((geometry, [prepare(0)?, prepare(1)?]))
     }
 }
 
@@ -233,7 +262,7 @@ impl HspiceBsim4PhysicalPolicy {
         input: Bsim4PhysicalOccurrenceInput,
     ) -> Result<PreparedBsim4PhysicalOccurrence> {
         let (geometry, junctions) = match &self.law {
-            JunctionPolicy::Native(policy) => policy.prepare(&input)?,
+            JunctionPolicy::Berkeley(policy) => policy.prepare(&input)?,
             JunctionPolicy::LinearReverse(policy) => policy.prepare(&input)?,
         };
         let series = self.occurrence.prepare_series(
@@ -246,7 +275,8 @@ impl HspiceBsim4PhysicalPolicy {
             },
             || match geometry {
                 Bsim4PreparedGeometry::Native(diffusion) => Ok(diffusion.nominal_resistance_ohm),
-                Bsim4PreparedGeometry::LinearReverse(_) => {
+                Bsim4PreparedGeometry::LegacyBerkeley(_)
+                | Bsim4PreparedGeometry::LinearReverse(_) => {
                     bail!("internal BSIM4 geometry/resistance policy mismatch")
                 }
             },
@@ -263,7 +293,7 @@ impl HspiceBsim4PhysicalPolicy {
     #[must_use = "inspect the bound asymmetric coefficients"]
     pub fn berkeley_models(&self) -> Option<&[Bsim4JunctionModel; 2]> {
         match &self.law {
-            JunctionPolicy::Native(policy) => Some(&policy.models),
+            JunctionPolicy::Berkeley(policy) => Some(&policy.models),
             JunctionPolicy::LinearReverse(_) => None,
         }
     }
@@ -553,8 +583,7 @@ impl ModelSelection {
     ///
     /// # Errors
     /// Unsupported source selector or release, duplicate parameters, or
-    /// invalid coefficient binding. The legacy Berkeley geometries and the
-    /// omitted non-Berkeley CJ default remain unqualified.
+    /// invalid coefficient binding. The omitted non-Berkeley CJ default remains unqualified.
     pub fn bind_hspice_bsim4_physical_policy(
         &self,
         instance: &[ModelParameter],
@@ -604,13 +633,19 @@ impl ModelSelection {
                 ],
             }))
         } else {
-            ensure!(
-                selected.mode == HspiceMosJunctionMode::BerkeleyIsolated,
-                "unqualified BSIM4 legacy Berkeley geometry (ACM10/11/13)"
-            );
-            JunctionPolicy::Native(Box::new(NativeJunctionPolicy {
+            let geometry = if selected.mode == HspiceMosJunctionMode::BerkeleyIsolated {
+                BerkeleyGeometry::Native(coefficients.native_layout(
+                    revision,
+                    scale,
+                    instance,
+                    evaluate_instance,
+                )?)
+            } else {
+                BerkeleyGeometry::Explicit
+            };
+            JunctionPolicy::Berkeley(Box::new(BerkeleyJunctionPolicy {
                 models: coefficients.bsim4_models(revision, options, scale)?,
-                layout: coefficients.native_layout(revision, scale, instance, evaluate_instance)?,
+                geometry,
             }))
         };
         Ok(HspiceBsim4PhysicalPolicy { law, occurrence })

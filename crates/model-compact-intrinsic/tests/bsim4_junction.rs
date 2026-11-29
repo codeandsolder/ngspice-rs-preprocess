@@ -1,7 +1,8 @@
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionRevision, Bsim4NativeLayout, Bsim4PerimeterMode,
-    Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionBandgap,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4NativeLayout,
+    Bsim4PerimeterMode, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
+    MosJunctionBandgap,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -138,13 +139,13 @@ fn geometry(drain: bool, fingers: f64, empty: bool) -> Bsim4JunctionGeometry {
         } else {
             2e-12
         },
-        sidewall_m: if empty {
+        perimeter: Bsim4JunctionPerimeter::NativeSidewall(if empty {
             0.
         } else if drain {
             5e-6
         } else {
             4e-6
-        },
+        }),
         junction_width_per_finger_m: 2e-6,
         fingers,
     }
@@ -358,8 +359,8 @@ mod native {
             2e-6 * fingers,
             drain.area_m2,
             source.area_m2,
-            drain.sidewall_m,
-            source.sidewall_m
+            drain.sidewall_lengths()?.sidewall_m,
+            source.sidewall_lengths()?.sidewall_m
         );
         let asks = observe(&deck)?;
         assert_eq!(asks.len(), 8, "{deck}\n{asks:?}");
@@ -609,7 +610,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             automatic
                 .junctions
                 .iter()
-                .all(|part| part.area_m2 > 0. && part.sidewall_m > 0.)
+                .all(|part| part.area_m2 > 0. && matches!(part.perimeter, Bsim4JunctionPerimeter::NativeSidewall(value) if value > 0.))
         );
         assert!(
             automatic
@@ -628,7 +629,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
         } else {
             let result = result?;
             assert_eq!(result.junctions[0].area_m2, 0.);
-            assert_eq!(result.junctions[0].sidewall_m, 0.);
+            assert_eq!(result.junctions[0].sidewall_lengths()?.sidewall_m, 0.);
             assert_eq!(result.nominal_resistance_ohm[0], 0.);
             assert_eq!(result.junctions[1], automatic.junctions[1]);
             assert!(!result.reset_negative_perimeter[0]);
@@ -644,7 +645,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             assert!(result.reset_negative_area[0]);
             assert!(result.reset_negative_perimeter[0]);
             assert_eq!(result.junctions[0].area_m2, 0.);
-            assert_eq!(result.junctions[0].sidewall_m, 0.);
+            assert_eq!(result.junctions[0].sidewall_lengths()?.sidewall_m, 0.);
         } else {
             assert!(result.is_err());
         }
