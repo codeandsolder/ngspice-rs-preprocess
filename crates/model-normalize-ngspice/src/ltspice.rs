@@ -549,10 +549,24 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceIntrinsics);
     }
-    Ok((
-        apply_plan(input, title, title_lines, &static_macros, dialects, budget)?,
-        waveform_origins,
-    ))
+    let mut input = apply_plan(input, title, title_lines, &static_macros, dialects, budget)?;
+    if let Some(lowered) = operators::project_current_reads(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+        budget,
+    )? {
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&lowered);
+        if !input
+            .model
+            .passes
+            .contains(&NormalizationPass::LtspiceOperators)
+        {
+            input.model.passes.push(NormalizationPass::LtspiceOperators);
+        }
+    }
+    Ok((input, waveform_origins))
 }
 
 /// Prebinding projection for already admitted logical deck rows.

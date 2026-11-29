@@ -1251,7 +1251,7 @@ fn project_bound_rows(
                 .context("missing bound row dialect")?
                 .language;
             // LTspice physical projection already ran; a second application
-            // would add another default inductor resistance.
+            // would reapply source-specific network and current-read policies.
             dialects.push(if language == SourceDialect::Ltspice {
                 SourceDialect::Native
             } else {

@@ -221,8 +221,10 @@ PSpice and LTspice resource overrides use their existing qualified physical
 lowerers before occurrence specialization. PSpice junction/MOS, passive and
 switch identities and typed TABLE/FREQ/LAPLACE declarations are preserved
 through binding. LTspice series parasitics, intrinsic functions and symbolic
-source waveforms are projected once; waveform coordinates are bound to each
-specialized occurrence. LTspice diode declarations retain ordered LEVEL
+source waveforms are projected once; waveform coordinates and passive-network
+coefficients are bound to each specialized occurrence. The emitted `pn_*`
+network contract defers topology to the solver, and electrical current reads
+retain the LTspice branch-or-sampled policy without changing other dialects. LTspice diode declarations retain ordered LEVEL
 setters for deferred consumer dispatch, rather than selecting a model from
 the final card spelling. Generated intrinsic bodies refer to native
 functions independently of source macro shadowing. Foreign implicit nominal

@@ -2285,19 +2285,68 @@ Rw2 w2 0 1k
     };
     assert_eq!(native.lines().count(), lines.len());
     let path = child.canonicalize()?;
+    // The occurrence-dependent LTspice passive contract now preserves the
+    // original device instead of generating a series resistor in the producer.
+    // Check every bound coefficient, including phase-specific leakage and
+    // port-current policy, before constructing independent C-ngspice witnesses.
+    assert!(!native.contains("R__L1_RSER"));
     let parasitics = native
         .lines()
         .zip(lines)
-        .filter(|(line, _)| line.to_ascii_lowercase().starts_with("r__l1_rser"))
+        .filter(|(line, _)| line.starts_with("L1 p o "))
         .collect::<Vec<_>>();
     assert_eq!(parasitics.len(), 2, "{native}");
-    for (_, origin) in parasitics {
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut op_deck = native.to_owned();
+    let mut ac_deck = native.to_owned();
+    let mut physical = Vec::new();
+    for (line, origin) in parasitics {
         assert_eq!(origin.source, path);
         assert_eq!(origin.line, 5);
         let location = origin.linked.context("missing parasitic source location")?;
         assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
+        let spans = model_normalize_ngspice::statement_token_spans(line)?;
+        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
+        let fields =
+            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
+        let coefficients = fields
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        0,
+                        field
+                            .expression
+                            .as_deref()
+                            .context("missing passive coefficient")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let resistance = coefficients["pn_rseries"];
+        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
+        assert_eq!(
+            coefficients,
+            std::collections::BTreeMap::from([
+                ("pn_rseries", resistance),
+                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
+                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
+                ("pn_report_dc", 1.),
+                ("pn_report_ac_rparallel_factor", 0.),
+                ("pn_control", 0.),
+            ])
+        );
+        physical.push((inductance, resistance));
+        // Test-only realization of this fixture's explicit series RL and
+        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
+        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
+        ac_deck = ac_deck.replace(line, &series);
+        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
     }
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
     let mut resolved = Vec::new();
     for waveform in &bundle.waveforms {
         assert_eq!(waveform.scope.len(), 1);
@@ -2310,8 +2359,13 @@ Rw2 w2 0 1k
     assert_eq!(resolved, [(2., 12.), (4., 14.)]);
     measure_native(
         dir.path(),
-        native,
-        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval) v(step_out)\nac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+        &op_deck,
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval) v(step_out)",
+    )?;
+    measure_native(
+        dir.path(),
+        &ac_deck,
+        "ac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
     )?;
     let op = values(dir.path(), "op.dat")?;
     for (&actual, expected) in
@@ -2332,6 +2386,31 @@ Rw2 w2 0 1k
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn ltspice_current_read_policy_remains_local_to_resource() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("lt.lib"),
+        "*#LTSPICE\n.subckt cell p n o\nL1 p n 1m Rser=2\nB1 o n V=I(L1)\n.ends cell\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed current policy\n.inc lt.lib\nV1 p 0 1\nX1 p 0 out cell\nBroot r 0 V=I(V1)\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let folded = native.to_ascii_lowercase();
+    assert_eq!(
+        folded.matches("branch_or_sampled_current(i(l1))").count(),
+        1,
+        "{native}"
+    );
+    assert!(folded.contains("broot r 0 v=i(v1)"), "{native}");
+    assert!(folded.contains("pn_rseries=2"), "{native}");
     Ok(())
 }
 
