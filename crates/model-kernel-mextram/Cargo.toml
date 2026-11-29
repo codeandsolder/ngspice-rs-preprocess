@@ -1,0 +1,15 @@
+[package]
+name = "model-kernel-mextram"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Physical bipolar equations for the 504.12.1 model revision"
+
+[dependencies]
+model-kernel-api.workspace = true
+
+[lints]
+workspace = true
