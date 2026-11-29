@@ -2,6 +2,7 @@
 //! HICUM branch-derived reduced nodal residual and conductance matrix.
 //! The production circuit solver retains global assembly and policies.
 
+use model_kernel_bipolar::hicum2::nodal::DenseMatrices;
 use model_kernel_bipolar::{
     Temperature,
     hicum2::{
@@ -127,12 +128,12 @@ fn residual(
     evaluator: &device::Prepared,
     layout: Layout,
     voltage: &[f64; nodal::MAX_UNKNOWN],
-) -> Result<(device::Output, nodal::Complete), Box<dyn std::error::Error>> {
+) -> Result<(device::Output, nodal::Complete<DenseMatrices>), Box<dyn std::error::Error>> {
     let bias = device_bias(layout, voltage);
     let op = evaluator.evaluate(&bias)?;
     let sources = evaluator.source_stamps(&op)?;
     let complete = layout
-        .reduce(&sources)?
+        .reduce(&sources, DenseMatrices::default())?
         .complete_from_operating(&op, None)?;
     Ok((op, complete))
 }
@@ -142,7 +143,7 @@ fn solve(
     kelvin: f64,
     vbe: f64,
     vce: f64,
-) -> Result<(device::Output, nodal::Complete), Box<dyn std::error::Error>> {
+) -> Result<(device::Output, nodal::Complete<DenseMatrices>), Box<dyn std::error::Error>> {
     let layout = Layout::new(nominal.physical_topology()?);
     assert_eq!(layout.thermal_slot(), None);
     assert_eq!(layout.nqs_slot(0), None);
@@ -176,7 +177,7 @@ fn solve(
         for row in 0..hidden {
             dense[row][hidden] = -system.current[4 + row];
             for col in 0..hidden {
-                dense[row][col] = system.conductance[4 + row][4 + col];
+                dense[row][col] = system.matrices.conductance[4 + row][4 + col];
             }
         }
         let step = solve_linear(dense, hidden)?;
@@ -301,8 +302,8 @@ fn pnp_and_npn_reduced_newton_solutions_are_exact_polarity_mirrors() -> TestResu
                     close(npn_jac.current[row], -pnp_jac.current[row], 2e-8, 3e-13);
                     for col in 0..count {
                         close(
-                            npn_jac.conductance[row][col],
-                            pnp_jac.conductance[row][col],
+                            npn_jac.matrices.conductance[row][col],
+                            pnp_jac.matrices.conductance[row][col],
                             2e-8,
                             3e-13,
                         );

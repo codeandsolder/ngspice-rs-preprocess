@@ -106,17 +106,17 @@ impl Layout {
         Ok(())
     }
 
-    pub(super) fn convergence(self, input: ConvergenceInput<'_>) -> Result<Convergence> {
+    pub(super) fn convergence(
+        self,
+        rows: &[Vec<(usize, usize)>; 3],
+        input: ConvergenceInput<'_>,
+    ) -> Result<Convergence> {
         // All independent nonlinear current rows must be consistent with
         // the previous exact Jacobian; series contributions are linear.
-        let width = self.width;
-        for row in [self.drain, self.source, 3] {
+        for (row, entries) in [self.drain, self.source, 3].into_iter().zip(rows) {
             let mut prediction = input.previous.residual[row];
-            for (column, derivative) in input.previous.jacobian[row * width..(row + 1) * width]
-                .iter()
-                .copied()
-                .enumerate()
-            {
+            for &(column, slot) in entries {
+                let derivative = input.previous.jacobian[slot];
                 let previous =
                     input.previous.coordinates[column] - input.previous.coordinates[self.source];
                 let candidate =

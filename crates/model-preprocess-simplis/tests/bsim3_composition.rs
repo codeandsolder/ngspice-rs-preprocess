@@ -225,7 +225,7 @@ fn sample(
     prepared: &Prepared<Bsim3V33Kernel>,
     voltage: &[f64],
 ) -> Result<Vec<f64>> {
-    let mut buffer = PointBuffer::new(voltage.len())?;
+    let mut buffer = PointBuffer::new(artifact.layout().shape())?;
     let mut point = buffer.point();
     artifact.evaluate(prepared, voltage, &mut point)?;
     for values in [&*point.current, &*point.charge] {
@@ -246,7 +246,7 @@ fn verify_jacobian(
     voltage: [f64; 6],
 ) -> Result<()> {
     let n = voltage.len();
-    let mut buffer = PointBuffer::new(n)?;
+    let mut buffer = PointBuffer::new(artifact.layout().shape())?;
     let mut point = buffer.point();
     artifact.evaluate(prepared, &voltage, &mut point)?;
     for column in 0..n {
@@ -259,7 +259,11 @@ fn verify_jacobian(
         let lo = sample(artifact, prepared, &lo)?;
         for row in 0..n {
             close(
-                point.conductance[row * n + column],
+                artifact
+                    .layout()
+                    .conductance()
+                    .slot(row, column)
+                    .map_or(0., |slot| point.conductance[slot]),
                 (hi[row] - lo[row]) / (2. * step),
                 4e-5,
                 5e-13,
@@ -270,7 +274,11 @@ fn verify_jacobian(
             let roundoff =
                 8. * f64::EPSILON * (hi[row + n].abs() + lo[row + n].abs()) / (2. * step);
             close(
-                point.capacitance[row * n + column],
+                artifact
+                    .layout()
+                    .capacitance()
+                    .slot(row, column)
+                    .map_or(0., |slot| point.capacitance[slot]),
                 (hi[row + n] - lo[row + n]) / (2. * step),
                 4e-5,
                 1e-22 + roundoff,

@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Point, Result, noise::Sink, trial::TrialCapabilities,
+    Point, Result, layout::OutputShape, noise::Sink, trial::TrialCapabilities,
 };
 
-use super::{branch, domain, noise_branch, parameter};
+use super::{JunctionStamps, domain, junction_structure, noise_branch, parameter};
 use crate::ltspice_semiconductor::{Instance, PreparedBranch, PreparedInstance, SourceModel};
 
 /// Explicit prepared family for the ordinary `LTspice` semiconductor law.
@@ -66,6 +66,8 @@ impl Topology {
 pub struct SemiconductorKernel {
     model: SourceModel,
     topology: Topology,
+    shape: OutputShape,
+    stamps: [Option<JunctionStamps>; 2],
     absolute_temperature: bool,
 }
 
@@ -110,11 +112,32 @@ pub fn artifact(
     if absolute_temperature {
         parameters.push(parameter("absolute_temperature", reference.temperature));
     }
+    let width = equations.len();
+    let branches = [
+        (topology.bulk, topology.bulk_node()),
+        (topology.sidewall, topology.side_node()),
+    ];
+    let present: Vec<_> = branches
+        .iter()
+        .filter(|(kind, _)| *kind != BranchTopology::Absent)
+        .map(|(kind, node)| (*node, kind.has_series()))
+        .collect();
+    let jacobians = junction_structure(width, &present);
+    let shape = jacobians.shape(width)?;
+    let bind = |(kind, node): (BranchTopology, usize)| {
+        if kind == BranchTopology::Absent {
+            Ok(None)
+        } else {
+            JunctionStamps::bind(width, &jacobians, node, kind.has_series()).map(Some)
+        }
+    };
+    let stamps = [bind(branches[0])?, bind(branches[1])?];
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations,
             parameters,
@@ -125,6 +148,8 @@ pub fn artifact(
         SemiconductorKernel {
             model: *model,
             topology,
+            shape,
+            stamps,
             absolute_temperature,
         },
     )
@@ -196,41 +221,36 @@ impl Kernel for SemiconductorKernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
+        out.check_shape(self.shape)?;
+        if coordinates.len() != self.shape.width() {
+            return Err(Error::Shape("LTspice diode point"));
+        }
         out.current.fill(0.);
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
-        for (junction, node, _) in self.junctions(instance) {
-            let Some(junction) = junction else {
+        for ((junction, node, _), stamps) in self.junctions(instance).into_iter().zip(self.stamps) {
+            let Some((junction, stamps)) = junction.zip(stamps) else {
                 continue;
             };
             let value = junction
                 .evaluate(coordinates[node] - coordinates[1])
                 .map_err(domain)?
                 .total;
-            branch(
+            stamps.static_law.add(
                 out.current,
                 out.conductance,
-                node,
-                1,
                 value.current,
                 value.conductance,
             );
-            branch(
-                out.charge,
-                out.capacitance,
-                node,
-                1,
-                value.charge,
-                value.capacitance,
-            );
-            if junction.resistance() != 0. {
+            stamps
+                .storage
+                .add(out.charge, out.capacitance, value.charge, value.capacitance);
+            if let Some(stamp) = stamps.series {
                 let g = junction.resistance().recip();
-                branch(
+                stamp.add(
                     out.current,
                     out.conductance,
-                    0,
-                    node,
                     (coordinates[0] - coordinates[node]) * g,
                     g,
                 );

@@ -122,14 +122,22 @@ fn sample(
     instance: &Prepared<LegacyBsimKernel>,
     coordinates: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(coordinates.len())?;
+    let mut buffer = PointBuffer::new(artifact.layout().shape())?;
     let mut out = buffer.point();
     artifact.evaluate(instance, coordinates, &mut out)?;
+    let width = artifact.layout().shape().width();
+    let expand = |matrix: &model_kernel_api::layout::MatrixLayout, values: &[f64]| {
+        let mut dense = vec![0.; width * width];
+        for ([row, column], &value) in matrix.entries().zip(values) {
+            dense[row * width + column] = value;
+        }
+        dense
+    };
     Ok(Sample {
         current: out.current.to_vec(),
         charge: out.charge.to_vec(),
-        conductance: out.conductance.to_vec(),
-        capacitance: out.capacitance.to_vec(),
+        conductance: expand(artifact.layout().conductance(), out.conductance),
+        capacitance: expand(artifact.layout().capacitance(), out.capacitance),
     })
 }
 
@@ -563,10 +571,20 @@ fn trial_policy_is_coherent_for_both_polarities_orientations_and_series_shapes()
                         }
                         let point = sample(&artifact, &prepared, &limited)?;
                         let tolerance = vec![1e-12; width];
+                        let packed = |sample: &Sample| {
+                            artifact
+                                .layout()
+                                .conductance()
+                                .entries()
+                                .map(|[row, col]| sample.conductance[row * width + col])
+                                .collect::<Vec<_>>()
+                        };
+                        let previous_jacobian = packed(&old);
+                        let candidate_jacobian = packed(&point);
                         let previous_sample = TrialSample {
                             coordinates: &previous,
                             residual: &old.current,
-                            jacobian: &old.conductance,
+                            jacobian: &previous_jacobian,
                         };
                         assert_eq!(
                             artifact.check_trial_convergence(
@@ -576,7 +594,7 @@ fn trial_policy_is_coherent_for_both_polarities_orientations_and_series_shapes()
                                     candidate: TrialSample {
                                         coordinates: &limited,
                                         residual: &point.current,
-                                        jacobian: &point.conductance
+                                        jacobian: &candidate_jacobian
                                     },
                                     candidate_outcome: TrialOutcome::Limited,
                                     relative_tolerance: 1e-6,

@@ -5,6 +5,11 @@ EKV equations and an explicitly composed four-terminal device. The device
 artifact adds only the positive series resistances as hidden electrical
 nodes; junction and overlap storage, channel and junction residuals, their
 analytic Jacobians, trial voltage limits and noise use the shared kernel ABI.
+The intrinsic static law has three current-carrying rows (D/S/B); its
+storage law has the full four-terminal block. Series branch incidences are
+bound once per artifact. With all four series resistances present, the
+eight-coordinate device stores 25 static and 16 storage Jacobian slots,
+rather than two 8-by-8 matrices.
 
 ## Source selection and preparation
 

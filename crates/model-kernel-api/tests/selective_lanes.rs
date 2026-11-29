@@ -94,6 +94,7 @@ fn artifact(counts: &Arc<Counts>) -> Result<Arc<Artifact<CountingKernel>>> {
             family: "witness".into(),
             fingerprint: [1; 16],
             abi: ABI_VERSION,
+            jacobians: model_kernel_api::layout::JacobianStructure::DENSE,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: ["p", "n"]
                 .into_iter()
@@ -135,7 +136,7 @@ fn bits(point: &Point<'_>) -> Vec<u64> {
 }
 
 fn scalar(tile: &PreparedTile<CountingKernel>, lane: usize, x: &[f64]) -> Result<Vec<u64>> {
-    let mut out = PointBuffer::new(2)?;
+    let mut out = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
     tile.evaluate_lane(lane, x, &mut out.point())?;
     Ok(bits(&out.point()))
 }
@@ -178,7 +179,7 @@ fn one_changed_lane_prepares_once_and_preserves_all_other_bits() -> Result<()> {
     let x = [0.75, -0.25];
     let coords = x.repeat(LANES);
     let before = snapshot(&tile, &x)?;
-    let mut out = BatchOutput::new(2, LANES)?;
+    let mut out = BatchOutput::new(model_kernel_api::layout::OutputShape::dense(2)?, LANES)?;
     let storage = [
         out.current.as_ptr(),
         out.conductance.as_ptr(),
@@ -304,7 +305,7 @@ fn moved_prepared_instances_share_scalar_and_noise_without_repreparing() -> Resu
     )?;
     let x = [0.5, 0.];
     let instance = artifact.prepare(&[7., 0.], 350.)?;
-    let mut buffer = PointBuffer::new(2)?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
     artifact.evaluate(&instance, &x, &mut buffer.point())?;
     let expected = bits(&buffer.point());
     let mut noise = Density::default();
@@ -322,8 +323,12 @@ fn moved_prepared_instances_share_scalar_and_noise_without_repreparing() -> Resu
     );
     assert!(tile.evaluate_lane(0, &[0.], &mut buffer.point()).is_err());
     assert!(
-        tile.evaluate_lane(0, &x, &mut PointBuffer::new(3)?.point())
-            .is_err()
+        tile.evaluate_lane(
+            0,
+            &x,
+            &mut PointBuffer::new(model_kernel_api::layout::OutputShape::dense(3)?)?.point()
+        )
+        .is_err()
     );
     for frequency in [0., -1., f64::NAN, f64::INFINITY] {
         assert!(

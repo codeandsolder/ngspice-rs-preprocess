@@ -182,10 +182,11 @@ impl Circuit {
             .collect::<Vec<_>>();
         let candidate = artifact.prepare(&values, 300.15)?;
         let width = artifact.descriptor().equations.len();
+        let point = PointBuffer::new(artifact.layout().shape())?;
         Ok(Self {
             artifact,
             candidate,
-            point: PointBuffer::new(width)?,
+            point,
             coordinates: vec![0.; width],
         })
     }
@@ -220,15 +221,28 @@ impl Circuit {
         let width = self.coordinates.len();
         let point = self.point.point();
         let omega = std::f64::consts::TAU * frequency;
-        let mut g = -point.conductance[1];
-        let mut b = -point.capacitance[1] * omega;
+        let g_at = |row, col| {
+            self.artifact
+                .layout()
+                .conductance()
+                .slot(row, col)
+                .map_or(0., |slot| point.conductance[slot])
+        };
+        let c_at = |row, col| {
+            self.artifact
+                .layout()
+                .capacitance()
+                .slot(row, col)
+                .map_or(0., |slot| point.capacitance[slot])
+        };
+        let mut g = -g_at(0, 1);
+        let mut b = -c_at(0, 1) * omega;
         for row in 2..width {
-            let diagonal = row * width + row;
-            let x = point.conductance[diagonal];
-            let y = point.capacitance[diagonal] * omega;
-            let coupling = -point.conductance[row];
-            let junction_g = -point.conductance[row * width + 1];
-            let junction_b = -point.capacitance[row * width + 1] * omega;
+            let x = g_at(row, row);
+            let y = c_at(row, row) * omega;
+            let coupling = -g_at(0, row);
+            let junction_g = -g_at(row, 1);
+            let junction_b = -c_at(row, 1) * omega;
             let scale = coupling / x.mul_add(x, y * y);
             g += scale * junction_g.mul_add(x, junction_b * y);
             b += scale * junction_b.mul_add(x, -junction_g * y);
@@ -240,9 +254,16 @@ impl Circuit {
         // Noise witnesses have no capacitance; transfer coefficients are real.
         let width = self.coordinates.len();
         let point = self.point.point();
+        let g_at = |row, col| {
+            self.artifact
+                .layout()
+                .conductance()
+                .slot(row, col)
+                .map_or(0., |slot| point.conductance[slot])
+        };
         let mut gain = vec![1., 0.];
         for row in 2..width {
-            gain.push(-point.conductance[row] / point.conductance[row * width + row]);
+            gain.push(-g_at(0, row) / g_at(row, row));
         }
         struct Collector {
             gain: Vec<f64>,

@@ -1,6 +1,9 @@
 //! Physical Taylor coefficients in normalized local time. No integration,
 //! history or numerical trial limiting crosses this interface.
-use crate::{Artifact, Capability, EquationKind, Error, Kernel, Point, Prepared, Result, allocate};
+use crate::{
+    Artifact, Capability, EquationKind, Error, Kernel, Point, Prepared, Result, allocate,
+    layout::OutputShape,
+};
 
 pub mod arithmetic;
 mod guards;
@@ -19,12 +22,12 @@ pub enum TaylorCapability {
 }
 
 impl TaylorCapability {
-    pub(super) fn validate(self, width: usize, charge: Capability) -> Result<()> {
+    pub(super) fn validate(self, output: OutputShape, charge: Capability) -> Result<()> {
         if let Self::Computed { max_order } = self {
             if charge == Capability::Unavailable {
                 return Err(Error::Schema("Taylor storage unavailable"));
             }
-            Shape::new(width, max_order)?;
+            Shape::new(output, max_order)?;
         }
         Ok(())
     }
@@ -32,38 +35,48 @@ impl TaylorCapability {
 
 #[derive(Clone, Copy, Debug)]
 struct Shape {
-    width: usize,
-    square: usize,
+    output: OutputShape,
     rows: usize,
-    matrices: usize,
+    conductance: usize,
+    capacitance: usize,
+}
+
+fn input_rows(width: usize, order: usize) -> Result<usize> {
+    if width == 0 || order > MAX_ORDER {
+        return Err(Error::Shape("Taylor width or order"));
+    }
+    let rows = width
+        .checked_mul(order + 1)
+        .ok_or(Error::Shape("Taylor vector size"))?;
+    if rows > MAX_SCALARS {
+        return Err(Error::Shape("Taylor input scalar limit"));
+    }
+    Ok(rows)
 }
 
 impl Shape {
-    fn new(width: usize, order: usize) -> Result<Self> {
-        if width == 0 || order > MAX_ORDER {
-            return Err(Error::Shape("Taylor width or order"));
-        }
-        let square = width
-            .checked_mul(width)
-            .ok_or(Error::Shape("Taylor matrix size"))?;
-        let rows = width
-            .checked_mul(order + 1)
-            .ok_or(Error::Shape("Taylor vector size"))?;
-        let matrices = square
-            .checked_mul(order + 1)
-            .ok_or(Error::Shape("Taylor matrix size"))?;
+    fn new(output: OutputShape, order: usize) -> Result<Self> {
+        let rows = input_rows(output.width, order)?;
+        let count = |entries: usize| {
+            entries
+                .checked_mul(order + 1)
+                .ok_or(Error::Shape("Taylor matrix size"))
+        };
+        let conductance = count(output.conductance)?;
+        let capacitance = count(output.capacitance)?;
         let scalars = rows
             .checked_mul(3)
-            .and_then(|n| matrices.checked_mul(2).and_then(|m| n.checked_add(m)))
+            .and_then(|n| n.checked_add(conductance))
+            .and_then(|n| n.checked_add(capacitance))
             .ok_or(Error::Shape("Taylor buffer size"))?;
         if scalars > MAX_SCALARS {
             return Err(Error::Shape("Taylor buffer scalar limit"));
         }
         Ok(Self {
-            width,
-            square,
+            output,
             rows,
-            matrices,
+            conductance,
+            capacitance,
         })
     }
 }
@@ -84,8 +97,8 @@ impl TaylorInput<'_> {
     /// # Errors
     /// Mismatched dimensions, invalid index, order or coefficient.
     pub fn coordinate(self, width: usize, index: usize) -> Result<arithmetic::Series> {
-        let shape = Shape::new(width, self.order)?;
-        if self.coefficients.len() != shape.rows || index >= width {
+        let rows = input_rows(width, self.order)?;
+        if self.coefficients.len() != rows || index >= width {
             return Err(Error::Shape("Taylor input coordinates"));
         }
         arithmetic::Series::from_coefficients(
@@ -107,8 +120,8 @@ impl TaylorPoint<'_> {
     const fn check(&self, shape: Shape) -> Result<()> {
         if self.current.len() != shape.rows
             || self.charge.len() != shape.rows
-            || self.conductance.len() != shape.matrices
-            || self.capacitance.len() != shape.matrices
+            || self.conductance.len() != shape.conductance
+            || self.capacitance.len() != shape.capacitance
         {
             return Err(Error::Shape("Taylor output dimensions"));
         }
@@ -116,13 +129,12 @@ impl TaylorPoint<'_> {
     }
 
     fn point(&mut self, shape: Shape, degree: usize) -> Point<'_> {
-        let row = degree * shape.width;
-        let matrix = degree * shape.square;
+        let slice = |entries: usize| degree * entries..(degree + 1) * entries;
         Point {
-            current: &mut self.current[row..row + shape.width],
-            charge: &mut self.charge[row..row + shape.width],
-            conductance: &mut self.conductance[matrix..matrix + shape.square],
-            capacitance: &mut self.capacitance[matrix..matrix + shape.square],
+            current: &mut self.current[slice(shape.output.width)],
+            charge: &mut self.charge[slice(shape.output.width)],
+            conductance: &mut self.conductance[slice(shape.output.conductance)],
+            capacitance: &mut self.capacitance[slice(shape.output.capacitance)],
         }
     }
 }
@@ -140,13 +152,13 @@ pub struct TaylorBuffer {
 impl TaylorBuffer {
     /// # Errors
     /// Invalid dimensions/order, excessive buffer size, or allocation failure.
-    pub fn new(width: usize, order: usize) -> Result<Self> {
-        let shape = Shape::new(width, order)?;
+    pub fn new(output: OutputShape, order: usize) -> Result<Self> {
+        let shape = Shape::new(output, order)?;
         Ok(Self {
             current: allocate(shape.rows)?,
             charge: allocate(shape.rows)?,
-            conductance: allocate(shape.matrices)?,
-            capacitance: allocate(shape.matrices)?,
+            conductance: allocate(shape.conductance)?,
+            capacitance: allocate(shape.capacitance)?,
             guards: GuardTrace::default(),
         })
     }
@@ -193,7 +205,7 @@ impl<K: Kernel> Artifact<K> {
         if input.order > max_order {
             return Err(Error::Unsupported("physical Taylor order"));
         }
-        let shape = Shape::new(descriptor.equations.len(), input.order)?;
+        let shape = Shape::new(self.layout().shape(), input.order)?;
         if input.coefficients.len() != shape.rows {
             return Err(Error::Shape("Taylor input dimensions"));
         }
@@ -216,7 +228,7 @@ impl<K: Kernel> Artifact<K> {
             .and_then(|()| {
                 out.guards.validate(input.order)?;
                 for degree in 0..=input.order {
-                    out.point(shape, degree).validate(descriptor)?;
+                    out.point(shape, degree).validate(self.layout())?;
                 }
                 Ok(())
             });

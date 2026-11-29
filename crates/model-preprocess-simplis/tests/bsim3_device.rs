@@ -90,16 +90,23 @@ fn values(artifact: &HspiceBsim3Artifact) -> Vec<f64> {
 
 fn sample(artifact: &HspiceBsim3Artifact, temperature: f64, voltage: &[f64]) -> Result<Vec<f64>> {
     let candidate = artifact.artifact.prepare(&values(artifact), temperature)?;
-    let mut buffer = PointBuffer::new(voltage.len())?;
+    let mut buffer = PointBuffer::new(artifact.artifact.layout().shape())?;
     let mut out = buffer.point();
     artifact.artifact.evaluate(&candidate, voltage, &mut out)?;
-    let arrays = [
-        &*out.current,
-        &*out.charge,
-        &*out.conductance,
-        &*out.capacitance,
-    ];
-    Ok(arrays.into_iter().flatten().copied().collect())
+    let n = voltage.len();
+    let mut result = out.current.to_vec();
+    result.extend_from_slice(out.charge);
+    for (layout, values) in [
+        (artifact.artifact.layout().conductance(), &*out.conductance),
+        (artifact.artifact.layout().capacitance(), &*out.capacitance),
+    ] {
+        let start = result.len();
+        result.resize(start + n * n, 0.);
+        for ([r, c], &v) in layout.entries().zip(values) {
+            result[start + r * n + c] = v;
+        }
+    }
+    Ok(result)
 }
 
 fn compare_artifacts(

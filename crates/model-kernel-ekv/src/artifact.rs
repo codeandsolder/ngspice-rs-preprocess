@@ -98,6 +98,7 @@ pub fn artifact(
             family: "ekv26_intrinsic".into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: crate::assembly::intrinsic(),
             equations,
             parameters,
             charge: Capability::Computed,
@@ -150,7 +151,7 @@ impl Kernel for IntrinsicKernel {
     ) -> Result<()> {
         if out.current.len() != 4
             || out.charge.len() != 4
-            || out.conductance.len() != 16
+            || out.conductance.len() != 12
             || out.capacitance.len() != 16
         {
             return Err(Error::Shape("EKV intrinsic point"));
@@ -158,8 +159,15 @@ impl Kernel for IntrinsicKernel {
         let linear = instance.intrinsic.linearize(bias(coordinates)?)?;
         out.current.copy_from_slice(&linear.point.current);
         out.charge.copy_from_slice(&linear.point.charge);
-        out.conductance
-            .copy_from_slice(linear.conductance.as_flattened());
+        for (target, row) in out
+            .conductance
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(crate::assembly::CURRENT_ROWS)
+        {
+            target.copy_from_slice(&linear.conductance[row]);
+        }
         out.capacitance
             .copy_from_slice(linear.capacitance.as_flattened());
         Ok(())

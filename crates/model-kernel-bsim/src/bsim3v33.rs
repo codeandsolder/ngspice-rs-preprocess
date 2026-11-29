@@ -19,7 +19,7 @@ use model_kernel_api::{
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit};
+use super::{Layout, SeriesNodes, assembly::QuasiStaticAssembly, noise::emit};
 
 /// An immutable occurrence artifact with a frozen series-node layout.
 #[derive(Debug)]
@@ -29,6 +29,7 @@ pub struct Bsim3V33Kernel {
     template: BoundParameters,
     real_names: Vec<&'static str>,
     layout: Layout,
+    assembly: QuasiStaticAssembly,
     charge_mode: ChargeMode,
 }
 
@@ -197,10 +198,12 @@ fn compile(
         default: gmin,
         changes_topology: false,
     });
+    let (jacobians, assembly) = QuasiStaticAssembly::bind(layout, charge_mode.available())?;
     let descriptor = Descriptor {
         family: "bsim3v33".into(),
         fingerprint,
         abi: ABI_VERSION,
+        jacobians,
         taylor: TaylorCapability::Unavailable,
         equations: layout.equations(),
         parameters,
@@ -225,6 +228,7 @@ fn compile(
             template: template.clone(),
             real_names,
             layout,
+            assembly,
             charge_mode,
         },
         Bsim3V33Prepared {
@@ -406,6 +410,7 @@ impl ObservedKernel for Bsim3V33Kernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<Self::Observations> {
+        out.check_shape(self.assembly.shape)?;
         let rows = self.rows();
         let (physical, observation) = prepared
             .physical
@@ -413,34 +418,43 @@ impl ObservedKernel for Bsim3V33Kernel {
             .map_err(|error| physical_error(&error))?;
         out.current.fill(0.);
         out.conductance.fill(0.);
-        let width = self.layout.width;
         for (i, row) in rows.into_iter().enumerate() {
             out.current[row] = physical.current[i];
-            for (j, column) in rows.into_iter().enumerate() {
-                out.conductance[row * width + column] = physical.conductance[i][j];
+        }
+        for (i, slots) in [0, 2, 3].into_iter().zip(&self.assembly.current) {
+            for (&slot, &value) in slots.iter().zip(&physical.conductance[i]) {
+                out.conductance[slot] = value;
             }
         }
         if let Some(storage) = physical.storage {
+            let charge = self
+                .assembly
+                .charge
+                .ok_or(Error::Schema("unexpected BSIM3 storage"))?;
             out.charge.fill(0.);
             out.capacitance.fill(0.);
             for (i, row) in rows.into_iter().enumerate() {
                 out.charge[row] = storage.charge[i];
-                for (j, column) in rows.into_iter().enumerate() {
-                    out.capacitance[row * width + column] = storage.capacitance[i][j];
+                for j in 0..4 {
+                    out.capacitance[charge[i][j]] = storage.capacitance[i][j];
                 }
             }
         }
         let setup = prepared.physical.setup();
-        for (external, inner, conductance) in [
+        for (index, (external, inner, conductance)) in [
             (0, self.layout.drain, setup.drain_conductance),
             (2, self.layout.source, setup.source_conductance),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Some(branch) = self.assembly.series[index] else {
+                continue;
+            };
             let g = setup.multiplier * conductance;
-            branch(
+            branch.stamp(
                 out.current,
                 out.conductance,
-                external,
-                inner,
                 g * (coordinates[external] - coordinates[inner]),
                 g,
             );

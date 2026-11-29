@@ -11,12 +11,13 @@ use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 
 pub mod batch;
+pub mod layout;
 pub mod noise;
 pub mod taylor;
 pub mod trial;
 
 /// Interface revision, independent of any model-family revision.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// A missing contribution is not a known physical zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +75,7 @@ pub struct Descriptor {
     pub fingerprint: [u8; 16],
     pub abi: u32,
     pub equations: Vec<Equation>,
+    pub jacobians: layout::JacobianStructure,
     pub parameters: Vec<Parameter>,
     pub charge: Capability,
     pub noise: Capability,
@@ -140,7 +142,8 @@ impl Descriptor {
         {
             return Err(Error::Schema("version, identity or equation dimensions"));
         }
-        self.taylor.validate(n, self.charge)?;
+        self.taylor
+            .validate(self.jacobians.shape(n)?, self.charge)?;
         for (i, row) in self.equations.iter().enumerate() {
             if !valid_name(&row.name)
                 || self.equations[..i]
@@ -173,7 +176,8 @@ fn allocate(len: usize) -> Result<Vec<f64>> {
     Ok(values)
 }
 
-/// A borrowed row-major output. All coordinates and equations use descriptor order.
+/// Borrowed physical output. Vectors use descriptor order; Jacobians use
+/// the artifact's declared matrix slot order.
 pub struct Point<'a> {
     pub current: &'a mut [f64],
     pub conductance: &'a mut [f64],
@@ -181,23 +185,20 @@ pub struct Point<'a> {
     pub capacitance: &'a mut [f64],
 }
 
-fn balanced(values: impl Iterator<Item = f64> + Clone) -> bool {
-    // Scale BEFORE summation: two near-MAX terms must not overflow the
-    // conservation tolerance into infinity and accidentally pass.
-    let max = values
-        .clone()
-        .fold(0_f64, |max, value| max.max(value.abs()));
-    if max == 0. {
-        return true;
-    }
-    let (sum, norm) = values.fold((0_f64, 0_f64), |(sum, norm), value| {
-        let normalized = value / max;
-        (sum + normalized, norm + normalized.abs())
-    });
-    sum.abs() <= 1e-12 * norm
-}
-
 impl Point<'_> {
+    /// # Errors
+    /// Output storage does not match the bound layout.
+    pub const fn check_shape(&self, shape: layout::OutputShape) -> Result<()> {
+        if self.current.len() != shape.width
+            || self.charge.len() != shape.width
+            || self.conductance.len() != shape.conductance
+            || self.capacitance.len() != shape.capacitance
+        {
+            return Err(Error::Shape("point dimensions"));
+        }
+        Ok(())
+    }
+
     /// Initialize complete output arrays, including known-zero storage.
     pub fn reset(&mut self, charge: Capability) {
         self.current.fill(f64::NAN);
@@ -216,53 +217,43 @@ impl Point<'_> {
     ///
     /// # Errors
     /// Shape, incomplete output, declared-zero violation or conservation.
-    pub fn validate(&self, descriptor: &Descriptor) -> Result<()> {
-        let n = descriptor.equations.len();
-        let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
-        if self.current.len() != n
-            || self.charge.len() != n
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
-        {
-            return Err(Error::Shape("point dimensions"));
-        }
-        let electrical = || {
-            descriptor
-                .equations
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.kind == EquationKind::Electrical)
-                .map(|(index, _)| index)
-        };
+    pub fn validate(&self, layout: &layout::OutputLayout) -> Result<()> {
+        self.check_shape(layout.shape())?;
+        self.validate_bound(layout)
+    }
+
+    fn validate_bound(&self, layout: &layout::OutputLayout) -> Result<()> {
         let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
-        let conserved = |values: &[f64], derivatives: &[f64]| {
-            balanced(electrical().map(|row| values[row]))
-                && (0..n).all(|col| balanced(electrical().map(|row| derivatives[row * n + col])))
-                && (0..n).all(|row| balanced(electrical().map(|col| derivatives[row * n + col])))
-        };
         if !finite(self.current) || !finite(self.conductance) {
             return Err(Error::Domain(
                 "incomplete static residual or Jacobian".into(),
             ));
         }
-        if !conserved(self.current, self.conductance) {
+        if !layout.conserved(self.current, self.conductance, false) {
             return Err(Error::Conservation);
         }
-        if descriptor.charge != Capability::Unavailable {
-            if !finite(self.charge) || !finite(self.capacitance) {
-                return Err(Error::Domain("incomplete storage or Jacobian".into()));
-            }
-            if descriptor.charge == Capability::Zero
-                && self
+        match layout.charge() {
+            Capability::Unavailable => {}
+            Capability::Zero => {
+                if self
                     .charge
                     .iter()
                     .chain(self.capacitance.iter())
                     .any(|v| *v != 0.)
-            {
-                return Err(Error::Domain("nonzero declared-zero storage".into()));
+                {
+                    if !finite(self.charge) || !finite(self.capacitance) {
+                        return Err(Error::Domain("incomplete storage or Jacobian".into()));
+                    }
+                    return Err(Error::Domain("nonzero declared-zero storage".into()));
+                }
             }
-            if !conserved(self.charge, self.capacitance) {
-                return Err(Error::Conservation);
+            Capability::Computed => {
+                if !finite(self.charge) || !finite(self.capacitance) {
+                    return Err(Error::Domain("incomplete storage or Jacobian".into()));
+                }
+                if !layout.conserved(self.charge, self.capacitance, true) {
+                    return Err(Error::Conservation);
+                }
             }
         }
         Ok(())
@@ -281,15 +272,12 @@ pub struct PointBuffer {
 impl PointBuffer {
     /// # Errors
     /// Dimension overflow or allocation failure.
-    pub fn new(width: usize) -> Result<Self> {
-        let n = width
-            .checked_mul(width)
-            .ok_or(Error::Shape("point dimensions"))?;
+    pub fn new(shape: layout::OutputShape) -> Result<Self> {
         Ok(Self {
-            current: allocate(width)?,
-            conductance: allocate(n)?,
-            charge: allocate(width)?,
-            capacitance: allocate(n)?,
+            current: allocate(shape.width)?,
+            conductance: allocate(shape.conductance)?,
+            charge: allocate(shape.width)?,
+            capacitance: allocate(shape.capacitance)?,
         })
     }
 
@@ -447,6 +435,7 @@ pub trait ObservedNoiseKernel: Kernel {
 #[derive(Debug)]
 pub struct Artifact<K: Kernel> {
     descriptor: Descriptor,
+    layout: layout::OutputLayout,
     kernel: K,
 }
 
@@ -511,7 +500,12 @@ impl<K: Kernel> Artifact<K> {
     /// Invalid metadata.
     pub fn new(descriptor: Descriptor, kernel: K) -> Result<Arc<Self>> {
         descriptor.validate()?;
-        Ok(Arc::new(Self { descriptor, kernel }))
+        let layout = layout::OutputLayout::new(&descriptor);
+        Ok(Arc::new(Self {
+            descriptor,
+            layout,
+            kernel,
+        }))
     }
 
     /// Bind an already prepared reference candidate to its exact artifact.
@@ -537,6 +531,11 @@ impl<K: Kernel> Artifact<K> {
     #[must_use = "the descriptor defines the artifact binding contract"]
     pub const fn descriptor(&self) -> &Descriptor {
         &self.descriptor
+    }
+
+    #[must_use = "the immutable layout determines numerical output and stamping slots"]
+    pub const fn layout(&self) -> &layout::OutputLayout {
+        &self.layout
     }
 
     /// Prepare a candidate without editing another candidate's data or history.
@@ -623,18 +622,10 @@ impl<K: Kernel> Artifact<K> {
         evaluate: impl FnOnce(&mut Point<'_>) -> Result<T>,
     ) -> Result<T> {
         self.check_coordinates(coordinates)?;
-        let n = coordinates.len();
-        let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
-        if out.current.len() != n
-            || out.charge.len() != n
-            || out.conductance.len() != entries
-            || out.capacitance.len() != entries
-        {
-            return Err(Error::Shape("point dimensions"));
-        }
+        out.check_shape(self.layout.shape())?;
         out.reset(self.descriptor.charge);
         let result = evaluate(out)?;
-        out.validate(&self.descriptor)?;
+        out.validate(&self.layout)?;
         Ok(result)
     }
 

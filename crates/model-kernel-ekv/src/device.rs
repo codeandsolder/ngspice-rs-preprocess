@@ -125,6 +125,7 @@ impl Layout {
 pub struct DeviceKernel {
     device: Device,
     layout: Layout,
+    assembly: crate::assembly::Plan,
 }
 
 #[derive(Debug)]
@@ -170,9 +171,11 @@ impl Device {
             return Err(Error::Domain("invalid EKV device parameters".into()));
         }
         let (layout, equations) = Layout::new(self.resistance);
+        let (jacobians, assembly) = crate::assembly::Plan::bind(layout.inner, layout.width)?;
         let kernel = DeviceKernel {
             device: self,
             layout,
+            assembly,
         };
         let values = [
             geometry.length,
@@ -193,6 +196,7 @@ impl Device {
         Artifact::new(
             Descriptor {
                 abi: ABI_VERSION,
+                jacobians,
                 family: "ekv26".into(),
                 fingerprint,
                 equations,
@@ -215,23 +219,6 @@ impl Device {
             kernel,
         )
     }
-}
-
-fn stamp(
-    values: &mut [f64],
-    matrix: &mut [f64],
-    width: usize,
-    ends: [usize; 2],
-    value: f64,
-    slope: f64,
-) {
-    let [p, n] = ends;
-    values[p] += value;
-    values[n] -= value;
-    matrix[p * width + p] += slope;
-    matrix[p * width + n] -= slope;
-    matrix[n * width + p] -= slope;
-    matrix[n * width + n] += slope;
 }
 
 fn noise_branch(sink: &mut dyn Sink, name: &str, ends: [usize; 2], density: f64) -> Result<()> {
@@ -319,15 +306,8 @@ impl Kernel for DeviceKernel {
         out: &mut Point<'_>,
     ) -> Result<()> {
         let layout = self.layout;
-        let width = layout.width;
         let voltage = layout.bias(coordinates)?;
-        if out.current.len() != width
-            || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
-        {
-            return Err(Error::Shape("EKV device output"));
-        }
+        out.check_shape(self.assembly.shape)?;
         let linear = instance.channel.linearize(voltage)?;
         out.current.fill(0.);
         out.charge.fill(0.);
@@ -336,9 +316,16 @@ impl Kernel for DeviceKernel {
         for (r, row) in layout.inner.into_iter().enumerate() {
             out.current[row] = linear.point.current[r];
             out.charge[row] = linear.point.charge[r];
-            for (c, col) in layout.inner.into_iter().enumerate() {
-                out.conductance[row * width + col] = linear.conductance[r][c];
-                out.capacitance[row * width + col] = linear.capacitance[r][c];
+            for c in 0..4 {
+                out.capacitance[self.assembly.charge[r][c]] = linear.capacitance[r][c];
+            }
+        }
+        for (row, slots) in crate::assembly::CURRENT_ROWS
+            .into_iter()
+            .zip(&self.assembly.current)
+        {
+            for (&slot, &value) in slots.iter().zip(&linear.conductance[row]) {
+                out.conductance[slot] = value;
             }
         }
         let [drain, gate, source, bulk] = layout.inner;
@@ -346,52 +333,42 @@ impl Kernel for DeviceKernel {
         for (i, terminal) in [drain, source].into_iter().enumerate() {
             let eval = instance.junctions[i]
                 .evaluate(sign * (coordinates[bulk] - coordinates[terminal]))?;
-            stamp(
+            self.assembly.junction_current[i].stamp(
                 out.current,
                 out.conductance,
-                width,
-                [bulk, terminal],
                 sign * eval.current,
                 eval.conductance,
             );
-            stamp(
+            self.assembly.junction_charge[i].stamp(
                 out.charge,
                 out.capacitance,
-                width,
-                [bulk, terminal],
                 sign * eval.charge,
                 eval.capacitance,
             );
         }
         for (i, terminal) in [drain, source, bulk].into_iter().enumerate() {
             let capacitance = instance.overlap[i];
-            stamp(
+            self.assembly.overlap[i].stamp(
                 out.charge,
                 out.capacitance,
-                width,
-                [gate, terminal],
                 capacitance * (coordinates[gate] - coordinates[terminal]),
                 capacitance,
             );
         }
         for (i, inner) in layout.inner.into_iter().enumerate() {
-            if i != inner {
+            if let Some(branch) = self.assembly.series[i] {
                 let conductance = instance.series_conductance[i];
-                stamp(
+                branch.stamp(
                     out.current,
                     out.conductance,
-                    width,
-                    [i, inner],
                     conductance * (coordinates[i] - coordinates[inner]),
                     conductance,
                 );
             }
         }
-        stamp(
+        self.assembly.shunt.stamp(
             out.current,
             out.conductance,
-            width,
-            [drain, source],
             instance.shunt * (coordinates[drain] - coordinates[source]),
             instance.shunt,
         );

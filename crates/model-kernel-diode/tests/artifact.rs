@@ -60,7 +60,7 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
         let mut x = [0.6, 0., 0.52][..width].to_vec();
         let anode = if width == 3 { 2 } else { 0 };
         let expected = local.evaluate(x[anode] - x[1])?;
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(compiled.layout().shape())?;
         compiled.evaluate(&candidate, &x, &mut buffer.point())?;
         let point = buffer.point();
         close(point.current[1], -expected.current, 1e-15, 1e-12)?;
@@ -73,8 +73,17 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
                 1e-12,
             )?;
         }
-        let jacobian = point.conductance.to_vec();
-        let storage = point.capacitance.to_vec();
+        let dense = |layout: &model_kernel_api::layout::MatrixLayout, values: &[f64]| {
+            let mut dense = vec![0.; width * width];
+            for ([row, column], &value) in layout.entries().zip(values) {
+                dense[row * width + column] = value;
+            }
+            dense
+        };
+        let jacobian = dense(compiled.layout().conductance(), point.conductance);
+        let storage = dense(compiled.layout().capacitance(), point.capacitance);
+        assert_eq!(point.conductance.len(), if width == 3 { 7 } else { 4 });
+        assert_eq!(point.capacitance.len(), 4);
         let step = 1e-6;
         for col in 0..width {
             let original = x[col];
@@ -148,7 +157,7 @@ fn candidate_temperature_policy_and_topology() -> Result<()> {
     let short = artifact(model, zero, [3; 16])?;
     assert_eq!(short.descriptor().equations.len(), 2);
     assert!(short.prepare(&[1., 1., 1e-12, 0., 304.15], 340.).is_err());
-    let mut buffer = PointBuffer::new(3)?;
+    let mut buffer = PointBuffer::new(compiled.layout().shape())?;
     compiled.evaluate(&regular, &[0.4, 0., 0.3], &mut buffer.point())?;
     close(buffer.point().current[0], 0.1, 1e-15, 1e-12)?;
     Ok(())
@@ -187,7 +196,7 @@ fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<
             .collect::<Vec<_>>(),
         ["l", "w", "m", "n"]
     );
-    let mut buffer = PointBuffer::new(2)?;
+    let mut buffer = PointBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?)?;
     for [length, width, multiplier, series] in [
         [2., 3., 1., 1.],
         [0., 3., 2., 2.],
@@ -262,7 +271,7 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                     coefficients[anode] = bias;
                     coefficients[width + anode] = slope;
                     coefficients[2 * width + anode] = 0.001;
-                    let mut series_buffer = TaylorBuffer::new(width, ORDER)?;
+                    let mut series_buffer = TaylorBuffer::new(compiled.layout().shape(), ORDER)?;
                     compiled.evaluate_taylor(
                         &prepared,
                         TaylorInput {
@@ -272,7 +281,7 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                         &mut series_buffer.point(),
                     )?;
                     let series_point = series_buffer.point();
-                    let mut scalar = PointBuffer::new(width)?;
+                    let mut scalar = PointBuffer::new(compiled.layout().shape())?;
                     for tau in [0., 0.125, 0.5] {
                         let reconstruct = |coeff: &[f64], stride: usize, i: usize| -> f64 {
                             (0..=ORDER)
@@ -290,13 +299,13 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                             (
                                 &*series_point.conductance,
                                 &*scalar_point.conductance,
-                                width * width,
+                                compiled.layout().conductance().len(),
                                 1e-13,
                             ),
                             (
                                 &*series_point.capacitance,
                                 &*scalar_point.capacitance,
-                                width * width,
+                                compiled.layout().capacitance().len(),
                                 1e-21,
                             ),
                         ] {
@@ -334,7 +343,8 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
         order: MAX_ORDER,
         coefficients: &x,
     };
-    let mut buffer = TaylorBuffer::new(2, MAX_ORDER)?;
+    let mut buffer =
+        TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?, MAX_ORDER)?;
     for (lane, area) in [(0, 1.), (1, 2.)] {
         tile.evaluate_lane_taylor(lane, input, &mut buffer.point())?;
         let p = buffer.point();
@@ -380,7 +390,7 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
     ])?;
     let a = artifact(model, Instance::default(), [10; 16])?;
     let prepared = a.prepare(&[1., 1., 0., 0.], 300.15)?;
-    let mut buffer = TaylorBuffer::new(2, 4)?;
+    let mut buffer = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?, 4)?;
     for slope in [-0.1, 0.1] {
         let coefficients = [0., 0., slope, 0., 0., 0., 0., 0., 0., 0.];
         a.evaluate_taylor(
@@ -424,7 +434,8 @@ fn scaled_exponential_series_avoids_unscaled_overflow() -> Result<()> {
     let mut x = vec![0.; 2 * (MAX_ORDER + 1)];
     x[0] = 700. * vt;
     x[2] = 100. * vt;
-    let mut output = TaylorBuffer::new(2, MAX_ORDER)?;
+    let mut output =
+        TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?, MAX_ORDER)?;
     a.evaluate_taylor(
         &p,
         TaylorInput {
@@ -469,7 +480,7 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
         let tile = PreparedTile::new(&a, &[(&[1., 1., 0., 0.], 300.15)])?;
         let width = a.descriptor().equations.len();
         let anode = if width == 3 { 2 } else { 0 };
-        let mut buffer = TaylorBuffer::new(width, 3)?;
+        let mut buffer = TaylorBuffer::new(a.layout().shape(), 3)?;
         for (bias, site) in [(0., 0), (0.4, 1)] {
             for slope in [-0.03, 0., 0.03] {
                 let mut x = vec![0.; width * 4];
@@ -512,7 +523,7 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
     let model = compile_simetrix([("IS", 1e-12), ("CJO", 20e-12), ("M", 0.)])?;
     let a = artifact(model, Instance::default(), [14; 16])?;
     let p = a.prepare(&[1., 1., 0., 0.], 300.15)?;
-    let mut buffer = TaylorBuffer::new(2, 1)?;
+    let mut buffer = TaylorBuffer::new(model_kernel_api::layout::OutputShape::dense(2)?, 1)?;
     a.evaluate_taylor(
         &p,
         TaylorInput {

@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use crate::{
-    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, allocate, noise,
+    Artifact, Capability, Error, Kernel, Point, Prepared, Result, allocate,
+    layout::{OutputLayout, OutputShape},
+    noise,
 };
 
 /// Persistent contiguous output buffers for a homogeneous tile.
 #[derive(Debug)]
 pub struct BatchOutput {
-    width: usize,
+    shape: OutputShape,
     lanes: usize,
     pub current: Vec<f64>,
     pub conductance: Vec<f64>,
@@ -21,23 +23,22 @@ pub struct BatchOutput {
 impl BatchOutput {
     /// # Errors
     /// Invalid dimensions, overflow or allocation.
-    pub fn new(width: usize, lanes: usize) -> Result<Self> {
-        if width < 2 || lanes == 0 {
+    pub fn new(shape: OutputShape, lanes: usize) -> Result<Self> {
+        if shape.width < 2 || lanes == 0 {
             return Err(Error::Shape("batch dimensions"));
         }
-        let cells = width
-            .checked_mul(lanes)
-            .ok_or(Error::Shape("batch dimensions"))?;
-        let entries = cells
-            .checked_mul(width)
-            .ok_or(Error::Shape("batch dimensions"))?;
+        let count = |entries: usize| {
+            entries
+                .checked_mul(lanes)
+                .ok_or(Error::Shape("batch dimensions"))
+        };
         Ok(Self {
-            width,
+            shape,
             lanes,
-            current: allocate(cells)?,
-            conductance: allocate(entries)?,
-            charge: allocate(cells)?,
-            capacitance: allocate(entries)?,
+            current: allocate(count(shape.width)?)?,
+            conductance: allocate(count(shape.conductance)?)?,
+            charge: allocate(count(shape.width)?)?,
+            capacitance: allocate(count(shape.capacitance)?)?,
         })
     }
 
@@ -48,7 +49,7 @@ impl BatchOutput {
 
     #[must_use = "the coordinate width determines the batch shape"]
     pub const fn width(&self) -> usize {
-        self.width
+        self.shape.width
     }
 
     /// # Errors
@@ -57,35 +58,25 @@ impl BatchOutput {
         if lane >= self.lanes {
             return Err(Error::Shape("batch lane"));
         }
-        let row = lane * self.width..(lane + 1) * self.width;
-        let jac = row.start * self.width..row.end * self.width;
-        Ok(Point {
-            current: self
-                .current
-                .get_mut(row.clone())
-                .ok_or(Error::Shape("batch current"))?,
-            charge: self
-                .charge
-                .get_mut(row)
-                .ok_or(Error::Shape("batch charge"))?,
-            conductance: self
-                .conductance
-                .get_mut(jac.clone())
-                .ok_or(Error::Shape("batch Jacobian"))?,
-            capacitance: self
-                .capacitance
-                .get_mut(jac)
-                .ok_or(Error::Shape("batch storage Jacobian"))?,
-        })
+        self.validate_shape()?;
+        Ok(self.bound_point(lane))
+    }
+
+    fn bound_point(&mut self, lane: usize) -> Point<'_> {
+        let slice = |entries: usize| lane * entries..(lane + 1) * entries;
+        Point {
+            current: &mut self.current[slice(self.shape.width)],
+            charge: &mut self.charge[slice(self.shape.width)],
+            conductance: &mut self.conductance[slice(self.shape.conductance)],
+            capacitance: &mut self.capacitance[slice(self.shape.capacitance)],
+        }
     }
 
     const fn validate_shape(&self) -> Result<()> {
-        let cells = self.width * self.lanes;
-        let entries = cells * self.width;
-        if self.current.len() != cells
-            || self.charge.len() != cells
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
+        if self.current.len() != self.shape.width * self.lanes
+            || self.charge.len() != self.shape.width * self.lanes
+            || self.conductance.len() != self.shape.conductance * self.lanes
+            || self.capacitance.len() != self.shape.capacitance * self.lanes
         {
             return Err(Error::Shape("batch buffer dimensions"));
         }
@@ -94,16 +85,20 @@ impl BatchOutput {
 
     fn reset(&mut self, capability: Capability) -> Result<()> {
         self.validate_shape()?;
-        for lane in 0..self.lanes {
-            self.point(lane)?.reset(capability);
+        Point {
+            current: &mut self.current,
+            charge: &mut self.charge,
+            conductance: &mut self.conductance,
+            capacitance: &mut self.capacitance,
         }
+        .reset(capability);
         Ok(())
     }
 
-    fn validate(&mut self, descriptor: &Descriptor) -> Result<()> {
+    fn validate(&mut self, layout: &OutputLayout) -> Result<()> {
         self.validate_shape()?;
         for lane in 0..self.lanes {
-            self.point(lane)?.validate(descriptor)?;
+            self.bound_point(lane).validate_bound(layout)?;
         }
         Ok(())
     }
@@ -372,8 +367,8 @@ impl<K: Kernel> PreparedTile<K> {
     pub fn evaluate(&self, coordinates: &[f64], out: &mut BatchOutput) -> Result<()> {
         let descriptor = self.artifact.descriptor();
         if self.data.len() != out.lanes
-            || descriptor.equations.len() != out.width
-            || coordinates.len() != out.width * out.lanes
+            || self.artifact.layout().shape() != out.shape
+            || coordinates.len() != out.shape.width * out.lanes
         {
             return Err(Error::Shape("tile input"));
         }
@@ -384,7 +379,7 @@ impl<K: Kernel> PreparedTile<K> {
         self.artifact
             .kernel
             .evaluate_batch(&self.data, coordinates, out)?;
-        out.validate(descriptor)
+        out.validate(self.artifact.layout())
     }
 }
 
@@ -398,15 +393,16 @@ pub fn evaluate_scalar_tile<K: Kernel + ?Sized>(
     coordinates: &[f64],
     out: &mut BatchOutput,
 ) -> Result<()> {
-    if prepared.len() != out.lanes || coordinates.len() != out.width * out.lanes {
+    if prepared.len() != out.lanes || coordinates.len() != out.shape.width * out.lanes {
         return Err(Error::Shape("scalar tile input"));
     }
+    out.validate_shape()?;
     for (lane, (instance, coords)) in prepared
         .iter()
-        .zip(coordinates.chunks_exact(out.width))
+        .zip(coordinates.chunks_exact(out.shape.width))
         .enumerate()
     {
-        kernel.evaluate(instance, coords, &mut out.point(lane)?)?;
+        kernel.evaluate(instance, coords, &mut out.bound_point(lane))?;
     }
     Ok(())
 }

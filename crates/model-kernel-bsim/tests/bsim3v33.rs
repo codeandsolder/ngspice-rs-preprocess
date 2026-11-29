@@ -118,14 +118,22 @@ fn sample(
     candidate: &Prepared<Bsim3V33Kernel>,
     bias: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(bias.len())?;
+    let mut buffer = PointBuffer::new(artifact.layout().shape())?;
     let mut out = buffer.point();
     artifact.evaluate(candidate, bias, &mut out)?;
+    let width = artifact.layout().shape().width();
+    let expand = |matrix: &model_kernel_api::layout::MatrixLayout, values: &[f64]| {
+        let mut dense = vec![0.; width * width];
+        for ([row, column], &value) in matrix.entries().zip(values) {
+            dense[row * width + column] = value;
+        }
+        dense
+    };
     Ok(Sample {
         current: out.current.to_vec(),
         charge: out.charge.to_vec(),
-        conductance: out.conductance.to_vec(),
-        capacitance: out.capacitance.to_vec(),
+        conductance: expand(artifact.layout().conductance(), out.conductance),
+        capacitance: expand(artifact.layout().capacitance(), out.capacitance),
     })
 }
 
@@ -888,7 +896,9 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
             assert_eq!(meta.vth0.to_bits(), physical.setup().vth0.to_bits());
             assert_eq!(meta.vcrit.to_bits(), physical.critical_voltage().to_bits());
             let width = model.descriptor().equations.len();
-            let mut buffer = PointBuffer::new(width)?;
+            assert_eq!(model.layout().conductance().len(), 12 + 3 * (width - 4));
+            assert_eq!(model.layout().capacitance().len(), 16);
+            let mut buffer = PointBuffer::new(model.layout().shape())?;
             for vds in [-0.8_f64, 0.8] {
                 let mut x = vec![0.; width];
                 x[0] = sign * vds;
@@ -904,8 +914,22 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
                 let out = buffer.point();
                 assert_eq!(out.current, expected.current);
                 assert_eq!(out.charge, expected.charge);
-                assert_eq!(out.conductance, expected.conductance);
-                assert_eq!(out.capacitance, expected.capacitance);
+                for ([r, c], &v) in model
+                    .layout()
+                    .conductance()
+                    .entries()
+                    .zip(out.conductance.iter())
+                {
+                    assert_eq!(v, expected.conductance[r * width + c]);
+                }
+                for ([r, c], &v) in model
+                    .layout()
+                    .capacitance()
+                    .entries()
+                    .zip(out.capacitance.iter())
+                {
+                    assert_eq!(v, expected.capacitance[r * width + c]);
+                }
             }
         }
     }
@@ -975,13 +999,15 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
             let prepared = static_model.prepare(&initial, 330.)?;
             let metadata = static_model.metadata(&prepared)?;
             assert!(!metadata.charge_mode.available());
+            assert!(static_model.layout().capacitance().is_empty());
+            assert_eq!(static_model.layout().conductance().len(), 18);
             assert!(metadata.charge_mode.require().is_err());
             for vds in [-0.8_f64, 0.8] {
                 let x = [vds, 1.6, 0., -0.3 + vds.min(0.), vds - 0.01, 0.01].map(|v| sign * v);
-                let mut buffer = PointBuffer::new(x.len())?;
+                let mut buffer = PointBuffer::new(static_model.layout().shape())?;
                 let point = static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?;
                 assert!(point.charge.is_none());
-                let mut reference = PointBuffer::new(x.len())?;
+                let mut reference = PointBuffer::new(qs.layout().shape())?;
                 let expected = qs.evaluate_observed(&qs_candidate, &x, &mut reference.point())?;
                 assert_eq!(point.dc, expected.dc);
                 let out = buffer.point();
@@ -1010,7 +1036,11 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
                     for row in 0..x.len() {
                         close(
                             "static Jacobian",
-                            out.conductance[row * x.len() + column],
+                            static_model
+                                .layout()
+                                .conductance()
+                                .slot(row, column)
+                                .map_or(0., |slot| out.conductance[slot]),
                             (p.current[row] - m.current[row]) / (2. * h),
                             2e-5,
                             1e-13,
@@ -1018,10 +1048,10 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
                     }
                 }
                 let hot = static_model.prepare(&initial, 360.)?;
-                let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
+                let changed = static_model.evaluate_observed(&hot, &x, &mut buffer.point())?;
                 assert_ne!(changed.dc, point.dc);
                 assert_eq!(
-                    static_model.evaluate_observed(&prepared, &x, &mut reference.point())?,
+                    static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?,
                     point
                 );
             }

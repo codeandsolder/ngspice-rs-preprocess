@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{
     artifact::{Frame, Instance, Model, Prepared, StructureKey, Trial},
     instance::Options,
-    nodal::Layout,
+    nodal::{Layout, structure::Plan},
     noise::{FlickerLocation, Output, ShotCovariance},
     topology::{Branch, Node},
 };
@@ -24,6 +24,7 @@ use crate::Temperature;
 pub struct HicumKernel {
     model: Model,
     layout: Layout,
+    plan: Plan,
     temperature_override: bool,
 }
 
@@ -35,7 +36,11 @@ pub struct BoundKernel {
 }
 
 impl BoundKernel {
-    fn evaluate(&self, coordinates: &[f64]) -> Result<(Prepared, Frame)> {
+    fn evaluate<M: super::nodal::Matrices>(
+        &self,
+        coordinates: &[f64],
+        matrices: M,
+    ) -> Result<(Prepared, Frame<M>)> {
         let mut source = [0.; super::nodal::MAX_UNKNOWN];
         let layout = self.instance.layout();
         let width = layout.count();
@@ -50,9 +55,12 @@ impl BoundKernel {
             self.baseline
         };
         let frame = prepared
-            .evaluate(Trial {
-                unknowns: &source[..width],
-            })
+            .evaluate(
+                Trial {
+                    unknowns: &source[..width],
+                },
+                matrices,
+            )
             .map_err(domain)?;
         Ok((prepared, frame))
     }
@@ -124,6 +132,7 @@ pub fn artifact(
 ) -> Result<Arc<Artifact<HicumKernel>>> {
     let instance = model.bind(ambient, reference).map_err(domain)?;
     let layout = instance.layout();
+    let plan = Plan::compile(layout)?;
     let mut parameters = vec![
         parameter("area", reference.area),
         parameter("multiplicity", reference.multiplicity),
@@ -149,6 +158,7 @@ pub fn artifact(
             family: "hicum2".into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: plan.structure.clone(),
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: equations(layout)?,
             parameters,
@@ -159,6 +169,7 @@ pub fn artifact(
         HicumKernel {
             model: *model,
             layout,
+            plan,
             temperature_override: reference.temp_celsius.is_some(),
         },
     )
@@ -281,26 +292,12 @@ impl Kernel for HicumKernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
+        out.check_shape(self.plan.shape)?;
         let n = self.layout.count();
-        if out.current.len() != n
-            || out.charge.len() != n
-            || out.conductance.len() != n * n
-            || out.capacitance.len() != n * n
-        {
-            return Err(Error::Shape("HICUM point"));
-        }
-        let (_, frame) = prepared.evaluate(coordinates)?;
+        let matrices = self.plan.target(out.conductance, out.capacitance);
+        let (_, frame) = prepared.evaluate(coordinates, matrices)?;
         out.current.copy_from_slice(&frame.local.current[..n]);
         out.charge.copy_from_slice(&frame.local.charge[..n]);
-        for (row, (conductance, capacitance)) in out
-            .conductance
-            .chunks_exact_mut(n)
-            .zip(out.capacitance.chunks_exact_mut(n))
-            .enumerate()
-        {
-            conductance.copy_from_slice(&frame.local.conductance[row][..n]);
-            capacitance.copy_from_slice(&frame.local.capacitance[row][..n]);
-        }
         Ok(())
     }
 
@@ -311,7 +308,14 @@ impl Kernel for HicumKernel {
         frequency: f64,
         sink: &mut dyn Sink,
     ) -> Result<()> {
-        let (prepared, frame) = prepared.evaluate(coordinates)?;
+        const MAX: usize = super::nodal::MAX_UNKNOWN * super::nodal::MAX_UNKNOWN;
+        let mut conductance = [0.; MAX];
+        let mut capacitance = [0.; MAX];
+        let matrices = self.plan.target(
+            &mut conductance[..self.plan.shape.conductance_entries()],
+            &mut capacitance[..self.plan.shape.capacitance_entries()],
+        );
+        let (prepared, frame) = prepared.evaluate(coordinates, matrices)?;
         let spectra = prepared
             .evaluate_noise(&frame.operating, frequency)
             .map_err(domain)?;

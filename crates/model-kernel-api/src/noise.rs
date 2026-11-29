@@ -55,8 +55,8 @@ impl Sink for CheckedSink<'_> {
             .injections
             .iter()
             .filter(|term| self.descriptor.equations[term.row].kind == EquationKind::Electrical);
-        if !crate::balanced(electrical.clone().map(|term| term.re))
-            || !crate::balanced(electrical.map(|term| term.im))
+        if !crate::layout::balanced(electrical.clone().map(|term| term.re))
+            || !crate::layout::balanced(electrical.map(|term| term.im))
         {
             return Err(Error::Conservation);
         }

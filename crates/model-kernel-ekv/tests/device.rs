@@ -127,7 +127,7 @@ fn independent_device_matrices() -> std::result::Result<(), Box<dyn std::error::
         for model in [device(polarity), source_device(polarity)?] {
             let artifact = model.artifact(GEOMETRY, [3; 16])?;
             let prepared = artifact.prepare(&SLOTS, 300.15)?;
-            let mut buffer = PointBuffer::new(8)?;
+            let mut buffer = PointBuffer::new(artifact.layout().shape())?;
             let mut point = buffer.point();
             artifact.evaluate(&prepared, &voltage, &mut point)?;
             for r in 0..8 {
@@ -138,13 +138,21 @@ fn independent_device_matrices() -> std::result::Result<(), Box<dyn std::error::
                     point.current[r]
                 );
                 let expected = val(18 + 2 * r)?;
-                let actual = point.conductance[r * 8 + column];
+                let actual = artifact
+                    .layout()
+                    .conductance()
+                    .slot(r, column)
+                    .map_or(0., |slot| point.conductance[slot]);
                 assert!(
                     (actual - expected).abs() <= expected.abs().mul_add(4e-6, 2e-12),
                     "G {r} {column}: {actual:.12e} != {expected:.12e}, {line}"
                 );
                 let expected = val(19 + 2 * r)?;
-                let actual = point.capacitance[r * 8 + column];
+                let actual = artifact
+                    .layout()
+                    .capacitance()
+                    .slot(r, column)
+                    .map_or(0., |slot| point.capacitance[slot]);
                 assert!(
                     (actual - expected).abs() <= expected.abs().mul_add(4e-6, 2e-24),
                     "C {r} {column}: {actual:.12e} != {expected:.12e}, {line}"
@@ -184,6 +192,9 @@ fn structural_nodes_and_noise() -> Result<()> {
         let desc = artifact.descriptor();
         let width = 4 + mask.count_ones() as usize;
         assert_eq!(desc.equations.len(), width);
+        let g = 12 + 3 * mask.count_ones() as usize + usize::from(mask & 2 != 0);
+        assert_eq!(artifact.layout().conductance().len(), g);
+        assert_eq!(artifact.layout().capacitance().len(), 16);
         assert!(
             desc.equations[..4]
                 .iter()
@@ -199,7 +210,7 @@ fn structural_nodes_and_noise() -> Result<()> {
         let mut voltage = vec![0.; width];
         voltage[0] = 1.;
         voltage[1] = 0.7;
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(artifact.layout().shape())?;
         artifact.evaluate(&prepared, &voltage, &mut buffer.point())?;
         let mut sink = NoiseCollector::default();
         artifact.evaluate_noise(&prepared, &voltage, 1000., &mut sink)?;
@@ -240,7 +251,7 @@ fn trial_limiting_preserves_series_nodes_and_exact_residuals() -> Result<()> {
             assert!(actual[i].abs() < raw[i].abs());
             assert!(actual[i] * sign < 0.);
         }
-        let mut point = PointBuffer::new(8)?;
+        let mut point = PointBuffer::new(artifact.layout().shape())?;
         artifact.evaluate(&prepared, &actual, &mut point.point())?;
         let outcome = artifact.linearize_trial(
             &prepared,

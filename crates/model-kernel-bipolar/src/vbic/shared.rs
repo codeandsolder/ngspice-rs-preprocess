@@ -2,7 +2,7 @@
 
 use super::{
     binding,
-    device::{self, Layout, Node},
+    device::{self, Layout, Node, Plan},
 };
 use crate::Temperature;
 use model_kernel_api::{
@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub struct VbicKernel {
     model: binding::Model,
     layout: Layout,
+    plan: Arc<Plan>,
     temperature_override: bool,
 }
 
@@ -70,8 +71,9 @@ pub fn artifact(
     ambient: Temperature,
     reference: binding::Instance,
 ) -> Result<Arc<Artifact<VbicKernel>>> {
-    let prepared = device::Prepared::new(model, reference, ambient)?;
-    let layout = prepared.layout();
+    let layout = Layout::new(model);
+    let plan = Arc::new(Plan::compile(layout)?);
+    device::Prepared::new_bound(model, reference, ambient, Arc::clone(&plan))?;
     let mut parameters = vec![
         ("area", reference.area()),
         ("multiplicity", reference.multiplicity()),
@@ -95,6 +97,7 @@ pub fn artifact(
             family: "vbic".into(),
             fingerprint,
             abi: ABI_VERSION,
+            jacobians: plan.structure.clone(),
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
             equations: equations(layout)?,
             parameters: parameters
@@ -112,6 +115,7 @@ pub fn artifact(
         VbicKernel {
             model: *model,
             layout,
+            plan,
             temperature_override: reference.temperature_celsius().is_some(),
         },
     )
@@ -126,10 +130,11 @@ impl Kernel for VbicKernel {
             _ => return Err(Error::Shape("VBIC parameters")),
         };
         let instance = binding::Instance::new(area, m, temp, delta).map_err(domain)?;
-        device::Prepared::new(
+        device::Prepared::new_bound(
             &self.model,
             instance,
             Temperature::new(ambient_kelvin).map_err(domain)?,
+            Arc::clone(&self.plan),
         )
     }
     fn evaluate(
@@ -157,8 +162,8 @@ impl Kernel for VbicKernel {
         let mut point = Point {
             current: &mut current[..n],
             charge: &mut charge[..n],
-            conductance: &mut conductance[..n * n],
-            capacitance: &mut capacitance[..n * n],
+            conductance: &mut conductance[..self.plan.shape.conductance_entries()],
+            capacitance: &mut capacitance[..self.plan.shape.capacitance_entries()],
         };
         let op = prepared.evaluate(coordinates, &mut point)?;
         let spectrum = prepared.noise(op, frequency).map_err(domain)?;

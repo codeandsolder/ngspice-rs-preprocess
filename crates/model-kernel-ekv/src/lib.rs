@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact;
+mod assembly;
 mod channel;
 pub mod device;
 pub mod geometry;
