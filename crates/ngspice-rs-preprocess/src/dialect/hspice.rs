@@ -236,6 +236,7 @@ fn project_linked_row(
 struct DeckOptions {
     root_language: SourceDialect,
     temperature_sweep: bool,
+    swept_root_parameters: BTreeSet<String>,
     nominal_temperature: bool,
     temperature: bool,
     depth: usize,
@@ -1057,7 +1058,7 @@ fn lower_expansion(
     statements: &[ScopedStatement],
     input_origins: Vec<OriginLine>,
     target: ModelTarget,
-    temperature_sweep: bool,
+    sweep_targets: Vec<model_analysis_plan::sweep::SweepTarget>,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<LoweredExpansion> {
@@ -1089,7 +1090,17 @@ fn lower_expansion(
             state: DeckOptions {
                 model_target: target,
                 root_language,
-                temperature_sweep,
+                temperature_sweep: sweep_targets
+                    .contains(&model_analysis_plan::sweep::SweepTarget::Temperature),
+                swept_root_parameters: sweep_targets
+                    .into_iter()
+                    .filter_map(|target| match target {
+                        model_analysis_plan::sweep::SweepTarget::Parameter { name } => {
+                            Some(name.to_ascii_lowercase())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
                 ..DeckOptions::default()
             },
         },
@@ -1330,7 +1341,7 @@ pub fn prepare_foreign_root(
         budget,
     )?;
     ensure!(
-        !has_sweep_target(captured.as_ref(), |target| matches!(
+        !captured_sweep_targets(captured.as_ref()).any(|target| matches!(
             target,
             model_analysis_plan::sweep::SweepTarget::ModelParameter { .. }
         )),
@@ -1340,22 +1351,24 @@ pub fn prepare_foreign_root(
     prepare_expansion(root, format, expansion, options, captured, budget)
 }
 
-fn has_sweep_target(
+fn captured_sweep_targets(
     plan: Option<&analysis_plan::AnalysisPlan>,
-    predicate: impl Fn(&model_analysis_plan::sweep::SweepTarget) -> bool,
-) -> bool {
+) -> impl Iterator<Item = &model_analysis_plan::sweep::SweepTarget> {
     use model_analysis_plan::Directive;
-    plan.is_some_and(|plan| {
-        plan.entries.iter().any(|entry| {
-            let matches = |axis: &model_analysis_plan::sweep::SweepAxis| predicate(&axis.target);
-            entry.independent_axes.iter().any(matches)
-                || match &entry.directive {
-                    Directive::Sweep { axis } => matches(axis),
-                    Directive::DcSweep { axes } => axes.iter().any(matches),
-                    _ => false,
-                }
+    plan.into_iter()
+        .flat_map(|plan| plan.entries.iter())
+        .flat_map(|entry| {
+            let axes = match &entry.directive {
+                Directive::Sweep { axis } => std::slice::from_ref(axis),
+                Directive::DcSweep { axes } => axes.as_slice(),
+                _ => &[],
+            };
+            entry
+                .independent_axes
+                .iter()
+                .chain(axes)
+                .map(|axis| &axis.target)
         })
-    })
 }
 
 fn prepare_expansion(
@@ -1385,13 +1398,16 @@ fn prepare_expansion(
             )
         })
         .transpose()?;
+    let sweep_targets = if let Some(targets) = &targets {
+        analysis::root_sweep_targets(&statements, targets, budget)?
+    } else {
+        captured_sweep_targets(captured.as_ref()).cloned().collect()
+    };
     let lowered = lower_expansion(
         &statements,
         origins,
         options.model_target,
-        has_sweep_target(captured.as_ref(), |target| {
-            *target == model_analysis_plan::sweep::SweepTarget::Temperature
-        }) || hspice && analysis::has_temperature_sweep(&statements, budget)?,
+        sweep_targets,
         options.output_bytes,
         budget,
     )?;

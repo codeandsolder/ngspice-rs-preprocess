@@ -3126,3 +3126,123 @@ fn reverse_root_model_parameter_sweep_requires_occurrence_binding() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn level17_resource_models_bind_physical_occurrences_before_emission() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt cell d g params: gain=1 tempval=27 copies=1
+.model local NMOS(LEVEL=17 VTO=2 KP={gain*.1} RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
+M1 d g 0 0 local M={copies} TEMP={tempval}
+.ends cell
+.subckt other d g
+.model local PMOS(LEVEL=7 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
+M1 d g 0 0 local M=3
+.ends other
+"#,
+    )?;
+    let electrical = "Vsw x 0 1\nBdp xp 0 V=-V(x)\nVs1 x d1 0\nVs2 x d2 0\nVs3 xp d3 0\nVg1 g1 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg2 g2 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg3 g3 0 DC -4 AC 1 PWL(0 0 10u -5)\n";
+    fs::write(
+        &root,
+        format!(
+            "Discrete mixed deck\n.temp 25\n.inc sim.lib\n{electrical}X1 d1 g1 cell gain=1 tempval=27 copies=1\nX2 d2 g2 cell gain=2 tempval=75 copies=3\nX3 d3 g3 other\n.end\n"
+        ),
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    assert_eq!(bundle.model_selections.len(), 2);
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .all(|selection| selection.mapping.device == Device::Mos17)
+    );
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let reference = tempfile::tempdir()?;
+    let explicit = format!(
+        r#"* Standalone source with independently resolved coefficients
+.temp 25
+{electrical}M1 d1 g1 0 0 n1 M=1 TEMP=27
+M2 d2 g2 0 0 n2 M=3 TEMP=75
+M3 d3 g3 0 0 p3 M=3
+.model n1 NMOS(LEVEL=17 VTO=2 KP=.1 RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.model n2 NMOS(LEVEL=17 VTO=2 KP=.2 RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.model p3 PMOS(LEVEL=17 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.end
+"#
+    );
+    let translated = model_translate_simplis::translate_simplis_deck(explicit.as_bytes())?;
+    let script = "dc Vsw 0 5 .25\nwrdata dc.dat i(vs1) i(vs2) i(vs3)\nac dec 3 1k 1meg\nwrdata ac.dat i(vg1) i(vg2) i(vg3)\ntran 100n 10u 0 20n\nlinearize i(vg1) i(vg2) i(vg3)\nwrdata tran.dat i(vg1) i(vg2) i(vg3)";
+    measure_native(dir.path(), native, script)?;
+    measure_native(
+        reference.path(),
+        std::str::from_utf8(&translated.bytes)?,
+        script,
+    )?;
+    for file in ["dc.dat", "ac.dat", "tran.dat"] {
+        let observed = values(dir.path(), file)?;
+        let expected = values(reference.path(), file)?;
+        assert_eq!(observed.len(), expected.len(), "{file}");
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len(), "{file}");
+            for (&a, e) in row.iter().zip(reference) {
+                let tolerance = if file == "tran.dat" {
+                    2e-8 + e.abs() * 2e-3
+                } else {
+                    1e-11 + e.abs() * 1e-7
+                };
+                ensure!(
+                    (a - e).abs() <= tolerance,
+                    "{file}: {a:e} != {e:e}\n{native}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn level17_static_projection_detects_transitive_sweep_dependencies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt cell d g params: gain=1
+.param local={gain*.1}
+.model mod NMOS(LEVEL=17 KP={local} VTO=2)
+M1 d g 0 0 mod
+.ends cell
+"#,
+    )?;
+    for (format, sweep) in [
+        (InputFormat::HspiceDeck, ".dc vary 1 3 1"),
+        (InputFormat::PspiceDeck, ".step param vary list 1 2 3"),
+        (InputFormat::LtspiceDeck, ".step param vary list 1 2 3"),
+    ] {
+        for (gain, should_fail) in [("{vary}", true), ("2", false)] {
+            fs::write(
+                &root,
+                format!(
+                    "Mixed fixed model\n.param vary=1\n.inc sim.lib\nVd d 0 1\nVg g 0 4\nX1 d g cell gain={gain}\n{sweep}\n.end\n"
+                ),
+            )?;
+            let result = compile(&root, format);
+            if should_fail {
+                let error = result.expect_err("swept parameter changes static physical model");
+                assert!(
+                    format!("{error:#}").contains(
+                        "static physical projection depends on swept root parameter vary"
+                    ),
+                    "{error:#}"
+                );
+            } else {
+                result?;
+            }
+        }
+    }
+    Ok(())
+}

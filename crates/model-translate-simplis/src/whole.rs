@@ -3,6 +3,7 @@ mod level17;
 use classic_state::{ClassicStateModel, classic_state_model, translate_classic_state_device};
 mod passive_ic;
 mod poly;
+pub use level17::Level17Mos;
 use level17::{emit_level17_core_model, translate_level17_mos};
 mod pwls;
 mod waveforms;

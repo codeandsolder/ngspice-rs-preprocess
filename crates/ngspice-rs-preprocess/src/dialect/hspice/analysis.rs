@@ -314,12 +314,14 @@ pub fn lower(text: &str) -> Result<String> {
     Ok(text.to_owned())
 }
 
-/// Detect candidate-dependent temperature before resource projection, using
-/// the same syntax that will be bound into the final analysis plan.
-pub(super) fn has_temperature_sweep(
+/// Resolve sweep targets before static physical projection using the same
+/// source grammar and declaration index as the final analysis capture.
+pub(super) fn root_sweep_targets(
     statements: &[ScopedStatement],
+    targets: &RootTargets,
     budget: &WorkBudget,
-) -> Result<bool> {
+) -> Result<Vec<SweepTarget>> {
+    let mut result = Vec::new();
     for statement in statements.iter().skip(1) {
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
         if statement.context.language != SourceDialect::Hspice
@@ -330,16 +332,12 @@ pub(super) fn has_temperature_sweep(
         let args = arguments(&statement.text)?;
         let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
         let syntax = sweep_syntax(analysis_kind(&command(&statement.text)), &fields)?;
-        if syntax
-            .continuation
-            .iter()
-            .chain(&syntax.independent)
-            .any(|axis| axis.name.eq_ignore_ascii_case("TEMP"))
-        {
-            return Ok(true);
+        for axis in syntax.continuation.iter().chain(&syntax.independent) {
+            budget.charge(Resource::GeneratedNodes, 1)?;
+            result.push(targets.resolve(&axis.name)?);
         }
     }
-    Ok(false)
+    Ok(result)
 }
 
 /// Use the same grammar for lexical rewriting and final typed extraction.

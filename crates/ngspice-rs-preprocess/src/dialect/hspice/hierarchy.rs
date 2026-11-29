@@ -962,6 +962,7 @@ impl<'a> Binder<'a> {
         mut self,
         mos_options: &mos::Options,
         default_temperature: f64,
+        swept_root_parameters: &BTreeSet<String>,
     ) -> Result<(Rows, Vec<PreparedWaveform>, HspiceBsim3Deck)> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
@@ -999,10 +1000,13 @@ impl<'a> Binder<'a> {
             &mut result,
             &self.pending_mos,
             self.selections,
-            &library,
-            &mos_options,
-            default_temperature,
-            self.budget,
+            mos::FinishContext {
+                library: &library,
+                options: &mos_options,
+                default_temperature,
+                swept_root_parameters,
+                budget: self.budget,
+            },
         )?;
         models::resolve_breakdown(&mut result, self.selections, &library, self.budget)?;
         Ok((result, self.bound_waveforms, bsim3))
@@ -1130,7 +1134,11 @@ pub(super) fn bind(
         emitted_bytes: 0,
         limit,
     };
-    let (rows, waveforms, bsim3) = binder.finish(&state.mos, state.default_temperature())?;
+    let (rows, waveforms, bsim3) = binder.finish(
+        &state.mos,
+        state.default_temperature(),
+        &state.swept_root_parameters,
+    )?;
     project_bound_rows(rows, waveforms, bsim3, origins, contexts, limit, budget)
 }
 

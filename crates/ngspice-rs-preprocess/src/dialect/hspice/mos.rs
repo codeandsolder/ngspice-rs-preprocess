@@ -634,15 +634,111 @@ fn validate_global_model_options(
     Ok(())
 }
 
+pub(super) struct FinishContext<'a> {
+    pub library: &'a ModelLibrary,
+    pub options: &'a Options,
+    pub default_temperature: f64,
+    pub swept_root_parameters: &'a BTreeSet<String>,
+    pub budget: &'a WorkBudget,
+}
+
+struct NativeProjection<'a> {
+    discrete: BTreeMap<String, model_translate_simplis::Level17Mos>,
+    library: &'a ModelLibrary,
+    swept_root_parameters: &'a BTreeSet<String>,
+    budget: &'a WorkBudget,
+}
+
+impl<'a> NativeProjection<'a> {
+    fn new(
+        rows: &[(String, usize)],
+        selections: &SelectedModels,
+        context: &FinishContext<'a>,
+    ) -> Result<Self> {
+        let mut projection = Self {
+            discrete: BTreeMap::new(),
+            library: context.library,
+            swept_root_parameters: context.swept_root_parameters,
+            budget: context.budget,
+        };
+        for (row, declaration) in rows.iter().skip(1) {
+            if super::analysis_plan::command(row) == ".MODEL"
+                && selections.get(declaration).is_some_and(|selection| {
+                    selection.context.language == SourceDialect::Simetrix
+                        && selection.mapping.device == Device::Mos17
+                })
+            {
+                context.budget.charge(Resource::ScannedBytes, row.len())?;
+                let card = parse_model_card(row, 0, &[])?;
+                let alias = card.name.clone();
+                let model =
+                    model_translate_simplis::Level17Mos::from_selected_card(card, &alias, |raw| {
+                        projection.evaluate(raw)
+                    })?;
+                projection.discrete.insert(alias, model);
+            }
+        }
+        Ok(projection)
+    }
+
+    fn evaluate(&self, raw: &str) -> Result<f64> {
+        self.library
+            .evaluate_fixed_scalar(0, raw, self.swept_root_parameters)
+    }
+
+    fn lower_instance(
+        &self,
+        row: &mut String,
+        range: std::ops::Range<usize>,
+        model: &ModelAlias<'_>,
+    ) -> Result<()> {
+        self.budget
+            .charge(Resource::EmittedBytes, model.alias.len())?;
+        let stem = row[range.clone()].to_owned();
+        row.replace_range(range, &model.alias);
+        let mut expanded = if let Some(discrete) = self.discrete.get(&model.alias) {
+            String::from_utf8(
+                discrete
+                    .lower_occurrence(row, &stem, |raw| self.evaluate(raw))?
+                    .bytes,
+            )?
+        } else if let Some(series) = model.series {
+            series.lower_occurrence(row, &stem)?
+        } else {
+            return Ok(());
+        };
+        self.budget.charge(Resource::EmittedBytes, expanded.len())?;
+        expanded.truncate(expanded.trim_end_matches('\n').len());
+        *row = expanded;
+        Ok(())
+    }
+
+    fn lower_declaration(&self, row: &mut String, selection: &ModelSelection) -> Result<()> {
+        let card = parse_model_card(row, 0, &[])?;
+        if let Some(discrete) = self.discrete.get(&card.name) {
+            let mut output = discrete.declarations(&selection.card.name)?;
+            self.budget.charge(Resource::EmittedBytes, output.len())?;
+            output.truncate(output.trim_end_matches('\n').len());
+            *row = output;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
     selections: &SelectedModels,
-    library: &ModelLibrary,
-    options: &Options,
-    default_temperature: f64,
-    budget: &WorkBudget,
+    context: FinishContext<'_>,
 ) -> Result<HspiceBsim3Deck> {
+    let native = NativeProjection::new(rows, selections, &context)?;
+    let FinishContext {
+        library,
+        options,
+        default_temperature,
+        budget,
+        ..
+    } = context;
     budget.charge(Resource::Statements, rows.len())?;
     let models = library
         .models
@@ -695,19 +791,7 @@ pub(super) fn finish(
                         )?;
                     }
                 }
-                Pending::Native(model) => {
-                    budget.charge(Resource::EmittedBytes, model.alias.len())?;
-                    if let Some(series) = model.series {
-                        let stem = row[range.clone()].to_owned();
-                        row.replace_range(range.clone(), &model.alias);
-                        let mut expanded = series.lower_occurrence(row, &stem)?;
-                        budget.charge(Resource::EmittedBytes, expanded.len())?;
-                        expanded.truncate(expanded.trim_end_matches('\n').len());
-                        *row = expanded;
-                    } else {
-                        row.replace_range(range.clone(), &model.alias);
-                    }
-                }
+                Pending::Native(model) => native.lower_instance(row, range.clone(), model)?,
             }
         } else if command == ".MODEL"
             && let Some(selection) = selections.get(declaration)
@@ -715,6 +799,10 @@ pub(super) fn finish(
             if source_bsim3(selection) {
                 let card = parse_model_card(row, 0, &[])?;
                 *row = format!("* prepared BSIM3 source declaration {}", card.name);
+            } else if selection.context.language == SourceDialect::Simetrix
+                && selection.mapping.device == Device::Mos17
+            {
+                native.lower_declaration(row, selection)?;
             } else if selection.context.language == SourceDialect::Hspice
                 && selection.mapping.device == Device::Bsim4
             {

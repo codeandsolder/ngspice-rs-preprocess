@@ -59,8 +59,9 @@ pub(super) fn project(
             (selection.context.language == SourceDialect::Simetrix
                 && (instance_temperature_family(selection.mapping.device)
                     || selection.mapping.device == Device::Jfet1
-                    || ordinary_mos(selection.mapping.device)))
-            .then_some(row)
+                    || ordinary_mos(selection.mapping.device)
+                    || selection.mapping.device == Device::Mos17))
+                .then_some(row)
         })
         .collect::<BTreeSet<_>>();
     let default_temperature =
@@ -98,6 +99,7 @@ pub(super) fn lower_model(
                 | Device::GummelPoonLegacy
                 | Device::GummelPoonNative
                 | Device::Vbic
+                | Device::Mos17
         ) || ordinary_mos(selection.mapping.device),
         "SIMetrix {:?} requires qualified occurrence topology lowering",
         selection.mapping.device

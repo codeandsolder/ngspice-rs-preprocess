@@ -15,7 +15,7 @@ mod digital_output;
 use digital_output::{OutputDrive, OutputPins, OutputSignal, OutputStage, emit_logic_voltage};
 mod whole;
 pub use whole::{
-    PspiceMosSeriesResistance, SplitDeckTranslation, WholeModelTranslation,
+    Level17Mos, PspiceMosSeriesResistance, SplitDeckTranslation, WholeModelTranslation,
     capture_artifact_initial_conditions, capture_artifact_waveforms, capture_linked_waveforms,
     capture_passive_initial_conditions, lower_simetrix_linked_runtime, project_simetrix_mos_card,
     project_simetrix_occurrence_rows, translate_simplis_deck, translate_simplis_deck_split,
@@ -87,6 +87,7 @@ pub enum TranslationKind {
     /// `SIMetrix` discrete vertical MOSFET LEVEL=17 lowered to level-1 plus explicit parasitics.
     SimetrixMosfetLevel17,
     /// `PSpice` compact MOS gate/bulk series resistances lowered to explicit resistors.
+    Level17Mos,
     PspiceMosSeriesResistance,
     /// SIMPLIS device-voltage-controlled E/G source.
     DeviceVoltageControlledSource,
