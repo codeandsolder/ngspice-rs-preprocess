@@ -9,9 +9,11 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::bjt_card::{BjtThermalConvention, ClassicBjtFamily};
+use model_normalize_ngspice::linked_source::LinkedLocation;
 use model_normalize_ngspice::model_card::{
     ModelCard, ModelParameter, parse_model_card, parse_parameter_fields, parse_spice_constant,
 };
+use model_normalize_ngspice::pspice::{PhysicalKind, PhysicalProjection};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +50,17 @@ pub enum ModelTarget {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Device {
+    NativeDiode,
+    LtspiceDiode,
+    LtspiceVoltageSwitch,
+    NativeCapacitor,
+    NativeInductor,
+    PspiceNonlinearCapacitor,
+    PspiceNonlinearInductor,
+    NativeVoltageSwitch,
+    NativeCurrentSwitch,
+    PspiceContinuousVoltageSwitch,
+    PspiceContinuousCurrentSwitch,
     Diode1,
     Diode3,
     Resistor,
@@ -55,6 +68,7 @@ pub enum Device {
     Mos1,
     Mos2,
     Mos3,
+    PspiceEkv26,
     Mos17,
     Bsim3Pspice,
     Bsim3Berkeley,
@@ -75,7 +89,13 @@ pub enum Device {
 impl Device {
     const fn letter(self) -> char {
         match self {
-            Self::Diode1 | Self::Diode3 => 'D',
+            Self::NativeDiode | Self::LtspiceDiode | Self::Diode1 | Self::Diode3 => 'D',
+            Self::NativeCapacitor | Self::PspiceNonlinearCapacitor => 'C',
+            Self::NativeInductor | Self::PspiceNonlinearInductor => 'L',
+            Self::NativeVoltageSwitch
+            | Self::LtspiceVoltageSwitch
+            | Self::PspiceContinuousVoltageSwitch => 'S',
+            Self::NativeCurrentSwitch | Self::PspiceContinuousCurrentSwitch => 'W',
             Self::Resistor | Self::HspiceResistor => 'R',
             Self::GummelPoonLegacy
             | Self::GummelPoonNative
@@ -112,7 +132,8 @@ impl Device {
     #[must_use = "the returned level identifies the source-model variant"]
     pub const fn source_level(self) -> u16 {
         match self {
-            Self::Diode1
+            Self::NativeDiode
+            | Self::Diode1
             | Self::Resistor
             | Self::Mos1
             | Self::GummelPoonLegacy
@@ -120,6 +141,7 @@ impl Device {
             Self::HspiceResistor | Self::Mos2 => 2,
             Self::Diode3 | Self::Mos3 => 3,
             Self::Vbic => 4,
+            Self::PspiceEkv26 => 5,
             Self::Bsim3Pspice => 7,
             Self::Bsim3Berkeley | Self::Hicum211 => 8,
             Self::Bsim4 => 14,
@@ -131,7 +153,18 @@ impl Device {
             Self::VbicThermal => 1004,
             // A PSP alias carries the implementation identity itself;
             // no invented canonical source level is assigned.
-            Self::Psp103N | Self::Psp103P => 0,
+            Self::Psp103N
+            | Self::LtspiceDiode
+            | Self::LtspiceVoltageSwitch
+            | Self::Psp103P
+            | Self::NativeCapacitor
+            | Self::NativeInductor
+            | Self::PspiceNonlinearCapacitor
+            | Self::PspiceNonlinearInductor
+            | Self::NativeVoltageSwitch
+            | Self::NativeCurrentSwitch
+            | Self::PspiceContinuousVoltageSwitch
+            | Self::PspiceContinuousCurrentSwitch => 0,
         }
     }
 }
@@ -169,6 +202,8 @@ pub enum SelectionOrigin {
     DeviceConfiguration,
     HspicePreset,
     StandaloneHspice,
+    StandalonePspice,
+    StandaloneLtspice,
     NetlistMap,
     LegacyMos17Signature,
 }
@@ -188,6 +223,8 @@ pub struct Mapping {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ModelSelection {
     pub source: String,
+    /// Declaration identity in the combined source graph, when available.
+    pub linked: Option<LinkedLocation>,
     pub scope: Vec<String>,
     pub context: DialectContext,
     pub original: String,
@@ -759,6 +796,7 @@ impl MappingTable {
         )?;
         Ok(Some(ModelSelection {
             source: line.source.clone(),
+            linked: None,
             scope: scope.to_vec(),
             context: line.context,
             original: line.text.clone(),
@@ -953,6 +991,146 @@ impl ModelSelection {
         }))
     }
 
+    /// Retain the actual qualified model selected by the `PSpice` frontend.
+    ///
+    /// The physical card is already lowered by that frontend; do not
+    /// reinterpret its native spelling using `SIMetrix` mappings.
+    ///
+    /// # Errors
+    /// Invalid source model selector or a non-`PSpice` source context.
+    pub fn from_pspice(
+        line: &ScopedStatement,
+        projection: PhysicalProjection,
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        let PhysicalProjection {
+            mut declaration,
+            scope,
+            source_level,
+            kind,
+        } = projection;
+        ensure!(
+            line.context.language == super::SourceDialect::Pspice,
+            "PSpice physical selection has a foreign lexical context"
+        );
+        let device = match kind {
+            PhysicalKind::Diode => Device::NativeDiode,
+            PhysicalKind::Mos1 => Device::Mos1,
+            PhysicalKind::Mos2 => Device::Mos2,
+            PhysicalKind::Mos3 => Device::Mos3,
+            PhysicalKind::Ekv26 => Device::PspiceEkv26,
+            PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
+            PhysicalKind::Bsim4V450 => Device::Bsim4,
+            PhysicalKind::Resistor => Device::Resistor,
+            PhysicalKind::Capacitor => Device::NativeCapacitor,
+            PhysicalKind::Inductor => Device::NativeInductor,
+            PhysicalKind::NonlinearCapacitor => Device::PspiceNonlinearCapacitor,
+            PhysicalKind::NonlinearInductor => Device::PspiceNonlinearInductor,
+            PhysicalKind::ThresholdVoltageSwitch => Device::NativeVoltageSwitch,
+            PhysicalKind::ThresholdCurrentSwitch => Device::NativeCurrentSwitch,
+            PhysicalKind::ContinuousVoltageSwitch => Device::PspiceContinuousVoltageSwitch,
+            PhysicalKind::ContinuousCurrentSwitch => Device::PspiceContinuousCurrentSwitch,
+        };
+        let declared_level = one(&declaration.parameters, "LEVEL")?
+            .map(unsigned_level)
+            .transpose()?;
+        let declared_version = one(&declaration.parameters, "VERSION")?.map(str::to_owned);
+        declaration.source_line = line.first_line;
+        let key = ModelKey::new(&declaration.family, source_level)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            line.source.len().saturating_add(line.text.len()),
+        )?;
+        Ok(Self {
+            source: line.source.clone(),
+            linked: None,
+            scope,
+            context: line.context,
+            original: line.text.clone(),
+            card: declaration,
+            last_line: line.last_line,
+            declared_level,
+            declared_version,
+            effective_version: kind.version().map(str::to_owned),
+            mapping: Mapping {
+                key,
+                device,
+                letter: device.letter(),
+                origin: SelectionOrigin::StandalonePspice,
+                source: None,
+            },
+        })
+    }
+
+    /// Select a model whose physical dispatch belongs to the standalone
+    /// `LTspice` frontend. Ordered symbolic setters are retained for the
+    /// consumer (in particular the diode's deferred LEVEL dispatch).
+    ///
+    /// # Errors
+    /// Unsupported source family or malformed declaration.
+    pub fn from_ltspice(
+        line: &ScopedStatement,
+        scope: &[String],
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        use model_normalize_ngspice::ltspice::ModelKind;
+        ensure!(
+            line.context.language == super::SourceDialect::Ltspice,
+            "LTspice selection requires LTspice source"
+        );
+        let card = parse_model_card(&line.text, line.first_line, &[])?;
+        let device = match ModelKind::classify(&card.family)
+            .context("unqualified LTspice physical model family")?
+        {
+            ModelKind::Diode => Device::LtspiceDiode,
+            ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
+            ModelKind::Resistor => Device::Resistor,
+            ModelKind::Capacitor => Device::NativeCapacitor,
+            ModelKind::Inductor => Device::NativeInductor,
+        };
+        // The entire ordered source declaration, not a guessed integer
+        // LEVEL, identifies deferred LTspice dispatch. Retain the scalar
+        // summary only when the last setter is a closed integer.
+        let declared_level = card
+            .parameters
+            .iter()
+            .rev()
+            .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
+            .and_then(|field| field.expression.as_deref())
+            .and_then(|value| unsigned_level(value).ok());
+        let declared_version = card
+            .parameters
+            .iter()
+            .rev()
+            .find(|field| field.name.eq_ignore_ascii_case("VERSION"))
+            .and_then(|field| field.expression.clone());
+        let key = ModelKey::new(&card.family, declared_level.unwrap_or(0))?;
+        super::identity::charge_scope_copy(scope, budget)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            line.source.len().saturating_add(line.text.len()),
+        )?;
+        Ok(Self {
+            source: line.source.clone(),
+            linked: None,
+            scope: scope.to_vec(),
+            context: line.context,
+            original: line.text.clone(),
+            card,
+            last_line: line.last_line,
+            declared_level,
+            declared_version,
+            effective_version: None,
+            mapping: Mapping {
+                key,
+                device,
+                letter: device.letter(),
+                origin: SelectionOrigin::StandaloneLtspice,
+                source: None,
+            },
+        })
+    }
+
     /// Canonical model card for the existing electrical lowering stage.
     ///
     /// Selection does not certify full numerical equivalence of a device
@@ -966,6 +1144,13 @@ impl ModelSelection {
             Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Mos1, Mos2,
             Mos3, Mos17, Resistor, Vbic,
         };
+        ensure!(
+            !matches!(
+                self.mapping.origin,
+                SelectionOrigin::StandalonePspice | SelectionOrigin::StandaloneLtspice
+            ),
+            "standalone foreign model selection is lowered by its physical frontend"
+        );
         let device = self.mapping.device;
         ensure!(
             self.mapping.letter == device.letter(),

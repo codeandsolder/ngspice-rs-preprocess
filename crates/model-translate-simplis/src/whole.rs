@@ -33,7 +33,7 @@ use model_normalize_ngspice::{
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::Serialize;
-pub use simetrix_runtime::lower_simetrix_linked_runtime;
+pub use simetrix_runtime::{lower_simetrix_linked_runtime, project_simetrix_occurrence_rows};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -5347,7 +5347,12 @@ fn translate_deck_items(
     reject_residual_simplis(&output.text)?;
     let bytes = match model_normalize_ngspice::controlled_transfer::lower_sources(
         output.text.as_bytes(),
-        Ok,
+        |line| {
+            Ok((
+                line,
+                model_normalize_ngspice::linked_source::SourceDialect::Native,
+            ))
+        },
         budget,
     )? {
         Some(lowered) => lowered.bytes,

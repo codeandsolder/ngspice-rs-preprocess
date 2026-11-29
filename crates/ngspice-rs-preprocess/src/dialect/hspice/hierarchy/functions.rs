@@ -15,6 +15,7 @@ use std::{
 pub(super) struct Function {
     formals: Vec<String>,
     body: String,
+    native: bool,
     line: usize,
 }
 
@@ -23,6 +24,7 @@ pub(super) type Functions = BTreeMap<String, Arc<Function>>;
 pub(super) fn collect(
     text: &str,
     line: usize,
+    native_functions: &BTreeSet<String>,
     functions: &mut Functions,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -40,11 +42,13 @@ pub(super) fn collect(
         "function {name} conflicts with an electrical probe"
     );
     budget.charge(Resource::GeneratedNodes, signature.formals.len())?;
+    let native = native_functions.contains(&name);
     functions.insert(
         name,
         Arc::new(Function {
             formals: signature.formals,
             body: inner(body).to_owned(),
+            native,
             line,
         }),
     );
@@ -145,7 +149,11 @@ impl Scope {
                     key.len().saturating_add(value.len()),
                 )?;
             }
-            let mut parameters = self.names.clone();
+            let mut parameters = if function.native {
+                Names::new()
+            } else {
+                self.names.clone()
+            };
             let mut formals = Vec::new();
             for formal in &function.formals {
                 let alias = fresh('a')?;
@@ -156,13 +164,29 @@ impl Scope {
                 parameters.insert(formal.to_ascii_uppercase(), alias.clone());
                 formals.push(alias);
             }
-            let bound = rewrite_bound_symbols(
-                &function.body,
-                &parameters,
-                &self.aliases,
-                false,
-                &self.budget,
-            )?;
+            // A generated intrinsic's dependencies are native functions, not
+            // source-level macros in its consuming occurrence. Only its formal
+            // arguments may be rebound.
+            let bound = if function.native {
+                BoundExpression {
+                    text: rewrite_parameter_symbols(
+                        &function.body,
+                        &parameters,
+                        false,
+                        &self.budget,
+                    )?,
+                    calls: BTreeSet::new(),
+                    unbound_calls: BTreeSet::new(),
+                }
+            } else {
+                rewrite_bound_symbols(
+                    &function.body,
+                    &parameters,
+                    &self.aliases,
+                    false,
+                    &self.budget,
+                )?
+            };
             if let Some(hidden) = bound.unbound_calls.intersection(&self.known).next() {
                 self.inaccessible.insert(name.clone(), hidden.clone());
             }
@@ -267,12 +291,16 @@ impl Scope {
     }
 
     pub(super) fn expression(&self, value: &str) -> Result<String> {
+        self.expression_with_names(value, &self.names)
+    }
+
+    pub(super) fn expression_with_names(&self, value: &str, names: &Names) -> Result<String> {
         if self.known.is_empty() {
-            return rewrite_parameter_symbols(value, &self.names, false, &self.budget);
+            return rewrite_parameter_symbols(value, names, false, &self.budget);
         }
         self.validate(rewrite_bound_symbols(
             value,
-            &self.names,
+            names,
             &self.aliases,
             false,
             &self.budget,
@@ -308,11 +336,18 @@ mod tests {
             Cancellation::default(),
         );
         let mut declarations = Functions::new();
-        collect(".func f0(x) {x+1}", 0, &mut declarations, &budget)?;
+        collect(
+            ".func f0(x) {x+1}",
+            0,
+            &BTreeSet::new(),
+            &mut declarations,
+            &budget,
+        )?;
         for index in 1..length {
             collect(
                 &format!(".func f{index}(x) {{f{}(x)+1}}", index - 1),
                 index,
+                &BTreeSet::new(),
                 &mut declarations,
                 &budget,
             )?;
@@ -357,6 +392,15 @@ mod tests {
         let cancellation = Cancellation::default();
         let budget = WorkBudget::new(WorkLimits::default(), cancellation.clone());
         cancellation.cancel();
-        assert!(collect(".func f(x) {x}", 0, &mut Functions::new(), &budget).is_err());
+        assert!(
+            collect(
+                ".func f(x) {x}",
+                0,
+                &BTreeSet::new(),
+                &mut Functions::new(),
+                &budget
+            )
+            .is_err()
+        );
     }
 }
