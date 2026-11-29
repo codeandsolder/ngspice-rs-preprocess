@@ -102,12 +102,7 @@ impl Spacings {
 }
 
 fn folded_counts(fingers: f64, minimize_source: bool) -> [Counts; 2] {
-    if fingers.trunc() % 2. == 1. {
-        [Counts {
-            end: 1.,
-            interior: fingers - 1.,
-        }; 2]
-    } else {
+    if fingers.trunc() % 2. == 0. {
         let minimum = Counts {
             end: 0.,
             interior: fingers,
@@ -121,25 +116,28 @@ fn folded_counts(fingers: f64, minimize_source: bool) -> [Counts; 2] {
         } else {
             [minimum, maximum]
         }
+    } else {
+        [Counts {
+            end: 1.,
+            interior: fingers - 1.,
+        }; 2]
     }
 }
 
 /// All modes below 9 share the same interior contact. End geometries alone
 /// distinguish modes 0 through 8.
-fn end_kinds(mode: u8) -> Result<[EndKind; 2], ModelError> {
+const fn end_kinds(mode: u8) -> Result<[EndKind; 2], ModelError> {
     use EndKind::{Isolated, MergedDistributed, MergedSingle, Shared};
     Ok(match mode {
         0 => [Isolated, Isolated],
-        1 => [Shared, Isolated],
-        2 => [Isolated, Shared],
+        1 | 9 => [Shared, Isolated],
+        2 | 10 => [Isolated, Shared],
         3 => [Shared, Shared],
         4 => [MergedSingle, Isolated],
         5 => [MergedDistributed, Shared],
         6 => [Isolated, MergedSingle],
         7 => [Shared, MergedDistributed],
         8 => [MergedSingle, MergedSingle],
-        9 => [Shared, Isolated],
-        10 => [Isolated, Shared],
         _ => return Err(ModelError::InvalidPhysicalParameter("BSIM4 GEOMOD")),
     })
 }

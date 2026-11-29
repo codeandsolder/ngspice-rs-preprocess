@@ -192,6 +192,10 @@ fn revision(selection: &ModelSelection) -> Result<Bsim4JunctionRevision> {
     })
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "source structural codes are exact small integers, never tolerance-rounded"
+)]
 fn selector(value: f64, maximum: u8, name: &str) -> Result<u8> {
     // All supported structural codes are small, exactly represented integers.
     (0..=maximum)
@@ -230,7 +234,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 
     fn trap_emissions(
         &mut self,
-        names: Names,
+        names: &Names,
         revision: Bsim4JunctionRevision,
     ) -> Result<([f64; 2], [f64; 2])> {
         if revision == Bsim4JunctionRevision::V450 {
@@ -256,9 +260,9 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         index: usize,
         scale: f64,
         revision: Bsim4JunctionRevision,
-        sidewall: Option<[Bsim4JunctionComponent; 2]>,
+        sidewall: Option<&[Bsim4JunctionComponent; 2]>,
     ) -> Result<[Bsim4JunctionComponent; 2]> {
-        let names = COMPONENT_NAMES[index];
+        let names = &COMPONENT_NAMES[index];
         let base = index == 0;
         let gate = index == 2;
         let scale = if base { scale * scale } else { scale };
@@ -403,7 +407,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         let exponent = self.terminal_pair(["XTID", "XTIS"], 3.)?;
         let bottom = self.components(0, scale, revision, None)?;
         let side = self.components(1, scale, revision, None)?;
-        let gate = self.components(2, scale, revision, Some(side))?;
+        let gate = self.components(2, scale, revision, Some(&side))?;
         let width = self.real(&["JTWEFF"], 0.)? * scale;
         ensure!(
             revision != Bsim4JunctionRevision::V450 || width == 0.,
@@ -430,10 +434,8 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     ) -> Result<NativeLayoutSettings> {
         let mut occurrence =
             |name: &str| finite_coefficient(instance, &[name], &mut evaluate_instance);
-        let mut overridden = |name: &str, default| match occurrence(name)? {
-            Some(value) => Ok(value),
-            None => self.real(&[name], default),
-        };
+        let mut overridden =
+            |name: &str, default| occurrence(name)?.map_or_else(|| self.real(&[name], default), Ok);
         let geometry_mode = selector(overridden("GEOMOD", 0.)?, 10, "GEOMOD")?;
         let automatic_resistance = selector(overridden("RGEOMOD", 1.)?, 1, "RGEOMOD")? == 1;
         let minimize_source = selector(occurrence("MIN")?.unwrap_or(0.), 1, "MIN")? == 1;
