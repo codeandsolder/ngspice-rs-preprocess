@@ -121,3 +121,17 @@ including independent junction temperatures and both sides of zero bias.
 Source-specific HSPICE ACM selection, geometry/defaults and full occurrence
 composition remain a separate qualification; this module does not claim
 those mappings merely from the native reference results.
+
+Native folded layout now resolves GEOMOD 0–10 from shared end/interior
+diffusion counts, including asymmetric even-finger modes 9/10, MIN,
+DMCG/DMCI/DMDG/DMCGT, and optional AD/AS/PD/PS/NRD/NRS. The solver receives
+nominal sheet resistance before contacts, temperature, parallel M and
+topology. Explicit perimeters honor PERMOD; negative effective perimeters
+clamp only in 4.6.4 and 4.7.0, and negative area only in 4.7.0. Nonphysical
+negative geometry in the earlier release is rejected, not silently mapped
+to newer semantics. Absent merged end legs in GEO5/7 are excluded from the
+parallel network rather than dividing by zero, which is singular in the
+original C routine. All defined layouts are covered by 882 native OP
+witnesses (1,764 terminal I/G/C/R comparisons); cases with the native
+singularity use RGEOMOD=0 while still comparing the geometry. Native
+RGEOMOD=0/1 is represented by explicit or automatic sheet-resistance policy.

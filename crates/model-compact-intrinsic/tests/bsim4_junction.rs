@@ -1,7 +1,7 @@
 use model_compact_intrinsic::{
-    Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
-    Bsim4JunctionRevision, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
-    MosJunctionBandgap,
+    Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
+    Bsim4JunctionModel, Bsim4JunctionRevision, Bsim4NativeLayout, Bsim4PerimeterMode,
+    Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionBandgap,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -323,7 +323,11 @@ mod native {
             .lines()
             .filter_map(|line| {
                 let (name, value) = line.split_once(" = ")?;
-                let name = name.trim().strip_prefix("@m1[")?.strip_suffix(']')?;
+                let name = name.trim();
+                let name = match name {
+                    "vd#branch" | "vs#branch" => name,
+                    _ => name.strip_prefix("@m1[")?.strip_suffix(']')?,
+                };
                 Some((name.into(), value.trim().parse().ok()?))
             })
             .collect())
@@ -424,4 +428,232 @@ mod native {
         }
         Ok(())
     }
+    fn layout_fields(fields: [Bsim4DiffusionOverrides; 2]) -> String {
+        let mut text = String::new();
+        for (fields, keys) in fields
+            .into_iter()
+            .zip([["ad", "pd", "nrd"], ["as", "ps", "nrs"]])
+        {
+            for (key, value) in
+                keys.into_iter()
+                    .zip([fields.area_m2, fields.perimeter_m, fields.squares])
+            {
+                if let Some(value) = value {
+                    let _ = write!(text, " {key}={value:e}");
+                }
+            }
+        }
+        text
+    }
+
+    fn compare_layout(
+        input: Bsim4NativeLayout,
+        fields: [Bsim4DiffusionOverrides; 2],
+    ) -> TestResult {
+        let prepared = input.prepare(fields)?;
+        let model = model_card(input.revision, 1, "nmos", true);
+        let permod = u8::from(input.perimeter_mode == Bsim4PerimeterMode::IncludesGateEdge);
+        let model = model.replace("permod=0", &format!("permod={permod}"));
+        let rgeo = u8::from(input.automatic_resistance);
+        let minimum = u8::from(input.minimize_source);
+        let fields = layout_fields(fields);
+        let width = input.junction_width_per_finger_m * input.fingers;
+        let deck = format!(
+            "BSIM4 layout witness\nvd d 0 0.8\nvs s 0 0\nvg g 0 1.2\nvb b 0 -0.2\nm1 d g s b n l=1u w={width:e} nf={} geomod={} min={minimum} rgeomod={rgeo}{fields}\n{model}+ rsh={:e} dmcg={:e} dmci={:e} dmdg={:e} dmcgt={:e}\n.options temp=27 tnom=27 gmin=1e-14 reltol=1e-9 abstol=1e-18 vntol=1e-12 bypass=0\n.control\nset num_threads=1\nset numdgt=17\nop\nprint @m1[vbs] @m1[vds] @m1[ibd] @m1[ibs] @m1[gbd] @m1[gbs] @m1[capbd] @m1[capbs] vd#branch vs#branch\nquit\n.endc\n.end\n",
+            input.fingers,
+            input.geometry_mode,
+            input.sheet_resistance_ohm,
+            input.contact_gate_spacing_m,
+            input.contact_isolation_spacing_m,
+            input.merged_gate_spacing_m,
+            input.test_spacing_correction_m
+        );
+        let asks = observe(&deck)?;
+        assert_eq!(asks.len(), 10, "{deck}\n{asks:?}");
+        let measured = [asks["vbs"] - asks["vds"], asks["vbs"]];
+        let internal_source = -0.2 - asks["vbs"];
+        let internal_drain = internal_source + asks["vds"];
+        let actual_r = [
+            (0.8 - internal_drain) / -asks["vd#branch"],
+            internal_source / asks["vs#branch"],
+        ];
+        for (i, (geometry, voltage)) in prepared.junctions.into_iter().zip(measured).enumerate() {
+            let point = coefficients(input.revision, 1, i == 0, true)
+                .prepare(geometry, 300.15)?
+                .evaluate(voltage)?;
+            let label = format!("{input:?} {fields} terminal={i}");
+            let [current, conductance, capacitance] = if i == 0 {
+                ["ibd", "gbd", "capbd"]
+            } else {
+                ["ibs", "gbs", "capbs"]
+            };
+            close(
+                &format!("{label} I"),
+                1e-14f64.mul_add(voltage, point.current_a),
+                asks[current],
+                2e-8,
+                1e-20,
+            );
+            close(
+                &format!("{label} G"),
+                point.conductance_s + 1e-14,
+                asks[conductance],
+                2e-8,
+                1e-20,
+            );
+            close(
+                &format!("{label} C"),
+                point.capacitance_f,
+                asks[capacitance],
+                2e-8,
+                1e-23,
+            );
+            close(
+                &format!("{label} R"),
+                prepared.nominal_resistance_ohm[i],
+                actual_r[i],
+                2e-6,
+                1e-6,
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires independent ngspice 47 binary on PATH"]
+    fn native_folded_geometry_and_sheet_resistance() -> TestResult {
+        for revision in REVISIONS {
+            for mode in 0..=10 {
+                for minimize_source in [false, true] {
+                    for fingers in [1., 2., 3., 4., 5.5] {
+                        if mode >= 9 && fingers % 2. != 0. {
+                            continue;
+                        }
+                        let mut input = layout(revision, mode, fingers, minimize_source);
+                        // GEO5/7 with no corresponding end diffusion has a
+                        // division by zero in the C resistance routine. The
+                        // geometry itself is still independently testable.
+                        let merged_end_absent =
+                            (mode == 5 && fingers.trunc() % 2. == 0. && !minimize_source)
+                                || (mode == 7 && fingers.trunc() % 2. == 0. && minimize_source);
+                        if merged_end_absent {
+                            input.automatic_resistance = false;
+                        }
+                        for (perimeter_mode, fields) in [
+                            (
+                                Bsim4PerimeterMode::SidewallOnly,
+                                [Bsim4DiffusionOverrides::default(); 2],
+                            ),
+                            (
+                                Bsim4PerimeterMode::IncludesGateEdge,
+                                [
+                                    Bsim4DiffusionOverrides {
+                                        area_m2: Some(3e-12),
+                                        perimeter_m: Some(15e-6),
+                                        squares: Some(2.),
+                                    },
+                                    Bsim4DiffusionOverrides::default(),
+                                ],
+                            ),
+                            (
+                                Bsim4PerimeterMode::SidewallOnly,
+                                [
+                                    Bsim4DiffusionOverrides {
+                                        area_m2: Some(0.),
+                                        perimeter_m: Some(0.),
+                                        squares: Some(0.),
+                                    },
+                                    Bsim4DiffusionOverrides::default(),
+                                ],
+                            ),
+                        ] {
+                            input.perimeter_mode = perimeter_mode;
+                            compare_layout(input, fields)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn layout(
+    revision: Bsim4JunctionRevision,
+    mode: u8,
+    fingers: f64,
+    minimize_source: bool,
+) -> Bsim4NativeLayout {
+    Bsim4NativeLayout {
+        revision,
+        junction_width_per_finger_m: 2e-6,
+        fingers,
+        geometry_mode: mode,
+        minimize_source,
+        perimeter_mode: Bsim4PerimeterMode::IncludesGateEdge,
+        automatic_resistance: true,
+        contact_gate_spacing_m: 0.3e-6,
+        contact_isolation_spacing_m: 0.2e-6,
+        merged_gate_spacing_m: 0.4e-6,
+        test_spacing_correction_m: 0.1e-6,
+        sheet_resistance_ohm: 100.,
+    }
+}
+
+#[test]
+fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult {
+    for revision in REVISIONS {
+        let input = layout(revision, 0, 4., false);
+        let automatic = input.prepare([Bsim4DiffusionOverrides::default(); 2])?;
+        assert!(
+            automatic
+                .junctions
+                .iter()
+                .all(|part| part.area_m2 > 0. && part.sidewall_m > 0.)
+        );
+        assert!(
+            automatic
+                .nominal_resistance_ohm
+                .iter()
+                .all(|value| *value > 0.)
+        );
+        let explicit = Bsim4DiffusionOverrides {
+            area_m2: Some(0.),
+            perimeter_m: Some(0.),
+            squares: Some(0.),
+        };
+        let result = input.prepare([explicit, Bsim4DiffusionOverrides::default()]);
+        if revision == Bsim4JunctionRevision::V450 {
+            assert!(result.is_err()); // 4.5 subtracts gate edge, producing negative physical perimeter.
+        } else {
+            let result = result?;
+            assert_eq!(result.junctions[0].area_m2, 0.);
+            assert_eq!(result.junctions[0].sidewall_m, 0.);
+            assert_eq!(result.nominal_resistance_ohm[0], 0.);
+            assert_eq!(result.junctions[1], automatic.junctions[1]);
+            assert!(!result.reset_negative_perimeter[0]);
+        }
+        let negative = Bsim4DiffusionOverrides {
+            area_m2: Some(-1e-12),
+            perimeter_m: Some(-1e-6),
+            squares: None,
+        };
+        let result = input.prepare([negative, Bsim4DiffusionOverrides::default()]);
+        if revision == Bsim4JunctionRevision::V470 {
+            let result = result?;
+            assert!(result.reset_negative_area[0]);
+            assert!(result.reset_negative_perimeter[0]);
+            assert_eq!(result.junctions[0].area_m2, 0.);
+            assert_eq!(result.junctions[0].sidewall_m, 0.);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    let input = layout(Bsim4JunctionRevision::V470, 9, 3., false);
+    assert!(
+        input
+            .prepare([Bsim4DiffusionOverrides::default(); 2])
+            .is_err()
+    );
+    Ok(())
 }
