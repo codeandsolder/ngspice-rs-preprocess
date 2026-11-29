@@ -274,6 +274,17 @@ impl MatrixLayout {
     }
 }
 
+/// One physical coordinate in the union of the static and storage Jacobians.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JacobianEntry {
+    /// Local row and column in descriptor order.
+    pub position: [usize; 2],
+    /// Slot in the static Jacobian, absent for a structural zero.
+    pub conductance: Option<usize>,
+    /// Slot in the storage Jacobian, absent for a structural zero.
+    pub capacitance: Option<usize>,
+}
+
 /// All physical coordinate roles and output layout, bound once per artifact.
 #[derive(Debug)]
 pub struct OutputLayout {
@@ -314,6 +325,30 @@ impl OutputLayout {
     #[must_use = "the storage layout maps physical coordinates to slots"]
     pub const fn capacitance(&self) -> &MatrixLayout {
         &self.capacitance
+    }
+
+    /// Iterate the ordered union without building a dense shadow or a
+    /// duplicate coordinate map. Consumers bind one stamp per coordinate
+    /// and retain the independent numerical slots for both Jacobians.
+    pub fn entries(&self) -> impl Iterator<Item = JacobianEntry> + '_ {
+        let mut conductance = self.conductance.entries().enumerate().peekable();
+        let mut capacitance = self.capacitance.entries().enumerate().peekable();
+        std::iter::from_fn(move || {
+            let position = match (conductance.peek(), capacitance.peek()) {
+                (Some((_, g)), Some((_, c))) => *g.min(c),
+                (Some((_, entry)), None) | (None, Some((_, entry))) => *entry,
+                (None, None) => return None,
+            };
+            Some(JacobianEntry {
+                position,
+                conductance: conductance
+                    .next_if(|(_, entry)| *entry == position)
+                    .map(|(slot, _)| slot),
+                capacitance: capacitance
+                    .next_if(|(_, entry)| *entry == position)
+                    .map(|(slot, _)| slot),
+            })
+        })
     }
 
     pub(crate) const fn charge(&self) -> Capability {

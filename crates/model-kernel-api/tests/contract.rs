@@ -779,3 +779,39 @@ fn packed_layout_rejects_unsorted_duplicate_and_out_of_bounds_coordinates() {
         ));
     }
 }
+
+#[test]
+fn jacobian_union_preserves_independent_slots_for_every_storage_pair() -> Result<()> {
+    use model_kernel_api::layout::{JacobianEntry, JacobianStructure, MatrixStructure};
+    let patterns = [
+        MatrixStructure::Dense,
+        MatrixStructure::Packed(vec![[0, 0], [0, 2], [1, 3], [3, 0]]),
+        MatrixStructure::Packed(vec![[0, 2], [1, 1], [3, 3]]),
+        MatrixStructure::Packed(Vec::new()),
+    ];
+    for g in &patterns {
+        for c in &patterns {
+            let mut d = packed_descriptor();
+            d.jacobians = JacobianStructure {
+                conductance: g.clone(),
+                capacitance: c.clone(),
+            };
+            let artifact = Artifact::new(d, PackedWitness)?;
+            let layout = artifact.layout();
+            let expected = (0..4)
+                .flat_map(|row| (0..4).map(move |col| [row, col]))
+                .filter_map(|position @ [row, col]| {
+                    let conductance = layout.conductance().slot(row, col);
+                    let capacitance = layout.capacitance().slot(row, col);
+                    (conductance.is_some() || capacitance.is_some()).then_some(JacobianEntry {
+                        position,
+                        conductance,
+                        capacitance,
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(layout.entries().collect::<Vec<_>>(), expected);
+        }
+    }
+    Ok(())
+}

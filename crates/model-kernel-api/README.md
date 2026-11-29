@@ -93,6 +93,9 @@ derivatives over all allowed candidates, modes, and physical germs; a
 numerically zero sample is not structural evidence. A packed buffer has
 exactly one value per declared coordinate, with no dense shadow. Every
 Taylor coefficient and batch lane uses the same structure and slot order.
+Consumers can iterate the ordered union through the bound output layout;
+each coordinate carries its independent static and storage slot (if
+present), without requiring a second map or dense numerical shadow.
 
 Allocate point, batch, and Taylor output from `artifact.layout().shape()`.
 The immutable layout exposes `conductance()` and `capacitance()` matrix
