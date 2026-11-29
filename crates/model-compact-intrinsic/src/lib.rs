@@ -8,6 +8,7 @@ pub mod bsim3v33;
 mod bsim4_occurrence;
 mod catalog;
 mod defaults;
+mod differential;
 mod hv;
 mod legacy_bsim;
 mod mos_junction;

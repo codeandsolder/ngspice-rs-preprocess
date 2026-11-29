@@ -5,6 +5,7 @@ The only output is the deterministic, whitespace-separated fixture on stdout.
 Pass the DC/AC fixture as a second argument to generate the independent C-V companion.
 """
 
+import dataclasses
 import itertools
 import math
 import subprocess
@@ -16,12 +17,27 @@ TERMINALS = ("d", "g", "s", "b")
 FREQUENCY = 2e8
 
 
+@dataclasses.dataclass(frozen=True)
+class ChargeCase:
+    capmod: int = 3
+    xpart: float = 0.
+    length: float = 1e-6
+    width: float = 5e-6
+    drain_overlap: float = 0.
+    source_overlap: float = 0.
+    gate_doping: float = 0.
+
+
+DEFAULT_CHARGE = ChargeCase()
+
+
 def deck_prefix(
     sign: float,
     temp: float,
     squares: tuple[float, float],
     voltages: list[float],
     excited: int,
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> str:
     family = "nmos" if sign == 1 else "pmos"
     sources = "\n".join(
@@ -30,11 +46,12 @@ def deck_prefix(
     )
     return f"""BSIM3 v3.3 independent witness
 {sources}
-m1 d g s b n l=1u w=5u m=2 ad=2p as=3p pd=7u ps=9u nrd={squares[0]} nrs={squares[1]}
-.model n {family} level=8 version=3.3.0 rsh=25 vth0={sign * 0.6} k1=0.5 k2=-0.02 tox=8n noimod=1 capmod=3 kf=1e-25 af=1 ef=1 alpha0=1e-8 beta0=0.1 cgso=3e-10 cgdo=2e-10 cjsw=1e-10 cjswg=2e-10
+m1 d g s b n l={case.length:.17g} w={case.width:.17g} m=2 ad=2p as=3p pd=7u ps=9u nrd={squares[0]} nrs={squares[1]}
+.model n {family} level=8 version=3.3.0 rsh=25 vth0={sign * 0.6} k1=0.5 k2=-0.02 tox=8n noimod=1 capmod={case.capmod} xpart={case.xpart} cgdl={case.drain_overlap} cgsl={case.source_overlap} ngate={case.gate_doping} kf=1e-25 af=1 ef=1 alpha0=1e-8 beta0=0.1 cgso=3e-10 cgdo=2e-10 cjsw=1e-10 cjswg=2e-10
 .options temp={temp} tnom=27 bypass=0 reltol=1e-10 abstol=1e-15 vntol=1e-12
 .control
 set numdgt=17
+set num_threads=1
 """
 
 
@@ -67,6 +84,7 @@ def reference(
     drain: float,
     excited: int,
     voltages: list[float] | None = None,
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     if voltages is None:
         voltages = [sign * v for v in (drain, 1.8, 0.0, min(drain, 0.0) - 0.35)]
@@ -81,7 +99,7 @@ def reference(
         for component, function in (("r", "real"), ("i", "imag"))
     )
     deck = (
-        deck_prefix(sign, temp, squares, voltages, excited)
+        deck_prefix(sign, temp, squares, voltages, excited, case)
         + f"""op
 {op_assign}
 print {" ".join(op_names)}
@@ -102,11 +120,12 @@ print {" ".join(ac_names)}
 
 
 def charge(
-    binary: str, directory: Path, sign: float, temp: float, voltages: list[float]
+    binary: str, directory: Path, sign: float, temp: float, voltages: list[float],
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     names = ["q_d", "q_g", "q_b"]
     deck = (
-        deck_prefix(sign, temp, (0, 0), voltages, 0)
+        deck_prefix(sign, temp, (0, 0), voltages, 0, case)
         + """op
 let q_d=@m1[qd]
 let q_g=@m1[qg]
@@ -119,7 +138,8 @@ print q_d q_g q_b
 
 
 def capacitance_reference(
-    binary: str, directory: Path, row: list[float]
+    binary: str, directory: Path, row: list[float],
+    case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     sign, temp, nrd, nrs, vd, vg, vs, vb = row[:8]
     intrinsic = [vd + row[10] * 25 * nrd / 2, vg, vs + row[12] * 25 * nrs / 2, vb]
@@ -127,27 +147,24 @@ def capacitance_reference(
     derivative = [[0.0] * 4 for _ in range(4)]
     step = 1e-4
     for column in range(4):
-        ac = reference(binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic)
+        ac = reference(binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic, case)
         plus, minus = intrinsic.copy(), intrinsic.copy()
         plus[column] += step
         minus[column] -= step
-        high = charge(binary, directory, sign, temp, plus)
-        low = charge(binary, directory, sign, temp, minus)
+        high = charge(binary, directory, sign, temp, plus, case)
+        low = charge(binary, directory, sign, temp, minus, case)
         for terminal in range(4):
             raw[terminal][column] = -ac[15 + 2 * terminal] / (2 * math.pi * FREQUENCY)
             derivative[terminal][column] = (high[terminal] - low[terminal]) / (2 * step)
     return [*row[:8], *(x for r in raw for x in r), *(x for r in derivative for x in r)]
 
 
-def noise_reference(binary: str, directory: Path) -> None:
-    print(
-        "# ngspice 47: sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz"
-    )
+def noise_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
     for sign, temp, mode, drain, frequency in itertools.product(
         (1, -1), (0, 85), range(1, 7), (0.05, -0.05, 0.8, -0.8), (100, 1000)
     ):
         voltages = [sign * v for v in (drain, 1.8, 0.0, min(drain, 0.0) - 0.35)]
-        deck = deck_prefix(sign, temp, (0, 0), voltages, 0)
+        deck = deck_prefix(sign, temp, (0, 0), voltages, 0, case)
         deck = deck.replace("noimod=1", f"noimod={mode}")
         deck = deck.replace(".control", "hout out 0 vd 1\n.control")
         names = ["onoise.m1.id", "onoise.m1.1overf"]
@@ -160,11 +177,10 @@ def noise_reference(binary: str, directory: Path) -> None:
             *voltages,
             *run_deck(binary, directory, deck, names),
         ]
-        print(" ".join(f"{value:.17g}" for value in row))
+        yield row
 
 
-def transient_reference(binary: str, directory: Path) -> None:
-    print("# ngspice 47: sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb")
+def transient_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
     for sign, temp, direction in itertools.product((1, -1), (0, 85), (1, -1)):
         start = [sign * v for v in (0.1 * direction, 0.7, 0.0, -0.5)]
         end = [
@@ -174,7 +190,7 @@ def transient_reference(binary: str, directory: Path) -> None:
         rate = [
             (stop - initial) / 1e-9 for initial, stop in zip(start, end, strict=True)
         ]
-        deck = deck_prefix(sign, temp, (0, 0), start, 0)
+        deck = deck_prefix(sign, temp, (0, 0), start, 0, case)
         for index, (node, initial, stop) in enumerate(
             zip(TERMINALS, start, end, strict=True)
         ):
@@ -189,15 +205,132 @@ def transient_reference(binary: str, directory: Path) -> None:
         # Sample well inside the linear ramp and away from initial transients.
         for fraction in (0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9):
             row = min(rows, key=lambda row: abs(row[0] - fraction * 1e-9))
-            print(
-                " ".join(
-                    f"{value:.17g}" for value in [sign, temp, *row[:5], *rate, *row[5:]]
-                )
-            )
+            yield [sign, temp, *row[:5], *rate, *row[5:]]
+
+
+def print_rows(rows, prefix=()):
+    for row in rows:
+        print(" ".join(f"{value:.17g}" for value in (*prefix, *row)))
+
+
+def noise_reference(binary: str, directory: Path) -> None:
+    print("# ngspice 47: sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz")
+    print_rows(noise_rows(binary,directory))
+
+
+def transient_reference(binary: str, directory: Path) -> None:
+    print("# ngspice 47: sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb")
+    print_rows(transient_rows(binary,directory))
+
+
+def earlier_dynamic_reference(binary: str, directory: Path, kind: str) -> None:
+    print("# ngspice 47: capmod xpart L W CGDL CGSL NGATE; " + (
+        "sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb"
+        if kind == "--earlier-transient" else
+        "sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz"
+    ))
+    generate = transient_rows if kind == "--earlier-transient" else noise_rows
+    for capmod, xpart in itertools.product((0,1,2),(0.,0.5,1.)):
+        case = ChargeCase(capmod,xpart,0.25e-6,2.5e-6,1.1e-10,2.7e-10,2e20)
+        print_rows(generate(binary,directory,case),dataclasses.astuple(case))
+
+
+def earlier_cases():
+    geometries = (
+        (1e-6, 5e-6, 0.0, 0.0, 0.0),
+        (0.25e-6, 2.5e-6, 1.1e-10, 2.7e-10, 2e20),
+    )
+    biases = (
+        (0.05, -1.6, -0.3),
+        (0.03, -0.35, -0.3),
+        (0.07, 0.4, -0.2),
+        (0.05, 1.8, -0.35),
+        (1.0, 1.8, -0.35),
+        (-0.8, 1.8, -0.5),
+        (0.3, 1.3, 0.16),
+        (0.04, 1.8, -3.0),
+    )
+    return itertools.product(
+        (0, 1, 2), (0., 0.5, 1.), geometries, (1, -1), (0, 85), biases
+    )
+
+
+def earlier_row(binary, directory, entry):
+    capmod, xpart, geometry, sign, temp, bias = entry
+    case = ChargeCase(capmod, xpart, *geometry)
+    drain, gate, body = bias
+    voltages = [sign * v for v in (drain, gate, 0., min(drain, 0.) + body)]
+    deck = deck_prefix(sign, temp, (0., 0.), voltages, 0, case)
+    names = []
+    lines = []
+
+    def observation(name, expression):
+        names.append(name)
+        lines.append(f"let {name}={expression}")
+        lines.append(f"print {name}")
+
+    lines.append("op")
+    for node in TERMINALS:
+        observation(f"op_{node}", f"i(v{node})")
+    for node in ("d", "g", "b"):
+        observation(f"q_0_{node}", f"@m1[q{node}]")
+    for column, node in enumerate(TERMINALS):
+        if column:
+            lines.extend((f"alter v{TERMINALS[column-1]} acmag=0", f"alter v{node} acmag=1"))
+        lines.append(f"ac lin 1 {FREQUENCY} {FREQUENCY}")
+        for terminal in TERMINALS:
+            for part, func in (("r", "real"), ("i", "imag")):
+                observation(f"ac_{column}_{terminal}_{part}", f"{func}(i(v{terminal}))")
+
+    step = 1e-4
+    for column, node in enumerate(TERMINALS):
+        for label, delta in (("p",step),("m",-step)):
+            lines.append(f"alter v{node} dc={voltages[column]+delta:.17g}")
+            lines.append("op")
+            for terminal in ("d", "g", "b"):
+                observation(f"q_{column}_{label}_{terminal}", f"@m1[q{terminal}]")
+        lines.append(f"alter v{node} dc={voltages[column]:.17g}")
+
+    observed = dict(zip(names, run_deck(binary, directory, deck + "\n".join(lines)+"\n", names), strict=True))
+
+    def terminal_charge(prefix):
+        d, g, b = [sign * observed[f"{prefix}_{node}"] for node in ("d", "g", "b")]
+        return [d,g,-(d+g+b),b]
+
+    charge_at_bias = terminal_charge("q_0")
+    raw = [[0.] * 4 for _ in range(4)]
+    derivative = [[0.] * 4 for _ in range(4)]
+    real = [[0.] * 4 for _ in range(4)]
+    key = [sign,temp,0.,0.,*voltages]
+    for column in range(4):
+        plus, minus = terminal_charge(f"q_{column}_p"), terminal_charge(f"q_{column}_m")
+        for terminal,node in enumerate(TERMINALS):
+            raw[terminal][column] = -observed[f"ac_{column}_{node}_i"] / (2 * math.pi * FREQUENCY)
+            derivative[terminal][column] = (plus[terminal]-minus[terminal])/(2*step)
+            real[terminal][column] = observed[f"ac_{column}_{node}_r"]
+    return [capmod,xpart,*geometry,*key,*charge_at_bias,
+            *(x for r in raw for x in r),*(x for r in derivative for x in r),
+            FREQUENCY, *[observed[f"op_{node}"] for node in TERMINALS], *(x for r in real for x in r)]
+
+
+def earlier_charge_reference(binary: str, directory: Path, start=0, stop=None) -> None:
+    print("# ngspice 47: capmod xpart L W CGDL CGSL NGATE sign temp_C nrd nrs D G S B; Q(D,G,S,B); native raw C; independent dQ/dV; frequency_Hz; supply DC currents; real supply AC matrix (row-major)")
+    for entry in itertools.islice(earlier_cases(),start,stop):
+        row = earlier_row(binary,directory,entry)
+        print(" ".join(f"{value:.17g}" for value in row))
+
 
 
 def main() -> None:
     binary = str(Path(sys.argv[1]).resolve())
+    if sys.argv[2:] in (["--earlier-transient"], ["--earlier-noise"]):
+        with tempfile.TemporaryDirectory(prefix="bsim3v33-earlier-dynamic-") as work:
+            earlier_dynamic_reference(binary,Path(work),sys.argv[2])
+        return
+    if sys.argv[2:3] == ["--earlier"]:
+        with tempfile.TemporaryDirectory(prefix="bsim3v33-earlier-oracle-") as work:
+            earlier_charge_reference(binary, Path(work), *map(int,sys.argv[3:]))
+        return
     if sys.argv[2:] == ["--transient"]:
         with tempfile.TemporaryDirectory(prefix="bsim3v33-transient-oracle-") as work:
             transient_reference(binary, Path(work))

@@ -5,9 +5,9 @@
 //! The derivative is that of the actual constitutive function, not a separate
 //! Newton-stamp approximation. Junctions and overlaps are separate branches.
 
-use super::differential::Jet;
 use super::{Bsim1Coefficients, LegacyBsimChannel, PreparedLegacyBsimInstance};
 use crate::ModelError;
+use crate::differential::Jet;
 
 /// Fixed reference thermal voltage used by the original BSIM1 equations,
 /// independent of the circuit or model-card temperature.

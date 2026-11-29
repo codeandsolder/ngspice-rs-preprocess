@@ -3,20 +3,20 @@
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 #[derive(Clone, Copy)]
-pub(super) struct Jet {
-    pub(super) value: f64,
-    pub(super) gradient: [f64; 3],
+pub struct Jet {
+    pub value: f64,
+    pub gradient: [f64; 3],
 }
 
 impl Jet {
-    pub(super) const fn constant(value: f64) -> Self {
+    pub const fn constant(value: f64) -> Self {
         Self {
             value,
             gradient: [0.; 3],
         }
     }
 
-    pub(super) const fn coordinate(value: f64, index: usize) -> Self {
+    pub const fn coordinate(value: f64, index: usize) -> Self {
         let mut point = Self::constant(value);
         point.gradient[index] = 1.;
         point
@@ -36,28 +36,28 @@ impl Jet {
         }
     }
 
-    pub(super) fn exp(self) -> Self {
+    pub fn exp(self) -> Self {
         let value = self.value.exp();
         self.unary(value, value)
     }
 
-    pub(super) fn exp_m1(self) -> Self {
+    pub fn exp_m1(self) -> Self {
         self.unary(self.value.exp_m1(), self.value.exp())
     }
 
-    pub(super) fn tanh(self) -> Self {
+    pub fn tanh(self) -> Self {
         let value = self.value.tanh();
         let tail = (-2. * self.value.abs()).exp();
         self.unary(value, 4. * tail / (1. + tail).powi(2))
     }
 
-    pub(super) fn sqrt(self) -> Self {
+    pub fn sqrt(self) -> Self {
         let value = self.value.sqrt();
         self.unary(value, 0.5 / value)
     }
 
     /// A bound is part of the constitutive law, not a Jacobian-only clamp.
-    pub(super) const fn max(self, lower: f64) -> Self {
+    pub const fn max(self, lower: f64) -> Self {
         if self.value < lower {
             Self::constant(lower)
         } else {
@@ -65,7 +65,7 @@ impl Jet {
         }
     }
 
-    pub(super) const fn min(self, upper: f64) -> Self {
+    pub const fn min(self, upper: f64) -> Self {
         if self.value > upper {
             Self::constant(upper)
         } else {
@@ -73,7 +73,7 @@ impl Jet {
         }
     }
 
-    pub(super) fn finite(self) -> bool {
+    pub fn finite(self) -> bool {
         self.value.is_finite() && self.gradient.into_iter().all(f64::is_finite)
     }
 }

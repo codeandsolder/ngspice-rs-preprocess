@@ -5,12 +5,12 @@
 //! Differentiate the constitutive equations, including voltage-domain bounds,
 //! rather than inheriting the original approximate and clipped Jacobians.
 
-use super::differential::Jet;
 use super::{
     Bsim2Coefficients, LegacyBsimBias, LegacyBsimChannel, LegacyBsimIntrinsicPoint,
     PreparedLegacyBsimInstance,
 };
 use crate::ModelError;
+use crate::differential::Jet;
 
 #[derive(Clone, Copy)]
 struct Bias {

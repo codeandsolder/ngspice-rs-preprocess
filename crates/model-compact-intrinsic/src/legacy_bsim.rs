@@ -8,7 +8,6 @@
 mod bsim1;
 mod bsim2;
 mod coefficients;
-mod differential;
 
 pub use bsim1::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, LegacyBsimBias, LegacyBsimIntrinsicPoint,
