@@ -27,7 +27,7 @@ impl MosJunctionBandgap {
         beta_k: 1108.,
     };
 
-    fn at(self, temperature_k: f64) -> Result<f64, ModelError> {
+    pub(super) fn at(self, temperature_k: f64) -> Result<f64, ModelError> {
         let gap = positive(self.zero_temperature_ev, "MOS zero-temperature bandgap")?;
         let alpha = nonnegative(self.alpha_ev_per_k, "MOS bandgap alpha")?;
         let beta = nonnegative(self.beta_k, "MOS bandgap beta")?;

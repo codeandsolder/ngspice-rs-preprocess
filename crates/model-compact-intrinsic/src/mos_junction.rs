@@ -13,11 +13,16 @@
 use crate::ModelError;
 
 mod berkeley;
+mod bsim4;
 mod linear_reverse;
 mod temperature;
 pub use berkeley::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference,
     PreparedBsim3Junction,
+};
+pub use bsim4::{
+    Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
+    Bsim4JunctionRevision, Bsim4Tunneling, PreparedBsim4Junction,
 };
 pub use linear_reverse::{
     MosDepletionThermalLaw, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,

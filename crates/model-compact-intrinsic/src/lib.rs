@@ -27,15 +27,17 @@ pub use legacy_bsim::{
 
 pub use mos_junction::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3JunctionTemperature,
-    Bsim3KneeReference, MosBottomDensity, MosBottomMeasure, MosDepletionComponent,
-    MosDepletionPoint, MosDepletionShape, MosDepletionTemperatureCoefficients,
-    MosDepletionThermalLaw, MosDiffusionDimensions, MosDiffusionGeometry, MosDiffusionRule,
-    MosDiffusionTerminal, MosJunctionBandgap, MosJunctionDepletion, MosJunctionOccurrence,
-    MosJunctionPoint, MosJunctionSaturation, MosLinearReverseGeometry, MosLinearReverseJunction,
-    MosLinearReverseModel, MosLinearReverseTemperature, MosSaturationFallback, MosSeriesResistance,
+    Bsim3KneeReference, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
+    Bsim4JunctionModel, Bsim4JunctionRevision, Bsim4Tunneling, MosBottomDensity, MosBottomMeasure,
+    MosDepletionComponent, MosDepletionPoint, MosDepletionShape,
+    MosDepletionTemperatureCoefficients, MosDepletionThermalLaw, MosDiffusionDimensions,
+    MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal, MosJunctionBandgap,
+    MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation,
+    MosLinearReverseGeometry, MosLinearReverseJunction, MosLinearReverseModel,
+    MosLinearReverseTemperature, MosSaturationFallback, MosSeriesResistance,
     MosSeriesResistanceRule, MosSidewallLengths, MosSidewallRule, PreparedBsim3Junction,
-    PreparedMosJunction, PreparedMosLinearReverseJunction, mos_resistance_at_temperature,
-    prepare_mos_diffusion,
+    PreparedBsim4Junction, PreparedMosJunction, PreparedMosLinearReverseJunction,
+    mos_resistance_at_temperature, prepare_mos_diffusion,
 };
 
 pub use hv::{

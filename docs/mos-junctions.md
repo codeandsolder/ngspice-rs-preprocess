@@ -94,3 +94,30 @@ same physical coefficient slots before SCALM conversion. The overlap
 default equations and source spellings are documented in the HSPICE
 MOSFET Models Manual X-2005.09, pp. 419 and 426; the native v3.3 channel
 and its explicitly matched Berkeley junction witnesses remain independent.
+
+## Native BSIM4 junction constitutive preparation
+
+The shared physical layer now has a revision-selected BSIM4 junction
+kernel (4.5.0, 4.6.4, 4.7.0) that consumes effective bottom area, ordinary
+sidewall perimeter, effective junction width per finger and NF. Geometry
+resolution remains the caller's responsibility. The physical law owns
+separate bottom, sidewall and gate-edge saturation, storage, and
+trap-assisted tunneling terms, and each terminal can be prepared at its own
+absolute operating temperature. DIOMOD 0 uses exponential breakdown;
+DIOMOD 1 has a forward current tangent; DIOMOD 2 has both the forward
+and the native product-form reverse continuation. It does not include gmin,
+parallel M, polarity, trial limiting, or series resistance. The 4.5.0 release
+retains its 10 fA zero-area/perimeter fallback; 4.6.4 and 4.7.0 use zero.
+Gate-edge trap current has the newer JTWEFF correction only in 4.6.4/4.7.0.
+The model binder must supply shared TAT emission parameters for 4.5.0,
+which does not admit newer independent drain emission fields or JTWEFF.
+
+Initial tests: 360 native ngspice 47 OP witnesses (720 individual terminal
+I/G/C comparisons), both polarities, all three DIOMOD choices, 0/85 C,
+one/four fingers, asymmetric densities and geometry, forward/reverse
+continuations and zero diffusion geometry. A separate 1,080-point
+finite-difference sweep verifies dI/dV and dQ/dV for all releases/modes,
+including independent junction temperatures and both sides of zero bias.
+Source-specific HSPICE ACM selection, geometry/defaults and full occurrence
+composition remain a separate qualification; this module does not claim
+those mappings merely from the native reference results.
