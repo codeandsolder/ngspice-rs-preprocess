@@ -13,9 +13,7 @@ use model_preprocess_simplis::{
         model_mapping::{Device, MappingTable, ModelSelection},
     },
 };
-use model_translate_simplis::{
-    PspiceMosSeriesResistance, project_simetrix_mos_card, project_simetrix_occurrence_rows,
-};
+use model_translate_simplis::project_simetrix_occurrence_rows;
 use std::collections::BTreeSet;
 
 const fn instance_temperature_family(device: Device) -> bool {
@@ -29,18 +27,8 @@ const fn instance_temperature_family(device: Device) -> bool {
     )
 }
 
-const fn ordinary_mos(device: Device) -> bool {
+pub(super) const fn ordinary_mos(device: Device) -> bool {
     matches!(device, Device::Mos1 | Device::Mos2 | Device::Mos3)
-}
-
-pub(super) fn mos_series(selection: &ModelSelection) -> Result<Option<PspiceMosSeriesResistance>> {
-    if selection.context.language == SourceDialect::Simetrix
-        && ordinary_mos(selection.mapping.device)
-    {
-        PspiceMosSeriesResistance::from_card(&selection.card)
-    } else {
-        Ok(None)
-    }
 }
 
 pub(super) fn project(
@@ -116,11 +104,6 @@ pub(super) fn lower_model(
         }
     }
     let native = selection.lower()?;
-    let native = if ordinary_mos(selection.mapping.device) {
-        project_simetrix_mos_card(&native)?
-    } else {
-        native
-    };
     let card = parse_model_card(&native, statement.first_line, &[])?;
     let text = models::render(&card, &card.name, budget, |value| {
         lower_spice_expression(value, statement.context, limit, budget)

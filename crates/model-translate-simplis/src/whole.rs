@@ -4572,13 +4572,24 @@ impl PspiceMosSeriesResistance {
     pub fn from_card(
         card: &model_normalize_ngspice::model_card::ModelCard,
     ) -> Result<Option<Self>> {
-        let value = |name| -> Result<f64> {
+        Self::from_bound_card(card, crate::parse_numeric)
+    }
+
+    /// Resolve absolute parasitic fields in the bound declaration context.
+    ///
+    /// # Errors
+    /// Invalid or unresolved resistance, or negative resistance.
+    pub fn from_bound_card(
+        card: &model_normalize_ngspice::model_card::ModelCard,
+        mut evaluate: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<Option<Self>> {
+        let mut value = |name| -> Result<f64> {
             card.parameters
                 .iter()
                 .rev()
                 .find(|field| field.name.eq_ignore_ascii_case(name))
                 .map(|field| {
-                    crate::parse_numeric(
+                    evaluate(
                         field
                             .expression
                             .as_deref()
@@ -4660,15 +4671,19 @@ impl PspiceMosSeriesResistance {
 ///
 /// # Errors
 /// Invalid model declaration.
-pub fn project_simetrix_mos_card(statement: &str) -> Result<String> {
-    let card = model_normalize_ngspice::model_card::parse_model_card(statement, 0, &[])?;
+pub fn project_simetrix_mos_card(
+    statement: &str,
+    card: &model_normalize_ngspice::model_card::ModelCard,
+    evaluate: impl FnMut(&str) -> Result<f64>,
+) -> Result<(String, Option<PspiceMosSeriesResistance>)> {
     ensure!(
         matches!(card.family.to_ascii_uppercase().as_str(), "NMOS" | "PMOS"),
         "expected SIMetrix MOS model"
     );
-    // Validate before the compatibility rewrite removes the physical fields.
-    PspiceMosSeriesResistance::from_card(&card)?;
-    Ok(rewrite_simetrix_model_compat(statement, &card).unwrap_or_else(|| statement.to_owned()))
+    let series = PspiceMosSeriesResistance::from_bound_card(card, evaluate)?;
+    let native =
+        rewrite_simetrix_model_compat(statement, card).unwrap_or_else(|| statement.to_owned());
+    Ok((native, series))
 }
 
 fn translate_pspice_mos_series_resistance(

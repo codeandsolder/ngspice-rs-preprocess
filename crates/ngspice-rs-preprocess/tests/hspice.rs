@@ -3037,8 +3037,8 @@ fn mixed_simetrix_mos_series_network_preserves_scope_and_multiplicity() -> Resul
     fs::write(
         dir.path().join("sim.lib"),
         r#"*#SIMETRIX
-.subckt a d g b
-.model local NMOS(VLEVEL=3 TO=0.75 KP=200u RD=1 RS=.5 RG=20 RB=30 CGSO=66p CGDO=66p)
+.subckt a d g b params: series=5
+.model local NMOS(VLEVEL=3 TO=0.75 KP=200u RD=1 RS=.5 RG={2*series} RB={3*series} CGSO=66p CGDO=66p)
 M1 d g 0 b local L=2u W=3u M=2
 .ends a
 .subckt b d g b
@@ -3058,7 +3058,7 @@ Vg1 g1 0 DC 1.5 AC 1
 Vg2 g2 0 DC 1.5 AC 1
 Vb1 b1 0 DC -0.5 AC 1
 Vb2 b2 0 DC -0.5 AC 1
-X1 d1 g1 b1 a
+X1 d1 g1 b1 a series=10
 X2 d2 g2 b2 b
 .end
 "#,
@@ -3205,42 +3205,57 @@ M3 d3 g3 0 0 p3 M=3
 }
 
 #[test]
-fn level17_static_projection_detects_transitive_sweep_dependencies() -> Result<()> {
+fn static_mos_projection_detects_transitive_sweep_dependencies() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
-    fs::write(
-        dir.path().join("sim.lib"),
-        r#"*#SIMETRIX
-.subckt cell d g params: gain=1
-.param local={gain*.1}
-.model mod NMOS(LEVEL=17 KP={local} VTO=2)
-M1 d g 0 0 mod
-.ends cell
-"#,
-    )?;
-    for (format, sweep) in [
-        (InputFormat::HspiceDeck, ".dc vary 1 3 1"),
-        (InputFormat::PspiceDeck, ".step param vary list 1 2 3"),
-        (InputFormat::LtspiceDeck, ".step param vary list 1 2 3"),
+    for (model, geometry) in [
+        ("LEVEL=17 KP={local} VTO=2", ""),
+        ("LEVEL=3 KP=.1 RG={local} VTO=2", "L=1u W=2u"),
     ] {
-        for (gain, should_fail) in [("{vary}", true), ("2", false)] {
-            fs::write(
-                &root,
-                format!(
-                    "Mixed fixed model\n.param vary=1\n.inc sim.lib\nVd d 0 1\nVg g 0 4\nX1 d g cell gain={gain}\n{sweep}\n.end\n"
-                ),
-            )?;
-            let result = compile(&root, format);
-            if should_fail {
-                let error = result.expect_err("swept parameter changes static physical model");
-                assert!(
-                    format!("{error:#}").contains(
-                        "static physical projection depends on swept root parameter vary"
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!(
+                "*#SIMETRIX
+.subckt cell d g params: gain=1 vary=5
+.param local={{gain*.1}}
+.model mod NMOS({model})
+M1 d g 0 0 mod {geometry}
+.ends cell
+"
+            ),
+        )?;
+        for (format, sweep) in [
+            (InputFormat::HspiceDeck, ".dc vary 1 3 1"),
+            (InputFormat::PspiceDeck, ".step param vary list 1 2 3"),
+            (InputFormat::LtspiceDeck, ".step param vary list 1 2 3"),
+        ] {
+            for (gain, should_fail) in [("{vary}", true), ("2", false)] {
+                fs::write(
+                    &root,
+                    format!(
+                        "Mixed fixed model
+.param vary=1
+.inc sim.lib
+Vd d 0 1
+Vg g 0 4
+X1 d g cell gain={gain}
+{sweep}
+.end
+"
                     ),
-                    "{error:#}"
-                );
-            } else {
-                result?;
+                )?;
+                let result = compile(&root, format);
+                if should_fail {
+                    let error = result.expect_err("swept parameter changes static physical model");
+                    assert!(
+                        format!("{error:#}").contains(
+                            "static physical projection depends on swept root parameter vary"
+                        ),
+                        "{error:#}"
+                    );
+                } else {
+                    result?;
+                }
             }
         }
     }

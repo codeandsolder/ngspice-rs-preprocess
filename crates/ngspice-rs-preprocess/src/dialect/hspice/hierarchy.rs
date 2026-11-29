@@ -519,7 +519,6 @@ impl<'a> Binder<'a> {
                     alias: alias.clone(),
                     selection,
                     instance_temperature,
-                    series: simetrix::mos_series(selection)?,
                 },
             )?;
             let text = models::render(&card, &alias, self.budget, |value| names.expression(value))?;

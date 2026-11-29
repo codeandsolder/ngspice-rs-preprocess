@@ -44,7 +44,7 @@ struct GateDrain {
     threshold: f64,
 }
 
-/// Qualified absolute-geometry SIMetrix level-17 physical model.
+/// Qualified absolute-geometry `SIMetrix` level-17 physical model.
 #[derive(Clone, Debug)]
 pub struct Level17Mos {
     polarity: Polarity,

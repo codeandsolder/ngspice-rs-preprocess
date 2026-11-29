@@ -158,7 +158,6 @@ pub(super) struct ModelAlias<'a> {
     pub alias: String,
     pub selection: &'a ModelSelection,
     pub instance_temperature: Option<String>,
-    pub series: Option<model_translate_simplis::PspiceMosSeriesResistance>,
 }
 
 pub(super) struct Candidate<'a> {
@@ -642,8 +641,22 @@ pub(super) struct FinishContext<'a> {
     pub budget: &'a WorkBudget,
 }
 
+enum NativeMosModel {
+    Discrete(model_translate_simplis::Level17Mos),
+    Ordinary {
+        declaration: String,
+        series: Option<model_translate_simplis::PspiceMosSeriesResistance>,
+    },
+}
+
+fn simetrix_mos(selection: &ModelSelection) -> bool {
+    selection.context.language == SourceDialect::Simetrix
+        && (selection.mapping.device == Device::Mos17
+            || super::simetrix::ordinary_mos(selection.mapping.device))
+}
+
 struct NativeProjection<'a> {
-    discrete: BTreeMap<String, model_translate_simplis::Level17Mos>,
+    models: BTreeMap<String, NativeMosModel>,
     library: &'a ModelLibrary,
     swept_root_parameters: &'a BTreeSet<String>,
     budget: &'a WorkBudget,
@@ -656,27 +669,47 @@ impl<'a> NativeProjection<'a> {
         context: &FinishContext<'a>,
     ) -> Result<Self> {
         let mut projection = Self {
-            discrete: BTreeMap::new(),
+            models: BTreeMap::new(),
             library: context.library,
             swept_root_parameters: context.swept_root_parameters,
             budget: context.budget,
         };
         for (row, declaration) in rows.iter().skip(1) {
-            if super::analysis_plan::command(row) == ".MODEL"
-                && selections.get(declaration).is_some_and(|selection| {
-                    selection.context.language == SourceDialect::Simetrix
-                        && selection.mapping.device == Device::Mos17
-                })
-            {
-                context.budget.charge(Resource::ScannedBytes, row.len())?;
-                let card = parse_model_card(row, 0, &[])?;
-                let alias = card.name.clone();
-                let model =
-                    model_translate_simplis::Level17Mos::from_selected_card(card, &alias, |raw| {
+            if super::analysis_plan::command(row) != ".MODEL" {
+                continue;
+            }
+            let Some(selection) = selections
+                .get(declaration)
+                .filter(|selection| simetrix_mos(selection))
+            else {
+                continue;
+            };
+            context.budget.charge(Resource::ScannedBytes, row.len())?;
+            let card = parse_model_card(row, 0, &[])?;
+            let alias = card.name.clone();
+            let model = if selection.mapping.device == Device::Mos17 {
+                NativeMosModel::Discrete(model_translate_simplis::Level17Mos::from_selected_card(
+                    card,
+                    &alias,
+                    |raw| projection.evaluate(raw),
+                )?)
+            } else {
+                let (declaration, series) =
+                    model_translate_simplis::project_simetrix_mos_card(row, &card, |raw| {
                         projection.evaluate(raw)
                     })?;
-                projection.discrete.insert(alias, model);
-            }
+                context
+                    .budget
+                    .charge(Resource::EmittedBytes, declaration.len())?;
+                NativeMosModel::Ordinary {
+                    declaration,
+                    series,
+                }
+            };
+            ensure!(
+                projection.models.insert(alias, model).is_none(),
+                "duplicate native MOS projection alias"
+            );
         }
         Ok(projection)
     }
@@ -696,16 +729,17 @@ impl<'a> NativeProjection<'a> {
             .charge(Resource::EmittedBytes, model.alias.len())?;
         let stem = row[range.clone()].to_owned();
         row.replace_range(range, &model.alias);
-        let mut expanded = if let Some(discrete) = self.discrete.get(&model.alias) {
-            String::from_utf8(
+        let mut expanded = match self.models.get(&model.alias) {
+            Some(NativeMosModel::Discrete(discrete)) => String::from_utf8(
                 discrete
                     .lower_occurrence(row, &stem, |raw| self.evaluate(raw))?
                     .bytes,
-            )?
-        } else if let Some(series) = model.series {
-            series.lower_occurrence(row, &stem)?
-        } else {
-            return Ok(());
+            )?,
+            Some(NativeMosModel::Ordinary {
+                series: Some(series),
+                ..
+            }) => series.lower_occurrence(row, &stem)?,
+            _ => return Ok(()),
         };
         self.budget.charge(Resource::EmittedBytes, expanded.len())?;
         expanded.truncate(expanded.trim_end_matches('\n').len());
@@ -715,11 +749,22 @@ impl<'a> NativeProjection<'a> {
 
     fn lower_declaration(&self, row: &mut String, selection: &ModelSelection) -> Result<()> {
         let card = parse_model_card(row, 0, &[])?;
-        if let Some(discrete) = self.discrete.get(&card.name) {
-            let mut output = discrete.declarations(&selection.card.name)?;
-            self.budget.charge(Resource::EmittedBytes, output.len())?;
-            output.truncate(output.trim_end_matches('\n').len());
-            *row = output;
+        match self
+            .models
+            .get(&card.name)
+            .context("missing SIMetrix MOS projection")?
+        {
+            NativeMosModel::Discrete(discrete) => {
+                let mut output = discrete.declarations(&selection.card.name)?;
+                self.budget.charge(Resource::EmittedBytes, output.len())?;
+                output.truncate(output.trim_end_matches('\n').len());
+                *row = output;
+            }
+            NativeMosModel::Ordinary { declaration, .. } => {
+                self.budget
+                    .charge(Resource::EmittedBytes, declaration.len())?;
+                row.clone_from(declaration);
+            }
         }
         Ok(())
     }
@@ -799,9 +844,7 @@ pub(super) fn finish(
             if source_bsim3(selection) {
                 let card = parse_model_card(row, 0, &[])?;
                 *row = format!("* prepared BSIM3 source declaration {}", card.name);
-            } else if selection.context.language == SourceDialect::Simetrix
-                && selection.mapping.device == Device::Mos17
-            {
+            } else if simetrix_mos(selection) {
                 native.lower_declaration(row, selection)?;
             } else if selection.context.language == SourceDialect::Hspice
                 && selection.mapping.device == Device::Bsim4
