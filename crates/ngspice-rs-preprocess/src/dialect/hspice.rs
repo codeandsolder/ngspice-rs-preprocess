@@ -1329,21 +1329,29 @@ pub fn prepare_foreign_root(
         origins,
         budget,
     )?;
+    ensure!(
+        !has_sweep_target(captured.as_ref(), |target| matches!(
+            target,
+            model_analysis_plan::sweep::SweepTarget::ModelParameter { .. }
+        )),
+        "mixed-deck model-parameter sweeps require binding source declarations to specialized model occurrences"
+    );
     let expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
     prepare_expansion(root, format, expansion, options, captured, budget)
 }
 
-fn temperature_sweep(plan: Option<&analysis_plan::AnalysisPlan>) -> bool {
-    use model_analysis_plan::{Directive, sweep::SweepTarget};
+fn has_sweep_target(
+    plan: Option<&analysis_plan::AnalysisPlan>,
+    predicate: impl Fn(&model_analysis_plan::sweep::SweepTarget) -> bool,
+) -> bool {
+    use model_analysis_plan::Directive;
     plan.is_some_and(|plan| {
         plan.entries.iter().any(|entry| {
-            let temperature = |axis: &model_analysis_plan::sweep::SweepAxis| {
-                axis.target == SweepTarget::Temperature
-            };
-            entry.independent_axes.iter().any(temperature)
+            let matches = |axis: &model_analysis_plan::sweep::SweepAxis| predicate(&axis.target);
+            entry.independent_axes.iter().any(matches)
                 || match &entry.directive {
-                    Directive::Sweep { axis } => temperature(axis),
-                    Directive::DcSweep { axes } => axes.iter().any(temperature),
+                    Directive::Sweep { axis } => matches(axis),
+                    Directive::DcSweep { axes } => axes.iter().any(matches),
                     _ => false,
                 }
         })
@@ -1381,8 +1389,9 @@ fn prepare_expansion(
         &statements,
         origins,
         options.model_target,
-        temperature_sweep(captured.as_ref())
-            || hspice && analysis::has_temperature_sweep(&statements, budget)?,
+        has_sweep_target(captured.as_ref(), |target| {
+            *target == model_analysis_plan::sweep::SweepTarget::Temperature
+        }) || hspice && analysis::has_temperature_sweep(&statements, budget)?,
         options.output_bytes,
         budget,
     )?;

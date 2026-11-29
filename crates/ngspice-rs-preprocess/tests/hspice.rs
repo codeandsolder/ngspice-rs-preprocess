@@ -3106,3 +3106,23 @@ Mb d2 gb 0 bb mb L=2u W=3u
     }
     Ok(())
 }
+
+#[test]
+fn reverse_root_model_parameter_sweep_requires_occurrence_binding() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("hs.lib"),
+        "*#HSPICE\n.subckt h a b\nR1 a b 1k\n.ends h\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed model sweep\n.inc hs.lib\nV1 a 0 1\nX1 a 0 h\n.model RMOD RES(R=1)\nR1 a 0 RMOD 1k\n.step RES RMOD(R) LIST 1 2\n.op\n.end\n",
+    )?;
+    let err = compile(&root, InputFormat::PspiceDeck).expect_err("unbound source model sweep");
+    assert!(
+        format!("{err:#}").contains("binding source declarations to specialized model occurrences"),
+        "{err:#}"
+    );
+    Ok(())
+}
