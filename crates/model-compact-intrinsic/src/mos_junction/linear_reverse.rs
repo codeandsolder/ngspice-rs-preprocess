@@ -6,9 +6,10 @@
 
 use super::{
     MosDepletionComponent, MosDepletionShape, MosDepletionTemperatureCoefficients,
-    MosDiffusionRule, MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint,
-    MosJunctionSaturation, MosLinearReverseJunction, MosSeriesResistanceRule, MosSidewallRule,
-    finite, nonnegative, positive, prepare_mos_diffusion,
+    MosDiffusionDimensions, MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal,
+    MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation,
+    MosLinearReverseJunction, MosSeriesResistanceRule, MosSidewallRule, finite, nonnegative,
+    positive, prepare_mos_diffusion,
 };
 use crate::ModelError;
 
@@ -27,7 +28,7 @@ impl MosJunctionBandgap {
         beta_k: 1108.,
     };
 
-    fn at(self, temperature_k: f64) -> Result<f64, ModelError> {
+    pub(super) fn at(self, temperature_k: f64) -> Result<f64, ModelError> {
         let gap = positive(self.zero_temperature_ev, "MOS zero-temperature bandgap")?;
         let alpha = nonnegative(self.alpha_ev_per_k, "MOS bandgap alpha")?;
         let beta = nonnegative(self.beta_k, "MOS bandgap beta")?;
@@ -247,11 +248,17 @@ pub struct MosLinearReverseModel {
     pub transit_time_s: f64,
 }
 
-/// Immutable per-terminal current, charge and resistance preparation.
+/// Immutable current/charge law, independent of any extrinsic resistance.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreparedMosLinearReverseJunction {
+pub struct PreparedMosLinearReverseLaw {
     conduction: MosLinearReverseJunction,
     depletion: [MosDepletionComponent; 3],
+}
+
+/// Prepared physical junction and its independently resolved series resistance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreparedMosLinearReverseJunction {
+    law: PreparedMosLinearReverseLaw,
     resistance_ohm: f64,
 }
 
@@ -268,12 +275,36 @@ impl MosLinearReverseModel {
         resistance: MosSeriesResistanceRule,
         occurrence: MosJunctionOccurrence,
     ) -> Result<PreparedMosLinearReverseJunction, ModelError> {
+        let (_, law) = self.prepare_law(
+            mode,
+            occurrence.dimensions,
+            occurrence.terminal,
+            occurrence.operating_temperature_k,
+        )?;
+        Ok(PreparedMosLinearReverseJunction {
+            law,
+            resistance_ohm: occurrence
+                .prepare_resistance(resistance, self.nominal_temperature_k)?,
+        })
+    }
+
+    /// Prepare geometry and the physical linear-reverse current/charge law,
+    /// without coupling that law to a particular series resistance model.
+    ///
+    /// # Errors
+    /// Invalid geometry, temperature, or physical coefficients.
+    pub fn prepare_law(
+        self,
+        mode: MosLinearReverseGeometry,
+        dimensions: MosDiffusionDimensions,
+        terminal: MosDiffusionTerminal,
+        operating_temperature_k: f64,
+    ) -> Result<(MosDiffusionGeometry, PreparedMosLinearReverseLaw), ModelError> {
         let (diffusion, sidewall) = mode.rules();
-        let geometry =
-            prepare_mos_diffusion(diffusion, occurrence.dimensions, occurrence.terminal)?;
+        let geometry = prepare_mos_diffusion(diffusion, dimensions, terminal)?;
         let temperature = MosLinearReverseTemperature::new(
             self.nominal_temperature_k,
-            occurrence.operating_temperature_k,
+            operating_temperature_k,
             self.emission_coefficient,
             self.saturation_temperature_exponent,
             self.bandgap,
@@ -290,7 +321,7 @@ impl MosLinearReverseModel {
             mode,
             MosLinearReverseGeometry::Isolated | MosLinearReverseGeometry::Stacked
         ) {
-            occurrence.dimensions.diffusion_width()?
+            dimensions.diffusion_width()?
         } else {
             0.
         };
@@ -306,13 +337,13 @@ impl MosLinearReverseModel {
             )
         };
         let depletion = [adjust(0)?, adjust(1)?, adjust(2)?];
-        let resistance_ohm =
-            occurrence.prepare_resistance(resistance, self.nominal_temperature_k)?;
-        Ok(PreparedMosLinearReverseJunction {
-            conduction,
-            depletion,
-            resistance_ohm,
-        })
+        Ok((
+            geometry,
+            PreparedMosLinearReverseLaw {
+                conduction,
+                depletion,
+            },
+        ))
     }
 }
 
@@ -324,6 +355,16 @@ impl PreparedMosLinearReverseJunction {
     }
 
     /// Evaluate current and charge, with analytic voltage derivatives.
+    ///
+    /// # Errors
+    /// Nonfinite voltage or nonrepresentable physical output.
+    pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        self.law.evaluate(voltage_v)
+    }
+}
+
+impl PreparedMosLinearReverseLaw {
+    /// Evaluate the physical current and storage with analytic derivatives.
     ///
     /// # Errors
     /// Nonfinite voltage or nonrepresentable physical output.

@@ -4,9 +4,11 @@
 //! evaluation. It does not choose, qualify or lower the intrinsic channel.
 //! HSPICE MOSFET Models Manual X-2005.09, pp. 402–404 and 423–425.
 
-use super::{HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient};
+use super::{
+    HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient,
+    mos_linear_reverse::LinearReverseDefaults,
+};
 
-mod linear_reverse;
 mod occurrence;
 use anyhow::{Context, Result, ensure};
 pub use occurrence::{HspiceBsim3JunctionPolicy, HspiceBsim3OccurrenceOptions};
@@ -113,7 +115,7 @@ pub(super) struct JunctionGeometry {
 }
 
 impl JunctionGeometry {
-    const fn dimensions(self, width_m: f64) -> MosDiffusionDimensions {
+    pub(super) const fn dimensions(self, width_m: f64) -> MosDiffusionDimensions {
         MosDiffusionDimensions {
             width_m,
             width_multiplier: self.width_multiplier,
@@ -175,7 +177,7 @@ pub(super) struct Coefficients<'a, F> {
 }
 
 impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
-    fn optional(&mut self, names: &[&str]) -> Result<Option<f64>> {
+    pub(super) fn optional(&mut self, names: &[&str]) -> Result<Option<f64>> {
         finite_coefficient(&self.selection.card.parameters, names, &mut self.evaluate)
     }
 
@@ -185,11 +187,11 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 
     /// Model-unit density inputs are converted to SI; documented defaults
     /// and inherited values have already been expressed in physical units.
-    fn density(&mut self, names: &[&str], default_si: f64, scale: f64) -> Result<f64> {
+    pub(super) fn density(&mut self, names: &[&str], default_si: f64, scale: f64) -> Result<f64> {
         let density = self.optional(names)?.map_or(default_si, |raw| raw / scale);
         ensure!(
             density.is_finite(),
-            "nonrepresentable BSIM3 density {names:?}"
+            "nonrepresentable MOS junction density {names:?}"
         );
         Ok(density)
     }
@@ -198,7 +200,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         let scale = self.real(&["SCALM"], default)?;
         ensure!(
             scale.is_finite() && scale > 0.,
-            "invalid BSIM3 model length scale"
+            "invalid MOS model length scale"
         );
         Ok(scale)
     }
@@ -378,21 +380,19 @@ impl ModelSelection {
         let scale = c.model_scale(options.model_scale)?;
         let ldif = c.real(&["LDIF"], 0.)?;
         let resistance = selected.mode.series_rule(options, ldif);
-        let mode = match selected.mode {
-            HspiceMosJunctionMode::HspiceExplicit => Some(MosLinearReverseGeometry::Explicit),
-            HspiceMosJunctionMode::HspiceWidthNormalized => {
-                Some(MosLinearReverseGeometry::WidthNormalized)
-            }
-            HspiceMosJunctionMode::HspiceIsolated => Some(MosLinearReverseGeometry::Isolated),
-            HspiceMosJunctionMode::HspiceStacked => Some(MosLinearReverseGeometry::Stacked),
-            HspiceMosJunctionMode::BerkeleyExplicit
-            | HspiceMosJunctionMode::BerkeleyWidthNormalized
-            | HspiceMosJunctionMode::BerkeleyIsolated
-            | HspiceMosJunctionMode::BerkeleyStacked => None,
-        };
+        let mode = selected.mode.linear_reverse_geometry();
         let law = if let Some(mode) = mode {
             JunctionLaw::LinearReverse {
-                model: c.linear_reverse_model(options, scale, mode)?,
+                model: c.linear_reverse_model(
+                    options,
+                    scale,
+                    mode,
+                    LinearReverseDefaults {
+                        bottom_capacitance: Some(HspiceBsim3Defaults::BOTTOM_CAPACITANCE_DENSITY),
+                        bottom_potential: 1.,
+                        sidewall_potential: Some(1.),
+                    },
+                )?,
                 direct_capacitance_f: [c.real(&["CBD"], 0.)?, c.real(&["CBS"], 0.)?],
                 mode,
                 resistance,

@@ -94,3 +94,80 @@ same physical coefficient slots before SCALM conversion. The overlap
 default equations and source spellings are documented in the HSPICE
 MOSFET Models Manual X-2005.09, pp. 419 and 426; the native v3.3 channel
 and its explicitly matched Berkeley junction witnesses remain independent.
+
+## Native BSIM4 junction constitutive preparation
+
+The shared physical layer now has a revision-selected BSIM4 junction
+kernel (4.5.0, 4.6.4, 4.7.0) that consumes effective bottom area, ordinary
+sidewall perimeter, effective junction width per finger and NF. Geometry
+resolution remains the caller's responsibility. The physical law owns
+separate bottom, sidewall and gate-edge saturation, storage, and
+trap-assisted tunneling terms, and each terminal can be prepared at its own
+absolute operating temperature. DIOMOD 0 uses exponential breakdown;
+DIOMOD 1 has a forward current tangent; DIOMOD 2 has both the forward
+and the native product-form reverse continuation. It does not include gmin,
+parallel M, polarity, trial limiting, or series resistance. The 4.5.0 release
+retains its 10 fA zero-area/perimeter fallback; 4.6.4 and 4.7.0 use zero.
+Gate-edge trap current has the newer JTWEFF correction only in 4.6.4/4.7.0.
+The model binder must supply shared TAT emission parameters for 4.5.0,
+which does not admit newer independent drain emission fields or JTWEFF.
+
+Initial tests: 360 native ngspice 47 OP witnesses (720 individual terminal
+I/G/C comparisons), both polarities, all three DIOMOD choices, 0/85 C,
+one/four fingers, asymmetric densities and geometry, forward/reverse
+continuations and zero diffusion geometry. A separate 1,080-point
+finite-difference sweep verifies dI/dV and dQ/dV for all releases/modes,
+including independent junction temperatures and both sides of zero bias.
+Source-specific HSPICE ACM selection, geometry/defaults and full occurrence
+composition remain a separate qualification; this module does not claim
+those mappings merely from the native reference results.
+
+Native folded layout now resolves GEOMOD 0–10 from shared end/interior
+diffusion counts, including asymmetric even-finger modes 9/10, MIN,
+DMCG/DMCI/DMDG/DMCGT, and optional AD/AS/PD/PS/NRD/NRS. The solver receives
+nominal sheet resistance before contacts, temperature, parallel M and
+topology. Explicit perimeters honor PERMOD; negative effective perimeters
+clamp only in 4.6.4 and 4.7.0, and negative area only in 4.7.0. Nonphysical
+negative geometry in the earlier release is rejected, not silently mapped
+to newer semantics. Absent merged end legs in GEO5/7 are excluded from the
+parallel network rather than dividing by zero, which is singular in the
+original C routine. All defined layouts are covered by 882 native OP
+witnesses (1,764 terminal I/G/C/R comparisons); cases with the native
+singularity use RGEOMOD=0 while still comparing the geometry. Native
+RGEOMOD=0/1 is represented by explicit or automatic sheet-resistance policy.
+
+The ACM12 source policy now binds the asymmetric current/charge coefficients
+and native geometry selectors in the source model and occurrence scopes.
+HSPICE defaults automatic resistance on, and CALCACM does not alter native
+geometry. The documented source gate-edge C/P/M defaults follow the source
+isolation-edge quantities for both terminals (X-2005.09, table 124); explicit
+source gate-edge values do not change the omitted drain gate-edge defaults.
+Later TAT/material parameters follow the matching native release catalog.
+Source SCALM converts explicit densities and contact distances, leaving
+inherited SI defaults unchanged. The composed result includes modified
+primary channel coefficients, prepared junctions and series resistance at
+independent drain/source operating temperatures. The consumer must prepare
+the dependent channel coefficients and topology. Source-specific numerical
+qualification beyond the documented policy still requires a vendor reference;
+The unified `bind_hspice_bsim4_physical_policy` additionally selects the
+chapter-2 linear-reverse physical law for ACM0–3 with an explicitly resolved
+CJ density. It shares the documented non-Berkeley diode equations and
+lithographic area/perimeter rules with BSIM3, without sharing BSIM3-specific
+defaults or its extrinsic resistance preparation. Drain and source retain
+individual direct capacitances, temperatures, square counts, and shared
+contact geometry. The BSIM4 source PB default is 0.8 V and the omitted PHP
+follows PB (chapter 2, table 8); BSIM3 retains its separate 1 V default.
+The manual's numerical area-density CJ default and doping-derived ASPEC=0
+formula do not establish the exact level-54 omitted-density behavior for
+all supported releases, especially ACM1's F/m units. Reject unresolved CJ
+rather than invent a release-specific default. No Berkeley BSIM3 law is
+substituted for BSIM4. ACM10/11/13 remain explicitly unqualified until the
+legacy Berkeley geometry/perimeter ownership is established. The consumer
+receives a dialect-neutral junction enum, resolved geometry, extrinsic
+series resistance and modified primary channel coefficients. Full device
+admission still requires consumer integration.
+
+The non-Berkeley composition witness covers the four modes in all three
+qualified channel releases, independent geometry/current/charge/resistance
+equations and finite-difference derivatives for both terminals. It is an
+equation-level test, not a live vendor-executable comparison.
