@@ -122,6 +122,8 @@ fn missing_origin(origin: &Path) -> io::Result<PathBuf> {
 ///
 /// Paths are canonicalized before admission;
 /// repeated references share a snapshot, even across different library sections.
+/// Original data and transformed circuit views share canonical identity.
+/// Both retained views count towards the admitted byte ceiling.
 /// Distinct canonical paths remain distinct because relative sidecars may differ.
 /// Failed admissions are cached too: retry with a new session, not a new invocation
 /// within the same graph.
@@ -129,7 +131,8 @@ fn missing_origin(origin: &Path) -> io::Result<PathBuf> {
 pub struct SourceSession {
     config: AdmissionConfig,
     cancellation: Cancellation,
-    sources: HashMap<PathBuf, Result<Arc<[u8]>, String>>,
+    originals: HashMap<PathBuf, Result<Arc<[u8]>, String>>,
+    transformed: HashMap<PathBuf, Result<Arc<[u8]>, String>>,
     budget: WorkBudget,
 }
 
@@ -151,7 +154,8 @@ impl SourceSession {
         Self {
             config,
             cancellation,
-            sources: HashMap::new(),
+            originals: HashMap::new(),
+            transformed: HashMap::new(),
             budget,
         }
     }
@@ -173,7 +177,24 @@ impl SourceSession {
         let path = self
             .resolve_path(path)
             .with_context(|| format!("resolving {}", path.display()))?;
-        self.admit(path, Self::read)
+        let original = self.admit_original(path, Self::read)?;
+        self.admit_circuit(original)
+    }
+
+    /// Admit a data resource without running the circuit transformation.
+    ///
+    /// Shares the original snapshot, canonical identity, cancellation and
+    /// request limits with circuit admission. A file used in both roles
+    /// is read only once; transformed and original bytes remain distinct.
+    ///
+    /// # Errors
+    /// Missing/nonregular data, exhausted resource budget, or cancellation.
+    pub fn load_data(&mut self, path: &Path) -> Result<AdmittedSource> {
+        self.cancellation.check()?;
+        let path = self
+            .resolve_path(path)
+            .with_context(|| format!("resolving data {}", path.display()))?;
+        self.admit_original(path, Self::read)
     }
 
     /// Resolve a resource to its canonical source identity, including virtual
@@ -188,14 +209,14 @@ impl SourceSession {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let candidate = missing_origin(path)?;
-                if self.sources.contains_key(&candidate) {
+                if self.originals.contains_key(&candidate) {
                     return Ok(candidate);
                 }
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
-        if self.sources.contains_key(&canonical) || canonical.metadata()?.is_file() {
+        if self.originals.contains_key(&canonical) || canonical.metadata()?.is_file() {
             Ok(canonical)
         } else {
             Err(io::Error::new(
@@ -226,7 +247,7 @@ impl SourceSession {
             Err(error) if error.kind() == io::ErrorKind::NotFound => missing_origin(origin)?,
             Err(error) => return Err(error.into()),
         };
-        self.admit(path, |session, path| {
+        let original = self.admit_original(path, |session, path| {
             ensure!(
                 bytes.len() <= session.config.input_bytes,
                 "source input limit of {} bytes exceeded: {}",
@@ -235,16 +256,17 @@ impl SourceSession {
             );
             session.budget.charge(Resource::InputBytes, bytes.len())?;
             Ok(bytes)
-        })
+        })?;
+        self.admit_circuit(original)
     }
 
-    fn admit(
+    fn admit_original(
         &mut self,
         path: PathBuf,
         read: impl FnOnce(&Self, &Path) -> Result<Arc<[u8]>>,
     ) -> Result<AdmittedSource> {
         self.budget.check()?;
-        if let Some(snapshot) = self.sources.get(&path) {
+        if let Some(snapshot) = self.originals.get(&path) {
             let bytes = snapshot
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -254,61 +276,88 @@ impl SourceSession {
             });
         }
         self.budget.charge(Resource::Sources, 1)?;
-        match read(self, &path).and_then(|bytes| self.transform(&path, bytes)) {
+        match read(self, &path).and_then(|bytes| {
+            self.budget.charge(Resource::AdmittedBytes, bytes.len())?;
+            Ok(bytes)
+        }) {
             Ok(bytes) => {
-                self.sources.insert(path.clone(), Ok(Arc::clone(&bytes)));
+                self.originals.insert(path.clone(), Ok(Arc::clone(&bytes)));
                 Ok(AdmittedSource { path, bytes })
             }
             Err(error) => {
-                self.sources.insert(path, Err(format!("{error:#}")));
+                self.originals.insert(path, Err(format!("{error:#}")));
                 Err(error)
             }
         }
     }
 
-    fn transform(&self, path: &Path, bytes: Arc<[u8]>) -> Result<Arc<[u8]>> {
-        let bytes = if let Some(config) = &self.config.command {
-            let directory = config
-                .working_directory
-                .as_deref()
-                .or_else(|| path.parent())
-                .context("source has no containing directory")?;
-            ensure!(
-                config.executable.is_absolute(),
-                "preprocess executable must be absolute"
-            );
-            ensure!(
-                directory.is_absolute(),
-                "preprocess working directory must be absolute"
-            );
-            let mut arguments = config.arguments.clone();
-            arguments.push(path.as_os_str().to_owned());
-            let mut limits = self.config.process;
-            limits.output_bytes = limits
-                .output_bytes
-                .min(self.budget.remaining(Resource::AdmittedBytes)?);
-            let result = capture(
-                &config.executable,
-                directory,
-                &arguments,
-                &bytes,
-                limits,
-                &self.cancellation,
-            )
-            .with_context(|| format!("preprocessing {}", path.display()))?;
-            ensure!(
-                result.status.success(),
-                "preprocessing {}: {}: {}",
-                path.display(),
-                result.status,
-                String::from_utf8_lossy(&result.stderr)
-            );
-            Arc::from(result.stdout)
-        } else {
-            bytes
+    fn admit_circuit(&mut self, original: AdmittedSource) -> Result<AdmittedSource> {
+        let Some(config) = &self.config.command else {
+            return Ok(original);
         };
-        self.budget.charge(Resource::AdmittedBytes, bytes.len())?;
-        Ok(bytes)
+        let AdmittedSource { path, bytes } = original;
+        if let Some(snapshot) = self.transformed.get(&path) {
+            let bytes = snapshot
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            return Ok(AdmittedSource {
+                path,
+                bytes: Arc::clone(bytes),
+            });
+        }
+        let result = self.transform(config, &path, &bytes);
+        match result {
+            Ok(bytes) => {
+                self.transformed
+                    .insert(path.clone(), Ok(Arc::clone(&bytes)));
+                Ok(AdmittedSource { path, bytes })
+            }
+            Err(error) => {
+                self.transformed.insert(path, Err(format!("{error:#}")));
+                Err(error)
+            }
+        }
+    }
+
+    fn transform(&self, config: &CommandConfig, path: &Path, bytes: &[u8]) -> Result<Arc<[u8]>> {
+        let directory = config
+            .working_directory
+            .as_deref()
+            .or_else(|| path.parent())
+            .context("source has no containing directory")?;
+        ensure!(
+            config.executable.is_absolute(),
+            "preprocess executable must be absolute"
+        );
+        ensure!(
+            directory.is_absolute(),
+            "preprocess working directory must be absolute"
+        );
+        let mut arguments = config.arguments.clone();
+        arguments.push(path.as_os_str().to_owned());
+        let mut limits = self.config.process;
+        limits.output_bytes = limits
+            .output_bytes
+            .min(self.budget.remaining(Resource::AdmittedBytes)?);
+        let result = capture(
+            &config.executable,
+            directory,
+            &arguments,
+            bytes,
+            limits,
+            &self.cancellation,
+        )
+        .with_context(|| format!("preprocessing {}", path.display()))?;
+        ensure!(
+            result.status.success(),
+            "preprocessing {}: {}: {}",
+            path.display(),
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        self.budget
+            .charge(Resource::AdmittedBytes, result.stdout.len())?;
+        Ok(Arc::from(result.stdout))
     }
 
     fn read(&self, path: &Path) -> Result<Arc<[u8]>> {

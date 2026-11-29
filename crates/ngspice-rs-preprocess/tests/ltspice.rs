@@ -1143,3 +1143,141 @@ fn diode_dispatch_is_deferred_to_each_resolved_occurrence() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pwl_files_use_simulation_root_and_emit_self_contained_native_waveforms() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    let child = dir.path().join("child");
+    fs::create_dir(&child)?;
+    let include = child.join("part.lib");
+    let samples = dir.path().join("wave data.txt");
+    fs::write(
+        &samples,
+        "(0,100%)\n(+1u,3)\n(+0,9)\n\n(+1u,2)\n* end\ninvalid trailing text\n",
+    )?;
+    fs::write(child.join("wave data.txt"), "0 7 1u 9")?;
+    fs::write(&include, "Vwave a 0 PWL FILE=\"wave data.txt\" (+1u 9)\n")?;
+    fs::write(
+        &root,
+        "title\n.include child/part.lib\nIwave 0 b PWL TIME_SCALE_FACTOR=2 VALUE_SCALE_FACTOR=3 FILE=\"wave data.txt\"\nR1 b 0 1\n.end\n",
+    )?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing linked provenance");
+    };
+    assert_eq!(graph.data_sources.len(), 2);
+    for visit in &graph.data_sources {
+        assert_eq!(visit.path, samples.canonicalize()?);
+    }
+    assert_eq!(
+        graph.data_sources[0].reference.path,
+        include.canonicalize()?
+    );
+    assert_eq!(graph.data_sources[0].reference.line, 1);
+    assert_eq!(graph.data_sources[1].reference.path, root.canonicalize()?);
+    assert_eq!(graph.data_sources[1].reference.line, 3);
+    fs::remove_file(samples)?;
+    let mut deck = bundle
+        .primary
+        .bytes
+        .strip_suffix(b".end\n")
+        .context("missing terminator")?
+        .to_vec();
+    deck.extend_from_slice(b".control\nset numdgt=17\nset wr_singlescale\ntran 10n 6u 0 10n\nwrdata wave.dat v(a) v(b)\nquit\n.endc\n.end\n");
+    native(dir.path(), &deck)?;
+    let rows = data(&dir.path().join("wave.dat"))?;
+    assert!(rows.len() > 500);
+    let sample = |t: f64| {
+        if t <= 1e-6 {
+            5e6_f64.mul_add(t, 1.)
+        } else {
+            (-4e6_f64).mul_add(t.min(2e-6) - 1e-6, 6.)
+        }
+    };
+    for row in rows {
+        let t = row[0];
+        let a = if t <= 2e-6 {
+            sample(t)
+        } else {
+            7e6_f64.mul_add(t.min(3e-6) - 2e-6, 2.)
+        };
+        near(row[1], a)?;
+        near(row[2], 3. * sample(t / 2.))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn file_waveforms_bind_symbolic_scales_and_inline_suffix_at_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(dir.path().join("wave.txt"), "0 1 1u 3\n")?;
+    fs::write(
+        &root,
+        "title\n.subckt cell p params: scale=1 gain=2\nVdrive p 0 DC {gain*10} PWL TIME_SCALE_FACTOR={scale} VALUE_SCALE_FACTOR={gain} FILE=wave.txt (+1u {gain}) AC 1\n.ends cell\nX1 a cell\nX2 b cell scale=2 gain=3\n.end\n",
+    )?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let [wave] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing file forcing");
+    };
+    assert_eq!(wave.scope, ["cell"]);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|item| item.name.as_deref() == Some("cell"))
+        .context("missing cell scope")?;
+    for (scale, gain) in [(1., 2.), (2., 3.), (1., 2.)] {
+        let overrides = [(scope, "scale", scale), (scope, "gain", gain)];
+        let bound =
+            wave.resolve(|expression| library.evaluate_scalar(scope, expression, &overrides))?;
+        near(bound.dc, gain * 10.)?;
+        near(bound.startup, gain)?;
+        let Forcing::PiecewiseLinear {
+            knots,
+            repeat: None,
+        } = bound.forcing
+        else {
+            anyhow::bail!("missing PWL forcing");
+        };
+        assert_eq!(knots.len(), 3);
+        near(knots[0].right, gain)?;
+        near(knots[1].time, scale * 1e-6)?;
+        near(knots[1].right, gain * 3.)?;
+        near(knots[2].time, scale * 2e-6)?;
+        near(knots[2].right, gain * gain)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn file_waveforms_reject_malformed_or_unavailable_samples() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, "title\nV1 a 0 PWL FILE=wave.txt\n.end\n")?;
+    assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
+    let samples = dir.path().join("wave.txt");
+    for invalid in [
+        "",
+        "0 1 1u",
+        "time value\n0 1",
+        "0 NaN",
+        "1u 1 0 2",
+        "\u{feff}0 1",
+        "0 1+2",
+    ] {
+        fs::write(&samples, invalid)?;
+        assert!(
+            prepared(&root, InputFormat::LtspiceDeck).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}

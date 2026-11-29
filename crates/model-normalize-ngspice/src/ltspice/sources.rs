@@ -2,6 +2,7 @@
 
 use crate::{
     IdentifierAllocator, lexical,
+    linked_source::DataResources,
     model_card::parse_spice_constant,
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspiceSine, LtspiceWaveform,
@@ -9,7 +10,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use model_preprocess_command::{Resource, WorkBudget};
+use model_preprocess_command::{AdmittedSource, Resource, WorkBudget};
 use std::{collections::BTreeMap, ops::Range};
 
 type Span = Range<usize>;
@@ -208,14 +209,16 @@ impl ScaleAxis {
     }
 }
 
-fn scale_assignment(text: &[u8], fields: &[Span], index: usize) -> Result<Span> {
+fn assignment_value(text: &[u8], fields: &[Span], index: usize) -> Result<Span> {
     let equals = fields
         .get(index + 1)
-        .context("missing PWL scale assignment")?;
-    let value = fields.get(index + 2).context("missing PWL scale value")?;
+        .context("missing PWL assignment separator")?;
+    let value = fields
+        .get(index + 2)
+        .context("missing PWL assignment value")?;
     ensure!(
         &text[equals.clone()] == b"=",
-        "expected PWL scale assignment"
+        "expected PWL assignment separator"
     );
     Ok(value.clone())
 }
@@ -226,7 +229,104 @@ struct ParsedWaveform {
     ignored: Vec<Span>,
 }
 
-fn parse_pwl(text: &[u8], start: usize, name_end: usize) -> Result<ParsedWaveform> {
+fn point(time: String, value: String) -> LtspicePoint {
+    let relative = time.starts_with('+');
+    LtspicePoint {
+        time: if relative { time[1..].to_owned() } else { time },
+        relative,
+        value,
+    }
+}
+
+/// File contents use a numeric token stream, not the circuit expression
+/// grammar. `LTspice` accepts whitespace, commas and parentheses; a semicolon
+/// or asterisk terminates the stream. Relative times are retained until occurrence binding.
+fn file_points(source: &AdmittedSource, budget: &WorkBudget) -> Result<Vec<LtspicePoint>> {
+    budget.charge(Resource::ScannedBytes, source.bytes.len())?;
+    let text = std::str::from_utf8(&source.bytes)
+        .with_context(|| format!("invalid PWL file encoding: {}", source.path.display()))?;
+    let mut pending = None;
+    let mut points = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        budget.charge(Resource::Statements, 1)?;
+        let (data, stop) = line
+            .split_once([';', '*'])
+            .map_or((line, false), |(prefix, _)| (prefix, true));
+        for token in data
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | '(' | ')'))
+            .filter(|token| !token.is_empty())
+        {
+            budget.charge(Resource::EvaluationSteps, token.len())?;
+            let number =
+                crate::param_expression::parse_ltspice_numeric_field(token).with_context(|| {
+                    format!(
+                        "{}:{}: invalid numeric PWL file field {token}",
+                        source.path.display(),
+                        index + 1
+                    )
+                })?;
+            let value = number.to_string();
+            budget.charge(Resource::EmittedBytes, value.len().saturating_add(1))?;
+            if let Some(time) = pending.take() {
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                points.push(point(time, value));
+            } else {
+                pending = Some(if token.starts_with('+') {
+                    format!("+{value}")
+                } else {
+                    value
+                });
+            }
+        }
+        if stop {
+            break;
+        }
+    }
+    ensure!(
+        pending.is_none() && !points.is_empty(),
+        "{}: PWL data requires complete time/value pairs",
+        source.path.display()
+    );
+    Ok(points)
+}
+
+fn file_name(raw: &str) -> Result<&str> {
+    let name = if raw.starts_with('"') {
+        raw.strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .context("unterminated quoted PWL filename")?
+    } else {
+        raw
+    };
+    ensure!(
+        !name.is_empty() && !name.contains('"'),
+        "invalid PWL filename"
+    );
+    Ok(name)
+}
+
+fn append_groups(text: &[u8], list: &Span, points: &mut Vec<LtspicePoint>) -> Result<()> {
+    let mut cursor = list.start;
+    while cursor < list.end {
+        let (fields, close) = arguments(text, cursor)?;
+        ensure!(
+            fields.len() >= 2 && fields.len() % 2 == 0 && close < list.end,
+            "invalid PWL coordinate pairs"
+        );
+        for [time, value] in fields.as_chunks::<2>().0 {
+            points.push(point(scalar(text, time)?, scalar(text, value)?));
+        }
+        cursor = close + 1;
+    }
+    Ok(())
+}
+
+fn parse_pwl(
+    text: &[u8],
+    start: usize,
+    name_end: usize,
+    load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+) -> Result<ParsedWaveform> {
     let tokens = lexical::tokens(&text[name_end..])?
         .into_iter()
         .map(|span| name_end + span.start..name_end + span.end)
@@ -234,64 +334,64 @@ fn parse_pwl(text: &[u8], start: usize, name_end: usize) -> Result<ParsedWavefor
     let mut time_scale = "1".to_owned();
     let mut value_scale = "1".to_owned();
     let mut index = 0;
-    loop {
-        let field = tokens
-            .get(index)
-            .context("missing LTspice PWL coordinates")?;
-        if text[field.clone()].starts_with(b"(") {
+    while let Some(field) = tokens.get(index) {
+        let Some(axis) = ScaleAxis::parse(&text[field.clone()]) else {
             break;
-        }
-        let axis = ScaleAxis::parse(&text[field.clone()])
-            .context("LTspice structured PWL requires typed repeat/trigger/file lowering")?;
-        let value = scalar(text, &scale_assignment(text, &tokens, index)?)?;
+        };
+        let value = scalar(text, &assignment_value(text, &tokens, index)?)?;
         match axis {
             ScaleAxis::Time => time_scale = value,
             ScaleAxis::Value => value_scale = value,
         }
         index += 3;
     }
-    let list = &tokens[index];
-    let (fields, close) = arguments(text, list.start)?;
+    let mut points = Vec::new();
+    let mut end = name_end;
+    // A flat sequence is an arbitrary concatenation of inline groups and
+    // file-backed points. Relative coordinates bind against the preceding
+    // point regardless of which resource supplied it.
+    while let Some(field) = tokens.get(index) {
+        let word = &text[field.clone()];
+        if word.starts_with(b"(") {
+            append_groups(text, field, &mut points)?;
+            end = field.end;
+            index += 1;
+        } else if word.eq_ignore_ascii_case(b"file") {
+            let path = assignment_value(text, &tokens, index)?;
+            let raw = std::str::from_utf8(&text[path.clone()])?;
+            points.extend(load_file(file_name(raw)?)?);
+            end = path.end;
+            index += 3;
+        } else {
+            break;
+        }
+    }
     ensure!(
-        fields.len() >= 2 && fields.len() % 2 == 0,
-        "invalid PWL coordinate pairs"
+        !points.is_empty(),
+        "LTspice PWL requires coordinates or a data file; structured repeats/triggers require typed waveform lowering"
     );
-    let points = fields
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[time, value]| {
-            let raw = scalar(text, time)?;
-            let relative = raw.starts_with('+');
-            Ok(LtspicePoint {
-                time: if relative { raw[1..].to_owned() } else { raw },
-                relative,
-                value: scalar(text, value)?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    index += 1;
     let mut ignored = Vec::new();
     // The vendor consumes trailing scale assignments without applying them.
     while let Some(field) = tokens.get(index) {
         let word = &text[field.clone()];
         if ScaleAxis::parse(word).is_some() {
-            let value = scale_assignment(text, &tokens, index)?;
+            let value = assignment_value(text, &tokens, index)?;
             ignored.push(field.start..value.end);
             index += 3;
             continue;
         }
         ensure!(
-            ![
-                b"repeat".as_slice(),
-                b"endrepeat",
-                b"trigger",
-                b"file",
-                b"r",
-                b"td"
-            ]
-            .iter()
-            .any(|name| word.eq_ignore_ascii_case(name)),
+            !word.starts_with(b"(")
+                && ![
+                    b"repeat".as_slice(),
+                    b"endrepeat",
+                    b"trigger",
+                    b"file",
+                    b"r",
+                    b"td"
+                ]
+                .iter()
+                .any(|name| word.eq_ignore_ascii_case(name)),
             "LTspice structured PWL requires typed waveform lowering"
         );
         index += 1;
@@ -302,12 +402,16 @@ fn parse_pwl(text: &[u8], start: usize, name_end: usize) -> Result<ParsedWavefor
             time_scale,
             value_scale,
         }),
-        span: start..close + 1,
+        span: start..end,
         ignored,
     })
 }
 
-fn parse_waveform(text: &[u8], fields: &[Span]) -> Result<Option<ParsedWaveform>> {
+fn parse_waveform(
+    text: &[u8],
+    fields: &[Span],
+    load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+) -> Result<Option<ParsedWaveform>> {
     for field in fields.iter().skip(3) {
         let Some((shape, length)) = Shape::identify(&text[field.clone()]) else {
             continue;
@@ -315,9 +419,14 @@ fn parse_waveform(text: &[u8], fields: &[Span]) -> Result<Option<ParsedWaveform>
         let start = field.start;
         let name_end = start + length;
         return if matches!(shape, Shape::Pwl) {
-            parse_pwl(text, start, name_end).map(Some)
+            parse_pwl(text, start, name_end, load_file).map(Some)
         } else {
             let (arguments, close) = arguments(text, name_end)?;
+            ensure!(
+                !fields.iter().any(|field| field.start > close
+                    && text[field.clone()].eq_ignore_ascii_case(b"trigger")),
+                "LTspice triggered source requires typed waveform lowering"
+            );
             Ok(Some(ParsedWaveform {
                 spec: shape.positional(text, &arguments)?,
                 span: start..close + 1,
@@ -404,22 +513,31 @@ impl Bind<'_> {
     }
 }
 
-struct SourcePass<'a> {
+struct SourcePass<'a, 'r> {
     body: &'a [u8],
     artifact: &'a str,
     used: IdentifierAllocator,
     budget: &'a WorkBudget,
+    resources: Option<&'a mut DataResources<'r>>,
     edits: Vec<lexical::Edit>,
     inserted: BTreeMap<usize, usize>,
     waveforms: Vec<PreparedWaveform>,
     scope: Vec<String>,
 }
 
-impl SourcePass<'_> {
-    fn source(&mut self, statement: &lexical::Statement) -> Result<()> {
+impl SourcePass<'_, '_> {
+    fn source(&mut self, statement: &lexical::Statement, linked_line: usize) -> Result<()> {
         let text = &statement.text;
         let fields = lexical::tokens(text)?;
-        let Some(mut parsed) = parse_waveform(text, &fields)? else {
+        let Some(mut parsed) = parse_waveform(text, &fields, &mut |path| {
+            let resources = self
+                .resources
+                .as_deref_mut()
+                .context("LTspice PWL FILE requires linked resource admission")?;
+            let source = resources.load_ltspice(path, linked_line)?;
+            file_points(&source, self.budget)
+        })?
+        else {
             return Ok(());
         };
         let dc = dc_field(text, &fields, &parsed)?;
@@ -508,6 +626,7 @@ pub(super) fn rewrite(
     artifact: &str,
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
     budget: &WorkBudget,
 ) -> Result<Option<SourceRewrite>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -516,6 +635,7 @@ pub(super) fn rewrite(
         artifact,
         used: IdentifierAllocator::new(body, budget)?,
         budget,
+        resources,
         edits: Vec::new(),
         inserted: BTreeMap::new(),
         waveforms: Vec::new(),
@@ -558,7 +678,10 @@ pub(super) fn rewrite(
                 rewrite_tran(&statement, &mut pass.edits, budget)
                     .with_context(|| dialects.describe_mapped(origins, statement.line))?;
             } else if matches!(first.first(), Some(b'V' | b'v' | b'I' | b'i')) {
-                pass.source(&statement).with_context(|| {
+                let linked_line = *origins
+                    .get(statement.line - 1)
+                    .context("missing waveform source origin")?;
+                pass.source(&statement, linked_line).with_context(|| {
                     format!(
                         "{}: LTspice source waveform",
                         dialects.describe_mapped(origins, statement.line)

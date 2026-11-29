@@ -239,6 +239,8 @@ pub struct SourceGraph {
     pub visits: Vec<SourceVisit>,
     /// Lexical scopes in declaration order, starting with the root scope.
     pub scopes: Vec<SourceScope>,
+    /// Non-circuit resources and the exact source statements referring to them.
+    pub data_sources: Vec<model_normalize_ngspice::linked_source::DataSourceVisit>,
 }
 
 /// Provenance of an artifact. Generated dialect output is not falsely given
@@ -373,9 +375,13 @@ impl NativeProjection {
 fn project_native(
     linked: &LinkedSource,
     kind: RootKind,
-    budget: &WorkBudget,
-) -> Result<NativeProjection> {
-    let normalized = model_normalize_ngspice::normalize_linked(linked, kind, budget)?;
+    session: &mut SourceSession,
+) -> Result<(
+    NativeProjection,
+    Vec<model_normalize_ngspice::linked_source::DataSourceVisit>,
+)> {
+    let normalized = model_normalize_ngspice::normalize_linked(linked, kind, session)?;
+    let budget = session.budget();
     let identities = normalized
         .renamed
         .into_iter()
@@ -410,12 +416,15 @@ fn project_native(
     let waveforms = std::mem::take(&mut mapped.waveforms);
     let initial_conditions =
         model_normalize_ngspice::pspice::capture_initialization(&mut mapped, linked, kind, budget)?;
-    Ok(NativeProjection {
-        normalized: mapped,
-        device_identities: identities,
-        waveforms,
-        initial_conditions,
-    })
+    Ok((
+        NativeProjection {
+            normalized: mapped,
+            device_identities: identities,
+            waveforms,
+            initial_conditions,
+        },
+        normalized.data_sources,
+    ))
 }
 
 fn native(
@@ -501,7 +510,7 @@ fn native(
         &origins,
         session.budget(),
     )?;
-    let projected = project_native(&linked, kind, session.budget())?;
+    let (projected, data_sources) = project_native(&linked, kind, session)?;
     let mut bundle = native_bundle(
         origin,
         request.format,
@@ -511,6 +520,7 @@ fn native(
         Some(SourceGraph {
             visits: linked.visits,
             scopes: linked.scopes,
+            data_sources,
         }),
         session.budget(),
     )?;

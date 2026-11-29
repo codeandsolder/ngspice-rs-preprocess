@@ -14,7 +14,7 @@ pub mod transient;
 use crate::{
     IdentifierAllocator, MappedNormalization, NormalizationPass, SourceDialects, expression_start,
     lexical::{self, Edit},
-    linked_source::SourceDialect,
+    linked_source::{DataResources, SourceDialect},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -416,6 +416,7 @@ fn normalize_sources(
     title: usize,
     title_lines: usize,
     dialects: SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
     budget: &WorkBudget,
 ) -> Result<()> {
     let artifact = if kind == crate::linked_source::RootKind::Deck {
@@ -428,6 +429,7 @@ fn normalize_sources(
         artifact,
         &input.input_lines[title_lines..],
         dialects,
+        resources,
         budget,
     )? {
         input.model.bytes.truncate(title);
@@ -452,6 +454,7 @@ pub(crate) fn normalize(
     mut input: MappedNormalization,
     kind: crate::linked_source::RootKind,
     dialects: SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
     let title = if kind == crate::linked_source::RootKind::Deck {
@@ -466,7 +469,15 @@ pub(crate) fn normalize(
         0
     };
     let title_lines = usize::from(title != 0);
-    normalize_sources(&mut input, kind, title, title_lines, dialects, budget)?;
+    normalize_sources(
+        &mut input,
+        kind,
+        title,
+        title_lines,
+        dialects,
+        resources,
+        budget,
+    )?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],

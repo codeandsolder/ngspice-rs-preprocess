@@ -726,3 +726,51 @@ fn ltspice_source_expression_and_waveform_share_cumulative_budget() -> Result<()
     )?;
     Ok(())
 }
+
+#[test]
+fn pwl_file_references_share_snapshot_and_charge_each_visit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = "title\nV1 a 0 PWL FILE=wave.txt\nV2 b 0 PWL FILE=wave.txt\n.end\n";
+    let samples = "0 1 1u 2\n";
+    fs::write(dir.path().join("wave.txt"), samples)?;
+    let req = request(dir.path(), InputFormat::LtspiceDeck, source);
+    let unique = source.len() + samples.len();
+    let work = WorkLimits {
+        input_bytes: unique,
+        admitted_bytes: unique,
+        sources: 2,
+        source_visits: 3,
+        ..WorkLimits::default()
+    };
+    run(&req, work)?;
+    fails(
+        &req,
+        WorkLimits {
+            input_bytes: unique - 1,
+            ..work
+        },
+        "InputBytes budget exceeded",
+    )?;
+    fails(
+        &req,
+        WorkLimits {
+            admitted_bytes: unique - 1,
+            ..work
+        },
+        "AdmittedBytes budget exceeded",
+    )?;
+    fails(
+        &req,
+        WorkLimits { sources: 1, ..work },
+        "Sources budget exceeded",
+    )?;
+    fails(
+        &req,
+        WorkLimits {
+            source_visits: 2,
+            ..work
+        },
+        "SourceVisits budget exceeded",
+    )?;
+    Ok(())
+}
