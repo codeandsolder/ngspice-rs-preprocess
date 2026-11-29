@@ -1,5 +1,10 @@
 //! Source binding for the occurrence modifiers of HSPICE BSIM4 level 54.
 
+mod berkeley;
+pub use berkeley::{
+    Bsim4NativeOccurrenceInput, HspiceBsim4NativePolicy, PreparedBsim4NativeOccurrence,
+};
+
 use super::{
     Device, HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
     bsim3_junction::{Coefficients, JunctionGeometry},
@@ -86,7 +91,7 @@ pub struct Bsim4SeriesInput {
     /// Drain, source; omitted square counts are not explicit zeroes.
     pub squares: [Option<f64>; 2],
     pub default_squares: [f64; 2],
-    pub operating_temperature_k: f64,
+    pub operating_temperature_k: [f64; 2],
 }
 
 /// Bound source policy for BSIM4 extrinsic resistance and channel modifiers.

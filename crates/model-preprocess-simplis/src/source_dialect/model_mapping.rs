@@ -29,7 +29,10 @@ pub use bsim3_junction::{
     HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
 };
-pub use bsim4_occurrence::{Bsim4SeriesInput, HspiceBsim4Occurrence};
+pub use bsim4_occurrence::{
+    Bsim4NativeOccurrenceInput, Bsim4SeriesInput, HspiceBsim4NativePolicy, HspiceBsim4Occurrence,
+    PreparedBsim4NativeOccurrence,
+};
 
 /// Explicit consumer capability for source-selected physical model artifacts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]

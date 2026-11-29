@@ -135,3 +135,18 @@ original C routine. All defined layouts are covered by 882 native OP
 witnesses (1,764 terminal I/G/C/R comparisons); cases with the native
 singularity use RGEOMOD=0 while still comparing the geometry. Native
 RGEOMOD=0/1 is represented by explicit or automatic sheet-resistance policy.
+
+The ACM12 source policy now binds the asymmetric current/charge coefficients
+and native geometry selectors in the source model and occurrence scopes.
+HSPICE defaults automatic resistance on, and CALCACM does not alter native
+geometry. The documented source gate-edge C/P/M defaults follow the source
+isolation-edge quantities for both terminals (X-2005.09, table 124); explicit
+source gate-edge values do not change the omitted drain gate-edge defaults.
+Later TAT/material parameters follow the matching native release catalog.
+Source SCALM converts explicit densities and contact distances, leaving
+inherited SI defaults unchanged. The composed result includes modified
+primary channel coefficients, prepared junctions and series resistance at
+independent drain/source operating temperatures. The consumer must prepare
+the dependent channel coefficients and topology. Source-specific numerical
+qualification beyond the documented policy still requires a vendor reference;
+ACM0–3 and legacy Berkeley ACM10/11/13 are not admitted by this native policy.

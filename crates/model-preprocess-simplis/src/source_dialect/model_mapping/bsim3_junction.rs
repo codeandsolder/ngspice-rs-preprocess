@@ -113,7 +113,7 @@ pub(super) struct JunctionGeometry {
 }
 
 impl JunctionGeometry {
-    const fn dimensions(self, width_m: f64) -> MosDiffusionDimensions {
+    pub(super) const fn dimensions(self, width_m: f64) -> MosDiffusionDimensions {
         MosDiffusionDimensions {
             width_m,
             width_multiplier: self.width_multiplier,
@@ -175,7 +175,7 @@ pub(super) struct Coefficients<'a, F> {
 }
 
 impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
-    fn optional(&mut self, names: &[&str]) -> Result<Option<f64>> {
+    pub(super) fn optional(&mut self, names: &[&str]) -> Result<Option<f64>> {
         finite_coefficient(&self.selection.card.parameters, names, &mut self.evaluate)
     }
 
@@ -185,11 +185,11 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 
     /// Model-unit density inputs are converted to SI; documented defaults
     /// and inherited values have already been expressed in physical units.
-    fn density(&mut self, names: &[&str], default_si: f64, scale: f64) -> Result<f64> {
+    pub(super) fn density(&mut self, names: &[&str], default_si: f64, scale: f64) -> Result<f64> {
         let density = self.optional(names)?.map_or(default_si, |raw| raw / scale);
         ensure!(
             density.is_finite(),
-            "nonrepresentable BSIM3 density {names:?}"
+            "nonrepresentable MOS junction density {names:?}"
         );
         Ok(density)
     }
@@ -198,7 +198,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         let scale = self.real(&["SCALM"], default)?;
         ensure!(
             scale.is_finite() && scale > 0.,
-            "invalid BSIM3 model length scale"
+            "invalid MOS model length scale"
         );
         Ok(scale)
     }
