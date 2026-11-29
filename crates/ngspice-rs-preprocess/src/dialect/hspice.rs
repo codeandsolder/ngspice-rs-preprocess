@@ -887,9 +887,93 @@ fn lower_model_declaration(
     }
 }
 
+struct ExpansionBuilder<'a> {
+    output: LoweredExpansion,
+    scope: Vec<String>,
+    dcap: u8,
+    limit: usize,
+    budget: &'a WorkBudget,
+}
+
+impl ExpansionBuilder<'_> {
+    fn append(&mut self, text: &str, context: DialectContext, origin: OriginLine) -> Result<()> {
+        append_lowered_line(
+            &mut self.output.bytes,
+            &mut self.output.origins,
+            text,
+            origin,
+            self.limit,
+            self.budget,
+        )?;
+        self.output.contexts.push(context);
+        Ok(())
+    }
+
+    fn lower_statement(&mut self, statement: &ScopedStatement, origin: OriginLine) -> Result<()> {
+        let remaining = self.limit.saturating_sub(self.output.bytes.len());
+        let command = analysis_plan::command(&statement.text);
+        if statement.context.language == SourceDialect::Hspice
+            && command == ".PARAM"
+            && let Some(lines) = lower_parameter_functions(
+                &statement.text,
+                statement.context,
+                remaining,
+                self.budget,
+            )?
+        {
+            for line in lines {
+                self.budget
+                    .charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
+                self.append(&line, statement.context, origin.clone())?;
+            }
+            return Ok(());
+        }
+        let text = if command == ".MODEL" {
+            let (text, selection) = lower_model_declaration(
+                statement,
+                &self.scope,
+                self.dcap,
+                self.output.state.model_target,
+                remaining,
+                self.budget,
+            )?;
+            if let Some(mut selection) = selection {
+                selection.linked = origin.linked;
+                self.output
+                    .selections
+                    .insert(self.output.origins.len(), selection);
+            }
+            text
+        } else {
+            match command.as_str() {
+                ".SUBCKT" => self.scope.push(
+                    statement
+                        .text
+                        .split_whitespace()
+                        .nth(1)
+                        .context("missing subcircuit name")?
+                        .to_owned(),
+                ),
+                ".ENDS" => {
+                    self.scope.pop().context("unmatched .ends")?;
+                }
+                _ => (),
+            }
+            lower_card(
+                &statement.text,
+                statement.context,
+                &mut self.output.state,
+                remaining,
+                self.budget,
+            )?
+        };
+        self.append(&text, statement.context, origin)
+    }
+}
+
 fn lower_expansion(
-    statements: &[model_preprocess_simplis::source_dialect::ScopedStatement],
-    input_origins: Vec<crate::OriginLine>,
+    statements: &[ScopedStatement],
+    input_origins: Vec<OriginLine>,
     target: ModelTarget,
     limit: usize,
     budget: &WorkBudget,
@@ -903,111 +987,54 @@ fn lower_expansion(
         statements.len() == input_origins.len(),
         "HSPICE statement origin mismatch"
     );
-    let mut selections = SelectedModels::new();
-    let mut scope = Vec::new();
-    let mut bytes = Vec::new();
-    let mut origins = Vec::new();
-    let mut contexts = Vec::new();
-    let mut state = DeckOptions {
-        model_target: target,
-        ..DeckOptions::default()
+    let mut builder = ExpansionBuilder {
+        output: LoweredExpansion {
+            bytes: Vec::new(),
+            origins: Vec::new(),
+            contexts: Vec::new(),
+            selections: SelectedModels::new(),
+            transfers: BTreeMap::new(),
+            waveforms: BTreeMap::new(),
+            native_functions: BTreeSet::new(),
+            device_identities: Vec::new(),
+            passes: Vec::new(),
+            state: DeckOptions {
+                model_target: target,
+                ..DeckOptions::default()
+            },
+        },
+        scope: Vec::new(),
+        dcap,
+        limit,
+        budget,
     };
     for (index, (statement, origin)) in statements.iter().zip(input_origins).enumerate() {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        if index != 0
-            && statement.context.language == SourceDialect::Hspice
-            && analysis_plan::command(&statement.text) == ".PARAM"
-            && let Some(lines) = lower_parameter_functions(
-                &statement.text,
-                statement.context,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| format!("{}:{}", statement.source, statement.first_line))?
-        {
-            for line in lines {
-                budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
-                append_lowered_line(
-                    &mut bytes,
-                    &mut origins,
-                    &line,
-                    origin.clone(),
-                    limit,
-                    budget,
-                )?;
-                contexts.push(statement.context);
-            }
-            continue;
-        }
-        let text = if index == 0 {
-            // Native ngspice may expand resource directives before discarding
-            // the title. Protect the title without changing its source span.
-            if statement.text.trim_start().starts_with('.') {
+        if index == 0 {
+            // Native ngspice can process directives before discarding the title.
+            let text = if statement.text.trim_start().starts_with('.') {
                 format!("* {}", statement.text)
             } else {
                 statement.text.clone()
-            }
-        } else if analysis_plan::command(&statement.text) == ".MODEL" {
-            let (text, selection) = lower_model_declaration(
-                statement,
-                &scope,
-                dcap,
-                target,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| format!("{}:{}", statement.source, statement.first_line))?;
-            if let Some(mut selection) = selection {
-                selection.linked = origin.linked;
-                selections.insert(origins.len(), selection);
-            }
-            text
+            };
+            builder.append(&text, statement.context, origin)?;
         } else {
-            match analysis_plan::command(&statement.text).as_str() {
-                ".SUBCKT" => scope.push(
-                    statement
-                        .text
-                        .split_whitespace()
-                        .nth(1)
-                        .context("missing subcircuit name")?
-                        .to_owned(),
-                ),
-                ".ENDS" => {
-                    scope.pop().context("unmatched .ends")?;
-                }
-                _ => (),
-            }
-            lower_card(
-                &statement.text,
-                statement.context,
-                &mut state,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| {
-                format!(
-                    "{}:{}-{}",
-                    statement.source, statement.first_line, statement.last_line
-                )
-            })?
-        };
-        append_lowered_line(&mut bytes, &mut origins, &text, origin, limit, budget)?;
-        contexts.push(statement.context);
+            builder
+                .lower_statement(statement, origin)
+                .with_context(|| {
+                    format!(
+                        "{}:{}-{}",
+                        statement.source, statement.first_line, statement.last_line
+                    )
+                })?;
+        }
     }
-    ensure!(state.depth == 0, "unclosed HSPICE subcircuit");
-    Ok(LoweredExpansion {
-        bytes,
-        origins,
-        contexts,
-        selections,
-        transfers: BTreeMap::new(),
-        waveforms: BTreeMap::new(),
-        native_functions: BTreeSet::new(),
-        device_identities: Vec::new(),
-        passes: Vec::new(),
-        state,
-    })
+    ensure!(
+        builder.output.state.depth == 0,
+        "unclosed HSPICE subcircuit"
+    );
+    Ok(builder.output)
 }
 
 fn add_catalog(
