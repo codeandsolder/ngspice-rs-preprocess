@@ -31,8 +31,8 @@ pub use bsim3_junction::{
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
 };
 pub use bsim4_occurrence::{
-    Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, Bsim4SeriesInput, HspiceBsim4Occurrence,
-    HspiceBsim4PhysicalPolicy, PreparedBsim4PhysicalOccurrence,
+    Bsim4PhysicalOccurrenceInput, Bsim4SeriesInput, HspiceBsim4Occurrence,
+    HspiceBsim4PhysicalPolicy,
 };
 
 /// Explicit consumer capability for source-selected physical model artifacts.

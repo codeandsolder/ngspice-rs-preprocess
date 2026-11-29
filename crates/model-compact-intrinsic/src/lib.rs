@@ -15,7 +15,8 @@ mod mos_junction;
 
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
-    Bsim4OccurrenceModifiers, Bsim4PrimaryCoefficients, Bsim4SeriesModifiers,
+    Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
+    Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use legacy_bsim::{
@@ -39,8 +40,8 @@ pub use mos_junction::{
     MosLinearReverseModel, MosLinearReverseTemperature, MosSaturationFallback, MosSeriesResistance,
     MosSeriesResistanceRule, MosSidewallLengths, MosSidewallRule, PreparedBsim3Junction,
     PreparedBsim4Junction, PreparedBsim4PhysicalJunction, PreparedMosJunction,
-    PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw, mos_resistance_at_temperature,
-    prepare_mos_diffusion,
+    PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
+    mos_abrupt_junction_area_capacitance, mos_resistance_at_temperature, prepare_mos_diffusion,
 };
 
 pub use hv::{

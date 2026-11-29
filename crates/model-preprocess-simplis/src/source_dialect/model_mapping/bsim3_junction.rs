@@ -6,7 +6,7 @@
 
 use super::{
     HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient,
-    mos_linear_reverse::LinearReverseDefaults,
+    mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
 };
 
 mod occurrence;
@@ -388,7 +388,9 @@ impl ModelSelection {
                     scale,
                     mode,
                     LinearReverseDefaults {
-                        bottom_capacitance: Some(HspiceBsim3Defaults::BOTTOM_CAPACITANCE_DENSITY),
+                        bottom_capacitance: BottomCapacitanceDefault::Fixed(
+                            HspiceBsim3Defaults::BOTTOM_CAPACITANCE_DENSITY,
+                        ),
                         bottom_potential: 1.,
                         sidewall_potential: Some(1.),
                     },

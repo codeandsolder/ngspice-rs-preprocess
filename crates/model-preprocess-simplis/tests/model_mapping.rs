@@ -1372,11 +1372,11 @@ fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Res
 #[test]
 fn hspice_bsim4_native_policy_composes_scaled_layout_and_asymmetric_temperature() -> Result<()> {
     use model_compact_intrinsic::{
-        Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4PrimaryCoefficients,
+        Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
     use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, HspiceJunctionSourceOptions,
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
     };
     let mapping = table(".options HSPICEMODELS=1")?;
     let instance = instance_fields(
@@ -1522,12 +1522,12 @@ fn hspice_bsim4_native_policy_composes_scaled_layout_and_asymmetric_temperature(
 #[test]
 fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release() -> Result<()> {
     use model_compact_intrinsic::{
-        Bsim4DiffusionOverrides, Bsim4PrimaryCoefficients, MosBottomMeasure,
+        Bsim4DiffusionOverrides, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients, MosBottomMeasure,
         PreparedBsim4PhysicalJunction,
     };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
     use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, HspiceJunctionSourceOptions,
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
     };
 
     const TNOM: f64 = 300.15;
@@ -1680,25 +1680,21 @@ fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release()
                 }
             }
         }
-        // Do not guess missing release-specific non-Berkeley CJ defaults.
-        for fields in ["ACM=0", "ACM=1", "ACM=2", "ACM=3"] {
-            let lines = statements(&format!(
-                ".model m NMOS LEVEL=54 VERSION={version} {fields}"
-            ));
-            let selection = mapping
-                .select_card(&lines[0], &[], &WorkBudget::default())?
-                .context("selection")?;
-            assert!(
-                selection
-                    .bind_hspice_bsim4_physical_policy(
-                        &[],
-                        options,
-                        parse_spice_constant,
-                        parse_spice_constant,
-                    )
-                    .is_err()
-            );
-        }
+        // Do not apply an area-density default to a width-normalized model.
+        let lines = statements(&format!(".model m NMOS LEVEL=54 VERSION={version} ACM=1"));
+        let selection = mapping
+            .select_card(&lines[0], &[], &WorkBudget::default())?
+            .context("selection")?;
+        assert!(
+            selection
+                .bind_hspice_bsim4_physical_policy(
+                    &[],
+                    options,
+                    parse_spice_constant,
+                    parse_spice_constant,
+                )
+                .is_err()
+        );
     }
     Ok(())
 }
@@ -1762,10 +1758,12 @@ fn check_legacy_bsim4_terminal(
 
 #[test]
 fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() -> Result<()> {
-    use model_compact_intrinsic::{Bsim4DiffusionOverrides, Bsim4PrimaryCoefficients};
+    use model_compact_intrinsic::{
+        Bsim4DiffusionOverrides, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
+    };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
     use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, HspiceJunctionSourceOptions,
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
     };
 
     let mapping = table(".options HSPICEMODELS=1")?;
@@ -1865,6 +1863,90 @@ fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() 
                             ],
                             version == "4.5",
                         )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_bsim4_area_density_defaults_are_physical_and_preserve_explicit_cj() -> Result<()> {
+    use model_compact_intrinsic::{Bsim4DiffusionOverrides, Bsim4PrimaryCoefficients};
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
+    };
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let input = Bsim4PhysicalOccurrenceInput {
+        drawn_width_m: 4e-6,
+        junction_width_per_finger_m: 2e-6,
+        electrical_gate_width_m: 4e-6,
+        fingers: 2.,
+        diffusion: [3e-12, 5e-12].map(|area| Bsim4DiffusionOverrides {
+            area_m2: Some(area),
+            perimeter_m: Some(0.),
+            squares: None,
+        }),
+        shared_diffusion: [false; 2],
+        default_squares: [0.; 2],
+        operating_temperature_k: [300.15; 2],
+        channel: Bsim4PrimaryCoefficients {
+            threshold_voltage_v: 0.6,
+            mobility_m2_per_vs: 0.04,
+            body_effect_sqrt_v: 0.5,
+            subthreshold_factor: 1.2,
+        },
+    };
+    // X-2005.09 table 8 (CJ, PB), table 114 (level-54 NSUB).
+    // Independent area-density formula in SI, including the cm^-3 conversion.
+    let abrupt = |doping_cm3: f64, potential: f64| {
+        (1.035_94e-10 * 1.602_176_634e-19 * 1e6 * doping_cm3 / (2. * potential)).sqrt()
+    };
+    for version in ["4.5", "4.6.4", "4.70"] {
+        for acm in [0, 2, 3] {
+            for aspec in [false, true] {
+                let options = HspiceJunctionSourceOptions {
+                    nominal_temperature_k: 300.15,
+                    model_scale: 1.,
+                    aspec,
+                    update: 1,
+                };
+                let expected = |doping, potential| {
+                    if aspec {
+                        579.11e-6
+                    } else {
+                        abrupt(doping, potential)
+                    }
+                };
+                for (parameters, density) in [
+                    ("", expected(6e16, 0.8)),
+                    ("NSUB=8e16 PB=.9", expected(8e16, 0.9)),
+                    ("SCALM=1u NSUB=8e16 PB=.9", expected(8e16, 0.9)),
+                    ("SCALM=1u CJ=2e-15 NSUB=unused", 2e-3),
+                    ("CJ=0 NSUB=unused", 0.),
+                ] {
+                    let model = statements(&format!(
+                        ".model m NMOS LEVEL=54 VERSION={version} ACM={acm} TNOM=27 {parameters}"
+                    ));
+                    let policy = mapping
+                        .select_card(&model[0], &[], &WorkBudget::default())?
+                        .context("selection")?
+                        .bind_hspice_bsim4_physical_policy(
+                            &[],
+                            options,
+                            parse_spice_constant,
+                            parse_spice_constant,
+                        )?;
+                    let prepared = policy.prepare(input)?;
+                    for (junction, area) in prepared.junctions.iter().zip([3e-12, 5e-12]) {
+                        let actual = junction.evaluate(0.)?.capacitance_f;
+                        let expected = density * area;
+                        assert!(
+                            (actual - expected).abs() <= 2e-12 * expected.max(1e-30),
+                            "{version} ACM={acm} ASPEC={aspec} {parameters}: {actual:e} != {expected:e}"
+                        );
                     }
                 }
             }

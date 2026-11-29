@@ -150,17 +150,22 @@ independent drain/source operating temperatures. The consumer must prepare
 the dependent channel coefficients and topology. Source-specific numerical
 qualification beyond the documented policy still requires a vendor reference;
 The unified `bind_hspice_bsim4_physical_policy` additionally selects the
-chapter-2 linear-reverse physical law for ACM0–3 with an explicitly resolved
-CJ density. It shares the documented non-Berkeley diode equations and
+chapter-2 linear-reverse physical law for ACM0–3. It shares the documented non-Berkeley diode equations and
 lithographic area/perimeter rules with BSIM3, without sharing BSIM3-specific
 defaults or its extrinsic resistance preparation. Drain and source retain
 individual direct capacitances, temperatures, square counts, and shared
 contact geometry. The BSIM4 source PB default is 0.8 V and the omitted PHP
 follows PB (chapter 2, table 8); BSIM3 retains its separate 1 V default.
-The manual's numerical area-density CJ default and doping-derived ASPEC=0
-formula do not establish the exact level-54 omitted-density behavior for
-all supported releases, especially ACM1's F/m units. Reject unresolved CJ
-rather than invent a release-specific default. No Berkeley BSIM3 law is
+For the area-based modes ACM0/2/3, the chapter-2 default is the
+one-sided abrupt-junction density sqrt(eps_si * q * NSUB / (2 * PB))
+with NSUB in m^-3 (nominal level-54 default 6e16 cm^-3) when ASPEC=0,
+and 579.11e-6 F/m² when ASPEC=1. These are documented generic source
+formulas, not separately measured vendor-release defaults. Explicit CJ,
+including zero, supersedes the default; model-unit scaling applies only
+to explicit density coefficients. ACM1 uses F/m instead of F/m² and
+requires explicit CJ because a width-normalized default has not been
+established. Reject this unresolved case rather than silently assign an
+area-density number to a length density. No Berkeley BSIM3 law is
 substituted for BSIM4. ACM10/11/13 use explicit physical diffusion geometry and the Berkeley
 total-perimeter split (X-2005.09, pp. 402–403, 442). Omitted area and
 perimeter are zero; CALCACM, WMLT and native PERMOD do not recalculate
@@ -171,8 +176,9 @@ uses isolation perimeter, while the legacy check uses total perimeter.
 ACM12 keeps the independent native full gate-edge allocation. The
 legacy geometry contract is based on the documented cross-reference,
 not a live HSPICE executable comparison. The consumer
-receives a dialect-neutral junction enum, resolved geometry, extrinsic
-series resistance and modified primary channel coefficients. Full device
+receives the dialect-neutral `model_compact_intrinsic::PreparedBsim4PhysicalOccurrence`
+containing junctions, resolved geometry, extrinsic series resistance and
+modified primary channel coefficients. Full device
 admission still requires consumer integration.
 
 The non-Berkeley composition witness covers the four modes in all three

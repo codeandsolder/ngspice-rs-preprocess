@@ -670,9 +670,7 @@ impl Bsim4JunctionModel {
         } else {
             1. + (width.max(0.) / geometry.junction_width_per_finger_m).sqrt()
         };
-        let saturation = if !geometry.has_diffusion() {
-            self.revision.zero_geometry_saturation()
-        } else {
+        let saturation = if geometry.has_diffusion() {
             self.components
                 .iter()
                 .zip(measures)
@@ -681,6 +679,8 @@ impl Bsim4JunctionModel {
                         sum + temperature.saturation(part.saturation_density, extent)?,
                     )
                 })?
+        } else {
+            self.revision.zero_geometry_saturation()
         };
         let [bottom, sidewall, gate] = self.components;
         let [area, perimeter, edge] = measures;

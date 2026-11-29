@@ -1,10 +1,7 @@
 //! Source binding for the occurrence modifiers of HSPICE BSIM4 level 54.
 
 mod physical;
-pub use physical::{
-    Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, HspiceBsim4PhysicalPolicy,
-    PreparedBsim4PhysicalOccurrence,
-};
+pub use physical::{Bsim4PhysicalOccurrenceInput, HspiceBsim4PhysicalPolicy};
 
 use super::{
     Device, HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,

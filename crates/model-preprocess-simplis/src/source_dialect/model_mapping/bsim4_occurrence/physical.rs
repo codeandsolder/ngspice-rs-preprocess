@@ -10,17 +10,16 @@ use crate::source_dialect::model_mapping::{
     HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
     bsim3_junction::{Coefficients, JunctionGeometry},
     finite_coefficient,
-    mos_linear_reverse::LinearReverseDefaults,
+    mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4ModifiedChannel,
-    Bsim4ModifiedSeries, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,
-    Bsim4PrimaryCoefficients, Bsim4Tunneling, MosDepletionShape,
-    MosDepletionTemperatureCoefficients, MosDiffusionGeometry, MosDiffusionTerminal,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4NativeLayout,
+    Bsim4PerimeterMode, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients, Bsim4Tunneling,
+    MosDepletionShape, MosDepletionTemperatureCoefficients, MosDiffusionTerminal,
     MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
-    PreparedBsim4PhysicalJunction,
+    PreparedBsim4PhysicalJunction, PreparedBsim4PhysicalOccurrence,
 };
 use model_normalize_ngspice::model_card::ModelParameter;
 
@@ -162,25 +161,6 @@ pub struct Bsim4PhysicalOccurrenceInput {
     pub default_squares: [f64; 2],
     pub operating_temperature_k: [f64; 2],
     pub channel: Bsim4PrimaryCoefficients,
-}
-
-/// Resolved measures depend on the selected source geometry law.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Bsim4PreparedGeometry {
-    Native(Bsim4NativeDiffusion),
-    LegacyBerkeley([Bsim4JunctionGeometry; 2]),
-    LinearReverse([MosDiffusionGeometry; 2]),
-}
-
-/// Prepared physical junctions, extrinsic series resistance and channel shifts.
-///
-/// The consumer prepares dependent channel coefficients and electrical topology.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreparedBsim4PhysicalOccurrence {
-    pub channel: Bsim4ModifiedChannel,
-    pub geometry: Bsim4PreparedGeometry,
-    pub series: Bsim4ModifiedSeries,
-    pub junctions: [PreparedBsim4PhysicalJunction; 2],
 }
 
 impl BerkeleyJunctionPolicy {
@@ -583,7 +563,7 @@ impl ModelSelection {
     ///
     /// # Errors
     /// Unsupported source selector or release, duplicate parameters, or
-    /// invalid coefficient binding. The omitted non-Berkeley CJ default remains unqualified.
+    /// invalid coefficient binding. The omitted width-normalized (ACM1) CJ default remains unqualified.
     pub fn bind_hspice_bsim4_physical_policy(
         &self,
         instance: &[ModelParameter],
@@ -615,10 +595,11 @@ impl ModelSelection {
                 scale,
                 mode,
                 LinearReverseDefaults {
-                    // The chapter-2 area-density default and doping-derived
-                    // default do not establish the exact level-54 default
-                    // across releases or the width-normalized mode.
-                    bottom_capacitance: None,
+                    // Table 8 provides the generic junction default; table
+                    // 114 and the three Berkeley releases agree on NSUB.
+                    bottom_capacitance: BottomCapacitanceDefault::DopingOrAspec {
+                        substrate_doping_cm3: 6e16,
+                    },
                     bottom_potential: 0.8,
                     sidewall_potential: None,
                 },

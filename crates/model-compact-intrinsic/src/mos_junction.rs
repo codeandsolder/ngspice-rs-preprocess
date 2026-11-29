@@ -56,6 +56,31 @@ impl PreparedBsim4PhysicalJunction {
     }
 }
 
+/// Zero-bias area capacitance of a one-sided abrupt junction.
+///
+/// The default MOS depletion density is derived from the nominal substrate
+/// concentration, permittivity and contact potential, not from a channel
+/// width or an occurrence's diffusion area.
+///
+/// # Errors
+/// Invalid physical inputs or a nonrepresentable capacitance density.
+pub fn mos_abrupt_junction_area_capacitance(
+    permittivity_f_per_m: f64,
+    doping_per_m3: f64,
+    contact_potential_v: f64,
+) -> Result<f64, ModelError> {
+    const ELEMENTARY_CHARGE_C: f64 = 1.602_176_634e-19;
+    let permittivity = positive(permittivity_f_per_m, "MOS substrate permittivity")?;
+    let doping = nonnegative(doping_per_m3, "MOS substrate doping")?;
+    let potential = positive(contact_potential_v, "MOS junction contact potential")?;
+    nonnegative(
+        (0.5 * ELEMENTARY_CHARGE_C).sqrt()
+            * permittivity.sqrt()
+            * (doping.sqrt() / potential.sqrt()),
+        "MOS abrupt junction area capacitance density",
+    )
+}
+
 /// Geometry law for the bottom and sidewall junction measures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MosDiffusionRule {
