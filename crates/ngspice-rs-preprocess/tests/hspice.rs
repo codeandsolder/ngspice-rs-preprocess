@@ -3285,3 +3285,49 @@ X1 d g cell gain={gain}
     }
     Ok(())
 }
+
+#[test]
+fn hspice_static_model_decisions_do_not_freeze_swept_root_parameters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    for (model, instance, swept, reject) in [
+        ("D(IS=1p BV={vary})", "D1 a 0 mod", "vary", true),
+        ("D(IS={vary} BV=3)", "D1 a 0 mod", "vary", false),
+        (
+            "NMOS LEVEL=54 VERSION=4.7",
+            "M1 a g 0 0 mod L={vary*1u} W=2u",
+            "vary",
+            false,
+        ),
+        (
+            "NMOS LEVEL=54 VERSION=4.7 LMIN=.1u LMAX=10u WMIN=.1u WMAX=10u",
+            "M1 a g 0 0 mod L={vary*1u} W=2u",
+            "vary",
+            true,
+        ),
+    ] {
+        let name = if model.contains("LMIN") {
+            "mod.1"
+        } else {
+            "mod"
+        };
+        fs::write(
+            &root,
+            format!(
+                "Static model selection\n.param vary=1\n.model {name} {model}\nVd a 0 1\nVg g 0 1\n{instance}\n.dc {swept} 1 3 1\n.end\n"
+            ),
+        )?;
+        let result = compile(&root, InputFormat::HspiceDeck);
+        if reject {
+            let error = result.expect_err("sweep would freeze a static model decision");
+            assert!(
+                format!("{error:#}")
+                    .contains("static physical projection depends on swept root parameter vary"),
+                "{error:#}"
+            );
+        } else {
+            result?;
+        }
+    }
+    Ok(())
+}

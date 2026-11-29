@@ -72,10 +72,15 @@ impl Options {
         }
     }
 
-    fn flag(&self, key: &str, default: bool, library: &ModelLibrary) -> Result<bool> {
-        self.values.get(key).map_or(Ok(default), |raw| {
-            flag(library.evaluate_scalar(0, raw, &[])?, key)
-        })
+    fn flag(
+        &self,
+        key: &str,
+        default: bool,
+        evaluate: impl Fn(&str) -> Result<f64>,
+    ) -> Result<bool> {
+        self.values
+            .get(key)
+            .map_or(Ok(default), |raw| flag(evaluate(raw)?, key))
     }
 }
 
@@ -181,22 +186,33 @@ fn field<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
     fields.get(name).and_then(Option::as_deref)
 }
 
-fn scalar(library: &ModelLibrary, fields: &Fields, name: &str) -> Result<Option<f64>> {
-    field(fields, name)
-        .map(|raw| library.evaluate_scalar(0, raw, &[]))
-        .transpose()
+fn scalar(
+    evaluate: &impl Fn(&str) -> Result<f64>,
+    fields: &Fields,
+    name: &str,
+) -> Result<Option<f64>> {
+    field(fields, name).map(evaluate).transpose()
 }
 
 fn raw_instance_parameters(
     text: &str,
     start: usize,
-    options: &Options,
-    library: &ModelLibrary,
+    context: &FinishContext<'_>,
 ) -> Result<Vec<ModelParameter>> {
     let tail = &text[start..];
     let spans = statement_token_spans(tail)?;
     let mut fields = Vec::new();
-    let order = if options.flag("WL", false, library)? {
+    // WL only changes the meaning of positional geometry. Named geometry
+    // remains symbolic, even when WL itself depends on a swept coordinate.
+    let positional = spans.first().is_some_and(|span| {
+        !tail[span.clone()].eq_ignore_ascii_case("OFF")
+            && spans.get(1).is_none_or(|next| &tail[next.clone()] != "=")
+    });
+    let order = if positional
+        && context
+            .options
+            .flag("WL", false, |raw| context.evaluate_fixed(raw))?
+    {
         ["W", "L"]
     } else {
         ["L", "W"]
@@ -214,7 +230,7 @@ fn raw_instance_parameters(
         }
         // A positional geometry value must be scalar, including a symbolic
         // expression that was bound to a generated parameter.
-        library.evaluate_scalar(0, token, &[])?;
+        context.library.evaluate_scalar(0, token, &[])?;
         fields.extend(parse_assignments(&format!("{name}={token}"))?);
         consumed = span.end;
     }
@@ -222,14 +238,9 @@ fn raw_instance_parameters(
     Ok(fields)
 }
 
-fn instance_parameters(
-    text: &str,
-    start: usize,
-    options: &Options,
-    library: &ModelLibrary,
-) -> Result<Fields> {
+fn instance_parameters(text: &str, start: usize, context: &FinishContext<'_>) -> Result<Fields> {
     let mut fields = Fields::new();
-    for parameter in raw_instance_parameters(text, start, options, library)? {
+    for parameter in raw_instance_parameters(text, start, context)? {
         let mut name = parameter.name.to_ascii_uppercase();
         if name == "DELVT0" {
             "DELVTO".clone_into(&mut name);
@@ -240,7 +251,7 @@ fn instance_parameters(
         );
     }
     for name in ["L", "W", "AD", "AS", "PD", "PS", "NRD", "NRS"] {
-        if let Some(default) = options.default_field(name) {
+        if let Some(default) = context.options.default_field(name) {
             fields
                 .entry(name.to_owned())
                 .or_insert_with(|| Some(default.to_owned()));
@@ -270,34 +281,42 @@ fn model_fields(card: &ModelCard, budget: &WorkBudget) -> Result<Fields> {
 }
 
 fn axis_matches(
-    library: &ModelLibrary,
+    evaluate: &impl Fn(&str) -> Result<f64>,
     fields: &Fields,
     axis: char,
     dimension: f64,
 ) -> Result<bool> {
-    let bound = |suffix: &str| scalar(library, fields, &format!("{axis}{suffix}"));
+    let bound = |suffix: &str| scalar(evaluate, fields, &format!("{axis}{suffix}"));
     let min = bound("MIN")?.with_context(|| format!("missing MOS bin {axis}MIN"))?;
     let max = bound("MAX")?.with_context(|| format!("missing MOS bin {axis}MAX"))?;
-    let bias = scalar(library, fields, &format!("X{axis}"))?.unwrap_or(0.);
-    let reference = scalar(library, fields, &format!("X{axis}REF"))?.unwrap_or(bias);
+    let bias = scalar(evaluate, fields, &format!("X{axis}"))?.unwrap_or(0.);
+    let reference = scalar(evaluate, fields, &format!("X{axis}REF"))?.unwrap_or(bias);
     MosBinAxis::new(min, max, bias, reference)?.contains(dimension)
 }
 
-fn required_scalar(library: &ModelLibrary, fields: &Fields, name: &str) -> Result<f64> {
-    scalar(library, fields, name)?.with_context(|| format!("missing MOS {name}"))
+fn required_scalar(
+    evaluate: &impl Fn(&str) -> Result<f64>,
+    fields: &Fields,
+    name: &str,
+) -> Result<f64> {
+    scalar(evaluate, fields, name)?.with_context(|| format!("missing MOS {name}"))
 }
 
-fn geometry(library: &ModelLibrary, fields: &Fields, options: &Options) -> Result<(f64, f64)> {
-    let l = required_scalar(library, fields, "L")?;
-    let w = required_scalar(library, fields, "W")?;
-    let nf = scalar(library, fields, "NF")?.unwrap_or(1.);
+fn geometry(
+    evaluate: &impl Fn(&str) -> Result<f64>,
+    fields: &Fields,
+    options: &Options,
+) -> Result<(f64, f64)> {
+    let l = required_scalar(evaluate, fields, "L")?;
+    let w = required_scalar(evaluate, fields, "W")?;
+    let nf = scalar(evaluate, fields, "NF")?.unwrap_or(1.);
     ensure!(
         l > 0. && w > 0. && nf > 0.,
         "nonpositive HSPICE MOS geometry"
     );
-    let per_finger = match scalar(library, fields, "WNFLAG")? {
+    let per_finger = match scalar(evaluate, fields, "WNFLAG")? {
         Some(value) => flag(value, "WNFLAG")?,
-        None => options.flag("WNFLAG", true, library)?,
+        None => options.flag("WNFLAG", true, evaluate)?,
     };
     Ok((l, if per_finger { w / nf } else { w }))
 }
@@ -305,12 +324,12 @@ fn geometry(library: &ModelLibrary, fields: &Fields, options: &Options) -> Resul
 fn select<'a, 's>(
     pending: &BinBinding<'s>,
     models: &'a BTreeMap<String, &ModelCard>,
-    library: &ModelLibrary,
     fields: &Fields,
-    options: &Options,
-    budget: &WorkBudget,
+    context: &FinishContext<'_>,
 ) -> Result<(&'a ModelCard, &'s ModelSelection)> {
-    let (length, width) = geometry(library, fields, options)?;
+    let fixed = |raw: &str| context.evaluate_fixed(raw);
+    let mut drawn_geometry = None;
+    let budget = context.budget;
     for candidate in &pending.candidates {
         budget.charge(Resource::EvaluationSteps, 1)?;
         let card = models
@@ -322,15 +341,30 @@ fn select<'a, 's>(
             "non-MOS model referenced by HSPICE MOS occurrence"
         );
         if candidate.exact {
+            // Validate nominal geometry, but do not freeze symbolic
+            // dimensions when no geometry-dependent selection is required.
+            geometry(
+                &|raw| context.library.evaluate_scalar(0, raw, &[]),
+                fields,
+                context.options,
+            )?;
             return Ok((card, selection));
         }
+        let (length, width) = match drawn_geometry {
+            Some(geometry) => geometry,
+            None => {
+                let dimensions = geometry(&fixed, fields, context.options)?;
+                drawn_geometry = Some(dimensions);
+                dimensions
+            }
+        };
         let fields = model_fields(card, budget)?;
-        if axis_matches(library, &fields, 'L', length)?
-            && axis_matches(library, &fields, 'W', width)?
+        if axis_matches(&fixed, &fields, 'L', length)? && axis_matches(&fixed, &fields, 'W', width)?
         {
             return Ok((card, selection));
         }
     }
+    let (length, width) = drawn_geometry.context("missing MOS bin geometry")?;
     bail!(
         "no HSPICE MOS bin of {} covers L={length:e}, W={width:e}",
         pending.source_name
@@ -422,12 +456,11 @@ fn bind_instance(
     model_end: usize,
     pending: &BinBinding<'_>,
     models: &BTreeMap<String, &ModelCard>,
-    library: &ModelLibrary,
-    options: &Options,
-    budget: &WorkBudget,
+    context: &FinishContext<'_>,
 ) -> Result<String> {
-    let mut fields = instance_parameters(text, model_end, options, library)?;
-    let (card, selection) = select(pending, models, library, &fields, options, budget)?;
+    let budget = context.budget;
+    let mut fields = instance_parameters(text, model_end, context)?;
+    let (card, selection) = select(pending, models, &fields, context)?;
     let model = model_fields(card, budget)?;
     let mask = version_mask(
         selection
@@ -513,9 +546,7 @@ fn nominal_context(
 
 struct Bsim3Preparation<'a> {
     models: &'a BTreeMap<String, &'a ModelCard>,
-    library: &'a ModelLibrary,
-    options: &'a Options,
-    budget: &'a WorkBudget,
+    context: &'a FinishContext<'a>,
 }
 
 impl Bsim3Preparation<'_> {
@@ -534,9 +565,10 @@ impl Bsim3Preparation<'_> {
         .to_ascii_lowercase();
         let mut candidates = Vec::new();
         for candidate in &pending.candidates {
-            self.budget.charge(Resource::EvaluationSteps, 1)?;
-            self.budget.charge(Resource::GeneratedNodes, 1)?;
-            self.budget
+            self.context.budget.charge(Resource::EvaluationSteps, 1)?;
+            self.context.budget.charge(Resource::GeneratedNodes, 1)?;
+            self.context
+                .budget
                 .charge(Resource::EmittedBytes, candidate.model.alias.len())?;
             let alias = candidate.model.alias.to_ascii_lowercase();
             let card = self.models.get(&alias).context("missing BSIM3 candidate")?;
@@ -548,14 +580,15 @@ impl Bsim3Preparation<'_> {
                 // Preserve the typed source selector and lexical origin. Only
                 // the card's scalar fields and bound name change on elaboration.
                 let mut selection = candidate.model.selection.clone();
-                self.budget.charge(
+                self.context.budget.charge(
                     Resource::EmittedBytes,
                     selection
                         .original
                         .len()
                         .saturating_add(selection.source.len()),
                 )?;
-                self.budget
+                self.context
+                    .budget
                     .charge(Resource::GeneratedNodes, card.parameters.len())?;
                 let source_line = selection.card.source_line;
                 selection.card = (**card).clone();
@@ -567,9 +600,13 @@ impl Bsim3Preparation<'_> {
                 exact: candidate.exact,
             });
         }
-        let fields = raw_instance_parameters(text, model_end, self.options, self.library)?;
-        self.budget.charge(Resource::GeneratedNodes, fields.len())?;
-        self.budget.charge(Resource::EmittedBytes, text.len())?;
+        let fields = raw_instance_parameters(text, model_end, self.context)?;
+        self.context
+            .budget
+            .charge(Resource::GeneratedNodes, fields.len())?;
+        self.context
+            .budget
+            .charge(Resource::EmittedBytes, text.len())?;
         let recipe = HspiceBsim3OccurrenceRecipe {
             anchor: anchor.clone(),
             instance_name: text[spans[0].clone()].to_owned(),
@@ -639,6 +676,13 @@ pub(super) struct FinishContext<'a> {
     pub default_temperature: f64,
     pub swept_root_parameters: &'a BTreeSet<String>,
     pub budget: &'a WorkBudget,
+}
+
+impl FinishContext<'_> {
+    fn evaluate_fixed(&self, raw: &str) -> Result<f64> {
+        self.library
+            .evaluate_fixed_scalar(0, raw, self.swept_root_parameters)
+    }
 }
 
 enum NativeMosModel {
@@ -796,16 +840,14 @@ pub(super) fn finish(
     if has_bsim3 {
         deck.options = options.values.clone();
     }
-    let context = if has_bsim3 {
+    let candidate_context = if has_bsim3 {
         Some(nominal_context(rows, library, default_temperature)?)
     } else {
         None
     };
     let preparation = Bsim3Preparation {
         models: &models,
-        library,
-        options,
-        budget,
+        context,
     };
     let mut markers = Vec::new();
     for (row, declaration) in rows.iter_mut().skip(1) {
@@ -831,9 +873,7 @@ pub(super) fn finish(
                         row.truncate(range.start);
                         row.push_str(&anchor);
                     } else {
-                        *row = bind_instance(
-                            row, range.end, binding, &models, library, options, budget,
-                        )?;
+                        *row = bind_instance(row, range.end, binding, &models, context)?;
                     }
                 }
                 Pending::Native(model) => native.lower_instance(row, range.clone(), model)?,
@@ -860,7 +900,7 @@ pub(super) fn finish(
             }
         }
     }
-    if let Some(context) = context {
+    if let Some(context) = candidate_context {
         deck.compile_candidate(context, |raw| library.evaluate_scalar(0, raw, &[]))?;
     }
     rows.splice(1..1, markers);

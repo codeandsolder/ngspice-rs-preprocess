@@ -168,6 +168,7 @@ pub(super) fn resolve_breakdown(
     rows: &mut [(String, usize)],
     selections: &SelectedModels,
     library: &ModelLibrary,
+    swept_root_parameters: &BTreeSet<String>,
     budget: &WorkBudget,
 ) -> Result<()> {
     for (row, declaration) in rows.iter_mut().skip(1) {
@@ -189,7 +190,7 @@ pub(super) fn resolve_breakdown(
                 .expression
                 .as_deref()
                 .context("BV requires a value")?;
-            let value = library.evaluate_scalar(0, expression, &[])?;
+            let value = library.evaluate_fixed_scalar(0, expression, swept_root_parameters)?;
             ensure!(
                 value.is_finite() && value >= 0.,
                 "invalid HSPICE BV {value}"

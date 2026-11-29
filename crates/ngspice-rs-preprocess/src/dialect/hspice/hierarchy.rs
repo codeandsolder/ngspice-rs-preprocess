@@ -1049,7 +1049,13 @@ impl<'a> Binder<'a> {
                 budget: self.budget,
             },
         )?;
-        models::resolve_breakdown(&mut result, self.selections, &library, self.budget)?;
+        models::resolve_breakdown(
+            &mut result,
+            self.selections,
+            &library,
+            swept_root_parameters,
+            self.budget,
+        )?;
         // Unreferenced prepared declarations have no recipe candidate and
         // are absent from the electrical artifact. Keep their source selection,
         // but do not publish a non-existent binding.
