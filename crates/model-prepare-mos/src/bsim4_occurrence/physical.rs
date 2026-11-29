@@ -6,8 +6,8 @@
 //! catalog. Vendor-specific extensions are not implicitly interpreted.
 
 use super::{Bsim4SeriesInput, DiffusionResistance, HspiceBsim4Occurrence};
-use crate::source_dialect::model_mapping::{
-    HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
+use crate::{
+    HspiceJunctionSourceOptions, HspiceMosJunctionMode, MosModelRecipe,
     bsim3_junction::{Coefficients, JunctionGeometry},
     finite_coefficient,
     mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
@@ -279,7 +279,7 @@ impl HspiceBsim4PhysicalPolicy {
     }
 }
 
-fn revision(selection: &ModelSelection) -> Result<Bsim4JunctionRevision> {
+fn revision(selection: &MosModelRecipe) -> Result<Bsim4JunctionRevision> {
     Ok(match selection.effective_version.as_deref() {
         Some("4.5") => Bsim4JunctionRevision::V450,
         Some("4.64") => Bsim4JunctionRevision::V464,
@@ -558,7 +558,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     }
 }
 
-impl ModelSelection {
+impl MosModelRecipe {
     /// Bind a qualified BSIM4 junction/geometry policy.
     ///
     /// # Errors
@@ -571,9 +571,7 @@ impl ModelSelection {
         mut evaluate_model: impl FnMut(&str) -> Result<f64>,
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim4PhysicalPolicy> {
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM4 ACM selector")?;
+        let selected = self.hspice_mos_junction()?;
         let occurrence = self.bind_hspice_bsim4_occurrence(
             instance,
             options,

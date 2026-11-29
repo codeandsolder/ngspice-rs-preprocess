@@ -1,10 +1,9 @@
 use anyhow::{Context, Result};
+use model_prepare_mos::HspiceMosJunctionMode;
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
     DialectContext, ScopedStatement, SourceDialect,
-    model_mapping::{
-        Device, DeviceConfiguration, HspiceMosJunctionMode, MappingTable, SelectionOrigin,
-    },
+    model_mapping::{Device, DeviceConfiguration, MappingTable, SelectionOrigin},
 };
 
 fn statements(input: &str) -> Vec<ScopedStatement> {
@@ -459,6 +458,8 @@ fn hspice_bsim3_selection_preserves_exact_release_and_level_defaults() -> Result
             assert_eq!(selection.mapping.device, device);
             assert_eq!(selection.effective_version.as_deref(), Some(canonical));
             let defaults = selection
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
                 .hspice_bsim3_defaults()
                 .context("source defaults")?;
             assert_eq!(defaults.acm, acm);
@@ -504,8 +505,9 @@ fn hspice_junction_modes_keep_area_selection_separate_from_resistance() -> Resul
             mapping
                 .select_card(&lines[0], &[], &WorkBudget::default())?
                 .context("model selection")?
-                .hspice_mos_junction()?
-                .context("junction selection")
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
+                .hspice_mos_junction()
         };
         let defaults = select("")?;
         assert_eq!(defaults.mode, default);
@@ -538,10 +540,9 @@ fn hspice_junction_modes_keep_area_selection_separate_from_resistance() -> Resul
     Ok(())
 }
 
-fn berkeley_test_input()
--> model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3JunctionInput {
+fn berkeley_test_input() -> model_prepare_mos::HspiceBsim3JunctionInput {
     use model_compact_intrinsic::MosDiffusionTerminal;
-    use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3JunctionInput;
+    use model_prepare_mos::HspiceBsim3JunctionInput;
     HspiceBsim3JunctionInput {
         drawn_width_m: 10e-6,
         gate_width_m: 8e-6,
@@ -563,7 +564,7 @@ fn berkeley_test_input()
 fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Result<()> {
     use model_compact_intrinsic::PreparedMosJunction;
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions;
+    use model_prepare_mos::HspiceJunctionSourceOptions;
 
     fn close(actual: f64, expected: f64) {
         assert!(
@@ -584,15 +585,18 @@ fn hspice_berkeley_junction_binding_separates_geometry_and_series_modes() -> Res
                 let selection = mapping
                     .select_card(&lines[0], &[], &WorkBudget::default())?
                     .context("selection")?;
-                let bound = selection.bind_hspice_bsim3_junctions(
-                    HspiceJunctionSourceOptions {
-                        nominal_temperature_k: 298.15,
-                        model_scale: 1.,
-                        aspec: false,
-                        update: 0,
-                    },
-                    parse_spice_constant,
-                )?;
+                let bound = selection
+                    .mos_recipe()
+                    .context("missing physical MOS recipe")?
+                    .bind_hspice_bsim3_junctions(
+                        HspiceJunctionSourceOptions {
+                            nominal_temperature_k: 298.15,
+                            model_scale: 1.,
+                            aspec: false,
+                            update: 0,
+                        },
+                        parse_spice_constant,
+                    )?;
                 let [drain, source] = bound.prepare(input)?;
                 assert!(matches!(drain, PreparedMosJunction::BerkeleyBsim3(_)));
                 assert!(matches!(source, PreparedMosJunction::BerkeleyBsim3(_)));
@@ -634,9 +638,7 @@ fn hspice_berkeley_junction_binding_resolves_local_values_and_rejects_alias_conf
 {
     use model_compact_intrinsic::MosDiffusionTerminal;
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{HspiceBsim3JunctionInput, HspiceJunctionSourceOptions};
 
     fn close(actual: f64, expected: f64) {
         assert!(
@@ -653,6 +655,8 @@ fn hspice_berkeley_junction_binding_resolves_local_values_and_rejects_alias_conf
         .select_card(&lines[0], &[], &WorkBudget::default())?
         .context("selection")?;
     let [drain, _source] = selection
+        .mos_recipe()
+        .context("missing physical MOS recipe")?
         .bind_hspice_bsim3_junctions(
             HspiceJunctionSourceOptions {
                 nominal_temperature_k: 300.15,
@@ -690,6 +694,8 @@ fn hspice_berkeley_junction_binding_resolves_local_values_and_rejects_alias_conf
             .context("selection")?;
         assert!(
             selection
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
                 .bind_hspice_bsim3_junctions(
                     HspiceJunctionSourceOptions {
                         nominal_temperature_k: 300.15,
@@ -709,9 +715,7 @@ fn hspice_berkeley_junction_binding_resolves_local_values_and_rejects_alias_conf
 fn hspice_berkeley_junction_binding_converts_explicit_model_units() -> Result<()> {
     use model_compact_intrinsic::MosDiffusionTerminal;
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{HspiceBsim3JunctionInput, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let input = HspiceBsim3JunctionInput {
@@ -729,6 +733,8 @@ fn hspice_berkeley_junction_binding_converts_explicit_model_units() -> Result<()
             .select_card(&lines[0], &[], &WorkBudget::default())?
             .context("selection")?;
         selection
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
             .bind_hspice_bsim3_junctions(
                 HspiceJunctionSourceOptions {
                     nominal_temperature_k: 298.15,
@@ -793,9 +799,7 @@ fn linear_reverse_saturation_scale(nominal: f64, temperature: f64, k: f64) -> f6
 fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()> {
     use model_compact_intrinsic::{MosDiffusionTerminal, PreparedMosJunction};
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{HspiceBsim3JunctionInput, HspiceJunctionSourceOptions};
 
     const TNOM: f64 = 300.15;
     const TEMP: f64 = 350.15;
@@ -852,6 +856,8 @@ fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()>
                 .select_card(&lines[0], &[], &WorkBudget::default())?
                 .context("selection")?;
             let [drain, source] = selection
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
                 .bind_hspice_bsim3_junctions(options, parse_spice_constant)?
                 .prepare(input)?;
             assert!(matches!(drain, PreparedMosJunction::LinearReverse(_)));
@@ -898,9 +904,7 @@ fn hspice_linear_reverse_junctions_bind_source_laws_and_geometry() -> Result<()>
 fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
     use model_compact_intrinsic::MosDiffusionTerminal;
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3JunctionInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{HspiceBsim3JunctionInput, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let options = HspiceJunctionSourceOptions {
@@ -923,6 +927,8 @@ fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
             .select_card(&lines[0], &[], &WorkBudget::default())?
             .context("selection")?;
         selection
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
             .bind_hspice_bsim3_junctions(settings, parse_spice_constant)?
             .prepare(input)
     };
@@ -976,9 +982,9 @@ fn hspice_linear_reverse_source_options_and_unit_scaling() -> Result<()> {
 fn check_linear_reverse_unit_scaling(
     bind: impl Fn(
         &str,
-        model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions,
+        model_prepare_mos::HspiceJunctionSourceOptions,
     ) -> Result<[model_compact_intrinsic::PreparedMosJunction; 2]>,
-    options: model_preprocess_simplis::source_dialect::model_mapping::HspiceJunctionSourceOptions,
+    options: model_prepare_mos::HspiceJunctionSourceOptions,
 ) -> Result<()> {
     for (acm, physical_js, physical_cj, scaled_js, scaled_cj) in [
         (1, 2e-8, 2e-10, 2e-14, 2e-16),
@@ -1035,23 +1041,26 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
         let selection = mapping
             .select_card(&lines[0], &[], &WorkBudget::default())?
             .context("selection")?;
-        let modifiers = selection.bind_hspice_bsim4_occurrence_modifiers(
-            &instance,
-            |raw| {
-                if raw == "shift" {
-                    Ok(0.002)
-                } else {
-                    Ok(parse_spice_constant(raw)?)
-                }
-            },
-            |raw| {
-                if raw == "shift" {
-                    Ok(0.1)
-                } else {
-                    Ok(parse_spice_constant(raw)?)
-                }
-            },
-        )?;
+        let modifiers = selection
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
+            .bind_hspice_bsim4_occurrence_modifiers(
+                &instance,
+                |raw| {
+                    if raw == "shift" {
+                        Ok(0.002)
+                    } else {
+                        Ok(parse_spice_constant(raw)?)
+                    }
+                },
+                |raw| {
+                    if raw == "shift" {
+                        Ok(0.1)
+                    } else {
+                        Ok(parse_spice_constant(raw)?)
+                    }
+                },
+            )?;
         assert_eq!(modifiers.series.temperature_per_k, [0.002, -0.001]);
         assert_eq!(modifiers.series.contact_per_finger_ohm, [12., -8.]);
         assert_eq!(modifiers.channel.threshold_shift_v, 0.1);
@@ -1080,6 +1089,8 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
             let fields = instance_fields(bad, 3)?;
             assert!(
                 selection
+                    .mos_recipe()
+                    .context("missing physical MOS recipe")?
                     .bind_hspice_bsim4_occurrence_modifiers(
                         &fields,
                         |_| Ok(0.),
@@ -1095,7 +1106,10 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
         .select_card(&lines[0], &[], &WorkBudget::default())?
         .context("selection")?;
     assert_eq!(
-        selection.bind_hspice_bsim4_occurrence_modifiers(&[], |_| Ok(0.), |_| Ok(0.))?,
+        selection
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
+            .bind_hspice_bsim4_occurrence_modifiers(&[], |_| Ok(0.), |_| Ok(0.))?,
         Bsim4OccurrenceModifiers::default()
     );
     for model in [
@@ -1110,7 +1124,13 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
             .context("selection")?;
         assert!(
             selection
-                .bind_hspice_bsim4_occurrence_modifiers(&[], |_| Ok(0.), |_| Ok(0.))
+                .mos_recipe()
+                .context("missing physical MOS recipe")
+                .and_then(|recipe| recipe.bind_hspice_bsim4_occurrence_modifiers(
+                    &[],
+                    |_| Ok(0.),
+                    |_| Ok(0.)
+                ))
                 .is_err(),
             "{model}"
         );
@@ -1121,9 +1141,7 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
 #[test]
 fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> Result<()> {
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let source_options = HspiceJunctionSourceOptions {
@@ -1163,6 +1181,8 @@ fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> 
         let bound = mapping
             .select_card(&source[0], &[], &WorkBudget::default())?
             .context("selection")?
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
             .bind_hspice_bsim3_junctions(source_options, parse_spice_constant)?;
         for (geo, shared) in [
             (0, [false, false]),
@@ -1223,8 +1243,8 @@ fn hspice_bsim3_occurrence_geometry_preserves_defaults_scaling_and_sharing() -> 
 }
 
 fn reject_invalid_occurrence_geometry(
-    bound: &model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3Junctions,
-    options: model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3OccurrenceOptions,
+    bound: &model_prepare_mos::HspiceBsim3Junctions,
+    options: model_prepare_mos::HspiceBsim3OccurrenceOptions,
 ) -> Result<()> {
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
     for invalid in [
@@ -1250,9 +1270,7 @@ fn reject_invalid_occurrence_geometry(
 #[test]
 fn hspice_bsim4_series_selects_diffusion_before_contacts_and_temperature() -> Result<()> {
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4SeriesInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4SeriesInput, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let instance = instance_fields("RDC=12 RSC=-8 MULU0=1.5", 3)?;
@@ -1291,12 +1309,15 @@ fn hspice_bsim4_series_selects_diffusion_before_contacts_and_temperature() -> Re
                 let selected = mapping
                     .select_card(&model[0], &[], &WorkBudget::default())?
                     .context("selection")?;
-                let bound = selected.bind_hspice_bsim4_occurrence(
-                    &instance,
-                    options,
-                    parse_spice_constant,
-                    parse_spice_constant,
-                )?;
+                let bound = selected
+                    .mos_recipe()
+                    .context("missing physical MOS recipe")?
+                    .bind_hspice_bsim4_occurrence(
+                        &instance,
+                        options,
+                        parse_spice_constant,
+                        parse_spice_constant,
+                    )?;
                 assert_eq!(bound.uses_native_diffusion(), acm == 12);
                 assert_eq!(bound.channel_modifiers().mobility_multiplier, 1.5);
                 let mut called = false;
@@ -1322,9 +1343,7 @@ fn hspice_bsim4_series_selects_diffusion_before_contacts_and_temperature() -> Re
 #[test]
 fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Result<()> {
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4SeriesInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4SeriesInput, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let options = HspiceJunctionSourceOptions {
@@ -1345,6 +1364,8 @@ fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Res
         mapping
             .select_card(&model[0], &[], &WorkBudget::default())?
             .context("selection")?
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
             .bind_hspice_bsim4_occurrence(&[], options, parse_spice_constant, parse_spice_constant)
     };
     for acm in [1, 11] {
@@ -1375,9 +1396,7 @@ fn hspice_bsim4_native_policy_composes_scaled_layout_and_asymmetric_temperature(
         Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions};
     let mapping = table(".options HSPICEMODELS=1")?;
     let instance = instance_fields(
         "MIN=1 GEOMOD=local_mode RDC=12 RSC=8 DELVTO=0.1 MULU0=1.5 DELK1=0.2 DELNFCT=-0.1",
@@ -1396,6 +1415,8 @@ fn hspice_bsim4_native_policy_composes_scaled_layout_and_asymmetric_temperature(
         mapping
             .select_card(&model[0], &[], &WorkBudget::default())?
             .context("selection")?
+            .mos_recipe()
+            .context("missing physical MOS recipe")?
             .bind_hspice_bsim4_physical_policy(
                 &instance,
                 options,
@@ -1526,9 +1547,7 @@ fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release()
         PreparedBsim4PhysicalJunction,
     };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions};
 
     const TNOM: f64 = 300.15;
     const K: f64 = 8.617_087e-5;
@@ -1593,12 +1612,15 @@ fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release()
             let selection = mapping
                 .select_card(&lines[0], &[], &WorkBudget::default())?
                 .context("selection")?;
-            let policy = selection.bind_hspice_bsim4_physical_policy(
-                &instance,
-                options,
-                parse_spice_constant,
-                parse_spice_constant,
-            )?;
+            let policy = selection
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
+                .bind_hspice_bsim4_physical_policy(
+                    &instance,
+                    options,
+                    parse_spice_constant,
+                    parse_spice_constant,
+                )?;
             assert!(policy.berkeley_models().is_none());
             let prepared = policy.prepare(input)?;
             let Bsim4PreparedGeometry::LinearReverse(geometry) = prepared.geometry else {
@@ -1687,6 +1709,8 @@ fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release()
             .context("selection")?;
         assert!(
             selection
+                .mos_recipe()
+                .context("missing physical MOS recipe")?
                 .bind_hspice_bsim4_physical_policy(
                     &[],
                     options,
@@ -1762,9 +1786,7 @@ fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() 
         Bsim4DiffusionOverrides, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     };
     use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions};
 
     let mapping = table(".options HSPICEMODELS=1")?;
     let instance = instance_fields("RDC=12 RSC=8", 3)?;
@@ -1799,6 +1821,8 @@ fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() 
                 let policy = mapping
                     .select_card(&lines[0], &[], &WorkBudget::default())?
                     .context("selection")?
+                    .mos_recipe()
+                    .context("missing physical MOS recipe")?
                     .bind_hspice_bsim4_physical_policy(
                         &instance,
                         options,
@@ -1875,9 +1899,7 @@ fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() 
 fn hspice_bsim4_area_density_defaults_are_physical_and_preserve_explicit_cj() -> Result<()> {
     use model_compact_intrinsic::{Bsim4DiffusionOverrides, Bsim4PrimaryCoefficients};
     use model_normalize_ngspice::model_card::parse_spice_constant;
-    use model_preprocess_simplis::source_dialect::model_mapping::{
-        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
-    };
+    use model_prepare_mos::{Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions};
     let mapping = table(".options HSPICEMODELS=1")?;
     let input = Bsim4PhysicalOccurrenceInput {
         drawn_width_m: 4e-6,
@@ -1933,6 +1955,8 @@ fn hspice_bsim4_area_density_defaults_are_physical_and_preserve_explicit_cj() ->
                     let policy = mapping
                         .select_card(&model[0], &[], &WorkBudget::default())?
                         .context("selection")?
+                        .mos_recipe()
+                        .context("missing physical MOS recipe")?
                         .bind_hspice_bsim4_physical_policy(
                             &[],
                             options,

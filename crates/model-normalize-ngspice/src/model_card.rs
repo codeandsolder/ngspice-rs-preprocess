@@ -67,6 +67,24 @@ pub struct ModelCard {
     pub source_line: usize,
 }
 
+/// Resolve an optional, case-insensitive scalar assignment without discarding
+/// duplicates or treating a bare flag as a scalar value.
+///
+/// # Errors
+/// A duplicate assignment or bare flag with the requested name.
+pub fn unique_assignment<'a>(fields: &'a [ModelParameter], name: &str) -> Result<Option<&'a str>> {
+    let mut matching = fields.iter().filter(|f| f.name.eq_ignore_ascii_case(name));
+    let Some(first) = matching.next() else {
+        return Ok(None);
+    };
+    ensure!(matching.next().is_none(), "duplicate {name} assignment");
+    first
+        .expression
+        .as_deref()
+        .map(Some)
+        .with_context(|| format!("{name} requires a value"))
+}
+
 /// Lex `.model` declarations in a plaintext ngspice library, including `+`
 /// continuations, nesting, quotes, commas and unparenthesized parameter sets.
 ///

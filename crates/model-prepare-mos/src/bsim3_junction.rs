@@ -5,7 +5,7 @@
 //! HSPICE MOSFET Models Manual X-2005.09, pp. 402–404 and 423–425.
 
 use super::{
-    HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient,
+    HspiceBsim3Defaults, HspiceMosJunctionMode, MosModelRecipe, finite_coefficient,
     mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
 };
 
@@ -172,7 +172,7 @@ impl JunctionGeometry {
 }
 
 pub(super) struct Coefficients<'a, F> {
-    pub(super) selection: &'a ModelSelection,
+    pub(super) selection: &'a MosModelRecipe,
     pub(super) evaluate: F,
 }
 
@@ -349,7 +349,7 @@ impl HspiceMosJunctionMode {
     }
 }
 
-impl ModelSelection {
+impl MosModelRecipe {
     /// Bind the selected source junction law with an occurrence-aware scalar
     /// evaluator. ACM selects the constitutive law and resistance policy;
     /// the caller does not repeat that decision. Model SCALM overrides the
@@ -370,9 +370,7 @@ impl ModelSelection {
             matches!(self.effective_version.as_deref(), Some("3.24" | "3.3")),
             "unqualified BSIM3 junction revision"
         );
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM3 junction selector")?;
+        let selected = self.hspice_mos_junction()?;
         let mut c = Coefficients {
             selection: self,
             evaluate,

@@ -208,9 +208,11 @@ For a consumer implementing prepared-model ABI v6, explicitly select
 `--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
 CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
 mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
-v16). The default `native-ngspice` target continues to reject these cards.
+v17). The default `native-ngspice` target continues to reject these cards.
 Recipes retain the source expressions, lexical model alternatives, and
-elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
+elaboration order. The reusable `model-prepare-mos` crate contains the physical
+preparation contract, without requiring the dialect translator.
+`HspiceBsim3Deck::compile_candidate` resolves them
 against the current simulation parameter snapshot and produces the physical
 artifacts. A native ngspice executable cannot consume the prepared anchors.
 See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.

@@ -14,6 +14,13 @@ metadata() {
         | require(([$ws.packages[] | select(.id as $id | ($ws.workspace_default_members | index($id)) == null) | .name] | sort)
                   == ["model-alb-experimental", "model-alb-xspice-ffi"];
                   "review nonproduction package membership")
+        | def local_normal_closure($name):
+              $name, ($ws.packages[] | select(.name == $name) |
+                .dependencies[] | select(.path != null and .kind != "dev") |
+                local_normal_closure(.name));
+          require(([local_normal_closure("model-prepare-mos")] | unique |
+                   all(. != "model-preprocess-simplis" and . != "model-translate-simplis" and . != "ngspice-rs-preprocess"));
+                  "physical MOS preparation must not depend on a whole-deck translator")
         | [$production[]
            | . as $pkg
            | require((.description | length) > 0 and (.readme | length) > 0 and

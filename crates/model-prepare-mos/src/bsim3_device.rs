@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
-    ModelSelection, finite_coefficient,
+    MosModelRecipe, finite_coefficient,
 };
 
 const VARIANT: ModelVariant = ModelVariant::Bsim3V33;
@@ -425,7 +425,7 @@ fn bin_axis(fields: &[ModelParameter], scale: f64, names: [&str; 4]) -> Result<M
     MosBinAxis::new(bound(min, 0.)?, bound(max, 1.)?, bias, reference)
 }
 
-impl ModelSelection {
+impl MosModelRecipe {
     /// Bind one exact source model in its own lexical/candidate scope.
     ///
     /// # Errors
@@ -443,8 +443,7 @@ impl ModelSelection {
             self.effective_version.as_deref() == Some("3.3"),
             "requires exact BSIM3 v3.3 source revision"
         );
-        self.hspice_mos_junction()?
-            .context("missing source junction selector")?;
+        self.hspice_mos_junction()?;
         let mut resolved = self.clone();
         resolved.card.parameters = evaluated_fields(&self.card.parameters, evaluate_model)?;
         let fields = &resolved.card.parameters;
@@ -712,7 +711,7 @@ pub struct HspiceBsim3Deck {
     /// Global HSPICE MOS options in their elaborated expression scope.
     pub options: BTreeMap<String, String>,
     /// Exact source selections after lexical alias rewriting.
-    pub models: BTreeMap<String, ModelSelection>,
+    pub models: BTreeMap<String, MosModelRecipe>,
     /// Occurrences keyed by the unique electrical model anchor.
     pub occurrences: BTreeMap<String, HspiceBsim3OccurrenceRecipe>,
     /// Elaborated source order, preserving ordered physical model checks.

@@ -4,18 +4,18 @@ mod physical;
 pub use physical::{Bsim4PhysicalOccurrenceInput, HspiceBsim4PhysicalPolicy};
 
 use super::{
-    Device, HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
+    HspiceJunctionSourceOptions, HspiceMosJunctionMode, MosModelRecipe, MosSourceKind,
     bsim3_junction::{Coefficients, JunctionGeometry},
     finite_coefficient,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use model_compact_intrinsic::{
     Bsim4ChannelModifiers, Bsim4ModifiedSeries, Bsim4OccurrenceModifiers, Bsim4SeriesModifiers,
     MosSeriesResistanceRule,
 };
 use model_normalize_ngspice::model_card::ModelParameter;
 
-impl ModelSelection {
+impl MosModelRecipe {
     /// Bind the independently documented channel and series-resistance
     /// modifiers for an occurrence of an explicitly supported BSIM4 release.
     /// The model and occurrence evaluators are distinct, preserving their
@@ -32,7 +32,7 @@ impl ModelSelection {
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<Bsim4OccurrenceModifiers> {
         ensure!(
-            self.mapping.device == Device::Bsim4 && self.mapping.key.level == 54,
+            self.kind == MosSourceKind::Bsim4,
             "not an HSPICE BSIM4 model"
         );
         ensure!(
@@ -144,7 +144,7 @@ impl HspiceBsim4Occurrence {
     }
 }
 
-impl ModelSelection {
+impl MosModelRecipe {
     /// Bind the documented BSIM4 parasitic-resistance law and occurrence
     /// modifiers. ACM12 retains native BSIM4 diffusion geometry; other modes
     /// select the corresponding chapter-2 resistance law.
@@ -163,9 +163,7 @@ impl ModelSelection {
             &mut evaluate_model,
             evaluate_instance,
         )?;
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM4 junction selector")?;
+        let selected = self.hspice_mos_junction()?;
         let mut coefficients = Coefficients {
             selection: self,
             evaluate: evaluate_model,

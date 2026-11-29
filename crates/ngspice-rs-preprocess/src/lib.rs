@@ -14,16 +14,14 @@ use model_normalize_ngspice::{
     normalize_mapped,
 };
 pub use model_normalize_ngspice::{passive_ic, passive_storage, pwl_resistor, waveform};
+pub use model_prepare_mos::HspiceBsim3Deck;
 pub use model_preprocess_command::{
     AdmissionConfig, AdmittedSource, Cancellation, CommandConfig, ProcessLimits, Resource,
     SourceSession, WorkBudget, WorkLimits,
 };
 pub use model_preprocess_simplis::{
     LibrarySimulator, ParsedLibrary,
-    source_dialect::{
-        PowerTarget,
-        model_mapping::{HspiceBsim3Deck, ModelTarget},
-    },
+    source_dialect::{PowerTarget, model_mapping::ModelTarget},
 };
 pub use model_translate_simplis::CodeModelRuntime;
 use serde::Serialize;

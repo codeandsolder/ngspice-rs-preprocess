@@ -11,29 +11,12 @@ use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::bjt_card::{BjtThermalConvention, ClassicBjtFamily};
 use model_normalize_ngspice::model_card::{
     ModelCard, ModelParameter, parse_model_card, parse_parameter_fields, parse_spice_constant,
+    unique_assignment,
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
 
 use super::{DialectContext, OpaqueSource, ScopedStatement};
-
-mod bsim3_device;
-mod bsim3_junction;
-mod bsim4_occurrence;
-mod mos_linear_reverse;
-pub use bsim3_device::{
-    HspiceBsim3Artifact, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext,
-    HspiceBsim3CompileOptions, HspiceBsim3Deck, HspiceBsim3Model, HspiceBsim3OccurrenceRecipe,
-    MosBinAxis,
-};
-pub use bsim3_junction::{
-    HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
-    HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
-};
-pub use bsim4_occurrence::{
-    Bsim4PhysicalOccurrenceInput, Bsim4SeriesInput, HspiceBsim4Occurrence,
-    HspiceBsim4PhysicalPolicy,
-};
 
 /// Explicit consumer capability for source-selected physical model artifacts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -217,44 +200,8 @@ struct MapDeclaration {
     source: String,
 }
 
-fn one<'a>(fields: &'a [ModelParameter], name: &str) -> Result<Option<&'a str>> {
-    let mut matching = fields.iter().filter(|f| f.name.eq_ignore_ascii_case(name));
-    let Some(first) = matching.next() else {
-        return Ok(None);
-    };
-    ensure!(matching.next().is_none(), "duplicate {name} assignment");
-    first
-        .expression
-        .as_deref()
-        .map(Some)
-        .with_context(|| format!("{name} requires a value"))
-}
-
-/// Resolve one coefficient across all of its source aliases. Presence is
-/// distinct from an explicit zero and duplicate aliases are errors.
-fn finite_coefficient(
-    fields: &[ModelParameter],
-    names: &[&str],
-    mut evaluate: impl FnMut(&str) -> Result<f64>,
-) -> Result<Option<f64>> {
-    let mut selected = None;
-    for name in names {
-        if let Some(raw) = one(fields, name)? {
-            ensure!(
-                selected.is_none(),
-                "duplicate coefficient aliases {names:?}"
-            );
-            let value =
-                evaluate(raw).with_context(|| format!("model or occurrence coefficient {name}"))?;
-            ensure!(value.is_finite(), "nonfinite coefficient {name}");
-            selected = Some(value);
-        }
-    }
-    Ok(selected)
-}
-
 fn required<'a>(fields: &'a [ModelParameter], name: &str) -> Result<&'a str> {
-    one(fields, name)?.with_context(|| format!("missing {name} assignment"))
+    unique_assignment(fields, name)?.with_context(|| format!("missing {name} assignment"))
 }
 
 fn unsigned_level(text: &str) -> Result<u16> {
@@ -284,7 +231,7 @@ impl MapDeclaration {
             unsigned_level(required(&fields, "LEVEL")?)?,
         )?;
         let device = Device::named(required(&fields, "DEVICE")?)?;
-        let letter = one(&fields, "LETTER")?
+        let letter = unique_assignment(&fields, "LETTER")?
             .map(|value| {
                 let mut chars = value.chars();
                 let letter = chars
@@ -298,7 +245,7 @@ impl MapDeclaration {
                 Ok::<_, anyhow::Error>(letter)
             })
             .transpose()?;
-        if let Some(value) = one(&fields, "REPORT")? {
+        if let Some(value) = unique_assignment(&fields, "REPORT")? {
             ensure!(
                 value.eq_ignore_ascii_case("ON") || value.eq_ignore_ascii_case("OFF"),
                 "invalid REPORT setting {value}"
@@ -636,10 +583,10 @@ impl MappingTable {
                 Some("4.5" | "4.50" | "4.5.0" | "4.64" | "4.6.4" | "4.7" | "4.70" | "4.7.0")
             );
         let mut prepared_bsim3 = false;
-        if let Some(defaults) = selection.hspice_bsim3_defaults() {
-            let junction = selection
-                .hspice_mos_junction()?
-                .context("missing BSIM3 junction selection")?;
+        if let Some(recipe) = selection.mos_recipe()
+            && let Some(defaults) = recipe.hspice_bsim3_defaults()
+        {
+            let junction = recipe.hspice_mos_junction()?;
             prepared_bsim3 = target == ModelTarget::PreparedSolverV1
                 && selection.effective_version.as_deref() == Some("3.3");
             ensure!(
@@ -720,9 +667,9 @@ impl MappingTable {
         }
         let positional = self.positional_fields(&family);
         let card = parse_model_card(text, line.first_line, &positional)?;
-        let level = one(&card.parameters, "LEVEL")?;
+        let level = unique_assignment(&card.parameters, "LEVEL")?;
         let vlevel = if matches!(family.as_str(), "NMOS" | "PMOS") {
-            one(&card.parameters, "VLEVEL")?
+            unique_assignment(&card.parameters, "VLEVEL")?
         } else {
             None
         };
@@ -754,7 +701,7 @@ impl MappingTable {
             "discrete LEVEL=17 capacitance parameters on incompatible source model {}",
             card.name
         );
-        let version = one(&card.parameters, "VERSION")?.map(str::to_owned);
+        let version = unique_assignment(&card.parameters, "VERSION")?.map(str::to_owned);
         let effective_version = resolve_version(mapping.device, version.as_deref())?;
         super::identity::charge_scope_copy(scope, budget)?;
         budget.charge(
@@ -846,115 +793,24 @@ pub struct MappedSource {
     pub selections: Vec<ModelSelection>,
 }
 
-/// The source junction/series-resistance selector, not a native ACM number.
-///
-/// Berkeley variants share a junction law but retain distinct extrinsic
-/// resistance geometry. Do not equate these with ngspice ACM=10–13.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HspiceMosJunctionMode {
-    HspiceExplicit,
-    HspiceWidthNormalized,
-    HspiceIsolated,
-    HspiceStacked,
-    BerkeleyExplicit,
-    BerkeleyWidthNormalized,
-    BerkeleyIsolated,
-    BerkeleyStacked,
-}
-
-/// The selected structural junction mode before occurrence preparation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HspiceMosJunctionSelection {
-    pub mode: HspiceMosJunctionMode,
-    /// Automatic area and perimeter calculation applies only to BSIM3 ACM12.
-    pub automatic_bsim3_geometry: bool,
-}
-
-/// Source defaults for BSIM3 levels 49 and 53. These differ from the native
-/// defaults even when the channel release has the same version number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HspiceBsim3Defaults {
-    pub acm: u8,
-    pub capmod: u8,
-    pub xpart: u8,
-}
-
-impl HspiceBsim3Defaults {
-    /// Both source levels use zero default bottom saturation-current density.
-    pub const JUNCTION_CURRENT_DENSITY: f64 = 0.;
-    /// Source defaults differ from Berkeley for both capacitance densities.
-    pub const BOTTOM_CAPACITANCE_DENSITY: f64 = 5.79e-4;
-    pub const SIDEWALL_CAPACITANCE_DENSITY: f64 = 0.;
-    pub const SIDEWALL_CURRENT_DENSITY: f64 = 0.;
-}
-
 impl ModelSelection {
-    /// Defaults of the source model, before explicit or occurrence-dependent
-    /// parameters are applied. This is not a native lowering qualification.
-    #[must_use = "source defaults must be applied before explicit parameters"]
-    pub const fn hspice_bsim3_defaults(&self) -> Option<HspiceBsim3Defaults> {
-        // HSPICE MOSFET Models Manual X-2005.09, pp. 403, 414–415.
-        match self.mapping.device {
-            Device::Bsim3HspiceJunction => Some(HspiceBsim3Defaults {
-                acm: 0,
-                capmod: 0,
-                xpart: 1,
-            }),
-            Device::Bsim3HspiceBerkeleyJunction => Some(HspiceBsim3Defaults {
-                acm: 10,
-                capmod: 3,
-                xpart: 0,
-            }),
-            _ => None,
-        }
-    }
-
-    /// Select the source-specific ACM and CALCACM interpretation.
-    ///
-    /// The caller must be processing an HSPICE model. Literal structural
-    /// selectors must be known before choosing the electrical implementation.
-    ///
-    /// # Errors
-    /// Duplicate, nonliteral or unsupported structural selectors.
-    pub fn hspice_mos_junction(&self) -> Result<Option<HspiceMosJunctionSelection>> {
-        let bsim3 = self.hspice_bsim3_defaults();
-        let default_acm = if let Some(defaults) = bsim3 {
-            f64::from(defaults.acm)
-        } else if self.mapping.device == Device::Bsim4 && self.mapping.key.level == 54 {
-            12.
-        } else {
-            return Ok(None);
+    /// Project a selected model into the reusable physical preparation contract.
+    /// No source path, mapping rule or dialect context is needed at runtime.
+    #[must_use = "the selected recipe carries the physical model convention and coefficients"]
+    pub fn mos_recipe(&self) -> Option<model_prepare_mos::MosModelRecipe> {
+        use model_prepare_mos::{MosModelRecipe, MosSourceKind};
+        let kind = match self.mapping.device {
+            Device::Bsim3HspiceJunction => MosSourceKind::Bsim3HspiceJunction,
+            Device::Bsim3HspiceBerkeleyJunction => MosSourceKind::Bsim3HspiceBerkeleyJunction,
+            Device::Bsim4 if self.mapping.key.level == 54 => MosSourceKind::Bsim4,
+            _ => return None,
         };
-        let acm = one(&self.card.parameters, "ACM")?
-            .map(parse_spice_constant)
-            .transpose()?
-            .unwrap_or(default_acm);
-        let mode = match acm {
-            0. => HspiceMosJunctionMode::HspiceExplicit,
-            1. => HspiceMosJunctionMode::HspiceWidthNormalized,
-            2. => HspiceMosJunctionMode::HspiceIsolated,
-            3. => HspiceMosJunctionMode::HspiceStacked,
-            10. => HspiceMosJunctionMode::BerkeleyExplicit,
-            11. => HspiceMosJunctionMode::BerkeleyWidthNormalized,
-            12. => HspiceMosJunctionMode::BerkeleyIsolated,
-            13. => HspiceMosJunctionMode::BerkeleyStacked,
-            _ => bail!("unsupported HSPICE ACM selector {acm}"),
-        };
-        let calculate = match one(&self.card.parameters, "CALCACM")?
-            .map(parse_spice_constant)
-            .transpose()?
-        {
-            Some(0.) => false,
-            Some(1.) => true,
-            None => bsim3.is_none(),
-            Some(value) => bail!("invalid HSPICE CALCACM selector {value}"),
-        };
-        Ok(Some(HspiceMosJunctionSelection {
-            mode,
-            automatic_bsim3_geometry: bsim3.is_some()
-                && mode == HspiceMosJunctionMode::BerkeleyIsolated
-                && calculate,
-        }))
+        Some(MosModelRecipe {
+            kind,
+            card: self.card.clone(),
+            declared_version: self.declared_version.clone(),
+            effective_version: self.effective_version.clone(),
+        })
     }
 
     /// Canonical model card for the existing electrical lowering stage.

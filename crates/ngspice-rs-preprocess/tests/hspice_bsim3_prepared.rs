@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
-use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3CandidateContext;
+use model_prepare_mos::HspiceBsim3CandidateContext;
 use ngspice_rs_preprocess::{
     Cancellation, HspiceBsim3Deck, InputFormat, ModelTarget, Options, PreparedBundle, Request,
     SourceInput, prepare,

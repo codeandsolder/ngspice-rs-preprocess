@@ -99,7 +99,10 @@ pub fn lower(
     let selection = MappingTable::select_standalone_hspice(statement, scope, target, budget)?;
     budget.charge(Resource::GeneratedNodes, selection.card.parameters.len())?;
     budget.charge(Resource::EmittedBytes, statement.text.len())?;
-    if selection.hspice_bsim3_defaults().is_some() {
+    if selection
+        .mos_recipe()
+        .is_some_and(|recipe| recipe.hspice_bsim3_defaults().is_some())
+    {
         let text = render(&selection.card, &selection.card.name, budget, |value| {
             lower_spice_expression(value, statement.context, limit, budget)
         })?;

@@ -1,3 +1,6 @@
+use model_prepare_mos::{
+    HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
+};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -15,10 +18,7 @@ use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant}
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
     DialectContext, ScopedStatement,
-    model_mapping::{
-        DeviceConfiguration, HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions,
-        HspiceJunctionSourceOptions, MappingTable,
-    },
+    model_mapping::{DeviceConfiguration, MappingTable},
 };
 
 fn junctions(card: &str) -> Result<HspiceBsim3Junctions> {
@@ -41,6 +41,8 @@ fn junctions(card: &str) -> Result<HspiceBsim3Junctions> {
     mapping
         .select_card(&source[1], &[], &WorkBudget::default())?
         .context("selected model")?
+        .mos_recipe()
+        .context("missing physical MOS recipe")?
         .bind_hspice_bsim3_junctions(
             HspiceJunctionSourceOptions {
                 nominal_temperature_k: 300.15,
