@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 16);
+    assert_eq!(manifest["version"], 17);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -269,10 +269,22 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 16);
+    assert_eq!(manifest["version"], 17);
     assert_eq!(manifest["model_target"], "prepared-solver-v1");
     let recipe: HspiceBsim3Deck = serde_json::from_value(manifest["bsim3"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);
+    let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
+        serde_json::from_value(manifest["model_bindings"].clone())?;
+    assert_eq!(bindings.len(), 1);
+    let binding = &bindings[0];
+    assert_eq!(
+        binding.kind,
+        ngspice_rs_preprocess::ModelBindingKind::PreparedBsim3
+    );
+    assert!(binding.instance_path.is_empty());
+    assert_eq!(binding.selection, 0);
+    assert!(recipe.models.contains_key(&binding.alias));
+
     let primary = fs::read_to_string(output.join("deck.cir"))?;
     assert!(primary.contains("prepared_bsim3_v1"));
     Ok(())

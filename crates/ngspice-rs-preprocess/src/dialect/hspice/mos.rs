@@ -461,7 +461,7 @@ fn bind_instance(
     Ok(out)
 }
 
-fn source_bsim3(selection: &ModelSelection) -> bool {
+pub(super) fn source_bsim3(selection: &ModelSelection) -> bool {
     selection.context.language == SourceDialect::Hspice
         && selection.hspice_bsim3_defaults().is_some()
 }
@@ -649,7 +649,7 @@ enum NativeMosModel {
     },
 }
 
-fn simetrix_mos(selection: &ModelSelection) -> bool {
+pub(super) fn simetrix_mos(selection: &ModelSelection) -> bool {
     selection.context.language == SourceDialect::Simetrix
         && (selection.mapping.device == Device::Mos17
             || super::simetrix::ordinary_mos(selection.mapping.device))
@@ -774,16 +774,16 @@ pub(super) fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
     selections: &SelectedModels,
-    context: FinishContext<'_>,
+    context: &FinishContext<'_>,
 ) -> Result<HspiceBsim3Deck> {
-    let native = NativeProjection::new(rows, selections, &context)?;
+    let native = NativeProjection::new(rows, selections, context)?;
     let FinishContext {
         library,
         options,
         default_temperature,
         budget,
         ..
-    } = context;
+    } = *context;
     budget.charge(Resource::Statements, rows.len())?;
     let models = library
         .models

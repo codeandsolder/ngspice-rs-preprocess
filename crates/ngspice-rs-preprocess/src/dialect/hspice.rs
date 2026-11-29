@@ -1420,6 +1420,7 @@ fn prepare_expansion(
         mut dialects,
         waveforms,
         bsim3,
+        model_bindings,
     } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
     let LoweredExpansion {
         selections,
@@ -1462,6 +1463,7 @@ fn prepare_expansion(
         budget,
     )?;
     bundle.model_selections = selections.into_values().collect();
+    bundle.model_bindings = model_bindings;
     bundle.device_identities = device_identities;
     bundle.waveforms.extend(waveforms);
     passes.append(&mut bundle.normalization);

@@ -5,7 +5,7 @@ use super::{
     LoweredExpansion, SelectedModels, analysis_plan, map_value_tail, map_values, models, mos,
     simetrix,
 };
-use crate::{HspiceBsim3Deck, OriginLine};
+use crate::{HspiceBsim3Deck, ModelBinding, ModelBindingKind, OriginLine};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
     controlled_transfer::{ControlledTransfer, TransferEmitter},
@@ -339,6 +339,9 @@ struct Binder<'a> {
     lines: &'a [&'a str],
     contexts: &'a [DialectContext],
     selections: &'a SelectedModels,
+    selection_indices: BTreeMap<usize, usize>,
+    model_bindings: Vec<ModelBinding>,
+    instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
     bound_waveforms: Vec<PreparedWaveform>,
@@ -485,6 +488,33 @@ impl<'a> Binder<'a> {
         Ok(scope)
     }
 
+    fn record_model_binding(
+        &mut self,
+        line: usize,
+        alias: &str,
+        kind: ModelBindingKind,
+    ) -> Result<()> {
+        self.budget.charge(
+            Resource::GeneratedNodes,
+            self.instance_path.len().saturating_add(1),
+        )?;
+        for component in &self.instance_path {
+            self.budget
+                .charge(Resource::EmittedBytes, component.len())?;
+        }
+        self.budget.charge(Resource::EmittedBytes, alias.len())?;
+        self.model_bindings.push(ModelBinding {
+            selection: *self
+                .selection_indices
+                .get(&line)
+                .context("missing model selection index")?,
+            instance_path: self.instance_path.clone(),
+            alias: alias.to_owned(),
+            kind,
+        });
+        Ok(())
+    }
+
     fn enter_models(&mut self, scope: usize, names: &Scope) -> Result<()> {
         let mut aliases = ModelFrame::default();
         self.budget
@@ -512,6 +542,14 @@ impl<'a> Binder<'a> {
                 None
             };
             let alias = self.fresh('d')?;
+            let kind = if mos::source_bsim3(selection) {
+                ModelBindingKind::PreparedBsim3
+            } else if mos::simetrix_mos(selection) {
+                ModelBindingKind::ProjectedMos
+            } else {
+                ModelBindingKind::Native
+            };
+            self.record_model_binding(line, &alias, kind)?;
             self.budget.charge(Resource::EmittedBytes, alias.len())?;
             aliases.insert(
                 card.name.to_ascii_uppercase(),
@@ -835,6 +873,9 @@ impl<'a> Binder<'a> {
         let native_name = self.fresh('s')?;
         self.active.push(scope);
         self.native_scopes.push(native_name.clone());
+        self.budget
+            .charge(Resource::EmittedBytes, instance.0.len())?;
+        self.instance_path.push(instance.0.to_owned());
         self.enter_models(scope, &visible)?;
         let mut header = format!(".subckt {native_name}");
         for port in &self.source.scopes[scope].ports {
@@ -859,6 +900,7 @@ impl<'a> Binder<'a> {
         body.push(self.account(format!(".ends {native_name}"), closing)?);
         self.active.pop();
         self.native_scopes.pop();
+        self.instance_path.pop();
         self.model_frames.pop();
         self.emitted_definitions.extend(body);
         let mut call = instance.0.to_owned();
@@ -962,7 +1004,7 @@ impl<'a> Binder<'a> {
         mos_options: &mos::Options,
         default_temperature: f64,
         swept_root_parameters: &BTreeSet<String>,
-    ) -> Result<(Rows, Vec<PreparedWaveform>, HspiceBsim3Deck)> {
+    ) -> Result<BoundRows> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
@@ -999,7 +1041,7 @@ impl<'a> Binder<'a> {
             &mut result,
             &self.pending_mos,
             self.selections,
-            mos::FinishContext {
+            &mos::FinishContext {
                 library: &library,
                 options: &mos_options,
                 default_temperature,
@@ -1008,7 +1050,19 @@ impl<'a> Binder<'a> {
             },
         )?;
         models::resolve_breakdown(&mut result, self.selections, &library, self.budget)?;
-        Ok((result, self.bound_waveforms, bsim3))
+        // Unreferenced prepared declarations have no recipe candidate and
+        // are absent from the electrical artifact. Keep their source selection,
+        // but do not publish a non-existent binding.
+        self.model_bindings.retain(|binding| {
+            binding.kind != ModelBindingKind::PreparedBsim3
+                || bsim3.models.contains_key(&binding.alias)
+        });
+        Ok(BoundRows {
+            rows: result,
+            waveforms: self.bound_waveforms,
+            bsim3,
+            model_bindings: self.model_bindings,
+        })
     }
 }
 
@@ -1053,12 +1107,20 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
     ModelLibrary::parse_source_with_budget(linked.as_bytes(), RootKind::Deck, budget.clone())
 }
 
+struct BoundRows {
+    rows: Rows,
+    waveforms: Vec<PreparedWaveform>,
+    bsim3: HspiceBsim3Deck,
+    model_bindings: Vec<ModelBinding>,
+}
+
 pub(super) struct BoundExpansion {
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
     pub waveforms: Vec<PreparedWaveform>,
     pub bsim3: HspiceBsim3Deck,
+    pub model_bindings: Vec<ModelBinding>,
 }
 
 pub(super) fn bind(
@@ -1107,6 +1169,7 @@ pub(super) fn bind(
             .flat_map(|definition| definition.functions.keys().cloned())
             .collect(),
     );
+    budget.charge(Resource::GeneratedNodes, selections.len())?;
     let binder = Binder {
         budget,
         source: &source,
@@ -1114,6 +1177,13 @@ pub(super) fn bind(
         lines: &lines,
         contexts,
         selections,
+        selection_indices: selections
+            .keys()
+            .enumerate()
+            .map(|(index, &line)| (line, index))
+            .collect(),
+        model_bindings: Vec::new(),
+        instance_path: Vec::new(),
         transfers,
         waveforms,
         bound_waveforms: Vec::new(),
@@ -1133,18 +1203,16 @@ pub(super) fn bind(
         emitted_bytes: 0,
         limit,
     };
-    let (rows, waveforms, bsim3) = binder.finish(
+    let rows = binder.finish(
         &state.mos,
         state.default_temperature(),
         &state.swept_root_parameters,
     )?;
-    project_bound_rows(rows, waveforms, bsim3, origins, contexts, limit, budget)
+    project_bound_rows(rows, origins, contexts, limit, budget)
 }
 
 fn project_bound_rows(
-    rows: Rows,
-    waveforms: Vec<PreparedWaveform>,
-    bsim3: HspiceBsim3Deck,
+    bound: BoundRows,
     origins: &[OriginLine],
     contexts: &[DialectContext],
     limit: usize,
@@ -1153,7 +1221,7 @@ fn project_bound_rows(
     let mut output = Vec::new();
     let mut mapped = Vec::new();
     let mut dialects = Vec::new();
-    for (text, line) in rows {
+    for (text, line) in bound.rows {
         for text in text.split('\n') {
             ensure!(
                 output.len().saturating_add(text.len()).saturating_add(1) <= limit,
@@ -1195,7 +1263,8 @@ fn project_bound_rows(
         bytes: output,
         origins: mapped,
         dialects,
-        waveforms,
-        bsim3,
+        waveforms: bound.waveforms,
+        bsim3: bound.bsim3,
+        model_bindings: bound.model_bindings,
     })
 }

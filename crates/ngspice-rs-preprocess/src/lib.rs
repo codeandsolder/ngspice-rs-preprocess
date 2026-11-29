@@ -265,6 +265,37 @@ pub struct Artifact {
     pub current_scalings: Vec<model_normalize_ngspice::conditioning::CurrentScaling>,
 }
 
+/// How an occurrence-bound source model is represented in the prepared deck.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelBindingKind {
+    /// A native model declaration, after source-specific normalization.
+    Native,
+    /// A native model plus occurrence-specific electrical projection. Source
+    /// coefficient changes may require regenerating that topology.
+    ProjectedMos,
+    /// A candidate model in the mandatory prepared BSIM3 recipe table.
+    PreparedBsim3,
+}
+
+/// Identity of a specialized model declaration, not just its native spelling.
+///
+/// A source declaration may be bound in multiple subcircuit occurrences.
+/// The index refers to the same bundle's source model selection table. The
+/// alias identifies the native model or prepared recipe candidate; it is not
+/// a guarantee that every source parameter can be changed on that alias.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ModelBinding {
+    /// Index into the source model selection table.
+    pub selection: usize,
+    /// Electrical instance path enclosing the bound declaration.
+    pub instance_path: Vec<String>,
+    /// Unique deck-wide model alias or prepared model key.
+    pub alias: String,
+    /// Physical representation selected by the occurrence binder.
+    pub kind: ModelBindingKind,
+}
+
 /// Deterministic primary artifact and any generated companion libraries.
 #[derive(Clone, Debug)]
 pub struct PreparedBundle {
@@ -289,6 +320,8 @@ pub struct PreparedBundle {
     /// specialization. Unused catalog declarations may be present.
     pub model_selections:
         Vec<model_preprocess_simplis::source_dialect::model_mapping::ModelSelection>,
+    /// Specialized model identities retained by the mixed-deck occurrence binder.
+    pub model_bindings: Vec<ModelBinding>,
     /// Source-specific initialization policy; absent for native decks.
     /// Consumers must bind it per instance and enclosing analysis.
     pub initial_conditions: Option<passive_ic::InitialConditions>,
@@ -635,6 +668,7 @@ fn native_bundle(
         normalization: normalized.model.passes,
         device_identities,
         model_selections: Vec::new(),
+        model_bindings: Vec::new(),
         initial_conditions,
         analysis_plan: None,
         waveforms,

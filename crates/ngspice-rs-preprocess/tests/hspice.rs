@@ -3160,7 +3160,31 @@ M1 d g 0 0 local M=3
             .iter()
             .all(|selection| selection.mapping.device == Device::Mos17)
     );
+    assert_eq!(bundle.model_bindings.len(), 3);
+    let restored: Vec<ngspice_rs_preprocess::ModelBinding> =
+        serde_json::from_slice(&serde_json::to_vec(&bundle.model_bindings)?)?;
+    assert_eq!(bundle.model_bindings, restored);
+    for (binding, (instance, definition)) in
+        bundle
+            .model_bindings
+            .iter()
+            .zip([("X1", "cell"), ("X2", "cell"), ("X3", "other")])
+    {
+        assert_eq!(
+            binding.kind,
+            ngspice_rs_preprocess::ModelBindingKind::ProjectedMos
+        );
+        assert_eq!(binding.instance_path, [instance]);
+        assert_eq!(
+            bundle.model_selections[binding.selection].scope,
+            [definition]
+        );
+    }
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    for binding in &bundle.model_bindings {
+        assert!(native.contains(&format!(".model {} ", binding.alias)));
+        assert!(native.contains(&format!(".model {}_RD ", binding.alias)));
+    }
     let reference = tempfile::tempdir()?;
     let explicit = format!(
         r#"* Standalone source with independently resolved coefficients

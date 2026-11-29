@@ -177,6 +177,21 @@ fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Res
     let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
     assert_eq!(bundle.bsim3.occurrences.len(), 2);
     assert_eq!(bundle.bsim3.models.len(), 2);
+    assert_eq!(bundle.model_bindings.len(), 3);
+    for (binding, instance) in bundle.model_bindings.iter().zip(["X1", "X2", "X3"]) {
+        use ngspice_rs_preprocess::ModelBindingKind;
+        assert_eq!(binding.instance_path, [instance]);
+        let selection = &bundle.model_selections[binding.selection];
+        if instance == "X3" {
+            assert_eq!(binding.kind, ModelBindingKind::Native);
+            assert_eq!(selection.context.language, SourceDialect::Pspice);
+            assert!(!bundle.bsim3.models.contains_key(&binding.alias));
+        } else {
+            assert_eq!(binding.kind, ModelBindingKind::PreparedBsim3);
+            assert_eq!(selection.context.language, SourceDialect::Hspice);
+            assert_eq!(selection.linked, bundle.bsim3.models[&binding.alias].linked);
+        }
+    }
     for selection in bundle.bsim3.models.values() {
         assert_eq!(selection.context.language, SourceDialect::Hspice);
         assert_eq!(

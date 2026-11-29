@@ -234,6 +234,7 @@ struct Manifest<'a> {
     device_identities: &'a [model_preprocess_simplis::source_dialect::DeviceIdentity],
     model_selections:
         &'a [model_preprocess_simplis::source_dialect::model_mapping::ModelSelection],
+    model_bindings: &'a [ngspice_rs_preprocess::ModelBinding],
     initial_conditions: &'a Option<ngspice_rs_preprocess::passive_ic::InitialConditions>,
     analysis_plan: &'a Option<ngspice_rs_preprocess::analysis_plan::AnalysisPlan>,
     waveforms: &'a [ngspice_rs_preprocess::waveform::PreparedWaveform],
@@ -253,7 +254,7 @@ struct ManifestArtifact<'a> {
 
 fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
     Manifest {
-        version: 16,
+        version: 17,
         input_format: bundle.format,
         power_target: bundle.power_target,
         model_target: bundle.model_target,
@@ -274,6 +275,7 @@ fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
         required_code_models: bundle.required_code_models(),
         device_identities: &bundle.device_identities,
         model_selections: &bundle.model_selections,
+        model_bindings: &bundle.model_bindings,
         initial_conditions: &bundle.initial_conditions,
         analysis_plan: &bundle.analysis_plan,
         waveforms: &bundle.waveforms,
