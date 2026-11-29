@@ -168,6 +168,15 @@ fn signed_exp(log: f64, negative: bool) -> f64 {
     log.exp().copysign(if negative { -1. } else { 1. })
 }
 
+fn log_add(a: f64, b: f64) -> f64 {
+    let hi = a.max(b);
+    if hi.is_finite() {
+        hi + (a.min(b) - hi).exp().ln_1p()
+    } else {
+        hi
+    }
+}
+
 impl PreparedInstance {
     /// Terminal capacitance, constant with voltage.
     #[must_use = "the returned capacitance is needed for charge integration"]
@@ -198,6 +207,119 @@ impl PreparedInstance {
             charge,
             capacitance: self.capacitance,
         })
+    }
+
+    // The current law is odd; use logarithmic magnitudes independently of
+    // signed geometry and series count. Positive Tox is monotone in |V|.
+    fn log_field_scale(self) -> f64 {
+        self.thickness.abs().ln() + self.series.abs().ln()
+    }
+
+    fn log_current_magnitude(self, voltage: f64) -> f64 {
+        let log_ratio = voltage.abs().ln() - self.log_field_scale();
+        let log_geometry = self.parallel.iter().map(|v| v.abs().ln()).sum::<f64>();
+        2_f64.mul_add(log_ratio, log_geometry + CURRENT_COEFFICIENT.ln()) - (-log_ratio).exp()
+    }
+
+    fn usable_tangent(self, voltage: f64) -> bool {
+        self.evaluate(voltage)
+            .is_ok_and(|value| value.conductance != 0.)
+    }
+
+    /// Select a representable numerical tangent for a cold, unconstrained
+    /// operating point. At exactly zero voltage the physical Jacobian is
+    /// zero; a current-driven junction needs a nonzero starting tangent.
+    /// A positive-oxide seed uses exp(-1/field) = sqrt(machine epsilon),
+    /// independent of the requested current and vendor witness voltages.
+    /// Negative oxide uses the increasing-magnitude branch, beyond its
+    /// minimum at field=1/2. Disabled or unrepresentable laws remain exact.
+    pub(crate) fn initial_trial_voltage(self, proposed: f64) -> f64 {
+        if self.parallel[0] == 0. || self.usable_tangent(proposed) {
+            return proposed;
+        }
+        let inverse_field = if self.thickness > 0. {
+            -0.5 * f64::EPSILON.ln()
+        } else {
+            1.
+        };
+        let scale = self.log_field_scale();
+        let seed = scaled_product(
+            &[&[self.thickness.abs(), self.series.abs()]],
+            &[inverse_field],
+            0.,
+        );
+        if self.usable_tangent(seed) {
+            return seed.copysign(proposed);
+        }
+        // If a normalized seed rounds outside binary64, search the
+        // representable increasing branch for a finite nonzero tangent.
+        // No conductance floor or replacement physical law is introduced.
+        let mut lower = f64::from_bits(1).ln();
+        let mut upper = f64::MAX.ln();
+        if self.thickness < 0. {
+            lower = lower.max(scale - std::f64::consts::LN_2);
+        }
+        if lower >= upper {
+            return proposed;
+        }
+        for _ in 0..64 {
+            let mid = lower.midpoint(upper);
+            let magnitude = mid.exp();
+            match self.evaluate(magnitude) {
+                Ok(value) if value.conductance != 0. => return magnitude.copysign(proposed),
+                Ok(_) => lower = mid,
+                Err(_) => upper = mid,
+            }
+        }
+        proposed
+    }
+
+    /// Bound a steep outward trial in the monotone positive-oxide law.
+    /// The local affine Newton prediction supplies a scale for the allowed
+    /// magnitude of the next current. A factor of two permits ordinary
+    /// curvature; larger excursions are compressed on the actual physical
+    /// branch, not by inserting conductance or altering the accepted root.
+    /// Inward steps and exact zero are unmodified. Negative oxide is not
+    /// monotone across its turning point and is not subjected to this bound.
+    pub(crate) fn limit_trial_voltage(self, proposed: f64, reference: f64) -> f64 {
+        let raw = proposed.abs();
+        let previous = reference.abs();
+        if self.thickness < 0. || self.parallel[0] == 0. || raw <= previous || previous == 0. {
+            return proposed;
+        }
+        let Ok(value) = self.evaluate(reference) else {
+            return proposed;
+        };
+        if value.conductance == 0. {
+            return proposed;
+        }
+        let delta = (proposed - reference).abs();
+        let log_delta = if delta.is_finite() {
+            delta.ln()
+        } else {
+            log_add(raw.ln(), previous.ln())
+        };
+        let bound = log_add(
+            value.current.abs().ln(),
+            value.conductance.abs().ln() + log_delta,
+        ) + std::f64::consts::LN_2;
+        let admissible = |magnitude: f64| {
+            self.log_current_magnitude(magnitude) <= bound && self.evaluate(magnitude).is_ok()
+        };
+        if admissible(raw) {
+            return proposed;
+        }
+        let mut lower = previous.ln();
+        let mut upper = raw.ln();
+        for _ in 0..64 {
+            let mid = lower.midpoint(upper);
+            if admissible(mid.exp()) {
+                lower = mid;
+            } else {
+                upper = mid;
+            }
+        }
+        lower.exp().clamp(previous, raw).copysign(proposed)
     }
 
     fn conduction(self, voltage: f64) -> (f64, f64) {

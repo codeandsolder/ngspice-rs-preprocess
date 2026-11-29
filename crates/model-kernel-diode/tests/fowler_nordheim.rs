@@ -296,3 +296,158 @@ fn exact_zero_and_signed_derivative_domains() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn current_driven_trials_recover_independent_operating_points() -> Result<()> {
+    use model_kernel_api::{
+        PointBuffer,
+        trial::{TrialInput, TrialOutcome, TrialPhase},
+    };
+    use model_kernel_diode::artifact::fowler_nordheim::artifact;
+    let mut count = 0;
+    let mut maximum_iterations = 0;
+    for row in include_str!("fixtures/fowler_nordheim/noise.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [name, voltage, current, geometry @ .., _, _, _] = fields.as_slice() else {
+            return Err("invalid noise witness width".into());
+        };
+        let (model, instance) = config(geometry)?;
+        let kernel = artifact(model, [41; 16])?;
+        let prepared = kernel.prepare(
+            &[
+                instance.length.unwrap_or(model.length),
+                instance.width.unwrap_or(model.width),
+                instance.multiplier,
+                instance.series,
+            ],
+            300.15,
+        )?;
+        let target: f64 = current.parse()?;
+        let mut previous = [0.; 2];
+        let mut proposed = previous;
+        let mut buffer = PointBuffer::new(2)?;
+        let mut converged = false;
+        for iteration in 0..100 {
+            let phase = if iteration == 0 {
+                TrialPhase::ColdStart
+            } else {
+                TrialPhase::Newton {
+                    previous: &previous,
+                }
+            };
+            let mut point = [0.; 2];
+            let outcome = kernel.linearize_trial(
+                &prepared,
+                TrialInput {
+                    proposed: &proposed,
+                    phase,
+                },
+                &mut point,
+            )?;
+            kernel.evaluate(&prepared, &point, &mut buffer.point())?;
+            let value = buffer.point();
+            let residual = target - value.current[0];
+            let correction = residual / value.conductance[0];
+            if outcome == TrialOutcome::Exact
+                && residual.abs() <= 2e-12 * target.abs()
+                && correction.abs() <= 2e-12 * point[0].abs()
+            {
+                row_error(
+                    name,
+                    "current-driven operating voltage",
+                    point[0],
+                    voltage.parse()?,
+                    3e-12,
+                    0.,
+                )?;
+                converged = true;
+                maximum_iterations = maximum_iterations.max(iteration + 1);
+                break;
+            }
+            assert!(
+                correction.is_finite(),
+                "{name}: invalid Newton correction at {point:?}"
+            );
+            previous = point;
+            proposed = [point[0] + correction, 0.];
+        }
+        assert!(
+            converged,
+            "{name}: failed to converge; previous={previous:?}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 59);
+    eprintln!("59 independent current-driven witnesses; max {maximum_iterations} iterations");
+    Ok(())
+}
+
+#[test]
+fn trial_policy_preserves_exact_zero_and_voltage_driven_loads() -> Result<()> {
+    use model_kernel_api::{
+        PointBuffer,
+        trial::{TrialInput, TrialOutcome, TrialPhase},
+    };
+    use model_kernel_diode::artifact::fowler_nordheim::artifact;
+    let kernel = artifact(Model::default(), [42; 16])?;
+    for multiplier in [-3., 1.] {
+        let prepared = kernel.prepare(&[0., 0., multiplier, 1.], 300.15)?;
+        let mut previous = [0.; 2];
+        assert_eq!(
+            kernel.linearize_trial(
+                &prepared,
+                TrialInput {
+                    proposed: &[0., 0.],
+                    phase: TrialPhase::ColdStart
+                },
+                &mut previous
+            )?,
+            TrialOutcome::Initialized
+        );
+        assert_ne!(previous[0].to_bits(), 0_f64.to_bits());
+        let mut point = [0.; 2];
+        assert_eq!(
+            kernel.linearize_trial(
+                &prepared,
+                TrialInput {
+                    proposed: &[0., 0.],
+                    phase: TrialPhase::Exact
+                },
+                &mut point
+            )?,
+            TrialOutcome::Exact
+        );
+        let mut buffer = PointBuffer::new(2)?;
+        kernel.evaluate(&prepared, &point, &mut buffer.point())?;
+        close(buffer.point().current[0], 0., 0., 0.)?;
+        close(buffer.point().conductance[0], 0., 0., 0.)?;
+        for voltage in [300., -1000., 0.] {
+            let proposed = [voltage, 0.];
+            let mut exact = false;
+            for _ in 0..100 {
+                let outcome = kernel.linearize_trial(
+                    &prepared,
+                    TrialInput {
+                        proposed: &proposed,
+                        phase: TrialPhase::Newton {
+                            previous: &previous,
+                        },
+                    },
+                    &mut point,
+                )?;
+                kernel.evaluate(&prepared, &point, &mut buffer.point())?;
+                previous = point;
+                if outcome == TrialOutcome::Exact {
+                    assert_eq!(point.map(f64::to_bits), proposed.map(f64::to_bits));
+                    exact = true;
+                    break;
+                }
+            }
+            assert!(exact, "voltage drive failed to reach {voltage}");
+        }
+    }
+    Ok(())
+}
