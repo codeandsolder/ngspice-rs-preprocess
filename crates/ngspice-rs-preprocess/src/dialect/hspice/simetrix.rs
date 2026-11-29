@@ -13,7 +13,9 @@ use model_preprocess_simplis::{
         model_mapping::{Device, MappingTable, ModelSelection},
     },
 };
-use model_translate_simplis::project_simetrix_occurrence_rows;
+use model_translate_simplis::{
+    PspiceMosSeriesResistance, project_simetrix_mos_card, project_simetrix_occurrence_rows,
+};
 use std::collections::BTreeSet;
 
 const fn instance_temperature_family(device: Device) -> bool {
@@ -25,6 +27,20 @@ const fn instance_temperature_family(device: Device) -> bool {
             | Device::GummelPoonNative
             | Device::Vbic
     )
+}
+
+const fn ordinary_mos(device: Device) -> bool {
+    matches!(device, Device::Mos1 | Device::Mos2 | Device::Mos3)
+}
+
+pub(super) fn mos_series(selection: &ModelSelection) -> Result<Option<PspiceMosSeriesResistance>> {
+    if selection.context.language == SourceDialect::Simetrix
+        && ordinary_mos(selection.mapping.device)
+    {
+        PspiceMosSeriesResistance::from_card(&selection.card)
+    } else {
+        Ok(None)
+    }
 }
 
 pub(super) fn project(
@@ -42,8 +58,9 @@ pub(super) fn project(
         .filter_map(|(&row, selection)| {
             (selection.context.language == SourceDialect::Simetrix
                 && (instance_temperature_family(selection.mapping.device)
-                    || selection.mapping.device == Device::Jfet1))
-                .then_some(row)
+                    || selection.mapping.device == Device::Jfet1
+                    || ordinary_mos(selection.mapping.device)))
+            .then_some(row)
         })
         .collect::<BTreeSet<_>>();
     let default_temperature =
@@ -81,22 +98,27 @@ pub(super) fn lower_model(
                 | Device::GummelPoonLegacy
                 | Device::GummelPoonNative
                 | Device::Vbic
-        ),
+        ) || ordinary_mos(selection.mapping.device),
         "SIMetrix {:?} requires qualified occurrence topology lowering",
         selection.mapping.device
     );
-    if selection.mapping.device == Device::Jfet1 {
+    if selection.mapping.device == Device::Jfet1 || ordinary_mos(selection.mapping.device) {
         for field in &selection.card.parameters {
             ensure!(
                 !["T_ABS", "T_REL_GLOBAL", "T_REL_LOCAL", "T_MEASURED"]
                     .iter()
                     .any(|name| field.name.eq_ignore_ascii_case(name)),
-                "unqualified SIMetrix JFET model temperature policy {}",
+                "unqualified SIMetrix model temperature policy {}",
                 field.name
             );
         }
     }
     let native = selection.lower()?;
+    let native = if ordinary_mos(selection.mapping.device) {
+        project_simetrix_mos_card(&native)?
+    } else {
+        native
+    };
     let card = parse_model_card(&native, statement.first_line, &[])?;
     let text = models::render(&card, &card.name, budget, |value| {
         lower_spice_expression(value, statement.context, limit, budget)

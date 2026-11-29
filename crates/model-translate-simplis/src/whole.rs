@@ -26,7 +26,7 @@ use crate::syntax::{
 };
 #[cfg(test)]
 use crate::syntax::{logical_statements, parse_items};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
     passive_ic::PassiveKind,
     pwl_resistor::{Axis, NativeBinding, PreparedPwlResistor},
@@ -4281,21 +4281,10 @@ impl<'a> ScopeAnalysis<'a> {
         }
 
         if matches!(kind, "NMOS" | "PMOS") {
-            let rg = model_value(card, "RG")
-                .map(crate::parse_numeric)
-                .transpose()?
-                .unwrap_or(0.0);
-            let rb = model_value(card, "RB")
-                .map(crate::parse_numeric)
-                .transpose()?
-                .unwrap_or(0.0);
-            if !(rg.is_finite() && rb.is_finite() && rg >= 0.0 && rb >= 0.0) {
-                bail!("invalid PSpice MOS RG/RB on model {name}");
-            }
-            if (rg != 0.0 || rb != 0.0)
+            if let Some(series) = PspiceMosSeriesResistance::from_card(card)?
                 && self
                     .pspice_mos_series_resistances
-                    .insert(name.to_owned(), PspiceMosSeriesResistance { rg, rb })
+                    .insert(name.to_owned(), series)
                     .is_some()
             {
                 bail!("duplicate PSpice MOS model parasitics for {name}");
@@ -4568,10 +4557,118 @@ fn remove_assignment_span(normalized: &str, start: usize, value_end: usize) -> S
     output
 }
 
+/// Absolute gate and bulk series resistances from an admitted source MOS model.
 #[derive(Clone, Copy, Debug)]
-struct PspiceMosSeriesResistance {
+pub struct PspiceMosSeriesResistance {
     rg: f64,
     rb: f64,
+}
+
+impl PspiceMosSeriesResistance {
+    /// Select nonzero absolute parasitics, validating their source values.
+    ///
+    /// # Errors
+    /// Invalid or nonconstant resistance, or a negative resistance.
+    pub fn from_card(
+        card: &model_normalize_ngspice::model_card::ModelCard,
+    ) -> Result<Option<Self>> {
+        let value = |name| -> Result<f64> {
+            card.parameters
+                .iter()
+                .rev()
+                .find(|field| field.name.eq_ignore_ascii_case(name))
+                .map(|field| {
+                    crate::parse_numeric(
+                        field
+                            .expression
+                            .as_deref()
+                            .context("missing MOS resistance value")?,
+                    )
+                })
+                .transpose()
+                .map(|value| value.unwrap_or(0.0))
+        };
+        let rg = value("RG")?;
+        let rb = value("RB")?;
+        ensure!(
+            rg.is_finite() && rb.is_finite() && rg >= 0.0 && rb >= 0.0,
+            "invalid PSpice MOS RG/RB on model {}",
+            card.name
+        );
+        Ok((rg != 0.0 || rb != 0.0).then_some(Self { rg, rb }))
+    }
+
+    /// Expand the series network at an already bound MOS occurrence.
+    /// The caller supplies a unique, valid identifier stem for auxiliary names.
+    ///
+    /// # Errors
+    /// Malformed MOS card, invalid nodes, or unqualified geometry scaling.
+    pub fn lower_occurrence(self, statement: &str, stem: &str) -> Result<String> {
+        use model_normalize_ngspice::{model_card::instance_fields, statement_token_spans};
+        crate::validate_name(stem)?;
+        let spans = statement_token_spans(statement)?;
+        ensure!(spans.len() >= 6, "missing MOS terminals or model");
+        let fields = instance_fields(&statement[spans[5].end..], 3)?;
+        let mut multiplier = None;
+        for field in &fields {
+            ensure!(
+                !matches!(field.name.to_ascii_uppercase().as_str(), "NRG" | "NRB"),
+                "PSpice MOS combines absolute RG/RB with unsupported NRG/NRB geometry scaling"
+            );
+            if field.name.eq_ignore_ascii_case("M") {
+                ensure!(
+                    multiplier
+                        .replace(
+                            field
+                                .expression
+                                .as_deref()
+                                .context("missing MOS multiplier")?
+                        )
+                        .is_none(),
+                    "duplicate MOS multiplier"
+                );
+            }
+        }
+        for span in &spans[1..5] {
+            validate_node(&statement[span.clone()])?;
+        }
+        let mut output = String::new();
+        let mut mos = statement.to_owned();
+        for (index, terminal, resistance) in [(4, "B", self.rb), (2, "G", self.rg)] {
+            if resistance > 0.0 {
+                let internal = format!("__{stem}_{terminal}INT");
+                write!(
+                    output,
+                    "R__{stem}_R{terminal} {} {internal} ",
+                    &statement[spans[index].clone()]
+                )?;
+                write_number(&mut output, resistance)?;
+                if let Some(value) = multiplier {
+                    write!(output, " M={value}")?;
+                }
+                output.push('\n');
+                mos.replace_range(spans[index].clone(), &internal);
+            }
+        }
+        output.push_str(&mos);
+        output.push('\n');
+        Ok(output)
+    }
+}
+
+/// Apply the existing scalar model compatibility rewrite after typed selection.
+///
+/// # Errors
+/// Invalid model declaration.
+pub fn project_simetrix_mos_card(statement: &str) -> Result<String> {
+    let card = model_normalize_ngspice::model_card::parse_model_card(statement, 0, &[])?;
+    ensure!(
+        matches!(card.family.to_ascii_uppercase().as_str(), "NMOS" | "PMOS"),
+        "expected SIMetrix MOS model"
+    );
+    // Validate before the compatibility rewrite removes the physical fields.
+    PspiceMosSeriesResistance::from_card(&card)?;
+    Ok(rewrite_simetrix_model_compat(statement, &card).unwrap_or_else(|| statement.to_owned()))
 }
 
 fn translate_pspice_mos_series_resistance(
@@ -4579,7 +4676,7 @@ fn translate_pspice_mos_series_resistance(
     models: &std::collections::BTreeMap<String, PspiceMosSeriesResistance>,
 ) -> Result<Option<Translation>> {
     let normalized = normalized_statement(statement);
-    let mut tokens = statement_tokens(&normalized)?;
+    let tokens = statement_tokens(&normalized)?;
     if tokens.len() < 6
         || !tokens
             .first()
@@ -4591,37 +4688,7 @@ fn translate_pspice_mos_series_resistance(
     let Some(model) = models.get(&tokens[5].to_ascii_uppercase()) else {
         return Ok(None);
     };
-    if tokens.iter().skip(6).any(|token| {
-        token.split_once('=').is_some_and(|(name, _)| {
-            name.eq_ignore_ascii_case("NRG") || name.eq_ignore_ascii_case("NRB")
-        })
-    }) {
-        bail!(
-            "PSpice MOS {} combines absolute RG/RB with unsupported NRG/NRB geometry scaling",
-            tokens[0]
-        );
-    }
-    for node in &tokens[1..5] {
-        validate_node(node)?;
-    }
-    let stem = sanitized_name(&tokens[0]);
-    let mut output = String::new();
-    if model.rg > 0.0 {
-        let internal = format!("__{stem}_GINT");
-        write!(output, "R__{stem}_RG {} {internal} ", tokens[2])?;
-        write_number(&mut output, model.rg)?;
-        output.push('\n');
-        tokens[2] = internal;
-    }
-    if model.rb > 0.0 {
-        let internal = format!("__{stem}_BINT");
-        write!(output, "R__{stem}_RB {} {internal} ", tokens[4])?;
-        write_number(&mut output, model.rb)?;
-        output.push('\n');
-        tokens[4] = internal;
-    }
-    output.push_str(&tokens.join(" "));
-    output.push('\n');
+    let output = model.lower_occurrence(&normalized, &sanitized_name(&tokens[0]))?;
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::PspiceMosSeriesResistance,

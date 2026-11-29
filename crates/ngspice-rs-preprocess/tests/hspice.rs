@@ -3030,3 +3030,79 @@ fn mixed_sim_temperature_sweep_does_not_freeze_static_temperature() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn mixed_simetrix_mos_series_network_preserves_scope_and_multiplicity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt a d g b
+.model local NMOS(VLEVEL=3 TO=0.75 KP=200u RD=1 RS=.5 RG=20 RB=30 CGSO=66p CGDO=66p)
+M1 d g 0 b local L=2u W=3u M=2
+.ends a
+.subckt b d g b
+.model local NMOS(LEVEL=1 VTO=0.6 KP=180u RG=40 RB=50 CGSO=100p CGDO=100p)
+M1 d g 0 b local L=2u W=3u
+.ends b
+"#,
+    )?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        &root,
+        r#"Mixed gate and bulk network
+.inc sim.lib
+Vd1 d1 0 DC 2
+Vd2 d2 0 DC 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+Vb1 b1 0 DC -0.5 AC 1
+Vb2 b2 0 DC -0.5 AC 1
+X1 d1 g1 b1 a
+X2 d2 g2 b2 b
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let actual = std::str::from_utf8(&bundle.primary.bytes)?;
+    let reference = tempfile::tempdir()?;
+    let script = "op\nwrdata op.dat i(vd1) i(vd2)\nac dec 3 1k 100meg\nwrdata ac.dat i(vg1) i(vg2) i(vb1) i(vb2)";
+    measure_native(dir.path(), actual, script)?;
+    measure_native(
+        reference.path(),
+        r#"Explicit parallel equivalent
+.temp 25
+Vd1 d1 0 DC 2
+Vd2 d2 0 DC 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+Vb1 b1 0 DC -0.5 AC 1
+Vb2 b2 0 DC -0.5 AC 1
+Rg1 g1 ga 10
+Rb1 b1 ba 15
+Rg2 g2 gb 40
+Rb2 b2 bb 50
+.model ma NMOS(LEVEL=3 VTO=0.75 KP=200u RD=1 RS=.5 TNOM=27 CGSO=66p CGDO=66p)
+.model mb NMOS(LEVEL=1 VTO=0.6 KP=180u TNOM=27 CGSO=100p CGDO=100p)
+Ma d1 ga 0 ba ma L=2u W=3u M=2
+Mb d2 gb 0 bb mb L=2u W=3u
+.end
+"#,
+        script,
+    )?;
+    for file in ["op.dat", "ac.dat"] {
+        let observed = values(dir.path(), file)?;
+        let expected = values(reference.path(), file)?;
+        assert_eq!(observed.len(), expected.len());
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&a, e) in row.iter().zip(reference) {
+                ensure!(
+                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    "{file}: {a:e} != {e:e}\n{actual}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

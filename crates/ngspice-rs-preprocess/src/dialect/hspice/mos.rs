@@ -158,6 +158,7 @@ pub(super) struct ModelAlias<'a> {
     pub alias: String,
     pub selection: &'a ModelSelection,
     pub instance_temperature: Option<String>,
+    pub series: Option<model_translate_simplis::PspiceMosSeriesResistance>,
 }
 
 pub(super) struct Candidate<'a> {
@@ -696,7 +697,15 @@ pub(super) fn finish(
                 }
                 Pending::Native(model) => {
                     budget.charge(Resource::EmittedBytes, model.alias.len())?;
-                    row.replace_range(range.clone(), &model.alias);
+                    if let Some(series) = model.series {
+                        let stem = row[range.clone()].to_owned();
+                        row.replace_range(range.clone(), &model.alias);
+                        let expanded = series.lower_occurrence(row, &stem)?;
+                        budget.charge(Resource::EmittedBytes, expanded.len())?;
+                        *row = expanded.trim_end_matches('\n').to_owned();
+                    } else {
+                        row.replace_range(range.clone(), &model.alias);
+                    }
                 }
             }
         } else if command == ".MODEL"
