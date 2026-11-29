@@ -1,6 +1,6 @@
 //! Shared row remapping for context-qualified physical frontends. Declarations
 //! carry typed identity across inserted helpers and later occurrence binding.
-use super::{LoweredExpansion, SelectedModels, analysis_plan, models};
+use super::{DialectContext, LoweredExpansion, OriginLine, SelectedModels, analysis_plan, models};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
     MappedNormalization,
@@ -31,6 +31,23 @@ pub(super) fn nominal_temperature(
     };
     card.parameters.extend(parse_assignments(assignment)?);
     models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))
+}
+
+fn projection_origin<'a>(
+    line: usize,
+    origins: &'a [OriginLine],
+    contexts: &[DialectContext],
+) -> Result<(usize, &'a OriginLine, DialectContext)> {
+    let index = line
+        .checked_sub(1)
+        .context("invalid physical projection origin")?;
+    let origin = origins
+        .get(index)
+        .context("missing physical projection origin")?;
+    let context = *contexts
+        .get(index)
+        .context("missing physical projection context")?;
+    Ok((index, origin, context))
 }
 
 impl LoweredExpansion {
@@ -83,15 +100,7 @@ impl LoweredExpansion {
             "physical projection origin map mismatch"
         );
         for (text, line) in text.lines().zip(mapped.input_lines) {
-            let index = line
-                .checked_sub(1)
-                .context("invalid physical projection origin")?;
-            let origin = origins
-                .get(index)
-                .context("missing physical projection origin")?;
-            let context = *contexts
-                .get(index)
-                .context("missing physical projection context")?;
+            let (index, origin, context) = projection_origin(line, &origins, &contexts)?;
             let row = output.origins.len();
             let command = analysis_plan::command(text);
             let mut text = text.to_owned();

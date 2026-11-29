@@ -468,7 +468,7 @@ fn native(
         InputFormat::QspiceDeck | InputFormat::QspiceLibrary => SourceDialect::Qspice,
         _ => SourceDialect::Native,
     };
-    let mut linked = SourceLinker {
+    let linked = SourceLinker {
         search_paths: request.search_paths.clone(),
         dialect: syntax,
     }
@@ -492,6 +492,26 @@ fn native(
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    prepare_native_linked(
+        linked,
+        kind,
+        &origins,
+        origin,
+        request.format,
+        options,
+        session.budget(),
+    )
+}
+
+fn prepare_native_linked(
+    mut linked: LinkedSource,
+    kind: RootKind,
+    origins: &[OriginLine],
+    origin: PathBuf,
+    format: InputFormat,
+    options: &Options,
+    budget: &WorkBudget,
+) -> Result<PreparedBundle> {
     if kind == RootKind::Deck
         && linked.visits.first().is_some_and(|visit| {
             matches!(
@@ -507,32 +527,23 @@ fn native(
         })
     {
         return dialect::hspice::prepare_foreign_root(
-            &origin,
-            request.format,
-            linked,
-            &origins,
-            options,
-            session.budget(),
+            &origin, format, linked, origins, options, budget,
         );
     }
-    let analysis_plan = analysis_plan::source_capture::capture_linked(
-        &mut linked,
-        kind,
-        &origins,
-        session.budget(),
-    )?;
-    let projected = project_native(&linked, kind, session.budget())?;
+    let analysis_plan =
+        analysis_plan::source_capture::capture_linked(&mut linked, kind, origins, budget)?;
+    let projected = project_native(&linked, kind, budget)?;
     let mut bundle = native_bundle(
         origin,
-        request.format,
+        format,
         kind,
         projected,
-        &origins,
+        origins,
         Some(SourceGraph {
             visits: linked.visits,
             scopes: linked.scopes,
         }),
-        session.budget(),
+        budget,
     )?;
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)

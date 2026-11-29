@@ -194,7 +194,7 @@ fn project_linked_row(
             .get(row.last_line - 1)
             .context("missing mapped continuation origin")?;
         ensure!(
-            start.source == end.source && end.last_line >= start.line,
+            start.source == end.source && end.last_line >= start.last_line,
             "logical source span crosses schematic resources"
         );
         (&start.source, start.line, end.last_line)
@@ -912,10 +912,9 @@ fn validate_policy(
     ensure!(
         !root_policy(&statement.text)
             || (!independent_catalog && statement.context.language == root_language),
-        "{}:{}: circuit-wide policy belongs to the {:?} root deck, not {:?} {}",
+        "{}:{}: circuit-wide policy belongs to the {root_language:?} root deck, not {:?} {}",
         statement.source,
         statement.first_line,
-        root_language,
         statement.context.language,
         if independent_catalog {
             "catalog resource"
@@ -1293,7 +1292,7 @@ pub(super) fn prepare(
 
 /// Route a native-admitted foreign-root deck through the same occurrence
 /// compiler without replacing its source-specific analysis capture.
-pub(crate) fn prepare_foreign_root(
+pub fn prepare_foreign_root(
     root: &std::path::Path,
     format: crate::InputFormat,
     mut linked: LinkedSource,

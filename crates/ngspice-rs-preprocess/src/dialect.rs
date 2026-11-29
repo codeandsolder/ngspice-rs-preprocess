@@ -33,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) mod hspice;
+pub mod hspice;
 
 const fn projection(format: InputFormat) -> LibrarySimulator {
     if format.is_hspice() {
