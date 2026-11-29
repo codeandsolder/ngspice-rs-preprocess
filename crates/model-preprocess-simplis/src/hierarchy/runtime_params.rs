@@ -438,7 +438,7 @@ impl RuntimeScope {
         ))
     }
 
-    pub(super) fn has_bindings(&self) -> bool {
+    pub(super) const fn has_bindings(&self) -> bool {
         !self.names.is_empty()
     }
 

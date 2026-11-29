@@ -1157,7 +1157,7 @@ impl ModelSelection {
     pub fn lower(&self) -> Result<String> {
         use Device::{
             Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Jfet1, Mos1,
-            Mos2, Mos3, Mos17, Resistor, Vbic,
+            Mos2, Mos3, Mos17,
         };
         ensure!(
             !matches!(
@@ -1174,47 +1174,7 @@ impl ModelSelection {
             self.card.name
         );
         let original_family = self.card.family.to_ascii_uppercase();
-        let (family, level) = match device {
-            Diode1 => (model_kernel_diode::MODEL_FAMILY, 1),
-            Diode3 => ("D", device.source_level()),
-            Resistor => ("R", 0),
-            Jfet1 => {
-                ensure!(
-                    matches!(original_family.as_str(), "NJF" | "PJF"),
-                    "mapped JFET type {} does not specify polarity",
-                    self.card.family
-                );
-                (original_family.as_str(), 1)
-            }
-            Mos1 | Mos2 | Mos3 | Mos17 | Bsim3Berkeley | Bsim4 => {
-                ensure!(
-                    matches!(original_family.as_str(), "NMOS" | "PMOS"),
-                    "mapped MOS type {} does not specify polarity",
-                    self.card.family
-                );
-                (original_family.as_str(), device.source_level())
-            }
-            GummelPoonLegacy => (
-                self.classic_bjt_family(BjtThermalConvention::Legacy)?,
-                device.source_level(),
-            ),
-            GummelPoonNative => (
-                self.classic_bjt_family(BjtThermalConvention::Ngspice)?,
-                device.source_level(),
-            ),
-            Vbic => {
-                ensure!(
-                    matches!(original_family.as_str(), "NPN" | "PNP"),
-                    "mapped BJT type {} does not specify polarity",
-                    self.card.family
-                );
-                (original_family.as_str(), device.source_level())
-            }
-            _ => bail!(
-                "source model {} selects {device:?}, which has no qualified native lowering",
-                self.card.name
-            ),
-        };
+        let (family, level) = self.native_family(&original_family)?;
         self.validate_native_variant()?;
         // Unchanged cards retain their original spelling, including
         // vendor-specific fields interpreted by downstream lowerers.
@@ -1265,6 +1225,55 @@ impl ModelSelection {
         }
         out.push(')');
         Ok(out)
+    }
+
+    fn native_family<'a>(&self, original_family: &'a str) -> Result<(&'a str, u16)> {
+        use Device::{
+            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Jfet1, Mos1,
+            Mos2, Mos3, Mos17, Resistor, Vbic,
+        };
+        let device = self.mapping.device;
+        Ok(match device {
+            Diode1 => (model_kernel_diode::MODEL_FAMILY, 1),
+            Diode3 => ("D", device.source_level()),
+            Resistor => ("R", 0),
+            Jfet1 => {
+                ensure!(
+                    matches!(original_family, "NJF" | "PJF"),
+                    "mapped JFET type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, 1)
+            }
+            Mos1 | Mos2 | Mos3 | Mos17 | Bsim3Berkeley | Bsim4 => {
+                ensure!(
+                    matches!(original_family, "NMOS" | "PMOS"),
+                    "mapped MOS type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, device.source_level())
+            }
+            GummelPoonLegacy => (
+                self.classic_bjt_family(BjtThermalConvention::Legacy)?,
+                device.source_level(),
+            ),
+            GummelPoonNative => (
+                self.classic_bjt_family(BjtThermalConvention::Ngspice)?,
+                device.source_level(),
+            ),
+            Vbic => {
+                ensure!(
+                    matches!(original_family, "NPN" | "PNP"),
+                    "mapped BJT type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, device.source_level())
+            }
+            _ => bail!(
+                "source model {} selects {device:?}, which has no qualified native lowering",
+                self.card.name
+            ),
+        })
     }
 
     fn classic_bjt_family(&self, thermal: BjtThermalConvention) -> Result<&'static str> {

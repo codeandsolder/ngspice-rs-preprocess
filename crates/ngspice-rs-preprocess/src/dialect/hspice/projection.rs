@@ -10,19 +10,26 @@ use model_normalize_ngspice::{
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn nominal_temperature(text: &str, celsius: f64, budget: &WorkBudget) -> Result<String> {
+pub(super) fn nominal_temperature(
+    text: &str,
+    language: SourceDialect,
+    budget: &WorkBudget,
+) -> Result<String> {
     let mut card = parse_model_card(text, 0, &[])?;
     if card.parameters.iter().any(|field| {
-        ["TNOM", "TREF"]
-            .iter()
-            .any(|name| field.name.eq_ignore_ascii_case(name))
+        field.name.eq_ignore_ascii_case("TNOM")
+            || language == SourceDialect::Hspice && field.name.eq_ignore_ascii_case("TREF")
     }) {
         return Ok(text.to_owned());
     }
-    // Preserve the model dialect's implicit nominal temperature when the
-    // receiving root uses its own implicit HSPICE 25 C default.
-    card.parameters
-        .extend(parse_assignments(&format!("TNOM={celsius}"))?);
+    // Preserve the model dialect's implicit nominal temperature when it
+    // differs from the receiving root's implicit nominal temperature.
+    let assignment = if language == SourceDialect::Hspice {
+        "TNOM=25"
+    } else {
+        "TNOM=27"
+    };
+    card.parameters.extend(parse_assignments(assignment)?);
     models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))
 }
 
@@ -94,7 +101,7 @@ impl LoweredExpansion {
                         && output.state.root_language == SourceDialect::Hspice
                         && nominal_defaults.contains(&index)
                     {
-                        text = nominal_temperature(&text, 27., budget)?;
+                        text = nominal_temperature(&text, context.language, budget)?;
                     }
                     output.selections.insert(row, selection);
                 } else {

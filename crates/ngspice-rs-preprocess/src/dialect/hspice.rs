@@ -205,9 +205,7 @@ fn project_linked_row(
     budget.charge(Resource::GeneratedNodes, 2)?;
     budget.charge(
         Resource::EmittedBytes,
-        first
-            .path
-            .as_os_str()
+        path.as_os_str()
             .len()
             .saturating_add(source.len())
             .saturating_add(text.len()),
@@ -1020,7 +1018,8 @@ impl ExpansionBuilder<'_> {
                     && self.output.state.root_language != SourceDialect::Hspice
                     && !self.output.state.nominal_temperature
                 {
-                    text = projection::nominal_temperature(&text, 25., self.budget)?;
+                    text =
+                        projection::nominal_temperature(&text, SourceDialect::Hspice, self.budget)?;
                 }
                 selection.linked = origin.linked;
                 self.output
@@ -1383,7 +1382,8 @@ fn prepare_expansion(
         &statements,
         origins,
         options.model_target,
-        temperature_sweep(captured.as_ref()),
+        temperature_sweep(captured.as_ref())
+            || hspice && analysis::has_temperature_sweep(&statements, budget)?,
         options.output_bytes,
         budget,
     )?;

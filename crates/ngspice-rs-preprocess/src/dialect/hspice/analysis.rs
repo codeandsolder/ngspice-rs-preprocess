@@ -314,6 +314,34 @@ pub fn lower(text: &str) -> Result<String> {
     Ok(text.to_owned())
 }
 
+/// Detect candidate-dependent temperature before resource projection, using
+/// the same syntax that will be bound into the final analysis plan.
+pub(super) fn has_temperature_sweep(
+    statements: &[ScopedStatement],
+    budget: &WorkBudget,
+) -> Result<bool> {
+    for statement in statements.iter().skip(1) {
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        if statement.context.language != SourceDialect::Hspice
+            || !matches!(command(&statement.text).as_str(), ".DC" | ".AC" | ".TRAN")
+        {
+            continue;
+        }
+        let args = arguments(&statement.text)?;
+        let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let syntax = sweep_syntax(analysis_kind(&command(&statement.text)), &fields)?;
+        if syntax
+            .continuation
+            .iter()
+            .chain(&syntax.independent)
+            .any(|axis| axis.name.eq_ignore_ascii_case("TEMP"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Use the same grammar for lexical rewriting and final typed extraction.
 pub(super) fn structural_analysis_fields(kind: AnalysisKind, args: &[&str]) -> Result<Vec<bool>> {
     Ok(sweep_syntax(kind, args)?.structural)

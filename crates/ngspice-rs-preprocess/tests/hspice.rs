@@ -3007,6 +3007,11 @@ fn mixed_sim_temperature_sweep_does_not_freeze_static_temperature() -> Result<()
         "*#SIMETRIX\n.param ambient=TEMP\n",
     )?;
     for (format, sweep) in [
+        (InputFormat::HspiceDeck, ".dc TEMP 25 85 60"),
+        (
+            InputFormat::HspiceDeck,
+            ".ac lin 2 1k 2k SWEEP TEMP 25 85 60",
+        ),
         (InputFormat::PspiceDeck, ".temp 25 85"),
         (InputFormat::LtspiceDeck, ".step temp list 25 85"),
     ] {
