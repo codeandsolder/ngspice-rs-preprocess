@@ -11,6 +11,7 @@ import math
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 TERMINALS = ("d", "g", "s", "b")
@@ -20,12 +21,12 @@ FREQUENCY = 2e8
 @dataclasses.dataclass(frozen=True)
 class ChargeCase:
     capmod: int = 3
-    xpart: float = 0.
+    xpart: float = 0.0
     length: float = 1e-6
     width: float = 5e-6
-    drain_overlap: float = 0.
-    source_overlap: float = 0.
-    gate_doping: float = 0.
+    drain_overlap: float = 0.0
+    source_overlap: float = 0.0
+    gate_doping: float = 0.0
 
 
 DEFAULT_CHARGE = ChargeCase()
@@ -120,7 +121,11 @@ print {" ".join(ac_names)}
 
 
 def charge(
-    binary: str, directory: Path, sign: float, temp: float, voltages: list[float],
+    binary: str,
+    directory: Path,
+    sign: float,
+    temp: float,
+    voltages: list[float],
     case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     names = ["q_d", "q_g", "q_b"]
@@ -138,7 +143,9 @@ print q_d q_g q_b
 
 
 def capacitance_reference(
-    binary: str, directory: Path, row: list[float],
+    binary: str,
+    directory: Path,
+    row: list[float],
     case: ChargeCase = DEFAULT_CHARGE,
 ) -> list[float]:
     sign, temp, nrd, nrs, vd, vg, vs, vb = row[:8]
@@ -147,7 +154,9 @@ def capacitance_reference(
     derivative = [[0.0] * 4 for _ in range(4)]
     step = 1e-4
     for column in range(4):
-        ac = reference(binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic, case)
+        ac = reference(
+            binary, directory, sign, temp, (0, 0), 0.0, column, intrinsic, case
+        )
         plus, minus = intrinsic.copy(), intrinsic.copy()
         plus[column] += step
         minus[column] -= step
@@ -159,7 +168,9 @@ def capacitance_reference(
     return [*row[:8], *(x for r in raw for x in r), *(x for r in derivative for x in r)]
 
 
-def noise_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
+def noise_rows(
+    binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE
+) -> Iterator[list[float]]:
     for sign, temp, mode, drain, frequency in itertools.product(
         (1, -1), (0, 85), range(1, 7), (0.05, -0.05, 0.8, -0.8), (100, 1000)
     ):
@@ -169,7 +180,7 @@ def noise_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
         deck = deck.replace(".control", "hout out 0 vd 1\n.control")
         names = ["onoise.m1.id", "onoise.m1.1overf"]
         deck += f"set sqrnoise\nnoise v(out) vd lin 1 {frequency} {frequency} 1\nsetplot noise1\nprint {' '.join(names)}\n"
-        row = [
+        yield [
             sign,
             temp,
             mode,
@@ -177,10 +188,11 @@ def noise_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
             *voltages,
             *run_deck(binary, directory, deck, names),
         ]
-        yield row
 
 
-def transient_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE):
+def transient_rows(
+    binary: str, directory: Path, case: ChargeCase = DEFAULT_CHARGE
+) -> Iterator[list[float]]:
     for sign, temp, direction in itertools.product((1, -1), (0, 85), (1, -1)):
         start = [sign * v for v in (0.1 * direction, 0.7, 0.0, -0.5)]
         end = [
@@ -208,34 +220,49 @@ def transient_rows(binary: str, directory: Path, case: ChargeCase = DEFAULT_CHAR
             yield [sign, temp, *row[:5], *rate, *row[5:]]
 
 
-def print_rows(rows, prefix=()):
+def print_rows(rows: Iterable[Sequence[float]], prefix: Sequence[float] = ()) -> None:
     for row in rows:
         print(" ".join(f"{value:.17g}" for value in (*prefix, *row)))
 
 
 def noise_reference(binary: str, directory: Path) -> None:
-    print("# ngspice 47: sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz")
-    print_rows(noise_rows(binary,directory))
+    print(
+        "# ngspice 47: sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz"
+    )
+    print_rows(noise_rows(binary, directory))
 
 
 def transient_reference(binary: str, directory: Path) -> None:
     print("# ngspice 47: sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb")
-    print_rows(transient_rows(binary,directory))
+    print_rows(transient_rows(binary, directory))
 
 
 def earlier_dynamic_reference(binary: str, directory: Path, kind: str) -> None:
-    print("# ngspice 47: capmod xpart L W CGDL CGSL NGATE; " + (
-        "sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb"
-        if kind == "--earlier-transient" else
-        "sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz"
-    ))
+    print(
+        "# ngspice 47: capmod xpart L W CGDL CGSL NGATE; "
+        + (
+            "sign temp_C t D G S B dD/dt dG/dt dS/dt dB/dt Ivd Ivg Ivs Ivb"
+            if kind == "--earlier-transient"
+            else "sign temp_C noimod frequency_Hz D G S B channel_A2_Hz flicker_A2_Hz"
+        )
+    )
     generate = transient_rows if kind == "--earlier-transient" else noise_rows
-    for capmod, xpart in itertools.product((0,1,2),(0.,0.5,1.)):
-        case = ChargeCase(capmod,xpart,0.25e-6,2.5e-6,1.1e-10,2.7e-10,2e20)
-        print_rows(generate(binary,directory,case),dataclasses.astuple(case))
+    for capmod, xpart in itertools.product((0, 1, 2), (0.0, 0.5, 1.0)):
+        case = ChargeCase(capmod, xpart, 0.25e-6, 2.5e-6, 1.1e-10, 2.7e-10, 2e20)
+        print_rows(generate(binary, directory, case), dataclasses.astuple(case))
 
 
-def earlier_cases():
+type EarlierCase = tuple[
+    int,
+    float,
+    tuple[float, float, float, float, float],
+    int,
+    int,
+    tuple[float, float, float],
+]
+
+
+def earlier_cases() -> Iterator[EarlierCase]:
     geometries = (
         (1e-6, 5e-6, 0.0, 0.0, 0.0),
         (0.25e-6, 2.5e-6, 1.1e-10, 2.7e-10, 2e20),
@@ -251,23 +278,22 @@ def earlier_cases():
         (0.04, 1.8, -3.0),
     )
     return itertools.product(
-        (0, 1, 2), (0., 0.5, 1.), geometries, (1, -1), (0, 85), biases
+        (0, 1, 2), (0.0, 0.5, 1.0), geometries, (1, -1), (0, 85), biases
     )
 
 
-def earlier_row(binary, directory, entry):
+def earlier_row(binary: str, directory: Path, entry: EarlierCase) -> list[float]:
     capmod, xpart, geometry, sign, temp, bias = entry
     case = ChargeCase(capmod, xpart, *geometry)
     drain, gate, body = bias
-    voltages = [sign * v for v in (drain, gate, 0., min(drain, 0.) + body)]
-    deck = deck_prefix(sign, temp, (0., 0.), voltages, 0, case)
-    names = []
-    lines = []
+    voltages = [sign * v for v in (drain, gate, 0.0, min(drain, 0.0) + body)]
+    deck = deck_prefix(sign, temp, (0.0, 0.0), voltages, 0, case)
+    names: list[str] = []
+    lines: list[str] = []
 
-    def observation(name, expression):
+    def observation(name: str, expression: str) -> None:
         names.append(name)
-        lines.append(f"let {name}={expression}")
-        lines.append(f"print {name}")
+        lines.extend((f"let {name}={expression}", f"print {name}"))
 
     lines.append("op")
     for node in TERMINALS:
@@ -276,7 +302,9 @@ def earlier_row(binary, directory, entry):
         observation(f"q_0_{node}", f"@m1[q{node}]")
     for column, node in enumerate(TERMINALS):
         if column:
-            lines.extend((f"alter v{TERMINALS[column-1]} acmag=0", f"alter v{node} acmag=1"))
+            lines.extend(
+                (f"alter v{TERMINALS[column - 1]} acmag=0", f"alter v{node} acmag=1")
+            )
         lines.append(f"ac lin 1 {FREQUENCY} {FREQUENCY}")
         for terminal in TERMINALS:
             for part, func in (("r", "real"), ("i", "imag")):
@@ -284,52 +312,73 @@ def earlier_row(binary, directory, entry):
 
     step = 1e-4
     for column, node in enumerate(TERMINALS):
-        for label, delta in (("p",step),("m",-step)):
-            lines.append(f"alter v{node} dc={voltages[column]+delta:.17g}")
-            lines.append("op")
+        for label, delta in (("p", step), ("m", -step)):
+            lines.extend((f"alter v{node} dc={voltages[column] + delta:.17g}", "op"))
             for terminal in ("d", "g", "b"):
                 observation(f"q_{column}_{label}_{terminal}", f"@m1[q{terminal}]")
         lines.append(f"alter v{node} dc={voltages[column]:.17g}")
 
-    observed = dict(zip(names, run_deck(binary, directory, deck + "\n".join(lines)+"\n", names), strict=True))
+    observed = dict(
+        zip(
+            names,
+            run_deck(binary, directory, deck + "\n".join(lines) + "\n", names),
+            strict=True,
+        )
+    )
 
-    def terminal_charge(prefix):
+    def terminal_charge(prefix: str) -> list[float]:
         d, g, b = [sign * observed[f"{prefix}_{node}"] for node in ("d", "g", "b")]
-        return [d,g,-(d+g+b),b]
+        return [d, g, -(d + g + b), b]
 
     charge_at_bias = terminal_charge("q_0")
-    raw = [[0.] * 4 for _ in range(4)]
-    derivative = [[0.] * 4 for _ in range(4)]
-    real = [[0.] * 4 for _ in range(4)]
-    key = [sign,temp,0.,0.,*voltages]
+    raw = [[0.0] * 4 for _ in range(4)]
+    derivative = [[0.0] * 4 for _ in range(4)]
+    real = [[0.0] * 4 for _ in range(4)]
+    key = [sign, temp, 0.0, 0.0, *voltages]
     for column in range(4):
         plus, minus = terminal_charge(f"q_{column}_p"), terminal_charge(f"q_{column}_m")
-        for terminal,node in enumerate(TERMINALS):
-            raw[terminal][column] = -observed[f"ac_{column}_{node}_i"] / (2 * math.pi * FREQUENCY)
-            derivative[terminal][column] = (plus[terminal]-minus[terminal])/(2*step)
+        for terminal, node in enumerate(TERMINALS):
+            raw[terminal][column] = -observed[f"ac_{column}_{node}_i"] / (
+                2 * math.pi * FREQUENCY
+            )
+            derivative[terminal][column] = (plus[terminal] - minus[terminal]) / (
+                2 * step
+            )
             real[terminal][column] = observed[f"ac_{column}_{node}_r"]
-    return [capmod,xpart,*geometry,*key,*charge_at_bias,
-            *(x for r in raw for x in r),*(x for r in derivative for x in r),
-            FREQUENCY, *[observed[f"op_{node}"] for node in TERMINALS], *(x for r in real for x in r)]
+    return [
+        capmod,
+        xpart,
+        *geometry,
+        *key,
+        *charge_at_bias,
+        *(x for r in raw for x in r),
+        *(x for r in derivative for x in r),
+        FREQUENCY,
+        *[observed[f"op_{node}"] for node in TERMINALS],
+        *(x for r in real for x in r),
+    ]
 
 
-def earlier_charge_reference(binary: str, directory: Path, start=0, stop=None) -> None:
-    print("# ngspice 47: capmod xpart L W CGDL CGSL NGATE sign temp_C nrd nrs D G S B; Q(D,G,S,B); native raw C; independent dQ/dV; frequency_Hz; supply DC currents; real supply AC matrix (row-major)")
-    for entry in itertools.islice(earlier_cases(),start,stop):
-        row = earlier_row(binary,directory,entry)
+def earlier_charge_reference(
+    binary: str, directory: Path, start: int = 0, stop: int | None = None
+) -> None:
+    print(
+        "# ngspice 47: capmod xpart L W CGDL CGSL NGATE sign temp_C nrd nrs D G S B; Q(D,G,S,B); native raw C; independent dQ/dV; frequency_Hz; supply DC currents; real supply AC matrix (row-major)"
+    )
+    for entry in itertools.islice(earlier_cases(), start, stop):
+        row = earlier_row(binary, directory, entry)
         print(" ".join(f"{value:.17g}" for value in row))
-
 
 
 def main() -> None:
     binary = str(Path(sys.argv[1]).resolve())
     if sys.argv[2:] in (["--earlier-transient"], ["--earlier-noise"]):
         with tempfile.TemporaryDirectory(prefix="bsim3v33-earlier-dynamic-") as work:
-            earlier_dynamic_reference(binary,Path(work),sys.argv[2])
+            earlier_dynamic_reference(binary, Path(work), sys.argv[2])
         return
     if sys.argv[2:3] == ["--earlier"]:
         with tempfile.TemporaryDirectory(prefix="bsim3v33-earlier-oracle-") as work:
-            earlier_charge_reference(binary, Path(work), *map(int,sys.argv[3:]))
+            earlier_charge_reference(binary, Path(work), *map(int, sys.argv[3:]))
         return
     if sys.argv[2:] == ["--transient"]:
         with tempfile.TemporaryDirectory(prefix="bsim3v33-transient-oracle-") as work:

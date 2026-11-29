@@ -5,7 +5,10 @@
 //! before installing the series-resistance topology. See HSPICE MOSFET
 //! Models Manual X-2005.09, pp. 443–444, Tables 111–112.
 
-use crate::{ModelError, mos_resistance_at_temperature};
+use crate::{
+    Bsim4JunctionGeometry, Bsim4NativeDiffusion, ModelError, MosDiffusionGeometry,
+    PreparedBsim4PhysicalJunction, mos_resistance_at_temperature,
+};
 
 /// Resolved primary channel coefficients. Threshold voltage retains its
 /// physical sign; mobility is in SI, regardless of the model-card units.
@@ -134,7 +137,7 @@ impl Bsim4SeriesModifiers {
         nominal_diffusion_ohm: [f64; 2],
         finger_count: f64,
         nominal_temperature_k: f64,
-        operating_temperature_k: f64,
+        operating_temperature_k: [f64; 2],
     ) -> Result<Bsim4ModifiedSeries, ModelError> {
         if !finger_count.is_finite() || finger_count <= 0. {
             return Err(ModelError::InvalidPhysicalParameter("BSIM4 finger count"));
@@ -156,7 +159,7 @@ impl Bsim4SeriesModifiers {
                 diffusion + contact.max(0.) / finger_count,
                 self.temperature_per_k[index],
                 nominal_temperature_k,
-                operating_temperature_k,
+                operating_temperature_k[index],
             )?;
         }
         Ok(Bsim4ModifiedSeries {
@@ -172,4 +175,26 @@ impl Bsim4SeriesModifiers {
 pub struct Bsim4OccurrenceModifiers {
     pub channel: Bsim4ChannelModifiers,
     pub series: Bsim4SeriesModifiers,
+}
+
+/// Resolved measures depend on the selected physical geometry law.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bsim4PreparedGeometry {
+    Native(Bsim4NativeDiffusion),
+    LegacyBerkeley([Bsim4JunctionGeometry; 2]),
+    LinearReverse([MosDiffusionGeometry; 2]),
+}
+
+/// Prepared physical junctions, extrinsic series resistance and channel shifts.
+///
+/// The consumer prepares dependent channel coefficients from the modified
+/// primary coefficients and builds electrical topology from the final terminal
+/// series resistances. Junctions and resistances are in drain/source order,
+/// before parallel multiplicity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedBsim4PhysicalOccurrence {
+    pub channel: Bsim4ModifiedChannel,
+    pub geometry: Bsim4PreparedGeometry,
+    pub series: Bsim4ModifiedSeries,
+    pub junctions: [PreparedBsim4PhysicalJunction; 2],
 }

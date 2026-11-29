@@ -13,19 +13,73 @@
 use crate::ModelError;
 
 mod berkeley;
+mod bsim4;
+mod bsim4_layout;
 mod linear_reverse;
 mod temperature;
 pub use berkeley::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, ForwardKnee,
     PreparedBsim3Junction,
 };
+pub use bsim4::{
+    Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
+    Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4Tunneling, PreparedBsim4Junction,
+};
+pub use bsim4_layout::{
+    Bsim4DiffusionOverrides, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,
+};
 pub use linear_reverse::{
     MosDepletionThermalLaw, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
-    MosLinearReverseTemperature, PreparedMosLinearReverseJunction,
+    MosLinearReverseTemperature, PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
 };
 pub use temperature::{
     Bsim3JunctionTemperature, MosDepletionTemperatureCoefficients, mos_resistance_at_temperature,
 };
+
+/// Dialect-neutral prepared physical junction for a BSIM4 terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PreparedBsim4PhysicalJunction {
+    Berkeley(PreparedBsim4Junction),
+    LinearReverse(PreparedMosLinearReverseLaw),
+}
+
+impl PreparedBsim4PhysicalJunction {
+    /// Evaluate physical current, storage, and their voltage derivatives.
+    ///
+    /// # Errors
+    /// Invalid voltage or nonrepresentable physical output.
+    pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        match self {
+            Self::Berkeley(law) => law.evaluate(voltage_v),
+            Self::LinearReverse(law) => law.evaluate(voltage_v),
+        }
+    }
+}
+
+/// Zero-bias area capacitance of a one-sided abrupt junction.
+///
+/// The default MOS depletion density is derived from the nominal substrate
+/// concentration, permittivity and contact potential, not from a channel
+/// width or an occurrence's diffusion area.
+///
+/// # Errors
+/// Invalid physical inputs or a nonrepresentable capacitance density.
+pub fn mos_abrupt_junction_area_capacitance(
+    permittivity_f_per_m: f64,
+    doping_per_m3: f64,
+    contact_potential_v: f64,
+) -> Result<f64, ModelError> {
+    const ELEMENTARY_CHARGE_C: f64 = 1.602_176_634e-19;
+    let permittivity = positive(permittivity_f_per_m, "MOS substrate permittivity")?;
+    let doping = nonnegative(doping_per_m3, "MOS substrate doping")?;
+    let potential = positive(contact_potential_v, "MOS junction contact potential")?;
+    nonnegative(
+        (0.5 * ELEMENTARY_CHARGE_C).sqrt()
+            * permittivity.sqrt()
+            * (doping.sqrt() / potential.sqrt()),
+        "MOS abrupt junction area capacitance density",
+    )
+}
 
 /// Geometry law for the bottom and sidewall junction measures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1067,7 +1067,7 @@ fn hspice_bsim4_occurrence_modifiers_preserve_scope_bins_and_revisions() -> Resu
             assert_eq!(modified.resets.body_effect_shift, k1 < 0.5);
             assert!((modified.coefficients.threshold_voltage_v + 0.6).abs() < 1e-15);
         }
-        let series = modifiers.series.prepare([3., 4.], 4., 300., 350.)?;
+        let series = modifiers.series.prepare([3., 4.], 4., 300., [350.; 2])?;
         assert_eq!(series.reset_contact, [false, true]);
         assert!((series.resistance_ohm[0] - 6.6).abs() < 1e-13);
         assert!((series.resistance_ohm[1] - 3.8).abs() < 1e-13);
@@ -1267,7 +1267,7 @@ fn hspice_bsim4_series_selects_diffusion_before_contacts_and_temperature() -> Re
         finger_count: 4.,
         squares: [None, Some(0.)],
         default_squares: [2., 3.],
-        operating_temperature_k: 350.15,
+        operating_temperature_k: [350.15; 2],
     };
     // Width=4*2+2=10 um, heavy diffusion=1*2=2 um.
     // Light path=1+1=2 um; RSH=10, RD=100, RS=200.
@@ -1338,7 +1338,7 @@ fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Res
         finger_count: 2.,
         squares: [Some(0.), None],
         default_squares: [2., 3.],
-        operating_temperature_k: 300.,
+        operating_temperature_k: [300.; 2],
     };
     let bind = |suffix: &str| {
         let model = statements(&format!(".model m NMOS LEVEL=54 VERSION=4.70 {suffix}"));
@@ -1366,5 +1366,591 @@ fn hspice_bsim4_series_preserves_native_ownership_and_aspec_width_reset() -> Res
         [5., 6.]
     );
     assert!(native.prepare_series(input, || Ok([-1., 6.])).is_err());
+    Ok(())
+}
+
+#[test]
+fn hspice_bsim4_native_policy_composes_scaled_layout_and_asymmetric_temperature() -> Result<()> {
+    use model_compact_intrinsic::{
+        Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
+    };
+    use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
+    };
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let instance = instance_fields(
+        "MIN=1 GEOMOD=local_mode RDC=12 RSC=8 DELVTO=0.1 MULU0=1.5 DELK1=0.2 DELNFCT=-0.1",
+        3,
+    )?;
+    let options = HspiceJunctionSourceOptions {
+        nominal_temperature_k: 300.15,
+        model_scale: 1.,
+        aspec: false,
+        update: 1,
+    };
+    let bind = |version: &str, scaling: &str| {
+        let model = statements(&format!(
+            ".model m NMOS LEVEL=54 VERSION={version} ACM=12 CALCACM=0             GEOMOD=unused PERMOD=0 RSH=100 TRD=.002 TRS=-.001 TNOM=27 DIOMOD=2             BVS=1.4 BVD=1.8 XJBVS=.7 IJTHSFWD=2e-8 IJTHSREV=4e-9 NJS=1.1 NJD=1.3 XTIS=3.2             PBS=.8 PBD=.9 MJS=.45 CJSWGS=gatecap {scaling}"
+        ));
+        mapping
+            .select_card(&model[0], &[], &WorkBudget::default())?
+            .context("selection")?
+            .bind_hspice_bsim4_physical_policy(
+                &instance,
+                options,
+                |value| {
+                    if value == "gatecap" {
+                        Ok(if scaling.contains("SCALM=1u") {
+                            4e-16
+                        } else {
+                            4e-10
+                        })
+                    } else {
+                        parse_spice_constant(value)
+                    }
+                },
+                |value| {
+                    if value == "local_mode" {
+                        Ok(0.)
+                    } else {
+                        parse_spice_constant(value)
+                    }
+                },
+            )
+    };
+    let input = Bsim4PhysicalOccurrenceInput {
+        drawn_width_m: 8e-6,
+        junction_width_per_finger_m: 2e-6,
+        electrical_gate_width_m: 7e-6,
+        fingers: 4.,
+        diffusion: [Bsim4DiffusionOverrides::default(); 2],
+        shared_diffusion: [false; 2],
+        default_squares: [0.; 2],
+        operating_temperature_k: [350.15, 280.15],
+        channel: Bsim4PrimaryCoefficients {
+            threshold_voltage_v: 0.6,
+            mobility_m2_per_vs: 0.04,
+            body_effect_sqrt_v: 0.5,
+            subthreshold_factor: 1.2,
+        },
+    };
+    let close = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() <= 2e-12 * expected.abs().max(1e-30),
+            "{actual} != {expected}"
+        );
+    };
+    for version in ["4.5", "4.6.4", "4.70"] {
+        let scaled = bind(
+            version,
+            "SCALM=1u DMCG=.3 DMCI=.2 DMDG=.4 DMCGT=.1 JSS=2e-15 JSWS=3e-16 CJS=1e-15 CJSWS=2e-16",
+        )?;
+        let si = bind(
+            version,
+            "DMCG=.3u DMCI=.2u DMDG=.4u DMCGT=.1u JSS=2e-3 JSWS=3e-10 CJS=1e-3 CJSWS=2e-10",
+        )?;
+        let [drain, source] = scaled
+            .berkeley_models()
+            .context("Berkeley junction selection")?;
+        close(drain.components[0].saturation_density, 2e-3);
+        close(source.components[1].saturation_density, 3e-10);
+        close(source.components[2].capacitance_density, 4e-10);
+        close(drain.components[2].capacitance_density, 2e-10);
+        assert!(matches!(
+            drain.law,
+            Bsim4DiodeLaw::BidirectionalLimited {
+                breakdown_voltage_v: 1.8,
+                ..
+            }
+        ));
+        let prepared = scaled.prepare(input)?;
+        let other = si.prepare(input)?;
+        let Bsim4PreparedGeometry::Native(diffusion) = prepared.geometry else {
+            anyhow::bail!("native geometry expected")
+        };
+        close(diffusion.junctions[0].area_m2, 2.4e-12);
+        close(
+            diffusion.junctions[0].sidewall_lengths()?.sidewall_m,
+            6.4e-6,
+        );
+        close(diffusion.junctions[1].area_m2, 1.6e-12);
+        close(
+            diffusion.junctions[1].sidewall_lengths()?.sidewall_m,
+            1.6e-6,
+        );
+        for nominal in diffusion.nominal_resistance_ohm {
+            close(nominal, 2.5);
+        }
+        close(prepared.series.resistance_ohm[0], (2.5 + 3.) * 1.1);
+        close(prepared.series.resistance_ohm[1], (2.5 + 2.) * 1.02);
+        close(prepared.channel.coefficients.threshold_voltage_v, 0.7);
+        close(prepared.channel.coefficients.mobility_m2_per_vs, 0.06);
+        close(prepared.channel.coefficients.body_effect_sqrt_v, 0.7);
+        close(prepared.channel.coefficients.subthreshold_factor, 1.1);
+        for (junction, reference) in prepared.junctions.iter().zip(other.junctions) {
+            for voltage in [-2., -0.1, 0., 0.4, 0.8] {
+                let actual = junction.evaluate(voltage)?;
+                let expected = reference.evaluate(voltage)?;
+                close(actual.current_a, expected.current_a);
+                close(actual.conductance_s, expected.conductance_s);
+                close(actual.charge_c, expected.charge_c);
+                close(actual.capacitance_f, expected.capacitance_f);
+            }
+        }
+        let explicit = scaled.prepare(Bsim4PhysicalOccurrenceInput {
+            diffusion: [
+                Bsim4DiffusionOverrides {
+                    area_m2: Some(0.),
+                    perimeter_m: Some(0.),
+                    squares: Some(0.),
+                },
+                Bsim4DiffusionOverrides::default(),
+            ],
+            ..input
+        })?;
+        let Bsim4PreparedGeometry::Native(explicit_diffusion) = explicit.geometry else {
+            anyhow::bail!("native geometry expected")
+        };
+        close(explicit_diffusion.nominal_resistance_ohm[0], 0.);
+        close(explicit.series.resistance_ohm[0], 3.3);
+        assert_eq!(explicit_diffusion.junctions[1], diffusion.junctions[1]);
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_bsim4_chapter2_junction_and_extrinsic_laws_compose_for_every_release() -> Result<()> {
+    use model_compact_intrinsic::{
+        Bsim4DiffusionOverrides, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients, MosBottomMeasure,
+        PreparedBsim4PhysicalJunction,
+    };
+    use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
+    };
+
+    const TNOM: f64 = 300.15;
+    const K: f64 = 8.617_087e-5;
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let instance = instance_fields(
+        "RDC=12 RSC=8 DELVTO=0.1 MULU0=1.5 DELK1=0.2 DELNFCT=-0.1",
+        3,
+    )?;
+    let options = HspiceJunctionSourceOptions {
+        nominal_temperature_k: TNOM,
+        model_scale: 1.,
+        aspec: false,
+        update: 0,
+    };
+    let input = Bsim4PhysicalOccurrenceInput {
+        drawn_width_m: 10e-6,
+        junction_width_per_finger_m: 2e-6,
+        electrical_gate_width_m: 7e-6,
+        fingers: 4.,
+        diffusion: [
+            Bsim4DiffusionOverrides::default(),
+            Bsim4DiffusionOverrides {
+                squares: Some(0.),
+                ..Default::default()
+            },
+        ],
+        shared_diffusion: [true, false],
+        default_squares: [2.; 2],
+        operating_temperature_k: [350.15, TNOM],
+        channel: Bsim4PrimaryCoefficients {
+            threshold_voltage_v: 0.6,
+            mobility_m2_per_vs: 0.04,
+            body_effect_sqrt_v: 0.5,
+            subthreshold_factor: 1.2,
+        },
+    };
+    let close = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() <= 2e-12 * expected.abs().max(actual.abs()).max(1e-30),
+            "{actual:e} != {expected:e}"
+        );
+    };
+    for version in ["4.5", "4.6.4", "4.70"] {
+        for (acm, extent, perimeter, side, gate, drain_r, source_r) in [
+            (0, 0., 0., 0., 0., 93., 62.),
+            (1, 7.2e-6, 9e-6, 9e-6, 0., 100., 60. * 0.7 / 9. + 2.),
+            (
+                2,
+                28.8e-12,
+                24.4e-6,
+                15.4e-6,
+                9e-6,
+                18.,
+                60. * 0.7 / 9. + 2.,
+            ),
+            (3, 14.4e-12, 3.2e-6, 3.2e-6, 9e-6, 18., 60. * 0.7 / 9. + 2.),
+        ] {
+            let (js, cj) = if acm == 1 { (2e-8, 2e-10) } else { (0.1, 1e-3) };
+            let lines = statements(&format!(
+                ".model m NMOS LEVEL=54 VERSION={version} ACM={acm} WMLT=0.8 XW=1u HDIF=2u LD=0.2u LDIF=0.5u RD=90 RS=60 RSH=45 TNOM=27 N=1.5 XTI=2 JS={js} JSW=3e-8 IS=5e-14 CJ={cj} CBD=6e-14 CBS=7e-14 CJSW=3e-10 CJGATE=4e-10 PB=0.9 MJ=0.4 MJSW=0.33 TT=4n VNDS=-0.7 NDS=5 TLEVC=1 CTA=0.001 PTA=0.0007 CTP=0.002 PTP=0.0005 TRD=0.002 TRS=0.001"
+            ));
+            let selection = mapping
+                .select_card(&lines[0], &[], &WorkBudget::default())?
+                .context("selection")?;
+            let policy = selection.bind_hspice_bsim4_physical_policy(
+                &instance,
+                options,
+                parse_spice_constant,
+                parse_spice_constant,
+            )?;
+            assert!(policy.berkeley_models().is_none());
+            let prepared = policy.prepare(input)?;
+            let Bsim4PreparedGeometry::LinearReverse(geometry) = prepared.geometry else {
+                anyhow::bail!("chapter-2 geometry expected")
+            };
+            let actual_extent = match geometry[0].bottom {
+                MosBottomMeasure::AreaM2(area) => {
+                    assert_ne!(acm, 1);
+                    area
+                }
+                MosBottomMeasure::WidthM(width) => {
+                    assert_eq!(acm, 1);
+                    width
+                }
+            };
+            close(actual_extent, extent);
+            close(geometry[0].perimeter_m, perimeter);
+            close(prepared.series.resistance_ohm[0], drain_r * 1.1);
+            close(prepared.series.resistance_ohm[1], source_r);
+            close(prepared.channel.coefficients.threshold_voltage_v, 0.7);
+            close(prepared.channel.coefficients.mobility_m2_per_vs, 0.06);
+            close(prepared.channel.coefficients.body_effect_sqrt_v, 0.7);
+            close(prepared.channel.coefficients.subthreshold_factor, 1.1);
+            let [drain, source] = prepared.junctions;
+            assert!(matches!(
+                drain,
+                PreparedBsim4PhysicalJunction::LinearReverse(_)
+            ));
+            assert!(matches!(
+                source,
+                PreparedBsim4PhysicalJunction::LinearReverse(_)
+            ));
+            let temp = input.operating_temperature_k[0];
+            let weighted = 3e-8f64.mul_add(perimeter, js * extent);
+            let isat = if weighted > 0. { weighted } else { 5e-14 }
+                * linear_reverse_saturation_scale(TNOM, temp, K);
+            let bottom = if acm == 0 { 6e-14 } else { cj * extent } * 1.05;
+            let sidewall = 4e-10f64.mul_add(gate, 3e-10 * side) * 1.1;
+            let reverse = drain.evaluate(-2.)?;
+            close(reverse.current_a, isat * (-0.7 - 1.3 / 5.));
+            close(reverse.conductance_s, isat / 5.);
+            close(
+                drain.evaluate(0.)?.capacitance_f,
+                bottom + sidewall + 4e-9 * isat / (1.5 * K * temp),
+            );
+            let forward = drain.evaluate(0.3)?;
+            close(forward.current_a, isat * (0.3 / (1.5 * K * temp)).exp_m1());
+            close(
+                forward.capacitance_f,
+                4e-9f64.mul_add(
+                    forward.conductance_s,
+                    sidewall * (1. + 0.33 * 0.3 / 0.875) + bottom * (1. + 0.4 * 0.3 / 0.865),
+                ),
+            );
+            if acm == 0 {
+                close(
+                    source.evaluate(0.)?.capacitance_f,
+                    7e-14 + 4e-9 * 5e-14 / (1.5 * K * TNOM),
+                );
+            }
+            for junction in [drain, source] {
+                for voltage in [-2., -0.3, 0.1, 0.5] {
+                    let step = 1e-6;
+                    let actual = junction.evaluate(voltage)?;
+                    let plus = junction.evaluate(voltage + step)?;
+                    let minus = junction.evaluate(voltage - step)?;
+                    for (derivative, numeric) in [
+                        (
+                            actual.conductance_s,
+                            (plus.current_a - minus.current_a) / (2. * step),
+                        ),
+                        (
+                            actual.capacitance_f,
+                            (plus.charge_c - minus.charge_c) / (2. * step),
+                        ),
+                    ] {
+                        assert!((derivative - numeric).abs() <= 1e-5 * derivative.abs().max(1e-25));
+                    }
+                }
+            }
+        }
+        // Do not apply an area-density default to a width-normalized model.
+        let lines = statements(&format!(".model m NMOS LEVEL=54 VERSION={version} ACM=1"));
+        let selection = mapping
+            .select_card(&lines[0], &[], &WorkBudget::default())?
+            .context("selection")?;
+        assert!(
+            selection
+                .bind_hspice_bsim4_physical_policy(
+                    &[],
+                    options,
+                    parse_spice_constant,
+                    parse_spice_constant,
+                )
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+fn check_legacy_bsim4_terminal(
+    junction: &model_compact_intrinsic::PreparedBsim4PhysicalJunction,
+    [area, perimeter, gate]: [f64; 3],
+    [js, jsw, jswg]: [f64; 3],
+    [cj, cjsw, cjswg]: [f64; 3],
+    [temperature, emission, exponent]: [f64; 3],
+    old_revision: bool,
+) -> Result<()> {
+    const TNOM: f64 = 300.15;
+    const K: f64 = 8.617_087e-5;
+    let close = |actual: f64, expected: f64| {
+        assert!(
+            (actual - expected).abs() <= 2e-11 * expected.abs().max(actual.abs()).max(1e-30),
+            "{actual:e} != {expected:e}"
+        );
+    };
+    let side = perimeter - gate;
+    let bandgap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.);
+    let log_scale = (bandgap(TNOM) / (K * TNOM) - bandgap(temperature) / (K * temperature)
+        + exponent * (temperature / TNOM).ln())
+        / emission;
+    let isat = if area == 0. && perimeter == 0. {
+        if old_revision { 1e-14 } else { 0. }
+    } else {
+        js.mul_add(area, jsw.mul_add(side, jswg * gate)) * log_scale.exp()
+    };
+    let thermal = K * temperature * emission;
+    let components = [
+        (cj * area, 0.9, 0.45),
+        (cjsw * side, 0.8, 0.35),
+        (cjswg * gate, 0.7, 0.25),
+    ];
+    for voltage in [-0.5_f64, -0.02, 0., 0.1, 0.4] {
+        let point = junction.evaluate(voltage)?;
+        close(point.current_a, isat * (voltage / thermal).exp_m1());
+        close(
+            point.conductance_s,
+            isat / thermal * (voltage / thermal).exp(),
+        );
+        let mut charge = 0.;
+        let mut capacitance = 0.;
+        for (c0, p, m) in components {
+            if voltage < 0. {
+                let x = 1. - voltage / p;
+                capacitance += c0 * x.powf(-m);
+                charge += c0 * p * (1. - x.powf(1. - m)) / (1. - m);
+            } else {
+                capacitance += c0 * (1. + m * voltage / p);
+                charge += c0 * voltage * (1. + 0.5 * m * voltage / p);
+            }
+        }
+        close(point.charge_c, charge);
+        close(point.capacitance_f, capacitance);
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_bsim4_berkeley_modes_preserve_explicit_geometry_and_split_perimeter() -> Result<()> {
+    use model_compact_intrinsic::{
+        Bsim4DiffusionOverrides, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
+    };
+    use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
+    };
+
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let instance = instance_fields("RDC=12 RSC=8", 3)?;
+    let options = HspiceJunctionSourceOptions {
+        nominal_temperature_k: 300.15,
+        model_scale: 1.,
+        aspec: false,
+        update: 1,
+    };
+    let input = Bsim4PhysicalOccurrenceInput {
+        drawn_width_m: 4e-6,
+        junction_width_per_finger_m: 2e-6,
+        electrical_gate_width_m: 7e-6,
+        fingers: 4.,
+        diffusion: [Bsim4DiffusionOverrides::default(); 2],
+        shared_diffusion: [true, false],
+        default_squares: [2., 3.],
+        operating_temperature_k: [350.15, 280.15],
+        channel: Bsim4PrimaryCoefficients {
+            threshold_voltage_v: 0.6,
+            mobility_m2_per_vs: 0.04,
+            body_effect_sqrt_v: 0.5,
+            subthreshold_factor: 1.2,
+        },
+    };
+    for version in ["4.5", "4.6.4", "4.70"] {
+        for (acm, nominal) in [(10, [20., 200.]), (11, [40., 40.]), (13, [22., 40.])] {
+            for calcacm in [0, 1] {
+                let lines = statements(&format!(
+                    ".model m NMOS LEVEL=54 VERSION={version} ACM={acm} CALCACM={calcacm} WMLT=2 XW=2u HDIF=1u LD=1u LDIF=1u RD=100 RS=200 RSH=10 TRD=.002 TRS=-.001 TNOM=27 DIOMOD=1 PERMOD=1 JSD=2e-3 JSS=1e-3 JSWD=3e-10 JSWS=2e-10 JSWGD=4e-10 JSWGS=5e-10 CJD=2e-3 CJS=1e-3 CJSWD=3e-10 CJSWS=2e-10 CJSWGD=4e-10 CJSWGS=5e-10 PBD=.9 PBS=.9 PBSWD=.8 PBSWS=.8 PBSWGD=.7 PBSWGS=.7 MJD=.45 MJS=.45 MJSWD=.35 MJSWS=.35 MJSWGD=.25 MJSWGS=.25 NJD=1.2 NJS=1.1 XTID=2.5 XTIS=3.2"
+                ));
+                let policy = mapping
+                    .select_card(&lines[0], &[], &WorkBudget::default())?
+                    .context("selection")?
+                    .bind_hspice_bsim4_physical_policy(
+                        &instance,
+                        options,
+                        parse_spice_constant,
+                        parse_spice_constant,
+                    )?;
+                for (area, perim) in [
+                    (None, None),
+                    (Some(0.), Some(0.)),
+                    (Some(0.), Some(3e-6)),
+                    (Some(3e-12), Some(7e-6)),
+                    (Some(4e-12), Some(12e-6)),
+                ] {
+                    let prepared = policy.prepare(Bsim4PhysicalOccurrenceInput {
+                        diffusion: [
+                            Bsim4DiffusionOverrides {
+                                area_m2: area,
+                                perimeter_m: perim,
+                                squares: None,
+                            },
+                            Bsim4DiffusionOverrides {
+                                area_m2: area,
+                                perimeter_m: perim,
+                                squares: Some(0.),
+                            },
+                        ],
+                        ..input
+                    })?;
+                    let Bsim4PreparedGeometry::LegacyBerkeley(geometry) = prepared.geometry else {
+                        anyhow::bail!("legacy geometry expected")
+                    };
+                    let area = area.unwrap_or_default();
+                    let perimeter = perim.unwrap_or_default();
+                    let edge = perimeter.min(input.electrical_gate_width_m);
+                    for part in geometry {
+                        assert_eq!(part.area_m2, area);
+                        let lengths = part.sidewall_lengths()?;
+                        assert_eq!(lengths.gate_edge_m, edge);
+                        assert_eq!(lengths.sidewall_m, perimeter - edge);
+                    }
+                    let expected = [(nominal[0] + 3.) * 1.1, (nominal[1] + 2.) * 1.02];
+                    for (actual, expected) in
+                        prepared.series.resistance_ohm.into_iter().zip(expected)
+                    {
+                        assert!((actual - expected).abs() < 1e-11);
+                    }
+                    for (index, junction) in prepared.junctions.iter().enumerate() {
+                        let density = if index == 0 {
+                            [2e-3, 3e-10, 4e-10]
+                        } else {
+                            [1e-3, 2e-10, 5e-10]
+                        };
+                        check_legacy_bsim4_terminal(
+                            junction,
+                            [area, perimeter, edge],
+                            density,
+                            density,
+                            [
+                                input.operating_temperature_k[index],
+                                [1.2, 1.1][index],
+                                [2.5, 3.2][index],
+                            ],
+                            version == "4.5",
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_bsim4_area_density_defaults_are_physical_and_preserve_explicit_cj() -> Result<()> {
+    use model_compact_intrinsic::{Bsim4DiffusionOverrides, Bsim4PrimaryCoefficients};
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use model_preprocess_simplis::source_dialect::model_mapping::{
+        Bsim4PhysicalOccurrenceInput, HspiceJunctionSourceOptions,
+    };
+    let mapping = table(".options HSPICEMODELS=1")?;
+    let input = Bsim4PhysicalOccurrenceInput {
+        drawn_width_m: 4e-6,
+        junction_width_per_finger_m: 2e-6,
+        electrical_gate_width_m: 4e-6,
+        fingers: 2.,
+        diffusion: [3e-12, 5e-12].map(|area| Bsim4DiffusionOverrides {
+            area_m2: Some(area),
+            perimeter_m: Some(0.),
+            squares: None,
+        }),
+        shared_diffusion: [false; 2],
+        default_squares: [0.; 2],
+        operating_temperature_k: [300.15; 2],
+        channel: Bsim4PrimaryCoefficients {
+            threshold_voltage_v: 0.6,
+            mobility_m2_per_vs: 0.04,
+            body_effect_sqrt_v: 0.5,
+            subthreshold_factor: 1.2,
+        },
+    };
+    // X-2005.09 table 8 (CJ, PB), table 114 (level-54 NSUB).
+    // Independent area-density formula in SI, including the cm^-3 conversion.
+    let abrupt = |doping_cm3: f64, potential: f64| {
+        (1.035_94e-10 * 1.602_176_634e-19 * 1e6 * doping_cm3 / (2. * potential)).sqrt()
+    };
+    for version in ["4.5", "4.6.4", "4.70"] {
+        for acm in [0, 2, 3] {
+            for aspec in [false, true] {
+                let options = HspiceJunctionSourceOptions {
+                    nominal_temperature_k: 300.15,
+                    model_scale: 1.,
+                    aspec,
+                    update: 1,
+                };
+                let expected = |doping, potential| {
+                    if aspec {
+                        579.11e-6
+                    } else {
+                        abrupt(doping, potential)
+                    }
+                };
+                for (parameters, density) in [
+                    ("", expected(6e16, 0.8)),
+                    ("NSUB=8e16 PB=.9", expected(8e16, 0.9)),
+                    ("SCALM=1u NSUB=8e16 PB=.9", expected(8e16, 0.9)),
+                    ("SCALM=1u CJ=2e-15 NSUB=unused", 2e-3),
+                    ("CJ=0 NSUB=unused", 0.),
+                ] {
+                    let model = statements(&format!(
+                        ".model m NMOS LEVEL=54 VERSION={version} ACM={acm} TNOM=27 {parameters}"
+                    ));
+                    let policy = mapping
+                        .select_card(&model[0], &[], &WorkBudget::default())?
+                        .context("selection")?
+                        .bind_hspice_bsim4_physical_policy(
+                            &[],
+                            options,
+                            parse_spice_constant,
+                            parse_spice_constant,
+                        )?;
+                    let prepared = policy.prepare(input)?;
+                    for (junction, area) in prepared.junctions.iter().zip([3e-12, 5e-12]) {
+                        let actual = junction.evaluate(0.)?.capacitance_f;
+                        let expected = density * area;
+                        assert!(
+                            (actual - expected).abs() <= 2e-12 * expected.max(1e-30),
+                            "{version} ACM={acm} ASPEC={aspec} {parameters}: {actual:e} != {expected:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }

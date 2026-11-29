@@ -1,12 +1,44 @@
 //! The separate linear-reverse source junction modes (ACM 0–3).
 
-use super::{Coefficients, HspiceBsim3Defaults, HspiceJunctionSourceOptions};
+use super::{HspiceJunctionSourceOptions, HspiceMosJunctionMode, bsim3_junction::Coefficients};
 use anyhow::{Result, bail, ensure};
 use model_compact_intrinsic::{
     MosBottomDensity, MosDepletionShape, MosDepletionTemperatureCoefficients,
     MosDepletionThermalLaw, MosJunctionBandgap, MosJunctionDepletion, MosJunctionSaturation,
     MosLinearReverseGeometry, MosLinearReverseModel, MosSaturationFallback,
+    mos_abrupt_junction_area_capacitance,
 };
+
+/// Family-specific source defaults for the common chapter-2 junction model.
+#[derive(Clone, Copy)]
+pub(super) struct LinearReverseDefaults {
+    pub bottom_capacitance: BottomCapacitanceDefault,
+    pub bottom_potential: f64,
+    pub sidewall_potential: Option<f64>,
+}
+
+/// The source default is selected independently from explicit CJ units.
+#[derive(Clone, Copy)]
+pub(super) enum BottomCapacitanceDefault {
+    Fixed(f64),
+    /// Generic area-based MOS diode default, with the selected compact
+    /// model family's nominal substrate-doping default.
+    DopingOrAspec {
+        substrate_doping_cm3: f64,
+    },
+}
+
+impl HspiceMosJunctionMode {
+    pub(super) const fn linear_reverse_geometry(self) -> Option<MosLinearReverseGeometry> {
+        match self {
+            Self::HspiceExplicit => Some(MosLinearReverseGeometry::Explicit),
+            Self::HspiceWidthNormalized => Some(MosLinearReverseGeometry::WidthNormalized),
+            Self::HspiceIsolated => Some(MosLinearReverseGeometry::Isolated),
+            Self::HspiceStacked => Some(MosLinearReverseGeometry::Stacked),
+            _ => None,
+        }
+    }
+}
 
 impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     fn bandgap(&mut self, aspec: bool) -> Result<MosJunctionBandgap> {
@@ -49,11 +81,53 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         Ok([bottom, side, side])
     }
 
+    fn resolve_bottom_capacitance(
+        &mut self,
+        default: BottomCapacitanceDefault,
+        mode: MosLinearReverseGeometry,
+        aspec: bool,
+        scale: f64,
+        potential: f64,
+    ) -> Result<f64> {
+        if let Some(raw) = self.optional(&["CJ", "CDB", "CSB", "CJA"])? {
+            let density = raw / scale;
+            ensure!(density.is_finite(), "nonrepresentable MOS CJ density");
+            return Ok(density);
+        }
+        match default {
+            BottomCapacitanceDefault::Fixed(value) => Ok(value),
+            BottomCapacitanceDefault::DopingOrAspec {
+                substrate_doping_cm3,
+            } => {
+                // Chapter 2 table 8 defines the generic area-density formula.
+                // ACM1 is a different dimensional law (F/m); the area
+                // default cannot be converted without a source-defined depth.
+                ensure!(
+                    mode != MosLinearReverseGeometry::WidthNormalized,
+                    "unqualified omitted width-normalized MOS CJ default; supply a resolved F/m density"
+                );
+                if aspec {
+                    // The non-derived area default in table 8, already in SI.
+                    Ok(579.11e-6)
+                } else {
+                    const SILICON_PERMITTIVITY: f64 = 1.035_94e-10;
+                    let nominal_doping = self.real(&["NSUB", "DNB", "NB"], substrate_doping_cm3)?;
+                    Ok(mos_abrupt_junction_area_capacitance(
+                        SILICON_PERMITTIVITY,
+                        nominal_doping * 1e6,
+                        potential,
+                    )?)
+                }
+            }
+        }
+    }
+
     pub(super) fn linear_reverse_model(
         &mut self,
         options: HspiceJunctionSourceOptions,
         scale: f64,
         mode: MosLinearReverseGeometry,
+        defaults: LinearReverseDefaults,
     ) -> Result<MosLinearReverseModel> {
         let width_normalized = mode == MosLinearReverseGeometry::WidthNormalized;
         let bottom_scale = if width_normalized {
@@ -73,38 +147,36 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
             }
         };
         let nominal_temperature_k = self.nominal_temperature(options.nominal_temperature_k)?;
-        let sidewall = self.density(
-            &["CJSW", "CJP"],
-            HspiceBsim3Defaults::SIDEWALL_CAPACITANCE_DENSITY,
-            scale,
+        let sidewall = self.density(&["CJSW", "CJP"], 0., scale)?;
+        let bottom_potential = self.real(
+            &["PB", "PHIB", "PHA", "PHS", "PHD"],
+            defaults.bottom_potential,
         )?;
         let sidewall_shape = MosDepletionShape {
-            potential_v: self.real(&["PHP"], 1.)?,
+            potential_v: self.real(
+                &["PHP"],
+                defaults.sidewall_potential.unwrap_or(bottom_potential),
+            )?,
             grading: self.real(&["MJSW", "EXP"], 0.33)?,
         };
         let direct_saturation = self.real(&["IS"], if options.aspec { 0. } else { 1e-14 })?;
+        let bottom_capacitance = self.resolve_bottom_capacitance(
+            defaults.bottom_capacitance,
+            mode,
+            options.aspec,
+            bottom_scale,
+            bottom_potential,
+        )?;
         Ok(MosLinearReverseModel {
             saturation: MosJunctionSaturation {
-                bottom: density_units(self.density(
-                    &["JS"],
-                    HspiceBsim3Defaults::JUNCTION_CURRENT_DENSITY,
-                    bottom_scale,
-                )?),
-                sidewall_a_per_m: self.density(
-                    &["JSW"],
-                    HspiceBsim3Defaults::SIDEWALL_CURRENT_DENSITY,
-                    scale,
-                )?,
+                bottom: density_units(self.density(&["JS"], 0., bottom_scale)?),
+                sidewall_a_per_m: self.density(&["JSW"], 0., scale)?,
                 fallback: MosSaturationFallback::ZeroCurrent(direct_saturation),
             },
             depletion: MosJunctionDepletion {
-                bottom: density_units(self.density(
-                    &["CJ", "CDB", "CSB", "CJA"],
-                    HspiceBsim3Defaults::BOTTOM_CAPACITANCE_DENSITY,
-                    bottom_scale,
-                )?),
+                bottom: density_units(bottom_capacitance),
                 bottom_shape: MosDepletionShape {
-                    potential_v: self.real(&["PB", "PHIB", "PHA", "PHS", "PHD"], 1.)?,
+                    potential_v: bottom_potential,
                     grading: self.real(&["MJ", "EXA", "EXJ", "EXS", "EXD"], 0.5)?,
                 },
                 sidewall_f_per_m: sidewall,

@@ -3217,7 +3217,7 @@ struct InitTree {
 }
 
 impl InitTree {
-    const fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.local.is_empty() && self.children.is_empty()
     }
 

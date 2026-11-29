@@ -71,7 +71,7 @@ fn contacts_scale_per_finger_and_temperature_correct_the_full_terminal()
     };
     for fingers in [1., 2., 4., 7.5] {
         for temperature in [250., 300., 400.] {
-            let prepared = modifiers.prepare([3., 8.], fingers, 300., temperature)?;
+            let prepared = modifiers.prepare([3., 8.], fingers, 300., [temperature; 2])?;
             let delta = temperature - 300.;
             near(
                 prepared.resistance_ohm[0],
@@ -85,25 +85,29 @@ fn contacts_scale_per_finger_and_temperature_correct_the_full_terminal()
         }
     }
     // Contact resistance alone requires a series branch; missing modifiers do not.
-    let contact_only = modifiers.prepare([0., 0.], 4., 300., 300.)?;
+    let contact_only = modifiers.prepare([0., 0.], 4., 300., [300.; 2])?;
     assert_eq!(contact_only.resistance_ohm, [3., 0.]);
     assert_eq!(
         Bsim4SeriesModifiers::default()
-            .prepare([0., 0.], 4., 300., 300.)?
+            .prepare([0., 0.], 4., 300., [300.; 2])?
             .resistance_ohm,
         [0., 0.]
     );
     for fingers in [0., -1., f64::NAN, f64::INFINITY] {
-        assert!(modifiers.prepare([3., 8.], fingers, 300., 300.).is_err());
+        assert!(
+            modifiers
+                .prepare([3., 8.], fingers, 300., [300.; 2])
+                .is_err()
+        );
     }
-    assert!(modifiers.prepare([-1., 8.], 2., 300., 300.).is_err());
-    assert!(modifiers.prepare([3., 8.], 2., 300., 1500.).is_err());
+    assert!(modifiers.prepare([-1., 8.], 2., 300., [300.; 2]).is_err());
+    assert!(modifiers.prepare([3., 8.], 2., 300., [1500.; 2]).is_err());
     assert!(
         Bsim4SeriesModifiers {
             contact_per_finger_ohm: [f64::NAN, 1.],
             ..modifiers
         }
-        .prepare([3., 8.], 2., 300., 300.)
+        .prepare([3., 8.], 2., 300., [300.; 2])
         .is_err()
     );
     Ok(())
