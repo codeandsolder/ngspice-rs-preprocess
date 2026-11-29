@@ -5,18 +5,21 @@
 //! The later TAT and material parameters follow the exact Berkeley release
 //! catalog. Vendor-specific extensions are not implicitly interpreted.
 
-use super::{Bsim4SeriesInput, HspiceBsim4Occurrence};
+use super::{Bsim4SeriesInput, DiffusionResistance, HspiceBsim4Occurrence};
 use crate::source_dialect::model_mapping::{
     HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
-    bsim3_junction::Coefficients, finite_coefficient,
+    bsim3_junction::{Coefficients, JunctionGeometry},
+    finite_coefficient,
+    mos_linear_reverse::LinearReverseDefaults,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionModel,
     Bsim4JunctionRevision, Bsim4ModifiedChannel, Bsim4ModifiedSeries, Bsim4NativeDiffusion,
     Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4PrimaryCoefficients, Bsim4Tunneling,
-    MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionBandgap,
-    PreparedBsim4Junction,
+    MosDepletionShape, MosDepletionTemperatureCoefficients, MosDiffusionGeometry,
+    MosDiffusionTerminal, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
+    PreparedBsim4PhysicalJunction,
 };
 use model_normalize_ngspice::model_card::ModelParameter;
 
@@ -110,76 +113,159 @@ impl NativeLayoutSettings {
     }
 }
 
-/// Native asymmetric junction model and layout settings, already bound in
-/// the model and occurrence lexical scopes.
 #[derive(Clone, Debug, PartialEq)]
-pub struct HspiceBsim4NativePolicy {
+struct NativeJunctionPolicy {
     models: [Bsim4JunctionModel; 2],
     layout: NativeLayoutSettings,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LinearReversePolicy {
+    model: MosLinearReverseModel,
+    geometry: JunctionGeometry,
+    mode: MosLinearReverseGeometry,
+    direct_capacitance_f: [f64; 2],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum JunctionPolicy {
+    Native(Box<NativeJunctionPolicy>),
+    LinearReverse(Box<LinearReversePolicy>),
+}
+
+/// Source-selected physical junction, geometry, and extrinsic modifier policy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HspiceBsim4PhysicalPolicy {
+    law: JunctionPolicy,
     occurrence: HspiceBsim4Occurrence,
 }
 
 /// Inputs from the selected, physically binned channel and occurrence.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bsim4NativeOccurrenceInput {
+pub struct Bsim4PhysicalOccurrenceInput {
     pub drawn_width_m: f64,
     pub junction_width_per_finger_m: f64,
     pub fingers: f64,
     /// Drain/source order, preserving omitted dimensions and squares.
     pub diffusion: [Bsim4DiffusionOverrides; 2],
+    /// Explicit shared contacts for chapter-2 ACM3.
+    pub shared_diffusion: [bool; 2],
+    pub default_squares: [f64; 2],
     pub operating_temperature_k: [f64; 2],
     pub channel: Bsim4PrimaryCoefficients,
 }
 
-/// The consumer prepares dependent channel coefficients from the modified
-/// primary bin, then installs physical series topology and junction laws.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreparedBsim4NativeOccurrence {
-    pub channel: Bsim4ModifiedChannel,
-    pub diffusion: Bsim4NativeDiffusion,
-    pub series: Bsim4ModifiedSeries,
-    pub junctions: [PreparedBsim4Junction; 2],
+/// Resolved measures depend on the selected source geometry law.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bsim4PreparedGeometry {
+    Native(Bsim4NativeDiffusion),
+    LinearReverse([MosDiffusionGeometry; 2]),
 }
 
-impl HspiceBsim4NativePolicy {
-    /// Compose native diffusion geometry, asymmetric junctions and modifiers.
+/// Prepared physical junctions, extrinsic series resistance and channel shifts.
+///
+/// The consumer prepares dependent channel coefficients and electrical topology.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedBsim4PhysicalOccurrence {
+    pub channel: Bsim4ModifiedChannel,
+    pub geometry: Bsim4PreparedGeometry,
+    pub series: Bsim4ModifiedSeries,
+    pub junctions: [PreparedBsim4PhysicalJunction; 2],
+}
+
+impl NativeJunctionPolicy {
+    fn prepare(
+        &self,
+        input: &Bsim4PhysicalOccurrenceInput,
+    ) -> Result<(Bsim4PreparedGeometry, [PreparedBsim4PhysicalJunction; 2])> {
+        let layout = self
+            .layout
+            .resolve(input.junction_width_per_finger_m, input.fingers);
+        let diffusion = layout.prepare(input.diffusion)?;
+        let prepare = |i: usize| {
+            self.models[i]
+                .prepare(diffusion.junctions[i], input.operating_temperature_k[i])
+                .map(PreparedBsim4PhysicalJunction::Berkeley)
+        };
+        Ok((
+            Bsim4PreparedGeometry::Native(diffusion),
+            [prepare(0)?, prepare(1)?],
+        ))
+    }
+}
+
+impl LinearReversePolicy {
+    fn prepare(
+        &self,
+        input: &Bsim4PhysicalOccurrenceInput,
+    ) -> Result<(Bsim4PreparedGeometry, [PreparedBsim4PhysicalJunction; 2])> {
+        let dimensions = self.geometry.dimensions(input.drawn_width_m);
+        let prepare = |i: usize| {
+            let mut model = self.model;
+            model.depletion.fallback_f = self.direct_capacitance_f[i];
+            model.prepare_law(
+                self.mode,
+                dimensions,
+                MosDiffusionTerminal {
+                    area_m2: input.diffusion[i].area_m2,
+                    perimeter_m: input.diffusion[i].perimeter_m,
+                    shared: input.shared_diffusion[i],
+                },
+                input.operating_temperature_k[i],
+            )
+        };
+        let (drain_geometry, drain) = prepare(0)?;
+        let (source_geometry, source) = prepare(1)?;
+        Ok((
+            Bsim4PreparedGeometry::LinearReverse([drain_geometry, source_geometry]),
+            [drain, source].map(PreparedBsim4PhysicalJunction::LinearReverse),
+        ))
+    }
+}
+
+impl HspiceBsim4PhysicalPolicy {
+    /// Compose selected physical geometry, junctions and modifiers.
     ///
     /// # Errors
     /// Invalid binned coefficients, geometry, temperature or physical laws.
     pub fn prepare(
         &self,
-        input: Bsim4NativeOccurrenceInput,
-    ) -> Result<PreparedBsim4NativeOccurrence> {
-        let layout = self
-            .layout
-            .resolve(input.junction_width_per_finger_m, input.fingers);
-        let diffusion = layout.prepare(input.diffusion)?;
+        input: Bsim4PhysicalOccurrenceInput,
+    ) -> Result<PreparedBsim4PhysicalOccurrence> {
+        let (geometry, junctions) = match &self.law {
+            JunctionPolicy::Native(policy) => policy.prepare(&input)?,
+            JunctionPolicy::LinearReverse(policy) => policy.prepare(&input)?,
+        };
         let series = self.occurrence.prepare_series(
             Bsim4SeriesInput {
                 drawn_width_m: input.drawn_width_m,
                 finger_count: input.fingers,
                 squares: input.diffusion.map(|part| part.squares),
-                default_squares: [0.; 2],
+                default_squares: input.default_squares,
                 operating_temperature_k: input.operating_temperature_k,
             },
-            || Ok(diffusion.nominal_resistance_ohm),
+            || match geometry {
+                Bsim4PreparedGeometry::Native(diffusion) => Ok(diffusion.nominal_resistance_ohm),
+                Bsim4PreparedGeometry::LinearReverse(_) => {
+                    bail!("internal BSIM4 geometry/resistance policy mismatch")
+                }
+            },
         )?;
-        let junctions = [
-            self.models[0].prepare(diffusion.junctions[0], input.operating_temperature_k[0])?,
-            self.models[1].prepare(diffusion.junctions[1], input.operating_temperature_k[1])?,
-        ];
-        Ok(PreparedBsim4NativeOccurrence {
+        Ok(PreparedBsim4PhysicalOccurrence {
             channel: self.occurrence.channel_modifiers().apply(input.channel)?,
-            diffusion,
+            geometry,
             series,
             junctions,
         })
     }
 
-    /// The resolved source model coefficients, before occurrence geometry.
+    /// The resolved asymmetric model coefficients, if selected.
     #[must_use = "inspect the bound asymmetric coefficients"]
-    pub const fn models(&self) -> &[Bsim4JunctionModel; 2] {
-        &self.models
+    pub fn berkeley_models(&self) -> Option<&[Bsim4JunctionModel; 2]> {
+        match &self.law {
+            JunctionPolicy::Native(policy) => Some(&policy.models),
+            JunctionPolicy::LinearReverse(_) => None,
+        }
     }
 }
 
@@ -463,26 +549,22 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 }
 
 impl ModelSelection {
-    /// Bind the native BSIM4 geometry and asymmetric junction path (ACM12).
+    /// Bind a qualified BSIM4 junction/geometry policy.
     ///
     /// # Errors
-    /// Unqualified source selector or release, duplicate parameters, or
-    /// invalid coefficient binding. Nonnative ACM selectors need their own
-    /// physical geometry and are not mapped onto the native layout.
-    pub fn bind_hspice_bsim4_native_policy(
+    /// Unsupported source selector or release, duplicate parameters, or
+    /// invalid coefficient binding. The legacy Berkeley geometries and the
+    /// omitted non-Berkeley CJ default remain unqualified.
+    pub fn bind_hspice_bsim4_physical_policy(
         &self,
         instance: &[ModelParameter],
         options: HspiceJunctionSourceOptions,
         mut evaluate_model: impl FnMut(&str) -> Result<f64>,
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
-    ) -> Result<HspiceBsim4NativePolicy> {
+    ) -> Result<HspiceBsim4PhysicalPolicy> {
         let selected = self
             .hspice_mos_junction()?
             .context("missing BSIM4 ACM selector")?;
-        ensure!(
-            selected.mode == HspiceMosJunctionMode::BerkeleyIsolated,
-            "native BSIM4 diffusion requires ACM12"
-        );
         let occurrence = self.bind_hspice_bsim4_occurrence(
             instance,
             options,
@@ -495,12 +577,42 @@ impl ModelSelection {
             evaluate: evaluate_model,
         };
         let scale = coefficients.model_scale(options.model_scale)?;
-        let models = coefficients.bsim4_models(revision, options, scale)?;
-        let layout = coefficients.native_layout(revision, scale, instance, evaluate_instance)?;
-        Ok(HspiceBsim4NativePolicy {
-            models,
-            layout,
-            occurrence,
-        })
+        let law = if let Some(mode) = selected.mode.linear_reverse_geometry() {
+            let DiffusionResistance::Calculated { geometry, .. } = occurrence.diffusion else {
+                bail!("internal BSIM4 geometry/resistance policy mismatch");
+            };
+            let model = coefficients.linear_reverse_model(
+                options,
+                scale,
+                mode,
+                LinearReverseDefaults {
+                    // The chapter-2 area-density default and doping-derived
+                    // default do not establish the exact level-54 default
+                    // across releases or the width-normalized mode.
+                    bottom_capacitance: None,
+                    bottom_potential: 0.8,
+                    sidewall_potential: None,
+                },
+            )?;
+            JunctionPolicy::LinearReverse(Box::new(LinearReversePolicy {
+                model,
+                geometry,
+                mode,
+                direct_capacitance_f: [
+                    coefficients.real(&["CBD"], 0.)?,
+                    coefficients.real(&["CBS"], 0.)?,
+                ],
+            }))
+        } else {
+            ensure!(
+                selected.mode == HspiceMosJunctionMode::BerkeleyIsolated,
+                "unqualified BSIM4 legacy Berkeley geometry (ACM10/11/13)"
+            );
+            JunctionPolicy::Native(Box::new(NativeJunctionPolicy {
+                models: coefficients.bsim4_models(revision, options, scale)?,
+                layout: coefficients.native_layout(revision, scale, instance, evaluate_instance)?,
+            }))
+        };
+        Ok(HspiceBsim4PhysicalPolicy { law, occurrence })
     }
 }

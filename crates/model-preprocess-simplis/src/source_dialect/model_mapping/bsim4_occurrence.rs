@@ -1,8 +1,9 @@
 //! Source binding for the occurrence modifiers of HSPICE BSIM4 level 54.
 
-mod berkeley;
-pub use berkeley::{
-    Bsim4NativeOccurrenceInput, HspiceBsim4NativePolicy, PreparedBsim4NativeOccurrence,
+mod physical;
+pub use physical::{
+    Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, HspiceBsim4PhysicalPolicy,
+    PreparedBsim4PhysicalOccurrence,
 };
 
 use super::{

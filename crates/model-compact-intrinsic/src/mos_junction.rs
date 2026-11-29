@@ -30,11 +30,31 @@ pub use bsim4_layout::{
 };
 pub use linear_reverse::{
     MosDepletionThermalLaw, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
-    MosLinearReverseTemperature, PreparedMosLinearReverseJunction,
+    MosLinearReverseTemperature, PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
 };
 pub use temperature::{
     Bsim3JunctionTemperature, MosDepletionTemperatureCoefficients, mos_resistance_at_temperature,
 };
+
+/// Dialect-neutral prepared physical junction for a BSIM4 terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PreparedBsim4PhysicalJunction {
+    Berkeley(PreparedBsim4Junction),
+    LinearReverse(PreparedMosLinearReverseLaw),
+}
+
+impl PreparedBsim4PhysicalJunction {
+    /// Evaluate physical current, storage, and their voltage derivatives.
+    ///
+    /// # Errors
+    /// Invalid voltage or nonrepresentable physical output.
+    pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        match self {
+            Self::Berkeley(law) => law.evaluate(voltage_v),
+            Self::LinearReverse(law) => law.evaluate(voltage_v),
+        }
+    }
+}
 
 /// Geometry law for the bottom and sidewall junction measures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

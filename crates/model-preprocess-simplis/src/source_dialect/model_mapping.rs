@@ -20,6 +20,7 @@ use super::{DialectContext, OpaqueSource, ScopedStatement};
 mod bsim3_device;
 mod bsim3_junction;
 mod bsim4_occurrence;
+mod mos_linear_reverse;
 pub use bsim3_device::{
     HspiceBsim3Artifact, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext,
     HspiceBsim3CompileOptions, HspiceBsim3Deck, HspiceBsim3Model, HspiceBsim3OccurrenceRecipe,
@@ -30,8 +31,8 @@ pub use bsim3_junction::{
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
 };
 pub use bsim4_occurrence::{
-    Bsim4NativeOccurrenceInput, Bsim4SeriesInput, HspiceBsim4NativePolicy, HspiceBsim4Occurrence,
-    PreparedBsim4NativeOccurrence,
+    Bsim4PhysicalOccurrenceInput, Bsim4PreparedGeometry, Bsim4SeriesInput, HspiceBsim4Occurrence,
+    HspiceBsim4PhysicalPolicy, PreparedBsim4PhysicalOccurrence,
 };
 
 /// Explicit consumer capability for source-selected physical model artifacts.

@@ -4,9 +4,11 @@
 //! evaluation. It does not choose, qualify or lower the intrinsic channel.
 //! HSPICE MOSFET Models Manual X-2005.09, pp. 402–404 and 423–425.
 
-use super::{HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient};
+use super::{
+    HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient,
+    mos_linear_reverse::LinearReverseDefaults,
+};
 
-mod linear_reverse;
 mod occurrence;
 use anyhow::{Context, Result, ensure};
 pub use occurrence::{HspiceBsim3JunctionPolicy, HspiceBsim3OccurrenceOptions};
@@ -378,21 +380,19 @@ impl ModelSelection {
         let scale = c.model_scale(options.model_scale)?;
         let ldif = c.real(&["LDIF"], 0.)?;
         let resistance = selected.mode.series_rule(options, ldif);
-        let mode = match selected.mode {
-            HspiceMosJunctionMode::HspiceExplicit => Some(MosLinearReverseGeometry::Explicit),
-            HspiceMosJunctionMode::HspiceWidthNormalized => {
-                Some(MosLinearReverseGeometry::WidthNormalized)
-            }
-            HspiceMosJunctionMode::HspiceIsolated => Some(MosLinearReverseGeometry::Isolated),
-            HspiceMosJunctionMode::HspiceStacked => Some(MosLinearReverseGeometry::Stacked),
-            HspiceMosJunctionMode::BerkeleyExplicit
-            | HspiceMosJunctionMode::BerkeleyWidthNormalized
-            | HspiceMosJunctionMode::BerkeleyIsolated
-            | HspiceMosJunctionMode::BerkeleyStacked => None,
-        };
+        let mode = selected.mode.linear_reverse_geometry();
         let law = if let Some(mode) = mode {
             JunctionLaw::LinearReverse {
-                model: c.linear_reverse_model(options, scale, mode)?,
+                model: c.linear_reverse_model(
+                    options,
+                    scale,
+                    mode,
+                    LinearReverseDefaults {
+                        bottom_capacitance: Some(HspiceBsim3Defaults::BOTTOM_CAPACITANCE_DENSITY),
+                        bottom_potential: 1.,
+                        sidewall_potential: Some(1.),
+                    },
+                )?,
                 direct_capacitance_f: [c.real(&["CBD"], 0.)?, c.real(&["CBS"], 0.)?],
                 mode,
                 resistance,

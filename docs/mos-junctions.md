@@ -149,4 +149,25 @@ primary channel coefficients, prepared junctions and series resistance at
 independent drain/source operating temperatures. The consumer must prepare
 the dependent channel coefficients and topology. Source-specific numerical
 qualification beyond the documented policy still requires a vendor reference;
-ACM0–3 and legacy Berkeley ACM10/11/13 are not admitted by this native policy.
+The unified `bind_hspice_bsim4_physical_policy` additionally selects the
+chapter-2 linear-reverse physical law for ACM0–3 with an explicitly resolved
+CJ density. It shares the documented non-Berkeley diode equations and
+lithographic area/perimeter rules with BSIM3, without sharing BSIM3-specific
+defaults or its extrinsic resistance preparation. Drain and source retain
+individual direct capacitances, temperatures, square counts, and shared
+contact geometry. The BSIM4 source PB default is 0.8 V and the omitted PHP
+follows PB (chapter 2, table 8); BSIM3 retains its separate 1 V default.
+The manual's numerical area-density CJ default and doping-derived ASPEC=0
+formula do not establish the exact level-54 omitted-density behavior for
+all supported releases, especially ACM1's F/m units. Reject unresolved CJ
+rather than invent a release-specific default. No Berkeley BSIM3 law is
+substituted for BSIM4. ACM10/11/13 remain explicitly unqualified until the
+legacy Berkeley geometry/perimeter ownership is established. The consumer
+receives a dialect-neutral junction enum, resolved geometry, extrinsic
+series resistance and modified primary channel coefficients. Full device
+admission still requires consumer integration.
+
+The non-Berkeley composition witness covers the four modes in all three
+qualified channel releases, independent geometry/current/charge/resistance
+equations and finite-difference derivatives for both terminals. It is an
+equation-level test, not a live vendor-executable comparison.
