@@ -156,7 +156,10 @@ fn candidate_temperature_policy_and_topology() -> Result<()> {
 
 #[test]
 fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<()> {
-    use model_kernel_api::{Capability, trial::TrialCapabilities};
+    use model_kernel_api::{
+        Capability,
+        trial::{TrialCapabilities, TrialPolicy},
+    };
     use model_kernel_diode::{
         artifact::fowler_nordheim::{FAMILY, artifact},
         fowler_nordheim::{Instance, Model},
@@ -169,7 +172,14 @@ fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<
     let compiled = artifact(model, [7; 16])?;
     let descriptor = compiled.descriptor();
     assert_eq!(descriptor.family, FAMILY);
-    assert_eq!(descriptor.trial, TrialCapabilities::ENGINE);
+    assert_eq!(
+        descriptor.trial,
+        TrialCapabilities {
+            initialization: TrialPolicy::Kernel,
+            limiting: TrialPolicy::Kernel,
+            convergence: TrialPolicy::Engine
+        }
+    );
     assert_eq!(descriptor.charge, Capability::Computed);
     assert_eq!(descriptor.noise, Capability::Computed);
     assert_eq!(descriptor.equations.len(), 2);

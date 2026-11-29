@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Point, Result, noise::Sink, trial::TrialCapabilities,
+    Point, Result,
+    noise::Sink,
+    trial::{TrialCapabilities, TrialPolicy, TrialReference},
 };
 
 use super::{branch, domain, noise_branch, parameter};
@@ -64,7 +66,11 @@ pub fn artifact(
             .collect(),
             charge: Capability::Computed,
             noise: Capability::Computed,
-            trial: TrialCapabilities::ENGINE,
+            trial: TrialCapabilities {
+                initialization: TrialPolicy::Kernel,
+                limiting: TrialPolicy::Kernel,
+                convergence: TrialPolicy::Engine,
+            },
         },
         FowlerNordheimKernel { model },
     )
@@ -75,6 +81,21 @@ fn voltage(coordinates: &[f64]) -> Result<f64> {
         return Err(Error::Shape("F-N diode coordinates"));
     };
     Ok(anode - cathode)
+}
+
+fn set_trial_voltage(coordinates: &mut [f64], voltage: f64) -> Result<()> {
+    let [anode, cathode] = coordinates else {
+        return Err(Error::Shape("F-N diode coordinates"));
+    };
+    let trial = *cathode + voltage;
+    if trial.is_finite() && (trial - *cathode).to_bits() == voltage.to_bits() {
+        *anode = trial;
+    } else {
+        // Only the voltage difference enters this two-terminal law.
+        *anode = voltage;
+        *cathode = 0.;
+    }
+    Ok(())
 }
 
 impl Kernel for FowlerNordheimKernel {
@@ -130,6 +151,30 @@ impl Kernel for FowlerNordheimKernel {
             value.charge,
             value.capacitance,
         );
+        Ok(())
+    }
+
+    fn initialize_trial(&self, prepared: &Self::Prepared, coordinates: &mut [f64]) -> Result<()> {
+        let raw = voltage(coordinates)?;
+        let trial = prepared.initial_trial_voltage(raw);
+        if trial.to_bits() != raw.to_bits() {
+            set_trial_voltage(coordinates, trial)?;
+        }
+        Ok(())
+    }
+
+    fn limit_trial(
+        &self,
+        prepared: &Self::Prepared,
+        reference: TrialReference<'_>,
+        coordinates: &mut [f64],
+    ) -> Result<()> {
+        let raw = voltage(coordinates)?;
+        let previous = voltage(reference.coordinates())?;
+        let trial = prepared.limit_trial_voltage(raw, previous);
+        if trial.to_bits() != raw.to_bits() {
+            set_trial_voltage(coordinates, trial)?;
+        }
         Ok(())
     }
 
