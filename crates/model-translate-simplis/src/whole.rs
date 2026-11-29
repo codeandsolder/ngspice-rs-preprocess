@@ -4280,15 +4280,14 @@ impl<'a> ScopeAnalysis<'a> {
             }
         }
 
-        if matches!(kind, "NMOS" | "PMOS") {
-            if let Some(series) = PspiceMosSeriesResistance::from_card(card)?
-                && self
-                    .pspice_mos_series_resistances
-                    .insert(name.to_owned(), series)
-                    .is_some()
-            {
-                bail!("duplicate PSpice MOS model parasitics for {name}");
-            }
+        if matches!(kind, "NMOS" | "PMOS")
+            && let Some(series) = PspiceMosSeriesResistance::from_card(card)?
+            && self
+                .pspice_mos_series_resistances
+                .insert(name.to_owned(), series)
+                .is_some()
+        {
+            bail!("duplicate PSpice MOS model parasitics for {name}");
         }
         Ok(())
     }
