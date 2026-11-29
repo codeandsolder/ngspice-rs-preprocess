@@ -350,13 +350,12 @@ fn select<'a, 's>(
             )?;
             return Ok((card, selection));
         }
-        let (length, width) = match drawn_geometry {
-            Some(geometry) => geometry,
-            None => {
-                let dimensions = geometry(&fixed, fields, context.options)?;
-                drawn_geometry = Some(dimensions);
-                dimensions
-            }
+        let (length, width) = if let Some(geometry) = drawn_geometry {
+            geometry
+        } else {
+            let dimensions = geometry(&fixed, fields, context.options)?;
+            drawn_geometry = Some(dimensions);
+            dimensions
         };
         let fields = model_fields(card, budget)?;
         if axis_matches(&fixed, &fields, 'L', length)? && axis_matches(&fixed, &fields, 'W', width)?
