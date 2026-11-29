@@ -100,7 +100,8 @@ impl Breakdown {
         let argument = voltage / thermal;
         let reverse = (self.voltage + voltage) / thermal;
         if limited && reverse > EXP_THRESHOLD {
-            return (self.equilibrium - self.coefficient * MIN_EXP, 0.);
+            let clipped = self.coefficient * MIN_EXP;
+            return (self.equilibrium - clipped, 0.);
         }
         let value = self.coefficient * (-reverse).exp();
         let difference = if argument.abs() < 0.5 && self.voltage / thermal <= EXP_THRESHOLD {
@@ -448,8 +449,9 @@ impl Bsim4JunctionGeometry {
     }
 }
 
-/// One physical terminal's model coefficients. The binder supplies the
-/// release-specific shared/source/drain defaults. In v4.5 the two terminals
+/// One physical terminal's model coefficients.
+///
+/// The binder supplies the release-specific shared/source/drain defaults. In v4.5 the two terminals
 /// share the tunnelling emission laws; v4.6.4 and v4.7 can differ.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim4JunctionModel {
