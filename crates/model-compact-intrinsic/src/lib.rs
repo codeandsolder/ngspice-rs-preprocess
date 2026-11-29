@@ -27,8 +27,9 @@ pub use legacy_bsim::{
 
 pub use mos_junction::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3JunctionTemperature,
-    Bsim3KneeReference, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionRevision, Bsim4Tunneling, MosBottomDensity, MosBottomMeasure,
+    Bsim3KneeReference, Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent,
+    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionRevision, Bsim4NativeDiffusion,
+    Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Tunneling, MosBottomDensity, MosBottomMeasure,
     MosDepletionComponent, MosDepletionPoint, MosDepletionShape,
     MosDepletionTemperatureCoefficients, MosDepletionThermalLaw, MosDiffusionDimensions,
     MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal, MosJunctionBandgap,

@@ -14,6 +14,7 @@ use crate::ModelError;
 
 mod berkeley;
 mod bsim4;
+mod bsim4_layout;
 mod linear_reverse;
 mod temperature;
 pub use berkeley::{
@@ -23,6 +24,9 @@ pub use berkeley::{
 pub use bsim4::{
     Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
     Bsim4JunctionRevision, Bsim4Tunneling, PreparedBsim4Junction,
+};
+pub use bsim4_layout::{
+    Bsim4DiffusionOverrides, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,
 };
 pub use linear_reverse::{
     MosDepletionThermalLaw, MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
