@@ -453,7 +453,7 @@ fn series_parasitics_preserve_coefficients_and_coupling_scope() -> Result<()> {
             .context("missing coupled inductor")?;
         assert!(line.contains("pn_rseries_uncoupled=1m"));
         assert!(!line.contains("pn_rseries="));
-        assert!(line.contains("pn_gterminal_dc="));
+        assert!(line.contains("pn_gterminal_positive_nominal_inverse_dc=1e-12"));
     }
     assert!(coupled.contains("K1 L2 L3 .5"));
     let Provenance::Native { lines, .. } = &bundle.primary.provenance else {

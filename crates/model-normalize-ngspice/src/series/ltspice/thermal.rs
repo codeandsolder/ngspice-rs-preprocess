@@ -73,9 +73,8 @@ fn inductor_coefficients(card: &mut Card<'_>) -> Result<Vec<String>> {
 }
 
 /// Main storage uses the thermal polynomial, while loss and auxiliary
-/// storage retain their written values. Returns whether the capacitor
-/// requires a contextual positive-storage leakage coefficient.
-pub(super) fn storage(card: &mut Card<'_>, inductor: bool, budget: &WorkBudget) -> Result<bool> {
+/// storage retain their written values.
+pub(super) fn storage(card: &mut Card<'_>, inductor: bool, budget: &WorkBudget) -> Result<()> {
     card.reject(b"dtemp")?;
     let coefficients = if inductor {
         for key in [b"lser".as_slice(), b"rlshunt", b"tc", b"tc3"] {
@@ -98,7 +97,7 @@ pub(super) fn storage(card: &mut Card<'_>, inductor: bool, budget: &WorkBudget) 
             card.push("pn_coupling_nominal", "1");
         }
     }
-    Ok(!inductor && !coefficients.is_empty())
+    Ok(())
 }
 
 pub(super) fn noise(card: &mut Card<'_>, supported: bool) -> Result<()> {
@@ -215,7 +214,10 @@ mod tests {
                 if name == "L1" {
                     assert!(text.contains("pn_storage_tnom={ref}"), "{text}");
                     assert!(text.contains("pn_coupling_nominal=1"), "{text}");
-                    assert!(text.contains("pn_gterminal_dc="), "{text}");
+                    assert!(
+                        text.contains("pn_gterminal_positive_nominal_inverse_dc=1e-12"),
+                        "{text}"
+                    );
                 } else if name == "L2" {
                     assert!(text.contains("pn_storage_tnom=27"), "{text}");
                 }

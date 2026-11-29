@@ -219,12 +219,19 @@ two. The explicit physical projection is `pn_storage_tc={a1} {a2} ...`,
 with implicit constant 1 and occurrence-bound entries. For L, optional
 `pn_storage_tnom` selects nominal temperature (27 °C by default in the
 source) and `pn_coupling_nominal=1` selects the pre-temperature coupling
-base. For temperature-dependent C with omitted Rpar, the explicit
-`pn_gterminal_positive_storage_dc` and `_tran` coefficients multiply
-positive effective aggregate primary capacitance; ordinary per-copy
-constant damping must not be added as well. These new native setters are
-the contract proposed in solver #284, not yet an end-to-end acceptance
-claim.
+base. With omitted Rpar, `pn_gterminal_positive_storage_dc` and `_tran`
+select a coefficient multiplying positive effective aggregate primary
+capacitance, whether or not a thermal polynomial is present. For L,
+`pn_gterminal_positive_nominal_inverse_dc` and `_tran` divide by positive
+aggregate nominal inductance, independent of temperature. Both use a
+coefficient of 1e-12 and no additional copy multiplier; negative storage
+contributes zero. The native occurrence law diagnoses a zero nominal
+winding when copies are present. Explicit Rpar (including zero) suppresses
+the derived law. For startup IC with omitted Rpar, retain the bound
+terminal damping using `pn_gterminal_during_bias=1`; the inductor bias
+equation contains only the independent extra zero-series term, not a
+second reciprocal leakage expression. This makes the physical shunt
+follow direct primary replacements as well as re-elaboration.
 
 ## Noiseless storage networks
 

@@ -196,22 +196,6 @@ fn voltage(card: &mut Card<'_>, budget: &WorkBudget) -> Result<()> {
     Ok(())
 }
 
-/// Default leakage follows the sign of the effective storage, not the
-/// unscaled value. The coefficient is still per copy. Compare signs rather
-/// than multiplying or dividing the storage and multiplicity to avoid an
-/// intermediate overflow. A zero-copy network has no leakage; a zero
-/// inductance with nonzero copies has undefined omitted-Rpar leakage.
-fn default_leakage(main: &str, multiplicity: &str, inductor: bool) -> String {
-    let v = expression(main);
-    let m = expression(multiplicity);
-    let enabled = format!("ternary_fcn(({m})>0,({v})>=0,ternary_fcn(({m})<0,({v})<=0,0))");
-    if inductor {
-        format!("({enabled})*1e-12/ternary_fcn({enabled},({v}),1)")
-    } else {
-        format!("({enabled})*({v})*1e-12")
-    }
-}
-
 /// Startup bias and storage history are separate physical laws. Only the
 /// terminal bias phase replaces the physical parasitic network.
 fn storage_initialization(
@@ -230,8 +214,9 @@ fn storage_initialization(
             let r = expression(rpar);
             format!("ternary_fcn(({r})==0,0,({m})/ternary_fcn(({r})==0,1,({r})))")
         } else {
-            let l = std::str::from_utf8(&card.statement.text[card.fields[3].clone()])?;
-            format!("({m})*({})", default_leakage(l, multiplicity, true))
+            // The primary-bound nominal inverse shunt remains active during
+            // startup; do not duplicate that constitutive law in the bias.
+            "0".to_owned()
         };
         if let Some(rser) = rser {
             format!("({parallel})+ternary_fcn(({rser})==0,1e-5,0)")
@@ -273,7 +258,7 @@ fn storage(card: &mut Card<'_>, budget: &WorkBudget) -> Result<()> {
         "line {}: nonlinear LTspice passive requires typed lowering",
         card.statement.line
     );
-    let contextual_leakage = thermal::storage(card, inductor, budget)?;
+    thermal::storage(card, inductor, budget)?;
     thermal::noise(card, true)?;
     let multiplicity = card.scalar(b"m")?.unwrap_or("1");
     let lser = card.scalar(b"lser")?;
@@ -282,7 +267,6 @@ fn storage(card: &mut Card<'_>, budget: &WorkBudget) -> Result<()> {
     // The automatic terminal capacitance is a partition of the written
     // main capacitance, not an additive component. Explicit Cpar is additive.
     // Partition before applying the main storage temperature polynomial.
-    let mut main_storage = main.to_owned();
     if !inductor
         && cpar.is_none()
         && let Some(lser) = lser
@@ -294,7 +278,7 @@ fn storage(card: &mut Card<'_>, budget: &WorkBudget) -> Result<()> {
         );
         let parallel = format!("{{{partition}}}");
         let reduced = format!("{{({})-({partition})}}", expression(main));
-        main_storage = crate::ltspice::closed_scalar(reduced.as_bytes(), budget)?
+        let main_storage = crate::ltspice::closed_scalar(reduced.as_bytes(), budget)?
             .map_or(reduced, |value| value.to_string());
         card.derived("pn_cparallel", &parallel, budget)?;
         card.replacements
@@ -309,21 +293,20 @@ fn storage(card: &mut Card<'_>, budget: &WorkBudget) -> Result<()> {
         physical = true;
     }
     if card.scalar(b"rpar")?.is_none() {
-        if !inductor && has_initialization {
+        if has_initialization {
             card.push("pn_gterminal_during_bias", "1");
         }
-        // Only omitted Rpar enables terminal leakage. Explicit zero disables
-        // it. The default is active in DC and transient, not AC.
-        if contextual_leakage {
-            card.push("pn_gterminal_positive_storage_dc", "1e-12");
-            card.push("pn_gterminal_positive_storage_tran", "1e-12");
+        // Both laws bind to aggregate primary storage. Capacitor leakage
+        // follows the effective signed capacitance; inductor leakage follows
+        // positive nominal inductance, independent of temperature. Explicit
+        // Rpar, including zero, suppresses the default. Neither law is AC.
+        let prefix = if inductor {
+            "pn_gterminal_positive_nominal_inverse"
         } else {
-            let leakage = format!(
-                "{{{}}}",
-                default_leakage(&main_storage, multiplicity, inductor)
-            );
-            card.derived("pn_gterminal_dc", &leakage, budget)?;
-            card.derived("pn_gterminal_tran", &leakage, budget)?;
+            "pn_gterminal_positive_storage"
+        };
+        for phase in ["dc", "tran"] {
+            card.push(&format!("{prefix}_{phase}"), "1e-12");
         }
         physical = true;
     }
@@ -429,30 +412,8 @@ mod tests {
                         ("pn_rseries", loss),
                         ("pn_lseries", inductance),
                         ("pn_control", 1.),
-                        (
-                            "pn_gterminal_dc",
-                            if copies > 0. {
-                                if inductance == 0. {
-                                    2e-18
-                                } else {
-                                    1.999998e-18
-                                }
-                            } else {
-                                0.
-                            },
-                        ),
-                        (
-                            "pn_gterminal_tran",
-                            if copies > 0. {
-                                if inductance == 0. {
-                                    2e-18
-                                } else {
-                                    1.999998e-18
-                                }
-                            } else {
-                                0.
-                            },
-                        ),
+                        ("pn_gterminal_positive_storage_dc", 1e-12),
+                        ("pn_gterminal_positive_storage_tran", 1e-12),
                         ("pn_cparallel", if inductance == 0. { 0. } else { 2e-12 }),
                         ("pn_gseries_ac", if enabled { 1. / shunt } else { 0. }),
                         (
@@ -537,8 +498,8 @@ mod tests {
             for (name, want, parallel) in [
                 ("C1", c_bias, Some(init)),
                 ("L1", l_bias, None),
-                ("L2", 1e-12 / 3e-3, None),
-                ("L3", 1e-12 / 3e-3, None),
+                ("L2", 0., None),
+                ("L3", 0., None),
             ] {
                 let card = statements
                     .iter()
@@ -567,7 +528,7 @@ mod tests {
                         "{name}: {actual} != {want}"
                     );
                 }
-                ensure!(value("pn_gterminal_during_bias")? == (name == "C1").then_some(1.));
+                ensure!(value("pn_gterminal_during_bias")? == (name != "L1").then_some(1.));
                 if matches!(name, "L2" | "L3") {
                     ensure!(value("pn_rseries_uncoupled")? == Some(1e-3));
                     ensure!(value("pn_rseries")?.is_none());
@@ -605,30 +566,31 @@ mod tests {
         let bytes = &normalized.model.bytes;
         let library = ModelLibrary::parse_source(bytes, RootKind::Deck)?;
         let statements = crate::lexical::statements(bytes)?;
-        for (c, l, m, c_leak, l_leak, cpar) in [
-            (2e-6, 3e-3, 1., 1.999998e-18, 1e-12 / 3e-3, 2e-12),
-            (-2e-6, -3e-3, 1., 0., 0., 0.),
-            (2e-6, 3e-3, -2., 0., 0., 2e-12),
-            (-2e-6, -3e-3, -2., -2e-18, -1e-12 / 3e-3, 0.),
-            (0., 0., 0., 0., 0., 0.),
+        for (c, l, m, cpar) in [
+            (2e-6, 3e-3, 1., 2e-12),
+            (-2e-6, -3e-3, 1., 0.),
+            (2e-6, 3e-3, -2., 2e-12),
+            (-2e-6, -3e-3, -2., 0.),
+            (0., 0., 0., 0.),
         ] {
             let overrides = [(1, "c", c), (1, "l", l), (1, "copies", m)];
             for (name, expected) in [
                 (
                     "C1",
                     vec![
-                        ("pn_gterminal_dc", c_leak),
-                        ("pn_gterminal_tran", c_leak),
+                        ("pn_gterminal_positive_storage_dc", 1e-12),
+                        ("pn_gterminal_positive_storage_tran", 1e-12),
                         ("pn_cparallel", cpar),
                     ],
                 ),
                 (
                     "L1",
                     vec![
-                        ("pn_gterminal_dc", l_leak),
-                        ("pn_gterminal_tran", l_leak),
-                        ("pn_terminal_bias_op", m * l_leak),
-                        ("pn_terminal_bias_tran", m * l_leak),
+                        ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
+                        ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
+                        ("pn_terminal_bias_op", 0.),
+                        ("pn_terminal_bias_tran", 0.),
+                        ("pn_gterminal_during_bias", 1.),
                     ],
                 ),
             ] {
@@ -662,16 +624,8 @@ mod tests {
                 }
             }
         }
-        for copies in [1., -1.] {
-            let value = format!(
-                "{{{}}}",
-                super::default_leakage("0", &copies.to_string(), true)
-            );
-            ensure!(
-                library.evaluate_scalar(1, &value, &[]).is_err(),
-                "nonzero-copy zero-L omitted Rpar must be diagnosed"
-            );
-        }
+        // A zero nominal winding is diagnosed by the native bound storage
+        // law, after zero-copy removal, not by an eager source expression.
         Ok(())
     }
 
