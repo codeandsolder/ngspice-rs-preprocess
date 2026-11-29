@@ -16,6 +16,17 @@ use model_preprocess_simplis::{
 use model_translate_simplis::project_simetrix_occurrence_rows;
 use std::collections::BTreeSet;
 
+const fn instance_temperature_family(device: Device) -> bool {
+    matches!(
+        device,
+        Device::Diode3
+            | Device::Resistor
+            | Device::GummelPoonLegacy
+            | Device::GummelPoonNative
+            | Device::Vbic
+    )
+}
+
 pub(super) fn project(
     input: LoweredExpansion,
     limit: usize,
@@ -30,7 +41,7 @@ pub(super) fn project(
         .iter()
         .filter_map(|(&row, selection)| {
             (selection.context.language == SourceDialect::Simetrix
-                && matches!(selection.mapping.device, Device::Diode3 | Device::Resistor))
+                && instance_temperature_family(selection.mapping.device))
             .then_some(row)
         })
         .collect::<BTreeSet<_>>();
@@ -59,7 +70,12 @@ pub(super) fn lower_model(
     ensure!(
         matches!(
             selection.mapping.device,
-            Device::Diode1 | Device::Diode3 | Device::Resistor
+            Device::Diode1
+                | Device::Diode3
+                | Device::Resistor
+                | Device::GummelPoonLegacy
+                | Device::GummelPoonNative
+                | Device::Vbic
         ),
         "SIMetrix {:?} requires qualified occurrence topology lowering",
         selection.mapping.device
@@ -78,7 +94,7 @@ pub(super) fn lower_model(
 
 /// Separate native instance temperature from model measurement temperature.
 /// The prepared level-1 diode owns its temperature law in the kernel.
-/// Native level-3 diodes and resistors instead carry the absolute override
+/// Native level-3 diodes, resistors and bipolar models carry the absolute override
 /// to each device, preserving the model declaration's expression scope.
 pub(super) fn take_instance_temperature(
     card: &mut ModelCard,
@@ -86,7 +102,7 @@ pub(super) fn take_instance_temperature(
     budget: &WorkBudget,
 ) -> Result<Option<String>> {
     if selection.context.language != SourceDialect::Simetrix
-        || !matches!(selection.mapping.device, Device::Diode3 | Device::Resistor)
+        || !instance_temperature_family(selection.mapping.device)
     {
         return Ok(None);
     }

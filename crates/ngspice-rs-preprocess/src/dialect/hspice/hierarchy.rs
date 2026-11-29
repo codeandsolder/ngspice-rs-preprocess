@@ -1,7 +1,10 @@
 //! Explicit HSPICE occurrence bindings. Symbolic aliases avoid evaluating
 //! parameters at preparation time, so native analysis still owns expressions.
 //! Electrical instance names and terminal identities are never flattened.
-use super::{LoweredExpansion, SelectedModels, analysis_plan, map_values, models, mos, simetrix};
+use super::{
+    LoweredExpansion, SelectedModels, analysis_plan, map_value_tail, map_values, models, mos,
+    simetrix,
+};
 use crate::{HspiceBsim3Deck, OriginLine};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
@@ -14,7 +17,7 @@ use model_normalize_ngspice::{
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
-    bind_ordered_actuals, rewrite_parameter_symbols,
+    bind_ordered_actuals, lower_spice_expression, rewrite_parameter_symbols,
     source_dialect::{DialectContext, SourceDialect, model_mapping::Device},
     validate_simetrix_parameter_name,
 };
@@ -167,47 +170,83 @@ pub(super) fn inner(expression: &str) -> &str {
         .unwrap_or_else(|| expression.trim())
 }
 
-fn bind_values(
-    text: &str,
-    language: SourceDialect,
+struct BoundCard {
+    text: String,
+    value_start: Option<usize>,
+}
+
+impl BoundCard {
+    fn unmodeled(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            value_start: None,
+        }
+    }
+
+    fn bind(
+        self,
+        context: DialectContext,
+        scope: &Scope,
+        limit: usize,
+        budget: &WorkBudget,
+    ) -> Result<String> {
+        if let Some(offset) = self.value_start {
+            // The declaration-aware reference parser owns the model boundary.
+            // No structural terminal or model name enters the expression pass.
+            map_value_tail(&self.text, offset, limit, budget, |value, remaining| {
+                let value = lower_spice_expression(value, context, remaining, budget)?;
+                bind_value_fields(&value, scope, remaining, budget)
+            })
+        } else {
+            map_values(
+                &self.text,
+                context.language,
+                limit,
+                budget,
+                |value, remaining| bind_value_fields(value, scope, remaining, budget),
+            )
+        }
+    }
+}
+
+fn bind_value_fields(
+    value: &str,
     scope: &Scope,
-    limit: usize,
+    remaining: usize,
     budget: &WorkBudget,
 ) -> Result<String> {
-    map_values(text, language, limit, budget, |value, remaining| {
-        // Explicit braces make standalone positional parameters native values;
-        // the common expression scanner handles expressions without renaming
-        // node/current probes, function names or assignment destinations.
-        budget.charge(Resource::EvaluationSteps, value.len())?;
-        let value = scope.calls(value)?;
-        budget.charge(Resource::EmittedBytes, value.len())?;
-        let tokens = statement_token_spans(&value)?;
-        let names = &scope.names;
-        let mut output = String::new();
-        let mut previous = 0;
-        for (index, range) in tokens.iter().enumerate() {
-            output.push_str(&value[previous..range.start]);
-            let word = &value[range.clone()];
-            let assignment = tokens
-                .get(index + 1)
-                .is_some_and(|next| &value[next.clone()] == "=");
-            if assignment {
-                output.push_str(word);
-            } else if let Some(alias) = names.get(&word.to_ascii_uppercase()) {
-                budget.charge(Resource::EmittedBytes, alias.len().saturating_add(2))?;
-                write!(output, "{{{alias}}}")?;
-            } else {
-                output.push_str(&rewrite_parameter_symbols(word, names, true, budget)?);
-            }
-            previous = range.end;
+    // Explicit braces make standalone positional parameters native values;
+    // the common expression scanner handles expressions without renaming
+    // node/current probes, function names or assignment destinations.
+    budget.charge(Resource::EvaluationSteps, value.len())?;
+    let value = scope.calls(value)?;
+    budget.charge(Resource::EmittedBytes, value.len())?;
+    let tokens = statement_token_spans(&value)?;
+    let names = &scope.names;
+    let mut output = String::new();
+    let mut previous = 0;
+    for (index, range) in tokens.iter().enumerate() {
+        output.push_str(&value[previous..range.start]);
+        let word = &value[range.clone()];
+        let assignment = tokens
+            .get(index + 1)
+            .is_some_and(|next| &value[next.clone()] == "=");
+        if assignment {
+            output.push_str(word);
+        } else if let Some(alias) = names.get(&word.to_ascii_uppercase()) {
+            budget.charge(Resource::EmittedBytes, alias.len().saturating_add(2))?;
+            write!(output, "{{{alias}}}")?;
+        } else {
+            output.push_str(&rewrite_parameter_symbols(word, names, true, budget)?);
         }
-        output.push_str(&value[previous..]);
-        ensure!(
-            output.len() <= remaining,
-            "HSPICE expression binding byte budget exceeded"
-        );
-        Ok(output)
-    })
+        previous = range.end;
+    }
+    output.push_str(&value[previous..]);
+    ensure!(
+        output.len() <= remaining,
+        "HSPICE expression binding byte budget exceeded"
+    );
+    Ok(output)
 }
 
 fn multiplier_card(text: &str, factor: Option<&str>) -> Result<String> {
@@ -232,7 +271,7 @@ fn multiplier_card(text: &str, factor: Option<&str>) -> Result<String> {
     ensure!(
         matches!(
             device,
-            b'R' | b'C' | b'L' | b'I' | b'G' | b'F' | b'D' | b'M'
+            b'R' | b'C' | b'L' | b'I' | b'G' | b'F' | b'D' | b'M' | b'Q'
         ) || current_behavioral,
         "unqualified multiplier on HSPICE device {command}"
     );
@@ -586,23 +625,44 @@ impl<'a> Binder<'a> {
         Ok(selected)
     }
 
+    fn bjt_reference(&self, scope: usize, text: &str) -> Result<std::ops::Range<usize>> {
+        let (prefix, _) = positional_prefix(text);
+        let mut selected = None;
+        for (name, end) in prefix.iter().skip(4).take(2) {
+            if self
+                .candidates(scope, &name.to_ascii_uppercase(), false)?
+                .first()
+                .is_some_and(|candidate| candidate.model.selection.mapping.letter == 'Q')
+            {
+                ensure!(
+                    selected.replace(end - name.len()..*end).is_none(),
+                    "ambiguous BJT model/substrate reference {text}"
+                );
+            }
+        }
+        selected.context("missing or unknown BJT model reference")
+    }
+
     fn model_reference(
         &mut self,
         scope: usize,
         text: &str,
         language: SourceDialect,
-    ) -> Result<String> {
+    ) -> Result<BoundCard> {
         let Some(kind) = text.as_bytes().first().map(u8::to_ascii_uppercase) else {
-            return Ok(text.to_owned());
+            return Ok(BoundCard::unmodeled(text));
         };
-        if !matches!(kind, b'D' | b'M' | b'R' | b'C' | b'L' | b'S' | b'W' | b'A') {
-            return Ok(text.to_owned());
+        if !matches!(
+            kind,
+            b'D' | b'M' | b'R' | b'C' | b'L' | b'S' | b'W' | b'A' | b'Q'
+        ) {
+            return Ok(BoundCard::unmodeled(text));
         }
         let spans = statement_token_spans(text)?;
         let range = match kind {
             b'R' | b'C' | b'L' => {
                 let Some(range) = self.passive_reference(scope, text, language, &spans)? else {
-                    return Ok(text.to_owned());
+                    return Ok(BoundCard::unmodeled(text));
                 };
                 range
             }
@@ -611,6 +671,7 @@ impl<'a> Binder<'a> {
             b'A' if language == SourceDialect::Pspice => {
                 spans.last().context("missing switch model")?.clone()
             }
+            b'Q' => self.bjt_reference(scope, text)?,
             b'A' => anyhow::bail!("unqualified code model occurrence {text}"),
             _ => spans
                 .get(match kind {
@@ -663,6 +724,7 @@ impl<'a> Binder<'a> {
             model.alias.clone()
         };
         let mut output = text.to_owned();
+        let value_start = (kind == b'Q').then_some(range.start + replacement.len());
         output.replace_range(range, &replacement);
         if let Some(temperature) = instance_temperature
             && model_translate_simplis::syntax::simple_assignment_value(text, "TEMP")?.is_none()
@@ -671,7 +733,10 @@ impl<'a> Binder<'a> {
                 .charge(Resource::EmittedBytes, temperature.len().saturating_add(8))?;
             write!(output, " TEMP={{{temperature}}}")?;
         }
-        Ok(output)
+        Ok(BoundCard {
+            text: output,
+            value_start,
+        })
     }
 
     fn call_actuals(&mut self, fields: &str, line: usize, caller: &Scope) -> Result<Parameters> {
@@ -886,9 +951,9 @@ impl<'a> Binder<'a> {
             return Ok(transfer);
         }
         self.bind_waveform(line, names)?;
-        let language = self.contexts[line].language;
-        let bound = self.model_reference(owner, text, language)?;
-        let bound = bind_values(&bound, language, names, self.limit, self.budget)?;
+        let context = self.contexts[line];
+        let bound = self.model_reference(owner, text, context.language)?;
+        let bound = bound.bind(context, names, self.limit, self.budget)?;
         multiplier_card(&bound, multiplier)
     }
 

@@ -507,6 +507,16 @@ fn map_values(
             _ => text.len(),
         },
     };
+    map_value_tail(text, offset, limit, budget, map)
+}
+
+fn map_value_tail(
+    text: &str,
+    offset: usize,
+    limit: usize,
+    budget: &WorkBudget,
+    mut map: impl FnMut(&str, usize) -> Result<String>,
+) -> Result<String> {
     let mut output = text[..offset].to_owned();
     let mapped = map(&text[offset..], limit.saturating_sub(offset))?;
     budget.charge(
@@ -640,7 +650,8 @@ fn validate_device(
                     | b'D'
                     | b'M'
             ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W')
-                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K'),
+                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
+                || language == SourceDialect::Simetrix && kind == b'Q',
             "HSPICE device {command} requires qualified model/device lowering"
         );
         if language == SourceDialect::Hspice && kind == b'D' {

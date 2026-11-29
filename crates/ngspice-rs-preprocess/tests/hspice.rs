@@ -1,3 +1,6 @@
+mod classic_bjt_reference;
+mod prepared_diode;
+
 use anyhow::{Context, Result, ensure};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, LibraryInput, LibrarySimulator, Options, ParsedLibrary,
@@ -2635,10 +2638,7 @@ fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() 
 #[test]
 fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> Result<()> {
     use model_kernel_diode::{Instance, MODEL_FAMILY, compile_simetrix};
-    use model_normalize_ngspice::{
-        linked_source::{RootKind, SourceDialect},
-        parameter_scope::ModelLibrary,
-    };
+    use model_normalize_ngspice::linked_source::SourceDialect;
     use model_preprocess_simplis::source_dialect::model_mapping::Device;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
@@ -2661,7 +2661,7 @@ fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> R
             .any(|s| s.context.language == SourceDialect::Hspice
                 && s.mapping.device == Device::Diode3)
     );
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let library = prepared_diode::linked_library(&bundle)?;
     let mut temperatures_and_currents = Vec::new();
     for model in library
         .models
@@ -2751,6 +2751,41 @@ X2 p2 q2 0 cell tt=47
             (actual + 1. / resistance).abs() < 1e-12,
             "{observed:?}\n{text}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_legacy_bjt_reference_survives_mixed_resource_binding() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let fixtures = Path::new("tests/fixtures/runtime-builtins");
+    for name in ["global-model", "instance-model", "instance-precedence"] {
+        let fixture = fs::read_to_string(fixtures.join(format!("{name}.net")))?;
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end") && !line.starts_with(".temp "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix BJT temperature\n.temp 85\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert!(
+            bundle
+                .model_selections
+                .iter()
+                .all(|selection| selection.mapping.device == Device::GummelPoonLegacy)
+        );
+        classic_bjt_reference::measured_classic_bjt_temperatures(
+            &bundle, fixtures, name, 1e-10, 1e-7,
+        )?;
     }
     Ok(())
 }
