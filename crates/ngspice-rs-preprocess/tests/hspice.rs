@@ -2789,3 +2789,65 @@ fn simetrix_legacy_bjt_reference_survives_mixed_resource_binding() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let fixtures = Path::new("tests/fixtures/jfet-temperature");
+    for temperature in [27, 65, 85] {
+        let fixture = fs::read_to_string(fixtures.join(format!("temp-{temperature}.net")))?;
+        let foreign = fixture
+            .lines()
+            .filter(|line| {
+                let command = line.trim().to_ascii_lowercase();
+                !matches!(command.as_str(), ".op" | ".end") && !command.starts_with(".temp ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            format!("Mixed SIMetrix JFET\n.temp {temperature}\n.inc sim.lib\n.end\n"),
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert_eq!(bundle.model_selections.len(), 8);
+        assert!(
+            bundle
+                .model_selections
+                .iter()
+                .all(|selection| selection.mapping.device == Device::Jfet1)
+        );
+        let reference = fs::read_to_string(fixtures.join(format!("temp-{temperature}.csv")))?;
+        let mut rows = reference.lines();
+        let probes = rows
+            .next()
+            .context("missing reference header")?
+            .split(',')
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = rows
+            .next()
+            .context("missing reference values")?
+            .split(',')
+            .skip(1)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(dir.path(), text, &format!("op\nwrdata actual.dat {probes}"))?;
+        let observed = values(dir.path(), "actual.dat")?;
+        assert_eq!(observed[0].len(), expected.len() + 1);
+        for (&actual, expected) in observed[0][1..].iter().zip(expected) {
+            ensure!(
+                (actual - expected).abs() <= 1e-13 + expected.abs() * 1e-3,
+                "{temperature} C: {actual} != {expected}\n{text}"
+            );
+        }
+    }
+    Ok(())
+}

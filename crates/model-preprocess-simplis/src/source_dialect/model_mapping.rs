@@ -51,6 +51,7 @@ pub enum ModelTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum Device {
     NativeDiode,
+    Jfet1,
     LtspiceDiode,
     LtspiceVoltageSwitch,
     NativeCapacitor,
@@ -90,6 +91,7 @@ impl Device {
     const fn letter(self) -> char {
         match self {
             Self::NativeDiode | Self::LtspiceDiode | Self::Diode1 | Self::Diode3 => 'D',
+            Self::Jfet1 => 'J',
             Self::NativeCapacitor | Self::PspiceNonlinearCapacitor => 'C',
             Self::NativeInductor | Self::PspiceNonlinearInductor => 'L',
             Self::NativeVoltageSwitch
@@ -136,6 +138,7 @@ impl Device {
             | Self::Diode1
             | Self::Resistor
             | Self::Mos1
+            | Self::Jfet1
             | Self::GummelPoonLegacy
             | Self::GummelPoonNative => 1,
             Self::HspiceResistor | Self::Mos2 => 2,
@@ -382,6 +385,7 @@ fn builtin(key: &ModelKey) -> Option<Device> {
     match (key.model_type.as_str(), level) {
         ("D", 0 | 1) => Some(Device::Diode1),
         ("D", 3) => Some(Device::Diode3),
+        ("NJF" | "PJF", 0 | 1) => Some(Device::Jfet1),
         ("R" | "RES", 0 | 1) => Some(Device::Resistor),
         ("R" | "RES", 2) => Some(Device::HspiceResistor),
         ("NMOS" | "PMOS", 0 | 1) => Some(Device::Mos1),
@@ -406,7 +410,7 @@ fn builtin(key: &ModelKey) -> Option<Device> {
 fn known_family(name: &str) -> bool {
     matches!(
         name,
-        "D" | "R" | "RES" | "NMOS" | "PMOS" | "NPN" | "PNP" | "LPNP" | "HICUM_211"
+        "D" | "R" | "RES" | "NMOS" | "PMOS" | "NPN" | "PNP" | "LPNP" | "HICUM_211" | "NJF" | "PJF"
     )
 }
 
@@ -708,6 +712,9 @@ impl MappingTable {
 
     fn positional_fields(&self, family: &str) -> Vec<&'static str> {
         let mut fields = vec!["LEVEL", "VERSION", "VLEVEL"];
+        if matches!(family, "NJF" | "PJF") {
+            fields.push("XTI");
+        }
         if family == "D"
             || self
                 .family_mappings(family)
@@ -842,6 +849,10 @@ fn resolve_version(device: Device, version: Option<&str>) -> Result<Option<Strin
             Some("4.7" | "4.70" | "4.7.0") => "4.70",
             Some(other) => bail!("unsupported BSIM4 source VERSION={other}"),
         },
+        Device::Jfet1 => {
+            ensure!(version.is_none(), "unqualified JFET source VERSION");
+            return Ok(None);
+        }
         Device::GummelPoonLegacy | Device::GummelPoonNative => {
             ensure!(
                 version.is_none(),
@@ -1141,8 +1152,8 @@ impl ModelSelection {
     /// Unsupported device family, version or access letter.
     pub fn lower(&self) -> Result<String> {
         use Device::{
-            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Mos1, Mos2,
-            Mos3, Mos17, Resistor, Vbic,
+            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Jfet1, Mos1,
+            Mos2, Mos3, Mos17, Resistor, Vbic,
         };
         ensure!(
             !matches!(
@@ -1163,6 +1174,14 @@ impl ModelSelection {
             Diode1 => (model_kernel_diode::MODEL_FAMILY, 1),
             Diode3 => ("D", device.source_level()),
             Resistor => ("R", 0),
+            Jfet1 => {
+                ensure!(
+                    matches!(original_family.as_str(), "NJF" | "PJF"),
+                    "mapped JFET type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family.as_str(), 1)
+            }
             Mos1 | Mos2 | Mos3 | Mos17 | Bsim3Berkeley | Bsim4 => {
                 ensure!(
                     matches!(original_family.as_str(), "NMOS" | "PMOS"),
@@ -1198,7 +1217,7 @@ impl ModelSelection {
         let needs_level = self.declared_level.is_some()
             || matches!(
                 device,
-                Diode1 | Diode3 | GummelPoonLegacy | GummelPoonNative
+                Diode1 | Diode3 | Jfet1 | GummelPoonLegacy | GummelPoonNative
             )
             || self.mapping.origin != SelectionOrigin::Builtin;
         let native_version = self.effective_version.as_deref();

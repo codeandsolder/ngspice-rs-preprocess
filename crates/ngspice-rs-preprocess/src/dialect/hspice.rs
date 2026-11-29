@@ -502,7 +502,7 @@ fn map_values(
             Some(b'R' | b'C' | b'L' | b'V' | b'I' | b'B') => start(3),
             Some(kind @ (b'E'..=b'H')) => controlled_value_start(text, &ranges, *kind, language)?,
             Some(b'D') => start(4),
-            Some(b'W') => start(5),
+            Some(b'W' | b'J') => start(5),
             Some(b'K') => ranges.last().map_or(text.len(), |range| range.start),
             _ => text.len(),
         },
@@ -651,7 +651,7 @@ fn validate_device(
                     | b'M'
             ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W')
                 || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
-                || language == SourceDialect::Simetrix && kind == b'Q',
+                || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
         );
         if language == SourceDialect::Hspice && kind == b'D' {

@@ -271,7 +271,7 @@ fn multiplier_card(text: &str, factor: Option<&str>) -> Result<String> {
     ensure!(
         matches!(
             device,
-            b'R' | b'C' | b'L' | b'I' | b'G' | b'F' | b'D' | b'M' | b'Q'
+            b'R' | b'C' | b'L' | b'I' | b'G' | b'F' | b'D' | b'M' | b'Q' | b'J'
         ) || current_behavioral,
         "unqualified multiplier on HSPICE device {command}"
     );
@@ -654,7 +654,7 @@ impl<'a> Binder<'a> {
         };
         if !matches!(
             kind,
-            b'D' | b'M' | b'R' | b'C' | b'L' | b'S' | b'W' | b'A' | b'Q'
+            b'D' | b'M' | b'R' | b'C' | b'L' | b'S' | b'W' | b'A' | b'Q' | b'J'
         ) {
             return Ok(BoundCard::unmodeled(text));
         }
@@ -676,7 +676,7 @@ impl<'a> Binder<'a> {
             _ => spans
                 .get(match kind {
                     b'D' => 3,
-                    b'W' => 4,
+                    b'W' | b'J' => 4,
                     _ => 5,
                 })
                 .context("missing device model")?

@@ -41,8 +41,9 @@ pub(super) fn project(
         .iter()
         .filter_map(|(&row, selection)| {
             (selection.context.language == SourceDialect::Simetrix
-                && instance_temperature_family(selection.mapping.device))
-            .then_some(row)
+                && (instance_temperature_family(selection.mapping.device)
+                    || selection.mapping.device == Device::Jfet1))
+                .then_some(row)
         })
         .collect::<BTreeSet<_>>();
     let mapped = project_simetrix_occurrence_rows(&input.bytes, &dialects, 25.0, budget)?;
@@ -71,6 +72,7 @@ pub(super) fn lower_model(
         matches!(
             selection.mapping.device,
             Device::Diode1
+                | Device::Jfet1
                 | Device::Diode3
                 | Device::Resistor
                 | Device::GummelPoonLegacy
@@ -80,6 +82,17 @@ pub(super) fn lower_model(
         "SIMetrix {:?} requires qualified occurrence topology lowering",
         selection.mapping.device
     );
+    if selection.mapping.device == Device::Jfet1 {
+        for field in &selection.card.parameters {
+            ensure!(
+                !["T_ABS", "T_REL_GLOBAL", "T_REL_LOCAL", "T_MEASURED"]
+                    .iter()
+                    .any(|name| field.name.eq_ignore_ascii_case(name)),
+                "unqualified SIMetrix JFET model temperature policy {}",
+                field.name
+            );
+        }
+    }
     let native = selection.lower()?;
     let card = parse_model_card(&native, statement.first_line, &[])?;
     let text = models::render(&card, &card.name, budget, |value| {
