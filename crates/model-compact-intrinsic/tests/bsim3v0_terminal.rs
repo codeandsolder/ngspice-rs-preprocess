@@ -181,67 +181,86 @@ fn native_terminal_redistribution_and_physical_jacobian() -> TestResult {
                 );
             }
             conservation(&sample)?;
-            // Differentiate the actual conserved physical residual, including
-            // Isub, rather than the native incomplete AC/Newton matrices.
-            let step = 1e-5;
-            for column in 0..4 {
-                let mut lower = voltage;
-                let mut upper = voltage;
-                let mut lower_half = voltage;
-                let mut upper_half = voltage;
-                lower[column] -= step;
-                upper[column] += step;
-                lower_half[column] -= step * 0.5;
-                upper_half[column] += step * 0.5;
-                let low = evaluate(&model, lower)?.terminal;
-                let high = evaluate(&model, upper)?.terminal;
-                let low_half = evaluate(&model, lower_half)?.terminal;
-                let high_half = evaluate(&model, upper_half)?.terminal;
-                let low_half_storage = low_half.storage.ok_or("low half storage")?;
-                let high_half_storage = high_half.storage.ok_or("high half storage")?;
-                let low_storage = low.storage.ok_or("low storage")?;
-                let high_storage = high.storage.ok_or("high storage")?;
-                let storage = sample.terminal.storage.as_ref().ok_or("storage")?;
-                for row in 0..4 {
-                    // Richardson extrapolation suppresses the leading O(h²)
-                    // central-difference error. Account for subtraction
-                    // roundoff using the actual terminal-current scale.
-                    let di_coarse = (high.current[row] - low.current[row]) / (2. * step);
-                    let di_fine = (high_half.current[row] - low_half.current[row]) / step;
-                    let di = 4.0_f64.mul_add(di_fine, -di_coarse) / 3.;
-                    let dq_coarse =
-                        (high_storage.charge[row] - low_storage.charge[row]) / (2. * step);
-                    let dq_fine =
-                        (high_half_storage.charge[row] - low_half_storage.charge[row]) / step;
-                    let dq = 4.0_f64.mul_add(dq_fine, -dq_coarse) / 3.;
-                    let roundoff_i =
-                        64. * f64::EPSILON * high.current[row].abs().max(low.current[row].abs())
-                            / step;
-                    let roundoff_q = 64.
-                        * f64::EPSILON
-                        * high_storage.charge[row]
-                            .abs()
-                            .max(low_storage.charge[row].abs())
-                        / step;
-                    close(
-                        &format!("current partial {voltage:?} [{row},{column}]"),
-                        sample.terminal.conductance[row][column],
-                        di,
-                        3e-5,
-                        1e-17 + roundoff_i,
-                    );
-                    close(
-                        &format!("charge partial {voltage:?} [{row},{column}]"),
-                        storage.capacitance[row][column],
-                        dq,
-                        3e-5,
-                        1e-22 + roundoff_q,
-                    );
-                }
-            }
+            jacobian(&model, voltage, &sample)?;
             count += 1;
         }
         assert_eq!(count, 36);
+    }
+    Ok(())
+}
+
+fn derivative([lo, hi, lo_half, hi_half]: [f64; 4], step: f64) -> (f64, f64) {
+    let coarse = (hi - lo) / (2. * step);
+    let fine = (hi_half - lo_half) / step;
+    (
+        4.0_f64.mul_add(fine, -coarse) / 3.,
+        64. * f64::EPSILON * hi.abs().max(lo.abs()) / step,
+    )
+}
+
+fn jacobian(
+    model: &Bsim3V0InstanceSetup,
+    voltage: [f64; 4],
+    sample: &Bsim3V0TerminalSample,
+) -> TestResult {
+    // Differentiate the actual conserved physical residual, including
+    // Isub, rather than the native incomplete AC/Newton matrices.
+    let step: f64 = 1e-5;
+    for column in 0..4 {
+        let mut lower = voltage;
+        let mut upper = voltage;
+        let mut lower_half = voltage;
+        let mut upper_half = voltage;
+        lower[column] -= step;
+        upper[column] += step;
+        lower_half[column] = step.mul_add(-0.5, lower_half[column]);
+        upper_half[column] = step.mul_add(0.5, upper_half[column]);
+        let low = evaluate(model, lower)?.terminal;
+        let high = evaluate(model, upper)?.terminal;
+        let low_half = evaluate(model, lower_half)?.terminal;
+        let high_half = evaluate(model, upper_half)?.terminal;
+        let low_half_storage = low_half.storage.ok_or("low half storage")?;
+        let high_half_storage = high_half.storage.ok_or("high half storage")?;
+        let low_storage = low.storage.ok_or("low storage")?;
+        let high_storage = high.storage.ok_or("high storage")?;
+        let storage = sample.terminal.storage.as_ref().ok_or("storage")?;
+        for row in 0..4 {
+            // Richardson extrapolation suppresses the leading O(h²)
+            // central-difference error. Account for subtraction
+            // roundoff using the actual terminal-current scale.
+            let (di, roundoff_i) = derivative(
+                [
+                    low.current[row],
+                    high.current[row],
+                    low_half.current[row],
+                    high_half.current[row],
+                ],
+                step,
+            );
+            let (dq, roundoff_q) = derivative(
+                [
+                    low_storage.charge[row],
+                    high_storage.charge[row],
+                    low_half_storage.charge[row],
+                    high_half_storage.charge[row],
+                ],
+                step,
+            );
+            close(
+                &format!("current partial {voltage:?} [{row},{column}]"),
+                sample.terminal.conductance[row][column],
+                di,
+                3e-5,
+                1e-17 + roundoff_i,
+            );
+            close(
+                &format!("charge partial {voltage:?} [{row},{column}]"),
+                storage.capacitance[row][column],
+                dq,
+                3e-5,
+                1e-22 + roundoff_q,
+            );
+        }
     }
     Ok(())
 }

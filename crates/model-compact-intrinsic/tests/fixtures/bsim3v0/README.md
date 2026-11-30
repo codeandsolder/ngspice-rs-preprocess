@@ -149,3 +149,17 @@ before removing it and compare the conservative physical terminal law.
 The 180 noise points invoke the original C noise routine with unity
 transfer and thermal conversion 4*k*T*G. The harness does not implement
 the flicker or channel-noise laws.
+
+## Charge-deficit witnesses
+
+```sh
+uv run --no-project python .github/scripts/generate_bsim3v0_nqs_oracle.py \
+  --oracle /path/to/bsim3v0_prepare_oracle
+```
+
+The six matrices exercise both polarities, CAPMOD 0/1/2, three XPART
+partitions, temperature, multiplicity, forward/reverse bias and ELM=0.
+The direct native load in MODEINITSMSIG records Qcheq and Gtau, without
+integrating history: its two NQS companion calls receive zero geq/ceq
+only in this mode. Six independent perturbations per point supply
+derivatives of the physical native equilibrium and rate.
