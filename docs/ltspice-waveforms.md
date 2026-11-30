@@ -115,8 +115,12 @@ diagnostic; no arbitrary time tolerance is applied.
 
 ## Runtime trigger control
 
-`TRIGGER expression` and `TRIGGER=expression` wrap any of the prepared
-LTspice PWL, repeated PWL, PULSE, SINE and EXP forcing laws. The control
+`TRIGGER expression` and `TRIGGER=expression` wrap the prepared LTspice **voltage-source** PWL, repeated PWL, PULSE,
+SINE and EXP forcing laws. Independent current sources instead ignore the
+entire suffix beginning at TRIGGER, including malformed control expressions
+and later DC/AC options; options preceding TRIGGER remain effective. This
+source-kind distinction was independently measured across all five families
+in LTspice 24.0.12 and is handled before consumer binding. The control
 is a scoped runtime function call: its emitted definition participates
 in ordinary expression, intrinsic, macro and current-read normalization,
 with no artificial electrical device. Occurrence parameter binding
