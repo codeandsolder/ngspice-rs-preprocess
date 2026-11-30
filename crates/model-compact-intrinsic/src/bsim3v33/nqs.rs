@@ -1,4 +1,4 @@
-//! BSIM3 v3.3 charge relaxation (b3ld.c/b3acld.c).
+//! Shared BSIM3 charge relaxation (b3ld.c/b3acld.c and b3v32ld.c/b3v32acld.c).
 //!
 //! The caller owns the state coordinate, initialization and integration. The
 //! constitutive evaluator is history-free, including its exact first derivatives.

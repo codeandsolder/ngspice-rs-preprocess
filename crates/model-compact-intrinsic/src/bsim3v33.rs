@@ -175,7 +175,6 @@ pub struct PreparedInstance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeMode {
     QuasiStatic,
-    UnqualifiedRevision(Bsim3Revision),
     CapMod(i32),
     DisabledPartition,
     NonQuasiStatic { nqs_mod: i32, acnqs_mod: i32 },
@@ -221,10 +220,6 @@ impl ChargeMode {
     pub fn require(self) -> Result<()> {
         match self {
             Self::QuasiStatic => Ok(()),
-            Self::UnqualifiedRevision(revision) => Err(Error::unsupported(
-                format!("BSIM3 {revision:?} non-quasi-static storage is not yet qualified"),
-                "src/spicelib/devices/bsim3v32/b3v32ld.c",
-            )),
             Self::CapMod(cap_mod) => Err(Error::unsupported(
                 format!("BSIM3 capMod={cap_mod} charge model (requires capMod 0–3)"),
                 "src/spicelib/devices/bsim3/b3ld.c (charge model selector)",
@@ -282,13 +277,9 @@ impl PreparedInstance {
         } else if self.model.values.xpart.value < 0. {
             ChargeMode::DisabledPartition
         } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
-            if self.model.revision() == Bsim3Revision::V33 {
-                ChargeMode::NonQuasiStatic {
-                    nqs_mod: self.setup.nqs_mod,
-                    acnqs_mod: self.setup.acnqs_mod,
-                }
-            } else {
-                ChargeMode::UnqualifiedRevision(self.model.revision())
+            ChargeMode::NonQuasiStatic {
+                nqs_mod: self.setup.nqs_mod,
+                acnqs_mod: self.setup.acnqs_mod,
             }
         } else {
             ChargeMode::QuasiStatic

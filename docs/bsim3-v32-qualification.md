@@ -1,6 +1,6 @@
 # BSIM3 v3.2 release qualification
 
-The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The DC, junction, quasi-static storage and noise laws below are independent physical stages, not claims of a complete device kernel.
+The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The DC, junction, quasi-static and non-quasi-static storage and noise laws below are independent physical stages, not claims of a complete device kernel.
 
 ## Qualified physical stages
 
@@ -32,6 +32,12 @@ CAPMOD 0–3 and nonnegative XPART are supported for all four releases when NQSM
 
 `.github/scripts/generate_bsim3v32_noise_oracle.py` produces 2,048 full-device noise cases in `tests/fixtures/bsim3v32-device-noise.tsv`, using the native simulator noise analysis and a unit current-sense output. Channel and flicker spectra are compared through the actual prepared device's intermediates, for every release, CAPMOD and allowed NOIMOD, both polarities, two temperatures, four biases and two frequencies. This supplements rather than replaces the standalone 864-case source-law oracle.
 
+## Native non-quasi-static charge relaxation
+
+NQSMOD=1 uses the shared augmented drift/diffusion relaxation and mobile-charge partition law, with the physical internal deficit coordinate and independent terminal overlap/junction storage. All four v3.2 releases use the same relaxation equation as v3.3 NQSMOD=1, including the native instance-level tconst recomputation. v3.2 has no ACNQSMOD source selector and does not use the v3.3-only filtered transport law.
+
+The reproducible generator `.github/scripts/generate_bsim3v32_nqs_oracle.py` records 9,216 native AC excitation/frequency cases, 3,072 independently differentiated charge rows and 2,688 transient samples from 384 independent ramps. AC covers all four releases, both polarities, 27 and 85 °C, all CAPMOD and XPART values, four biases, all four excitation columns and three frequencies (1 MHz, 1 GHz, 1 THz). Native QS and NQS devices and the internal charge node are observed in the same deck. At each bias the relaxation rate is extracted from the complex charge-node ratio and the physical drain fraction from the real relaxation currents relative to the QS baseline, using the best-conditioned response. The independent fourth-order central difference of native QS minus instantaneous NQS charges determines the physical equilibrium-charge gradient; the derivative of the native NQS terminal charges gives instantaneous capacitance. The Rust augmented Jacobian is compared against these derivatives before testing AC. Raw native AC and charge-node witnesses remain unchanged, and the historical native analytic charge-gradient discrepancy is corrected only in the independently reconstructed physical AC reference. The raw native stamp is also reconstructed using its own measured charge node and checked against the native terminal response. The transient test integrates the affine deficit equation independently with trapezoid steps, compares the native charge-node trajectory and all four terminal currents, and does not consume native internal states as integration input.
+
 ## Remaining qualification
 
-NQS remains explicitly unqualified in v3.2. Native transient trajectories, nonnative ACM geometry, complete prepared artifact and circuit source dispatch remain. The artifact boundary must keep accepted model thermal history and accepted occurrence setup history separate from speculative numeric preparation; repeating a candidate must neither accumulate junction densities nor apply LMLT again. The native NQS drift/diffusion relaxation and partition equations should share the existing physical NQS machinery after independent revision-specific qualification, with no v3.3-only ACNQSMOD interpretation.
+ACM geometry and complete prepared artifact and circuit source dispatch remain. The artifact boundary must keep accepted model thermal history and accepted occurrence setup history separate from speculative numeric preparation; repeating a candidate must neither accumulate junction densities nor apply LMLT again. The current kernel noise capability remains restricted to quasi-static mode; NQS-specific noise injection and complete source dispatch need separate qualification.
