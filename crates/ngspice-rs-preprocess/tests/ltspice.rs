@@ -1357,3 +1357,150 @@ fn file_waveforms_reject_malformed_or_unavailable_samples() -> Result<()> {
     }
     Ok(())
 }
+
+fn check_repeat_witnesses(witnesses: &str, count: usize) -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(dir.path().join("wave.txt"), "0 1\n1 3\n2 2\n")?;
+    let mut cases = 0;
+    let mut failures = Vec::new();
+    for line in witnesses.lines() {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let [name, source, values] = fields.as_slice() else {
+            anyhow::bail!("invalid repeat witness {line}");
+        };
+        let outcome = (|| -> Result<()> {
+            fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+            let bundle =
+                prepared(&root, InputFormat::LtspiceDeck).with_context(|| (*name).to_owned())?;
+            let [wave] = bundle.waveforms.as_slice() else {
+                anyhow::bail!("missing repeat waveform {name}");
+            };
+            let bound = wave
+                .resolve(parse_spice_constant)
+                .with_context(|| (*name).to_owned())?;
+            let Forcing::StructuredPwl(program) = &bound.forcing else {
+                anyhow::bail!("missing structured PWL for {name}");
+            };
+            near(bound.dc, program.value_at(0., true)?)?;
+            for (index, expected) in values.split(',').enumerate() {
+                let time = f64::from(u32::try_from(index)?) * 0.5;
+                let expected = expected.parse::<f64>()?;
+                for right in [false, true] {
+                    near(program.value_at(time, right)?, expected)
+                        .with_context(|| format!("{name} at {time}: {source}"))?;
+                }
+            }
+            let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+                serde_json::from_slice(&serde_json::to_vec(wave)?)?;
+            assert_eq!(&decoded, wave);
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            failures.push(format!("{name}: {error:#}"));
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, count);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn structured_pwl_matches_independent_repeat_witnesses() -> Result<()> {
+    check_repeat_witnesses(include_str!("fixtures/ltspice/repeat-witnesses.tsv"), 56)
+}
+
+#[test]
+fn structured_pwl_matches_random_repeat_witnesses() -> Result<()> {
+    check_repeat_witnesses(
+        include_str!("fixtures/ltspice/repeat-random-witnesses.tsv"),
+        35,
+    )
+}
+
+#[test]
+fn structured_pwl_is_compact_and_supports_exact_indexed_events() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\nV1 a 0 PWL REPEAT FOR 1000000000 REPEAT FOR 1000 (0 1 1 3 2 2) ENDREPEAT (+1 9) ENDREPEAT\nV2 b 0 PWL REPEAT FOREVER (0 1 1 3 2 2) ENDREPEAT\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let [finite, forever] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing compact repeat forcing");
+    };
+    let finite = finite.resolve(parse_spice_constant)?;
+    let Forcing::StructuredPwl(finite) = finite.forcing else {
+        anyhow::bail!("missing finite program");
+    };
+    assert!(finite.stored_nodes() < 32);
+    assert_eq!(finite.logical_knots(), Some(2_001_000_000_001));
+    let end = 2_001_000_000_000.;
+    let index = finite.lower_bound(end)?;
+    let last = finite.knot(index)?.context("missing finite endpoint")?;
+    near(last.time, end)?;
+    near(last.right, 9.)?;
+    assert!(finite.knot(index + 1)?.is_none());
+    near(finite.value_at(end + 1., true)?, 9.)?;
+    let forever = forever.resolve(parse_spice_constant)?;
+    let Forcing::StructuredPwl(forever) = forever.forcing else {
+        anyhow::bail!("missing unbounded program");
+    };
+    assert!(forever.stored_nodes() < 16);
+    assert_eq!(forever.logical_knots(), None);
+    let time = 2_000_000_000_001.;
+    let index = forever.lower_bound(time)?;
+    let event = forever.knot(index)?.context("missing distant event")?;
+    near(event.time, time)?;
+    near(event.right, 3.)?;
+    near(forever.value_at(time + 0.5, true)?, 2.5)?;
+    Ok(())
+}
+
+#[test]
+fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sections() -> Result<()>
+{
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\n.subckt cell p params: cycles=2 gain=1\nV1 p 0 PWL VALUE_SCALE_FACTOR={gain} REPEAT FOR {cycles} (0 1 1 3 2 2) ENDREPEAT (+1 9)\n.ends cell\nX1 a cell\nX2 b cell cycles=4 gain=2\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let [wave] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing symbolic repeat");
+    };
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("cell"))
+        .context("missing scope")?;
+    for (count, gain) in [(2., 1.), (4.9, 2.), (2., 1.)] {
+        let overrides = [(scope, "cycles", count), (scope, "gain", gain)];
+        let bound = wave.resolve(|value| library.evaluate_scalar(scope, value, &overrides))?;
+        let Forcing::StructuredPwl(program) = bound.forcing else {
+            anyhow::bail!("missing bound repeat program");
+        };
+        near(program.value_at(count.trunc() * 2. + 1., true)?, gain * 9.)?;
+        near(program.value_at(1., true)?, gain * 3.)?;
+    }
+    for source in [
+        "PWL REPEAT FOR 0 (0 1 1 3) ENDREPEAT",
+        "PWL REPEAT FOR .9 (0 1 1 3) ENDREPEAT",
+        "PWL REPEAT FOR 2 (0 1 1 3)",
+        "PWL REPEAT FOR 2 ENDREPEAT",
+        "PWL (0 1 1 3) ENDREPEAT",
+        "PWL REPEAT FOR 2 (-1 1 1 3) ENDREPEAT",
+        "PWL REPEAT FOR 2 (0 1 1 3) ENDREPEAT (1 8 2 9)",
+    ] {
+        fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+        assert!(
+            prepared(&root, InputFormat::LtspiceDeck).is_err(),
+            "{source}"
+        );
+    }
+    Ok(())
+}

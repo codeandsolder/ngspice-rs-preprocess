@@ -31,10 +31,51 @@ pub struct LtspicePoint {
     pub value: Scalar,
 }
 
+/// Ordered PWL coordinate and repeated-section declarations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "section", content = "fields", rename_all = "kebab-case")]
+pub enum LtspicePwlSection {
+    Points(Vec<LtspicePoint>),
+    Repeat {
+        count: LtspiceRepeatCount,
+        sections: Vec<Self>,
+    },
+}
+
+/// A repeat count remains symbolic until the source occurrence is bound.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum LtspiceRepeatCount {
+    Finite(Scalar),
+    Forever,
+}
+
+impl LtspicePwlSection {
+    fn map_scalars(&mut self, apply: &mut impl FnMut(&mut Scalar) -> Result<()>) -> Result<()> {
+        match self {
+            Self::Points(points) => {
+                for point in points {
+                    apply(&mut point.time)?;
+                    apply(&mut point.value)?;
+                }
+            }
+            Self::Repeat { count, sections } => {
+                if let LtspiceRepeatCount::Finite(count) = count {
+                    apply(count)?;
+                }
+                for section in sections {
+                    section.map_scalars(apply)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Ordered numeric PWL coordinate declarations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LtspicePwl {
-    pub points: Vec<LtspicePoint>,
+    pub sections: Vec<LtspicePwlSection>,
     pub time_scale: Scalar,
     pub value_scale: Scalar,
 }
@@ -248,9 +289,20 @@ impl LtspicePwl {
         let time_scale = scalar(&self.time_scale, resolve)?;
         let value_scale = scalar(&self.value_scale, resolve)?;
         ensure!(time_scale != 0., "LTspice PWL time scale must be nonzero");
+        if self
+            .sections
+            .iter()
+            .any(|section| matches!(section, LtspicePwlSection::Repeat { .. }))
+        {
+            return super::ltspice_pwl::compile(&self.sections, time_scale, value_scale, resolve);
+        }
         let mut previous = 0.;
-        let mut pairs = Vec::with_capacity(self.points.len());
-        for point in &self.points {
+        let mut pairs = Vec::new();
+        let points = self.sections.iter().flat_map(|section| match section {
+            LtspicePwlSection::Points(points) => points.as_slice(),
+            LtspicePwlSection::Repeat { .. } => &[],
+        });
+        for point in points {
             let time = scalar(&point.time, resolve)?;
             previous = if point.relative {
                 previous + time
@@ -375,9 +427,8 @@ impl LtspiceWaveform {
             Self::Pwl(pwl) => {
                 apply(&mut pwl.time_scale)?;
                 apply(&mut pwl.value_scale)?;
-                for point in &mut pwl.points {
-                    apply(&mut point.time)?;
-                    apply(&mut point.value)?;
+                for section in &mut pwl.sections {
+                    section.map_scalars(&mut apply)?;
                 }
             }
             Self::Sine(sine) => {

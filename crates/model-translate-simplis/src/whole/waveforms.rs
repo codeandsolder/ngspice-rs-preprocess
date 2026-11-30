@@ -282,7 +282,7 @@ impl Parsed {
     fn strict_native_reference(resolved: &ResolvedWaveform) -> bool {
         match &resolved.forcing {
             Forcing::Exponential(exp) => exp.native_reference().is_some(),
-            Forcing::ExponentialDefaults(_) => false,
+            Forcing::ExponentialDefaults(_) | Forcing::StructuredPwl(_) => false,
             Forcing::PiecewiseLinear { knots, repeat } => {
                 NativePwlReference::build(knots, *repeat, resolved.dc)
                     .is_ok_and(|reference| reference.is_continuous())
@@ -333,6 +333,7 @@ impl Parsed {
             Forcing::ExponentialDefaults(_) => {
                 bail!("exponential source requires bound transient timing")
             }
+            Forcing::StructuredPwl(_) => bail!("structured PWL requires typed execution"),
             Forcing::PiecewiseLinear { knots, repeat } => {
                 NativePwlReference::build(knots, *repeat, resolved.dc)?.write(&mut output)?;
             }

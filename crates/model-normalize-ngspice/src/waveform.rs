@@ -11,11 +11,15 @@ use serde::{Deserialize, Serialize};
 mod qspice;
 pub use qspice::{QspicePoint, QspiceWaveform};
 mod ltspice;
+mod ltspice_pwl;
 mod native;
+mod pwl_program;
 pub use ltspice::{
-    LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspiceSine, LtspiceWaveform,
+    LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
+    LtspiceSine, LtspiceWaveform,
 };
 pub use native::NativePwlReference;
+pub use pwl_program::PwlProgram;
 
 /// Scalar expressions use the emitted circuit's parameter grammar.
 pub type Scalar = String;
@@ -287,6 +291,7 @@ impl ExponentialDefaults {
 pub enum Forcing {
     Exponential(ExponentialForcing),
     ExponentialDefaults(ExponentialDefaults),
+    StructuredPwl(PwlProgram),
     PiecewiseLinear {
         knots: Vec<Knot>,
         repeat: Option<Repeat>,
@@ -671,6 +676,7 @@ impl Forcing {
     fn startup(&self) -> Result<f64> {
         let value = match self {
             Self::PiecewiseLinear { knots, repeat } => startup_pwl(knots, *repeat)?,
+            Self::StructuredPwl(program) => program.value_at(0., true)?,
             Self::Exponential(exponential) => exponential.startup(),
             Self::ExponentialDefaults(_) => {
                 anyhow::bail!("exponential startup requires bound transient timing")

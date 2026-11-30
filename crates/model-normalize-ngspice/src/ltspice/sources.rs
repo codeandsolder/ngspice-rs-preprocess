@@ -5,8 +5,8 @@ use crate::{
     linked_source::DataResources,
     model_card::parse_spice_constant,
     waveform::{
-        LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspiceSine, LtspiceWaveform,
-        PreparedWaveform, WaveformSpec,
+        LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
+        LtspiceSine, LtspiceWaveform, PreparedWaveform, WaveformSpec,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -302,7 +302,12 @@ fn file_name(raw: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn append_groups(text: &[u8], list: &Span, points: &mut Vec<LtspicePoint>) -> Result<()> {
+fn append_groups(
+    text: &[u8],
+    list: &Span,
+    points: &mut Vec<LtspicePoint>,
+    budget: &WorkBudget,
+) -> Result<()> {
     let mut cursor = list.start;
     while cursor < list.end {
         let (fields, close) = arguments(text, cursor)?;
@@ -310,6 +315,7 @@ fn append_groups(text: &[u8], list: &Span, points: &mut Vec<LtspicePoint>) -> Re
             fields.len() >= 2 && fields.len() % 2 == 0 && close < list.end,
             "invalid PWL coordinate pairs"
         );
+        budget.charge(Resource::GeneratedNodes, fields.len() / 2)?;
         for [time, value] in fields.as_chunks::<2>().0 {
             points.push(point(scalar(text, time)?, scalar(text, value)?));
         }
@@ -318,11 +324,92 @@ fn append_groups(text: &[u8], list: &Span, points: &mut Vec<LtspicePoint>) -> Re
     Ok(())
 }
 
+struct PwlParser<'a, F> {
+    text: &'a [u8],
+    tokens: &'a [Span],
+    index: usize,
+    end: usize,
+    budget: &'a WorkBudget,
+    load_file: &'a mut F,
+}
+
+impl<F: FnMut(&str) -> Result<Vec<LtspicePoint>>> PwlParser<'_, F> {
+    fn keyword(&self, keyword: &[u8]) -> bool {
+        self.tokens
+            .get(self.index)
+            .is_some_and(|field| self.text[field.clone()].eq_ignore_ascii_case(keyword))
+    }
+
+    fn take(&mut self) -> Result<Span> {
+        let field = self
+            .tokens
+            .get(self.index)
+            .context("incomplete LTspice PWL section")?
+            .clone();
+        self.index += 1;
+        self.end = field.end;
+        Ok(field)
+    }
+
+    fn sequence(&mut self, depth: usize) -> Result<Vec<LtspicePwlSection>> {
+        self.budget.check_depth(depth)?;
+        let mut sections = Vec::new();
+        while let Some(field) = self.tokens.get(self.index) {
+            self.budget.check()?;
+            let word = &self.text[field.clone()];
+            let section = if word.starts_with(b"(") {
+                let field = self.take()?;
+                let mut points = Vec::new();
+                append_groups(self.text, &field, &mut points, self.budget)?;
+                LtspicePwlSection::Points(points)
+            } else if self.keyword(b"file") {
+                let path = assignment_value(self.text, self.tokens, self.index)?;
+                let raw = std::str::from_utf8(&self.text[path.clone()])?;
+                let points = (self.load_file)(file_name(raw)?)?;
+                self.end = path.end;
+                self.index += 3;
+                LtspicePwlSection::Points(points)
+            } else if self.keyword(b"repeat") {
+                self.take()?;
+                let count = if self.keyword(b"forever") {
+                    self.take()?;
+                    LtspiceRepeatCount::Forever
+                } else {
+                    ensure!(
+                        self.keyword(b"for"),
+                        "LTspice REPEAT requires FOR or FOREVER"
+                    );
+                    self.take()?;
+                    let field = self.take()?;
+                    LtspiceRepeatCount::Finite(scalar(self.text, &field)?)
+                };
+                let sections = self.sequence(depth + 1)?;
+                ensure!(
+                    self.keyword(b"endrepeat"),
+                    "unterminated LTspice PWL REPEAT"
+                );
+                self.take()?;
+                LtspicePwlSection::Repeat { count, sections }
+            } else {
+                break;
+            };
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            sections.push(section);
+        }
+        ensure!(
+            !sections.is_empty(),
+            "LTspice PWL requires nonempty coordinates or repeated sections"
+        );
+        Ok(sections)
+    }
+}
+
 fn parse_pwl(
     text: &[u8],
     start: usize,
     name_end: usize,
     load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+    budget: &WorkBudget,
 ) -> Result<ParsedWaveform> {
     let tokens = lexical::tokens(&text[name_end..])?
         .into_iter()
@@ -342,31 +429,17 @@ fn parse_pwl(
         }
         index += 3;
     }
-    let mut points = Vec::new();
-    let mut end = name_end;
-    // A flat sequence is an arbitrary concatenation of inline groups and
-    // file-backed points. Relative coordinates bind against the preceding
-    // point regardless of which resource supplied it.
-    while let Some(field) = tokens.get(index) {
-        let word = &text[field.clone()];
-        if word.starts_with(b"(") {
-            append_groups(text, field, &mut points)?;
-            end = field.end;
-            index += 1;
-        } else if word.eq_ignore_ascii_case(b"file") {
-            let path = assignment_value(text, &tokens, index)?;
-            let raw = std::str::from_utf8(&text[path.clone()])?;
-            points.extend(load_file(file_name(raw)?)?);
-            end = path.end;
-            index += 3;
-        } else {
-            break;
-        }
-    }
-    ensure!(
-        !points.is_empty(),
-        "LTspice PWL requires coordinates or a data file; structured repeats/triggers require typed waveform lowering"
-    );
+    let mut parser = PwlParser {
+        text,
+        tokens: &tokens,
+        index,
+        end: name_end,
+        budget,
+        load_file,
+    };
+    let sections = parser.sequence(0)?;
+    index = parser.index;
+    let end = parser.end;
     let mut ignored = Vec::new();
     // The vendor consumes trailing scale assignments without applying them.
     while let Some(field) = tokens.get(index) {
@@ -395,7 +468,7 @@ fn parse_pwl(
     }
     Ok(ParsedWaveform {
         spec: LtspiceWaveform::Pwl(LtspicePwl {
-            points,
+            sections,
             time_scale,
             value_scale,
         }),
@@ -408,6 +481,7 @@ fn parse_waveform(
     text: &[u8],
     fields: &[Span],
     load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+    budget: &WorkBudget,
 ) -> Result<Option<ParsedWaveform>> {
     for field in fields.iter().skip(3) {
         let Some((shape, length)) = Shape::identify(&text[field.clone()]) else {
@@ -416,7 +490,7 @@ fn parse_waveform(
         let start = field.start;
         let name_end = start + length;
         return if matches!(shape, Shape::Pwl) {
-            parse_pwl(text, start, name_end, load_file).map(Some)
+            parse_pwl(text, start, name_end, load_file, budget).map(Some)
         } else {
             let (arguments, close) = arguments(text, name_end)?;
             ensure!(
@@ -526,14 +600,20 @@ impl SourcePass<'_, '_> {
     fn source(&mut self, statement: &lexical::Statement, linked_line: usize) -> Result<()> {
         let text = &statement.text;
         let fields = lexical::tokens(text)?;
-        let Some(mut parsed) = parse_waveform(text, &fields, &mut |path| {
-            let resources = self
-                .resources
-                .as_deref_mut()
-                .context("LTspice PWL FILE requires linked resource admission")?;
-            let source = resources.load_ltspice(path, linked_line)?;
-            file_points(&source, self.budget)
-        })?
+        let budget = self.budget;
+        let Some(mut parsed) = parse_waveform(
+            text,
+            &fields,
+            &mut |path| {
+                let resources = self
+                    .resources
+                    .as_deref_mut()
+                    .context("LTspice PWL FILE requires linked resource admission")?;
+                let source = resources.load_ltspice(path, linked_line)?;
+                file_points(&source, budget)
+            },
+            budget,
+        )?
         else {
             return Ok(());
         };
