@@ -11,7 +11,7 @@ use model_normalize_ngspice::{
 };
 use model_preprocess_command::WorkBudget;
 use ngspice_rs_preprocess::{Cancellation, InputFormat, Options, Request, SourceInput, prepare};
-use std::{fs, path::Path};
+use std::{fmt::Write as _, fs, path::Path};
 
 fn linker() -> SourceLinker {
     SourceLinker {
@@ -113,10 +113,11 @@ fn documented_fixed_layouts_and_opaque_selectors() -> Result<()> {
     ];
     let mut source = String::from("\u{feff}");
     for (designator, _, count, selector) in cases {
-        source.push_str(&format!(
-            "{designator}dev 0{} {selector} Gain={{x}}\n",
+        writeln!(
+            source,
+            "{designator}dev 0{} {selector} Gain={{x}}",
             " ¥".repeat(count - 1)
-        ));
+        )?;
     }
     fs::write(&path, source)?;
     let linked = linker().link(&path)?;
