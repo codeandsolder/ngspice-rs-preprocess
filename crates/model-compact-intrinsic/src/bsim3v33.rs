@@ -222,7 +222,7 @@ impl ChargeMode {
         match self {
             Self::QuasiStatic => Ok(()),
             Self::UnqualifiedRevision(revision) => Err(Error::unsupported(
-                format!("BSIM3 {revision:?} storage and NQS are not yet qualified"),
+                format!("BSIM3 {revision:?} non-quasi-static storage is not yet qualified"),
                 "src/spicelib/devices/bsim3v32/b3v32ld.c",
             )),
             Self::CapMod(cap_mod) => Err(Error::unsupported(
@@ -276,18 +276,19 @@ impl PreparedInstance {
     /// Resolved storage-law capability, independent of the DC equations.
     #[must_use = "the mode determines whether charge and noise can be evaluated"]
     pub fn charge_mode(&self) -> ChargeMode {
-        if self.model.revision() != Bsim3Revision::V33 {
-            return ChargeMode::UnqualifiedRevision(self.model.revision());
-        }
         let cap_mod = self.model.values.capmod.value;
         if !(0..=3).contains(&cap_mod) {
             ChargeMode::CapMod(cap_mod)
         } else if self.model.values.xpart.value < 0. {
             ChargeMode::DisabledPartition
         } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
-            ChargeMode::NonQuasiStatic {
-                nqs_mod: self.setup.nqs_mod,
-                acnqs_mod: self.setup.acnqs_mod,
+            if self.model.revision() == Bsim3Revision::V33 {
+                ChargeMode::NonQuasiStatic {
+                    nqs_mod: self.setup.nqs_mod,
+                    acnqs_mod: self.setup.acnqs_mod,
+                }
+            } else {
+                ChargeMode::UnqualifiedRevision(self.model.revision())
             }
         } else {
             ChargeMode::QuasiStatic
@@ -305,7 +306,12 @@ impl PreparedInstance {
     pub fn noise_available(&self) -> bool {
         self.charge_mode().available()
             && self.junction_noise_compatible
-            && (1..=6).contains(&self.model.values.noimod.value)
+            && (1..=if self.model.revision() == Bsim3Revision::V33 {
+                6
+            } else {
+                4
+            })
+                .contains(&self.model.values.noimod.value)
     }
 
     /// Evaluate the native physical current and charge equations. Voltages

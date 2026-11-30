@@ -1,6 +1,6 @@
 # BSIM3 v3.2 release qualification
 
-The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The DC, junction and noise laws below are independent physical stages, not claims of a complete device kernel.
+The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The DC, junction, quasi-static storage and noise laws below are independent physical stages, not claims of a complete device kernel.
 
 ## Qualified physical stages
 
@@ -24,6 +24,14 @@ Native `OccurrenceState` stages each accepted LMLT setup pass, separately from t
 
 `.github/scripts/generate_bsim3v32_dc_oracle.py` generates `tests/fixtures/bsim3v32-dc.tsv` from the independent ngspice 47 binary. The 576 operating points cover all four revisions, NMOS/PMOS, 27 and 85 °C, all three mobility selectors, geometry binning, threshold shift, mobility multiplier, native LMLT, internal series resistance and reverse/zero/linear/saturated channel biases. The regression checks native terminal currents, scalar derivatives, threshold/saturation voltage, junction currents/conductances and L readback. `bsim3v32-lmlt.cir` exercises repeated OP, temperature change, AC and reset. The source schema tests verify all numeric v3.2 model fields and distinguish v3.3-only parameters.
 
+## Quasi-static storage and physical device noise
+
+CAPMOD 0–3 and nonnegative XPART are supported for all four releases when NQSMOD is disabled. The common charge evaluator uses the v3.2 surface-potential-adjusted overdrive directly in CTM; v3.3 retains its VgDP smoothing. Physical voltage Jacobians and directional Taylor coefficients differentiate the charge/current laws, rather than copying the native historical Newton derivative omissions. Noise eligibility uses NOIMOD 1–4 for v3.2 and 1–6 for v3.3.
+
+`.github/scripts/generate_bsim3v32_cv_oracle.py` produces 2,304 operating points in `tests/fixtures/bsim3v32-cv.tsv`, spanning release, polarity, temperature, CAPMOD, XPART and bias. Each row retains all four native terminal charges, the native AC matrix and an independent numerical derivative of the native terminal charges. The physical comparison uses the latter where the native analytic stamp is not the derivative of the charge law. Centered differences use 100 µV (CAPMOD 0/1) or 10 µV (CAPMOD 2/3). At VDS=0, one-sided drain/source derivatives stay on the forward-mode branch and use 1 µV. CAPMOD 1 can have a nanovolt-wide unsmoothed linear region in weak inversion; its zero-VDS drain/source columns use the independently available exact native AC stamp, with the 0.1 nV one-sided numerical result retained for diagnosis. The 46,080 charge/Jacobian comparisons use 2e-8 relative tolerance for charge and these native analytic columns, and 3e-6 for numerical derivatives, with 1e-22 F/C absolute floor. The raw AC matrices are preserved, not silently rewritten. An additional 128 directional Taylor cases compare the physical F/Q first coefficients against independently perturbed terminal values.
+
+`.github/scripts/generate_bsim3v32_noise_oracle.py` produces 2,048 full-device noise cases in `tests/fixtures/bsim3v32-device-noise.tsv`, using the native simulator noise analysis and a unit current-sense output. Channel and flicker spectra are compared through the actual prepared device's intermediates, for every release, CAPMOD and allowed NOIMOD, both polarities, two temperatures, four biases and two frequencies. This supplements rather than replaces the standalone 864-case source-law oracle.
+
 ## Remaining qualification
 
-Quasi-static charge, NQS, nonnative ACM geometry, complete prepared artifact and circuit-level AC/transient/noise qualification remain. The model-level DC API does not admit unqualified storage. The v3.2 source-law oracle is not a full-device noise qualification.
+NQS remains explicitly unqualified in v3.2. Native transient trajectories, nonnative ACM geometry, complete prepared artifact and circuit source dispatch remain. The artifact boundary must keep accepted model thermal history and accepted occurrence setup history separate from speculative numeric preparation; repeating a candidate must neither accumulate junction densities nor apply LMLT again. The native NQS drift/diffusion relaxation and partition equations should share the existing physical NQS machinery after independent revision-specific qualification, with no v3.3-only ACNQSMOD interpretation.

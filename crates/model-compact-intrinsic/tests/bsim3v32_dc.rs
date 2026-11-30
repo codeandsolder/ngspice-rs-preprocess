@@ -87,10 +87,7 @@ fn revision_specific_model_and_instance_schema() -> TestResult {
             ],
             [0.4, 0.8, -0.1]
         );
-        assert_eq!(
-            instance.charge_mode(),
-            ChargeMode::UnqualifiedRevision(instance.revision())
-        );
+        assert_eq!(instance.charge_mode(), ChargeMode::QuasiStatic);
         let wrong = BoundParameters::bind(ModelVariant::Bsim3V33, ParameterScope::Instance, [])?;
         assert!(setup.prepare_instance(&wrong).is_err());
     }
@@ -220,7 +217,7 @@ fn native_revision_dc_operating_points() -> TestResult {
             },
             1e-12,
         )?;
-        assert!(p.charge.is_none());
+        assert!(p.charge.is_some());
         let dc = p.dc;
         for (name, actual, expected) in [
             ("gm", 2. * dc.gm, *gm),
