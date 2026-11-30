@@ -1031,7 +1031,7 @@ fn normalize_body(
         inserted_lines,
         dialects,
         title_lines,
-        strip_end,
+        series::Phase::Native,
         origins,
         budget,
     )? {

@@ -19,7 +19,11 @@ fn lower(raw: &str, runtime_literal: bool, budget: &WorkBudget) -> Result<SpiceE
         LtspicePhase::Static
     };
     let lowered = lower_ltspice(raw, phase, budget)?;
-    let bytes = lowered.as_bytes();
+    lower_native(&lowered, budget)
+}
+
+fn lower_native(raw: &str, budget: &WorkBudget) -> Result<SpiceExpression> {
+    let bytes = raw.as_bytes();
     let mut edits = Vec::new();
     for span in lexical::function_calls(bytes, 0) {
         let name = &bytes[span.clone()];
@@ -118,7 +122,14 @@ pub(super) fn try_evaluate(
     runtime_literal: bool,
     budget: &WorkBudget,
 ) -> Result<Option<f64>> {
-    let expression = lower(raw, runtime_literal, budget)?;
+    evaluate_expression(lower(raw, runtime_literal, budget)?, budget)
+}
+
+pub(super) fn try_evaluate_native(raw: &str, budget: &WorkBudget) -> Result<Option<f64>> {
+    evaluate_expression(lower_native(raw, budget)?, budget)
+}
+
+fn evaluate_expression(expression: SpiceExpression, budget: &WorkBudget) -> Result<Option<f64>> {
     let mut context = Constants {
         frames: Vec::new(),
         budget: budget.clone(),

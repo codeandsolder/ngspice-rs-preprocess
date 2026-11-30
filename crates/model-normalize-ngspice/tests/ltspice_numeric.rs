@@ -65,3 +65,38 @@ fn parameter_substitution_phase() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn static_decimal_range_and_substitution_holdout() -> Result<()> {
+    use model_normalize_ngspice::ltspice::{parse_parameter_literal, substitute_parameter};
+    for row in include_str!("fixtures/ltspice-numeric/static.tsv")
+        .lines()
+        .skip(1)
+    {
+        let mut fields = row.split('\t');
+        let literal = fields.next().context("missing static literal")?;
+        let bits = fields.nth(2).context("missing static substitution bits")?;
+        let expected = u64::from_str_radix(bits, 16)?;
+        assert_eq!(
+            substitute_parameter(parse_parameter_literal(literal)?)?.to_bits(),
+            expected,
+            "{literal}"
+        );
+    }
+    for raw in ["1e-308", "1e-309", "1e-320", "4.9406564584124654e-324"] {
+        assert_eq!(
+            parse_parameter_literal(raw)?.to_bits(),
+            raw.parse::<f64>()?.to_bits(),
+            "{raw}"
+        );
+    }
+    for raw in ["1e-324", "1e-330", "1e-400", "1e309", "1e300t"] {
+        assert!(parse_parameter_literal(raw).is_err(), "{raw}");
+    }
+    assert_eq!(
+        parse_parameter_literal("0e-400")?.to_bits(),
+        0_f64.to_bits()
+    );
+    assert_eq!(parse_numeric_literal("1e-400")?.to_bits(), 0_f64.to_bits());
+    Ok(())
+}

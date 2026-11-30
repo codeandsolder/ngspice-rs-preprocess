@@ -744,6 +744,33 @@ pub(crate) fn lower_ltspice_if_needed(
 }
 
 impl Expr {
+    fn render_parameter_group(
+        value: &Self,
+        out: &mut String,
+        phase: LtspicePhase,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        if matches!(
+            phase,
+            LtspicePhase::BoundScalar | LtspicePhase::PreparedRuntime
+        ) {
+            if phase == LtspicePhase::PreparedRuntime {
+                out.push('{');
+            }
+            out.push_str("ltspice_substitute(");
+            value.render_ltspice(out, LtspicePhase::Static, budget)?;
+            out.push(')');
+            if phase == LtspicePhase::PreparedRuntime {
+                out.push('}');
+            }
+        } else {
+            out.push('{');
+            value.render_ltspice(out, LtspicePhase::Static, budget)?;
+            out.push('}');
+        }
+        Ok(())
+    }
+
     fn render_ltspice(
         &self,
         out: &mut String,
@@ -772,24 +799,7 @@ impl Expr {
             }
             Self::SourceAtom(value) | Self::Symbol(value) => out.push_str(value),
             Self::ParameterGroup(value) => {
-                if matches!(
-                    phase,
-                    LtspicePhase::BoundScalar | LtspicePhase::PreparedRuntime
-                ) {
-                    if phase == LtspicePhase::PreparedRuntime {
-                        out.push('{');
-                    }
-                    out.push_str("ltspice_substitute(");
-                    value.render_ltspice(out, LtspicePhase::Static, budget)?;
-                    out.push(')');
-                    if phase == LtspicePhase::PreparedRuntime {
-                        out.push('}');
-                    }
-                } else {
-                    out.push('{');
-                    value.render_ltspice(out, LtspicePhase::Static, budget)?;
-                    out.push('}');
-                }
+                Self::render_parameter_group(value, out, phase, budget)?;
             }
             Self::Unary(op, child) => {
                 if *op == UnaryOp::Not {

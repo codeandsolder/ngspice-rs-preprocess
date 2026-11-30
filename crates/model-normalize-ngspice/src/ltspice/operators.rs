@@ -123,9 +123,9 @@ fn rewrite_expression(
     }
     let force = needs_lowering(&text[span.clone()]);
     let raw = std::str::from_utf8(&text[span.clone()])?;
-    if !force
-        && !raw.bytes().any(|byte| byte.is_ascii_digit())
-        && !(prepared_runtime && raw.contains('{'))
+    if !(force
+        || raw.bytes().any(|byte| byte.is_ascii_digit())
+        || prepared_runtime && raw.contains('{'))
     {
         return Ok(());
     }
@@ -141,6 +141,12 @@ fn rewrite_expression(
         Ok(None) => {}
         Err(error) => {
             budget.check()?;
+            if error
+                .downcast_ref::<super::numeric::NumericRangeError>()
+                .is_some()
+            {
+                return Err(error);
+            }
             if !force {
                 // A positional value/flag list is not one expression. Only
                 // complete scalar fields can be lowered independently.

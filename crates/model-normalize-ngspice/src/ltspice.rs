@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NumericTarget {
     /// Native ngspice can read lowered direct literals, but does not implement
-    /// the occurrence-bound LTspice substitution intrinsic.
+    /// the occurrence-bound `LTspice` substitution intrinsic.
     #[default]
     Portable,
     /// The consumer implements the shared scalar substitution operation and
@@ -106,10 +106,10 @@ const HELPERS: &[(&[u8], &str)] = &[
 /// Free parameters must instead be resolved at the actual occurrence.
 pub(crate) fn closed_scalar(raw: &[u8], budget: &WorkBudget) -> Result<Option<f64>> {
     let text = std::str::from_utf8(raw)?.trim();
-    if let Ok(value) = crate::param_expression::parse_ltspice_numeric_field(text) {
+    if let Ok(value) = crate::model_card::parse_spice_constant(text) {
         return Ok(Some(value));
     }
-    constants::try_evaluate(text, true, budget)
+    constants::try_evaluate_native(text, budget)
 }
 
 fn resistor_flags(statement: &lexical::Statement, edits: &mut Vec<Edit>) -> Result<()> {
@@ -536,6 +536,40 @@ pub(crate) fn normalize(
     Ok(normalize_with_origins(input, kind, dialects, resources, target, budget)?.0)
 }
 
+fn project_physical_network(
+    input: &mut MappedNormalization,
+    title: usize,
+    title_lines: usize,
+    dialects: SourceDialects<'_>,
+    budget: &WorkBudget,
+) -> Result<()> {
+    // Physical network arithmetic consumes exact native scalar fields.
+    // Running it earlier would decode derived coefficients as vendor
+    // literals a second time and substitute already evaluated values.
+    let mut inserted = Vec::new();
+    if let Some(series) = crate::series::rewrite(
+        &input.model.bytes[title..],
+        &mut inserted,
+        dialects,
+        title_lines,
+        crate::series::Phase::Ltspice,
+        Some(&input.input_lines),
+        budget,
+    )? {
+        ensure!(
+            inserted.is_empty(),
+            "LTspice physical projection changed line identity"
+        );
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&series.bytes);
+        input
+            .model
+            .passes
+            .push(NormalizationPass::LtspiceSeriesParasitics);
+    }
+    Ok(())
+}
+
 fn normalize_with_origins(
     mut input: MappedNormalization,
     kind: crate::linked_source::RootKind,
@@ -601,6 +635,7 @@ fn normalize_with_origins(
         input.model.bytes.extend_from_slice(&lowered);
         input.model.passes.push(NormalizationPass::LtspiceOperators);
     }
+    project_physical_network(&mut input, title, title_lines, dialects, budget)?;
     let mut input = apply_plan(input, title, title_lines, &static_macros, dialects, budget)?;
     if let Some(lowered) = operators::project_current_reads(
         &input.model.bytes[title..],
@@ -655,7 +690,15 @@ pub fn project_rows(
     let body = &bytes[title.len()..];
     let sources = SourceDialects::Rows(dialects);
     let mut inserted = Vec::new();
-    let series = crate::series::rewrite(body, &mut inserted, sources, 1, false, None, budget)?;
+    let series = crate::series::rewrite(
+        body,
+        &mut inserted,
+        sources,
+        1,
+        crate::series::Phase::Native,
+        None,
+        budget,
+    )?;
     let mut mapped = MappedNormalization {
         model: NormalizedModel {
             bytes: title.to_vec(),

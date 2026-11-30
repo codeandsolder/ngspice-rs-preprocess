@@ -179,21 +179,30 @@ fn rewrite_native(rewriter: &mut Rewriter<'_>, statement: &lexical::Statement) -
     Ok(())
 }
 
+/// Native extensions run before source normalization; `LTspice` physical
+/// arithmetic runs after its scalar fields have acquired native semantics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Native,
+    Ltspice,
+}
+
 pub fn rewrite(
     input: &[u8],
     inserted: &mut Vec<usize>,
     dialects: SourceDialects<'_>,
     title_lines: usize,
-    _include: bool,
+    phase: Phase,
     origins: Option<&[usize]>,
     budget: &WorkBudget,
 ) -> Result<Option<SeriesRewrite>> {
     budget.charge(Resource::ScannedBytes, input.len())?;
     let has_ltspice = dialects.includes(SourceDialect::Ltspice);
-    if !has_ltspice
-        && !input
-            .windows(4)
-            .any(|part| part.eq_ignore_ascii_case(b"rser"))
+    if phase == Phase::Ltspice && !has_ltspice
+        || phase == Phase::Native
+            && !input
+                .windows(4)
+                .any(|part| part.eq_ignore_ascii_case(b"rser"))
     {
         return Ok(None);
     }
@@ -219,13 +228,17 @@ pub fn rewrite(
             } else {
                 dialects.at(line)?
             };
-            if source == SourceDialect::Ltspice {
-                ltspice::rewrite_statement(input, statement, &mut rewriter.edits, budget)?;
-                ltspice::references::rewrite_statement(statement, &mut rewriter.edits)?;
-                ltspice |= rewriter.edits.len() != previous;
-            } else {
-                rewrite_native(&mut rewriter, statement)?;
-                native |= rewriter.edits.len() != previous;
+            match (phase, source) {
+                (Phase::Ltspice, SourceDialect::Ltspice) => {
+                    ltspice::rewrite_statement(input, statement, &mut rewriter.edits, budget)?;
+                    ltspice::references::rewrite_statement(statement, &mut rewriter.edits)?;
+                    ltspice |= rewriter.edits.len() != previous;
+                }
+                (Phase::Native, source) if source != SourceDialect::Ltspice => {
+                    rewrite_native(&mut rewriter, statement)?;
+                    native |= rewriter.edits.len() != previous;
+                }
+                _ => {}
             }
         }
     } else {

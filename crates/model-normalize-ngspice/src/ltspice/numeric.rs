@@ -6,6 +6,31 @@
 
 use anyhow::{Result, ensure};
 
+#[derive(Debug)]
+pub(crate) struct NumericRangeError {
+    raw: String,
+    reason: &'static str,
+}
+
+impl std::fmt::Display for NumericRangeError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} numeric literal {}", self.reason, self.raw)
+    }
+}
+
+impl std::error::Error for NumericRangeError {}
+
+fn finite(value: f64, raw: &str) -> Result<f64> {
+    ensure!(
+        value.is_finite(),
+        NumericRangeError {
+            raw: raw.to_owned(),
+            reason: "nonfinite"
+        }
+    );
+    Ok(value)
+}
+
 const SMALL_POWERS: [f64; 129] = [
     1e-64, 1e-63, 1e-62, 1e-61, 1e-60, 1e-59, 1e-58, 1e-57, 1e-56, 1e-55, 1e-54, 1e-53, 1e-52,
     1e-51, 1e-50, 1e-49, 1e-48, 1e-47, 1e-46, 1e-45, 1e-44, 1e-43, 1e-42, 1e-41, 1e-40, 1e-39,
@@ -200,8 +225,7 @@ fn decode(raw: &str, extra_exponent: i64, grammar: Grammar) -> Result<f64> {
             .saturating_add(engineering)
             .saturating_add(extra_exponent),
     );
-    ensure!(value.is_finite(), "nonfinite numeric literal {raw}");
-    Ok(if negative { -value } else { value })
+    finite(if negative { -value } else { value }, raw)
 }
 
 /// Decode a percent literal in the runtime grammar. An embedded percent
@@ -237,17 +261,26 @@ pub fn parse_parameter_literal(raw: &str) -> Result<f64> {
     let mut tail = raw.as_bytes();
     sign(&mut tail);
     significand(&mut tail)?;
+    let nonzero_significand = raw[..raw.len() - tail.len()]
+        .bytes()
+        .any(|byte| matches!(byte, b'1'..=b'9'));
     explicit_exponent(&mut tail, Grammar::Parameter)?;
     let (exponent, mil) = suffix(tail)?;
-    let mantissa = raw[..raw.len() - tail.len()].parse::<f64>()?;
+    let mantissa = finite(raw[..raw.len() - tail.len()].parse::<f64>()?, raw)?;
+    ensure!(
+        mantissa != 0.0 || !nonzero_significand,
+        NumericRangeError {
+            raw: raw.to_owned(),
+            reason: "underflowed static"
+        }
+    );
     let scale = if mil {
         25.4e-6
     } else {
         scale_decimal(1.0, exponent)
     };
     let value = mantissa * scale;
-    ensure!(value.is_finite(), "nonfinite parameter literal {raw}");
-    Ok(value)
+    finite(value, raw)
 }
 
 /// Convert the static value consumed by a runtime parameter substitution.
@@ -323,14 +356,21 @@ pub(super) fn physical_field<'a>(
     use std::borrow::Cow;
     let raw = raw.trim();
     budget.charge(Resource::EvaluationSteps, raw.len())?;
-    if let Ok(value) = parse_ltspice_numeric_field(raw) {
-        return Ok(Some(
-            if parse_spice_constant(raw).is_ok_and(|native| native.to_bits() == value.to_bits()) {
-                Cow::Borrowed(raw)
-            } else {
-                Cow::Owned(value.to_string())
-            },
-        ));
+    match parse_ltspice_numeric_field(raw) {
+        Ok(value) => {
+            return Ok(Some(
+                if parse_spice_constant(raw).is_ok_and(|native| native.to_bits() == value.to_bits())
+                    && parse_parameter_literal(raw)
+                        .is_ok_and(|static_value| static_value.to_bits() == value.to_bits())
+                {
+                    Cow::Borrowed(raw)
+                } else {
+                    Cow::Owned(value.to_string())
+                },
+            ));
+        }
+        Err(error) if error.downcast_ref::<NumericRangeError>().is_some() => return Err(error),
+        Err(_) => {}
     }
     if target == super::NumericTarget::Prepared
         && let Some(inner) = raw
