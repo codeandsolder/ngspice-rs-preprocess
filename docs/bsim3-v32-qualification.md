@@ -1,0 +1,21 @@
+# BSIM3 v3.2 release qualification
+
+The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The junction and noise laws below are independent physical stages, not claims of a complete device kernel.
+
+## Qualified physical stages
+
+- `bsim3v32::Revision`: exact release selection (3.2, 3.2.2, 3.2.3, 3.2.4 and supported source spellings).
+- `JunctionState`: model-owned accepted temperature history; 3.2/3.2.2 update stored junction capacitance densities, while 3.2.3/3.2.4 prepare separate operating densities. Reuses the shared Berkeley junction laws.
+- `bsim3_noise`: shared physical noise implementation for v3.2 and v3.3. The caller must supply intermediates from the actual selected channel/charge law. Modes 1–4 are defined in v3.2; modes 5–6 are specific to v3.3. Releases through 3.2.3 use the original strong-inversion threshold law and omit channel-resistance correction in charge-based thermal noise. 3.2.3 suppresses the nonpositive-EM channel-extension term. 3.2.4 introduces the smoothed inversion blend and resistance correction. Only 3.3 includes the noise length offset and clamps the extension to nonnegative values.
+
+## Independent native oracle
+
+`crates/model-compact-intrinsic/tools/bsim3v32_noise_oracle.c` calls the actual ngspice `BSIM3v32noise` routine with prescribed device intermediates, unit transfer gain, and thermal conductance readout. It does not duplicate the reference equations or claim to validate the upstream channel intermediates. `tests/fixtures/bsim3v32-noise.tsv` records 864 cases: four revisions, four modes, three gate biases, three drain biases, three EM values, and two directions. All individual source outputs are checked, including the native threshold boundary and negative channel extension cases. The last column is the raw sum under the harness's stubbed transfer, not a physical total current PSD.
+
+Reference source revision: ngspice `fa6c2a236507fd440c671de237cad4f49a4e6b68`.
+
+To regenerate, with a configured ngspice source checkout and an external build directory, compile `src/spicelib/devices/bsim3v32/b3v32noi.c` and the harness above against the checkout's generated and source include directories, link both objects with `-lm`, and run the executable. Use the managed compiler wrapper. Preserve the two comment lines in the checked-in fixture. No full simulator build is required for this source-law oracle.
+
+## Remaining qualification
+
+Revision-specific defaults, geometry/temperature, intrinsic channel and charge/NQS, complete prepared artifact and circuit-level DC/AC/transient/noise comparisons remain. The v3.2 source-law oracle is not a full-device noise qualification.
