@@ -586,10 +586,21 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
                 _ => {}
             }
         } else if matches!(level, 2.0) {
-            bail!("PSpice BJT level 2 requires a MEXTRAM physical kernel");
+            let tag = if family == "npn" {
+                crate::mextram_card::NPN_FAMILY
+            } else {
+                crate::mextram_card::PNP_FAMILY
+            };
+            tag.clone_into(&mut card.family);
         }
     }
     if family == "lpnp" {
+        if let Some(level) = parameter(&card, "level") {
+            ensure!(
+                matches!(parse_spice_constant(&level)?, 1.),
+                "PSpice lateral PNP requires LEVEL=1"
+            );
+        }
         "PNP".clone_into(&mut card.family);
         set_parameter(&mut card, "level", "1")?;
         set_parameter(&mut card, "subs", "-1")?;

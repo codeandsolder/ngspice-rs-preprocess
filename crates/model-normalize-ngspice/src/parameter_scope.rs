@@ -544,6 +544,29 @@ impl ModelLibrary {
             )
         })
     }
+    /// Resolve a source-selected MEXTRAM card in its lexical context.
+    ///
+    /// # Errors
+    /// Invalid model index, source expressions, overrides or model parameters.
+    pub fn resolve_mextram(
+        &self,
+        model_index: usize,
+        overrides: &[(usize, &str, f64)],
+        gmin: f64,
+    ) -> Result<Option<crate::mextram_card::MextramModel>> {
+        let model = self
+            .models
+            .get(model_index)
+            .context("model index out of bounds")?;
+        let mut resolver = ScopeResolver::new(self, overrides)?;
+        crate::mextram_card::mextram_resolved(&model.card, gmin, |expr| {
+            resolver.evaluate(
+                model.scope,
+                &SpiceExpression::parse_with_budget(expr, &self.budget)?,
+                None,
+            )
+        })
+    }
 }
 
 struct ScopeResolver<'a> {

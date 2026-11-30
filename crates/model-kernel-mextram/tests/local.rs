@@ -203,7 +203,7 @@ fn reverse_injection(prepared: &Prepared, bc: f64, drop: f64) -> Result<[(f64, f
 }
 
 /// Independent evaluation of the reverse tunneling law using quadrature of
-/// 1-exprel(a) = integral_0^1 (1-exp(a*t)) dt. This keeps the original
+/// 1-exprel(a) = `integral_0^1` (1-exp(a*t)) dt. This keeps the original
 /// formula meaningful when the modified field diverges near zero.
 fn tunneling_witness(prepared: &Prepared, bias: f64) -> Result<f64> {
     let temperature = prepared.at_temperature(prepared.ambient())?;
@@ -214,13 +214,13 @@ fn tunneling_witness(prepared: &Prepared, bias: f64) -> Result<f64> {
     let pe = prepared.model().junctions.pe;
     let vde = temperature.junction.vde;
     let normalized = bias / vde;
-    let modified_field = (pe * (1. - pe * pe - 3. * normalized * (pe - 1.))
-        - 6. * normalized * normalized * (pe - 1. + normalized))
+    let first = pe * (3. * normalized).mul_add(1. - pe, pe.mul_add(-pe, 1.));
+    let modified_field = (6. * normalized * normalized).mul_add(-(pe - 1. + normalized), first)
         / (6. * (-normalized).powf(2. + pe));
-    let scale = 2_f64.powf(2. - pe);
+    let scale = (2. - pe).exp2();
     let argument = scale * transport.nzeb * bias / (transport.vgzeb * modified_field);
     let cap = vde * (1. - 3_f64.powf(-pe.recip()));
-    let limited = bias - 0.1 * vde * ((bias - cap) / (0.1 * vde)).exp().ln_1p();
+    let limited = (0.1 * vde).mul_add(-((bias - cap) / (0.1 * vde)).exp().ln_1p(), bias);
     let field = (1. - limited / vde).powf(1. - pe);
     // Quadrature only at small arguments: the ordinary reference is
     // well conditioned outside this range.
@@ -247,7 +247,7 @@ fn tunneling_witness(prepared: &Prepared, bias: f64) -> Result<f64> {
         * depth
         * field
         * (transport.nzeb * (1. - 0.5 * scale / field)).exp()
-        * 2_f64.powf(pe - 1.)
+        * (pe - 1.).exp2()
         / vde)
 }
 

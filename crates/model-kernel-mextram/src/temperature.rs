@@ -150,7 +150,7 @@ impl Model {
     ///
     /// # Errors
     /// Invalid nominal data, temperature, multiplicity or derived coefficients.
-    pub fn prepare(self, global_ambient: f64, multiplicity: f64) -> Result<Prepared> {
+    pub fn prepare(&self, global_ambient: f64, multiplicity: f64) -> Result<Prepared> {
         self.validate()?;
         positive(global_ambient, "global ambient")?;
         positive(multiplicity, "multiplicity")?;
@@ -170,7 +170,7 @@ impl Model {
             ),
         };
         let prepared = Prepared {
-            model: self,
+            model: *self,
             ambient,
             reference,
             multiplicity,
@@ -202,8 +202,8 @@ impl Model {
 impl Prepared {
     /// The validated nominal input parameters.
     #[must_use = "the nominal data defines all constitutive laws"]
-    pub const fn model(&self) -> Model {
-        self.model
+    pub const fn model(&self) -> &Model {
+        &self.model
     }
 
     /// The local ambient after applying the model temperature offset.

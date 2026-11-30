@@ -135,6 +135,7 @@ pub fn remove_statement_fields(
 pub mod ekv_card;
 pub mod linked_source;
 pub mod ltspice;
+pub mod mextram_card;
 pub mod model_card;
 pub mod native_scalar;
 pub mod param_expression;

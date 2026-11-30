@@ -981,3 +981,28 @@ fn ekv_level_five_preserves_dialect_and_polarity() -> Result<()> {
     assert!(text.contains(".model p pspice_ekv26_pmos("), "{text}");
     Ok(())
 }
+
+#[test]
+fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("mextram.cir");
+    fs::write(&path, b"MEXTRAM source\nQ1 c b e base 2\nQ2 c b e [sub] child 3\nQ3 c b e p\n.model base NPN(LEVEL=2 BF=180)\n.model child AKO:base NPN(IS=30a)\n.model p PNP(LEVEL=2 EXPHI=1)\n.model classic NPN(LEVEL=1)\n.end\n")?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    assert!(
+        text.contains(".model base pspice_mextram50412p1_npn("),
+        "{text}"
+    );
+    assert!(
+        text.contains(".model child pspice_mextram50412p1_npn("),
+        "{text}"
+    );
+    assert!(
+        text.contains(".model p pspice_mextram50412p1_pnp("),
+        "{text}"
+    );
+    assert!(text.contains(".model classic NPN("), "{text}");
+    assert!(text.contains("Q1 c b e base area=2"), "{text}");
+    assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
+    Ok(())
+}

@@ -5,16 +5,19 @@
 
 #![forbid(unsafe_code)]
 
+mod artifact;
 mod depletion;
 mod device;
 mod epilayer;
 mod high_field;
 mod intrinsic;
 mod math;
+mod noise;
 mod parameters;
 mod reverse;
 mod temperature;
 
+pub use artifact::{DeviceKernel, Occurrence, OperatingTemperature, artifact};
 pub use depletion::{Depletion, JunctionBias};
 pub use device::{Device, DevicePoint, Layout, MAX_ROWS, Node, ThermalMode};
 pub use epilayer::{CollectorBias, Epilayer};
