@@ -4,6 +4,7 @@
 //! constitutive routines. Binding alone is not proof of complete device support.
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
+mod bsim3_common;
 pub mod bsim3v0;
 pub mod bsim3v33;
 mod bsim4_occurrence;

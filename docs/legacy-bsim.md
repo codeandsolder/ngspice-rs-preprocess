@@ -217,18 +217,39 @@ Tests cover all four series shapes, both orientations and polarities,
 Newton and predictor references, exact loads and rejected limited trials. Older BSIM3 revisions and
 additional v3.3 modes remain separate, coordinated physical-port work.
 
-### BSIM3 v3.0 model setup
+### BSIM3 v3.0 immutable preparation
 
-The independent model-card setup in `model_compact_intrinsic::bsim3v0`
-uses the v3.0 catalog and the native `b3v0mpar.c` / `b3v0set.c` rules.
-It retains the original explicitly given slots, the effective values,
-the source-order-resolved polarity, and oxide capacitance. Notably,
-the default CAPMOD is 1, CGBO is zero, and doping and mobility
+The independent model-card and occurrence preparation in
+`model_compact_intrinsic::bsim3v0` uses the v3.0 catalog and the native
+`b3v0mpar.c`, `b3v0set.c` and `b3v0temp.c` rules.
+Ordered model setters retain both the raw source assignments and the
+physical given bits, which differ for the three historical LDVT0W,
+LDVT1W and LDVT2W setter destinations. Model type flags are applied in
+source order. Default CAPMOD is 1, CGBO is zero, and doping and mobility
 conversions use the v3.0 thresholds. The overlap defaults distinguish
 a positive explicitly supplied DLC from DLC inherited from LINT.
 
-The two ngspice-47 fixtures exercise 352 numeric model names each,
-including aliases, for the default NMOS and an explicitly parameterized
-PMOS. This setup stage is not a physical-kernel registration: the v3.0
-size, temperature, channel, charge, junction, noise, and NQS equations
-still require their own qualification before solver dispatch is enabled.
+The size stage shares the exact binning arithmetic with v3.3, but uses
+the 76 v3.0-specific coefficient identities. Its geometry applies the
+same size-dependent corrections to DC and CV, and its thermal law uses
+DC effective length for the CV bulk factor and *binned* mobility
+temperature coefficients. The v3.0 body-effect derivation and VBSC
+limit differ from later revisions. VFB stays zero-initialized when
+VTH0 is omitted, as in the actual native temperature routine. Missing
+K1/K2 and ignored body input diagnostics are retained in source order.
+
+The occurrence stage accepts already-scaled geometry, preserves partial
+IC vector assignment order, and computes each occurrence's own series
+conductance. The original C size cache computes conductance only on
+a new size record, so a second device at the same L/W can incorrectly
+skip its own conductance. Native preparation must not reproduce that
+incidental topology/cache defect: each occurrence is independent.
+The physical model remains immutable.
+
+Verification includes two 352-name ngspice-47 model setup fixtures,
+18 native asks for order-sensitive narrow-width setters, and four
+125-value internal setup/temperature fixtures from the original C
+routines, covering both polarities and every binning relation. See the
+fixture README for the pinned native oracle reproduction. This is
+preparation, not solver dispatch; the v3.0 channel, charge, junction,
+noise, and NQS laws still require independent physical qualification.
