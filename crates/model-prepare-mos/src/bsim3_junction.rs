@@ -10,7 +10,7 @@ use super::{
 };
 
 mod occurrence;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 pub use occurrence::{HspiceBsim3JunctionPolicy, HspiceBsim3OccurrenceOptions};
 
 use model_compact_intrinsic::{
