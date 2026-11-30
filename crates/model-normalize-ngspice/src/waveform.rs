@@ -158,8 +158,17 @@ pub struct ExponentialForcing {
 
 impl ExponentialForcing {
     fn startup(self) -> f64 {
-        let rise = -((self.rise_delay.min(0.) / self.rise_tau).exp_m1());
-        let fall = -((self.fall_delay.min(0.) / self.fall_tau).exp_m1());
+        let transition = |delay: f64, tau: f64| {
+            if delay >= 0. {
+                0.
+            } else if tau == 0. {
+                1.
+            } else {
+                -(delay / tau).exp_m1()
+            }
+        };
+        let rise = transition(self.rise_delay, self.rise_tau);
+        let fall = transition(self.fall_delay, self.fall_tau);
         (self.pulsed - self.initial).mul_add(rise - fall, self.initial)
     }
 
@@ -185,12 +194,97 @@ impl ExponentialForcing {
     }
 }
 
+/// Occurrence-bound exponential law whose missing coefficients depend on
+/// the actual transient integration cap. The producer selects the scale
+/// and omission rules; the consumer supplies only the bound maximum step.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExponentialDefaults {
+    pub initial: f64,
+    pub pulsed: f64,
+    pub rise_delay: Option<f64>,
+    pub rise_tau: Option<f64>,
+    pub fall_delay: Option<f64>,
+    pub fall_tau: Option<f64>,
+    pub max_step_fraction: f64,
+}
+
+impl ExponentialDefaults {
+    fn coefficients(self, delta: f64) -> Result<ExponentialForcing> {
+        let rise_delay = self.rise_delay.unwrap_or(delta);
+        let rise_tau = self.rise_tau.unwrap_or(delta);
+        let fall_delay = self.fall_delay.unwrap_or(rise_delay + delta);
+        let fall_tau = self.fall_tau.unwrap_or(delta);
+        ensure!(
+            [
+                self.initial,
+                self.pulsed,
+                rise_delay,
+                rise_tau,
+                fall_delay,
+                fall_tau
+            ]
+            .iter()
+            .all(|value| value.is_finite())
+                && rise_tau >= 0.
+                && fall_tau >= 0.,
+            "invalid analysis-dependent exponential coefficients"
+        );
+        ensure!(
+            delta == 0. || self.fall_delay.is_some() || fall_delay > rise_delay,
+            "default exponential fall delay is not representable"
+        );
+        Ok(ExponentialForcing {
+            initial: self.initial,
+            pulsed: self.pulsed,
+            rise_delay,
+            rise_tau,
+            fall_delay,
+            fall_tau,
+        })
+    }
+
+    /// Bind the time-domain law to the actual transient maximum step.
+    ///
+    /// # Errors
+    /// Invalid step, overflow, or unrepresentable transition timing.
+    pub fn bind_transient(self, max_step: f64) -> Result<ExponentialForcing> {
+        let delta = max_step * self.max_step_fraction;
+        ensure!(
+            max_step.is_finite() && max_step > 0. && delta.is_finite() && delta > 0.,
+            "invalid exponential default timing scale"
+        );
+        let exp = self.coefficients(delta)?;
+        ensure!(
+            exp.rise_tau > 0. && exp.fall_tau > 0.,
+            "nonpositive transient exponential time constant"
+        );
+        Ok(exp)
+    }
+
+    /// DC-only evaluation uses zero default timing. A zero time constant
+    /// is an instantaneous transition strictly after its delay, not 0/0.
+    ///
+    /// # Errors
+    /// Invalid exponential coefficients or nonfinite DC value.
+    pub fn dc_value(self) -> Result<f64> {
+        ensure!(
+            self.max_step_fraction.is_finite() && self.max_step_fraction > 0.,
+            "invalid exponential default timing scale"
+        );
+        let exp = self.coefficients(0.)?;
+        let value = exp.startup();
+        ensure!(value.is_finite(), "nonfinite exponential DC value");
+        Ok(value)
+    }
+}
+
 /// Dialect-neutral resolved source forcing. No SPICE expression evaluation
 /// is needed during transient stepping.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Forcing {
     Exponential(ExponentialForcing),
+    ExponentialDefaults(ExponentialDefaults),
     PiecewiseLinear {
         knots: Vec<Knot>,
         repeat: Option<Repeat>,
@@ -214,8 +308,6 @@ pub enum Forcing {
 pub struct ResolvedWaveform {
     /// Operating-point bias, honoring an explicit source DC override.
     pub dc: f64,
-    /// Source-defined transient initial value, independent of DC override.
-    pub startup: f64,
     pub forcing: Forcing,
     pub idle_in_pop: bool,
 }
@@ -578,6 +670,9 @@ impl Forcing {
         let value = match self {
             Self::PiecewiseLinear { knots, repeat } => startup_pwl(knots, *repeat)?,
             Self::Exponential(exponential) => exponential.startup(),
+            Self::ExponentialDefaults(_) => {
+                anyhow::bail!("exponential startup requires bound transient timing")
+            }
             Self::Sine {
                 offset,
                 amplitude,
@@ -607,6 +702,28 @@ impl Forcing {
     }
 }
 
+impl ResolvedWaveform {
+    /// Source-defined transient initial value, independent of DC override.
+    ///
+    /// # Errors
+    /// The forcing needs analysis timing or has an invalid startup value.
+    pub fn startup(&self) -> Result<f64> {
+        self.forcing.startup()
+    }
+
+    /// Bind a deferred law without changing its independent DC bias.
+    ///
+    /// # Errors
+    /// Invalid transient timing or forcing.
+    pub fn bind_transient(mut self, max_step: f64) -> Result<Self> {
+        if let Forcing::ExponentialDefaults(defaults) = self.forcing {
+            self.forcing = Forcing::Exponential(defaults.bind_transient(max_step)?);
+        }
+        self.startup()?;
+        Ok(self)
+    }
+}
+
 impl PreparedWaveform {
     /// Bind this declaration in the actual elaborated occurrence's scope.
     ///
@@ -617,12 +734,14 @@ impl PreparedWaveform {
         mut resolve: impl FnMut(&str) -> Result<f64>,
     ) -> Result<ResolvedWaveform> {
         let forcing = self.spec.resolve(&mut resolve)?;
-        let startup = forcing.startup()?;
-        let dc = optional(self.dc_override.as_deref(), startup, &mut resolve)?;
+        let default_dc = match &forcing {
+            Forcing::ExponentialDefaults(defaults) => defaults.dc_value()?,
+            _ => forcing.startup()?,
+        };
+        let dc = optional(self.dc_override.as_deref(), default_dc, &mut resolve)?;
         let idle_in_pop = flag(&self.idle_in_pop, &mut resolve)?;
         Ok(ResolvedWaveform {
             dc,
-            startup,
             forcing,
             idle_in_pop,
         })

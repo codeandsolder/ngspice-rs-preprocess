@@ -143,17 +143,14 @@ impl Shape {
     fn positional(self, text: &[u8], fields: &[Span]) -> Result<LtspiceWaveform> {
         match self {
             Self::Exp => {
-                ensure!(
-                    fields.len() == 6,
-                    "LTspice EXP omitted timing requires typed analysis binding"
-                );
+                ensure!((2..=6).contains(&fields.len()), "invalid LTspice EXP arity");
                 Ok(LtspiceWaveform::Exp(LtspiceExp {
                     initial: scalar(text, &fields[0])?,
                     pulsed: scalar(text, &fields[1])?,
-                    rise_delay: scalar(text, &fields[2])?,
-                    rise_tau: scalar(text, &fields[3])?,
-                    fall_delay: scalar(text, &fields[4])?,
-                    fall_tau: scalar(text, &fields[5])?,
+                    rise_delay: positional(text, fields, 2)?,
+                    rise_tau: positional(text, fields, 3)?,
+                    fall_delay: positional(text, fields, 4)?,
+                    fall_tau: positional(text, fields, 5)?,
                 }))
             }
             Self::Pulse => {

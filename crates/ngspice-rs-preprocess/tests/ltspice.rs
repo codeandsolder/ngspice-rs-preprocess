@@ -845,7 +845,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
         let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
         let pulse = pulse.resolve(resolve)?;
         near(pulse.dc, gain * 10.)?;
-        near(pulse.startup, 0.)?;
+        near(pulse.startup()?, 0.)?;
         let Forcing::PiecewiseLinear {
             knots,
             repeat: Some(repeat),
@@ -861,6 +861,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
         near(knots[1].time, width * 0.1)?;
         near(knots[1].right, gain)?;
         let pwl = pwl.resolve(resolve)?;
+        near(pwl.startup()?, pwl.dc)?;
         let Forcing::PiecewiseLinear {
             knots,
             repeat: None,
@@ -873,7 +874,6 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
         near(knots[1].time, width - 1e-6)?;
         near(knots[1].right, gain * 4.)?;
         near(pwl.dc, gain * (1. + 3e-6 / width))?;
-        near(pwl.startup, pwl.dc)?;
     }
     let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
         anyhow::bail!("missing provenance");
@@ -915,7 +915,7 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
     ]) {
         let wave = item.resolve(parse_spice_constant)?;
         near(wave.dc, dc)?;
-        near(wave.startup, startup)?;
+        near(wave.startup()?, startup)?;
         let Forcing::Sine {
             frequency: actual,
             phase,
@@ -1031,7 +1031,7 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
         };
         let (dc, startup, rise, fall) = expected;
         near(waveform.dc, dc)?;
-        near(waveform.startup, startup)?;
+        near(waveform.startup()?, startup)?;
         near(exp.rise_delay, rise)?;
         near(exp.fall_delay, fall)?;
         near(exp.rise_tau, 2e-6)?;
@@ -1060,18 +1060,92 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
 }
 
 #[test]
-fn exp_analysis_dependent_defaults_require_binding_instead_of_native_substitution() -> Result<()> {
+fn exp_analysis_dependent_defaults_bind_actual_maximum_step() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::Forcing;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    for card in [
-        "V1 a 0 EXP(1 3)",
-        "V1 a 0 EXP(1 3 1u 0 5u 3u)",
-        "V1 a 0 EXP(1 3 1u 2u 0 3u)",
-        "V1 a 0 EXP(1 3 1u 2u 5u 0)",
-    ] {
-        fs::write(&root, format!("title\n{card}\n.end\n"))?;
-        assert!(prepared(&root, InputFormat::LtspiceDeck).is_err(), "{card}");
+    fs::write(&root, b"title\nV1 a 0 EXP(1 3)\nV2 b 0 EXP(1 3 0)\nV3 c 0 EXP(1 3 -10p 0 1u 20n)\nV4 d 0 DC 7 EXP(1 3 -10p 0 1u 20n)\nI1 0 e EXP(1 3 1u 20n 0 0)\nR1 e 0 1\nV5 f 0 EXP(1 3 -1u)\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    assert_eq!(bundle.waveforms.len(), 6);
+    let native_text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(!native_text.contains("EXP("));
+    for (index, declaration) in bundle.waveforms.iter().enumerate() {
+        let waveform = declaration.resolve(parse_spice_constant)?;
+        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+            serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
+        assert_eq!(&decoded, declaration);
+        near(waveform.dc, [1., 1., 3., 7., 1., 1.][index])?;
+        assert!(waveform.startup().is_err());
+        assert!(matches!(waveform.forcing, Forcing::ExponentialDefaults(_)));
+        for cap in [1e-9, 10e-9, 20e-9, 100e-9, 2e-6 / 1024.] {
+            let bound = waveform.clone().bind_transient(cap)?;
+            let Forcing::Exponential(exp) = bound.forcing else {
+                anyhow::bail!("missing concrete EXP");
+            };
+            let delta = cap / 1000.;
+            let expected_rise = [delta, 0., -10e-12, -10e-12, 1e-6, -1e-6][index];
+            let expected_fall = if matches!(index, 2 | 3) {
+                1e-6
+            } else {
+                expected_rise + delta
+            };
+            let expected_rise_tau = if index == 4 { 20e-9 } else { delta };
+            let expected_fall_tau = if matches!(index, 2 | 3) { 20e-9 } else { delta };
+            for (actual, expected) in [
+                (exp.rise_delay, expected_rise),
+                (exp.fall_delay, expected_fall),
+                (exp.rise_tau, expected_rise_tau),
+                (exp.fall_tau, expected_fall_tau),
+            ] {
+                ensure!(
+                    (actual - expected).abs() <= 2e-15 * expected.abs().max(delta),
+                    "timing mismatch: {actual} != {expected}"
+                );
+            }
+            near(bound.dc, waveform.dc)?;
+            if matches!(index, 2 | 3) && cap.to_bits() == 20e-9_f64.to_bits() {
+                near(bound.startup()?, 1.786938680574733)?;
+            }
+        }
+        for invalid in [0., -1., f64::INFINITY, f64::NAN, f64::from_bits(1)] {
+            assert!(waveform.clone().bind_transient(invalid).is_err());
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn exp_default_timing_rebinds_symbolic_occurrences_before_analysis() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\n.subckt cell p params: tau=0 bias=2\nV1 p 0 DC {bias} EXP(1 3 -10p {tau} 1u 0)\n.ends cell\nX1 a cell\nX2 b cell tau=10p bias=4\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let [wave] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing symbolic EXP");
+    };
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("cell"))
+        .context("missing scope")?;
+    for (tau, bias) in [(0., 2.), (10e-12, 4.), (0., 2.)] {
+        let overrides = [(scope, "tau", tau), (scope, "bias", bias)];
+        let bound = wave.resolve(|value| library.evaluate_scalar(scope, value, &overrides))?;
+        near(bound.dc, bias)?;
+        let bound = bound.bind_transient(20e-9)?;
+        let Forcing::Exponential(exp) = bound.forcing else {
+            anyhow::bail!("missing bound EXP");
+        };
+        let expected = if tau == 0. { 20e-12 } else { tau };
+        ensure!((exp.rise_tau - expected).abs() < 1e-25);
+        ensure!((exp.fall_tau - 20e-12).abs() < 1e-25);
+    }
+    fs::write(&root, b"title\nV1 a 0 EXP(1 3 0 -1u)\n.end\n")?;
+    assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }
 
@@ -1241,7 +1315,7 @@ fn file_waveforms_bind_symbolic_scales_and_inline_suffix_at_occurrence() -> Resu
         let bound =
             wave.resolve(|expression| library.evaluate_scalar(scope, expression, &overrides))?;
         near(bound.dc, gain * 10.)?;
-        near(bound.startup, gain)?;
+        near(bound.startup()?, gain)?;
         let Forcing::PiecewiseLinear {
             knots,
             repeat: None,

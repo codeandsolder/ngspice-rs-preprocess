@@ -81,7 +81,7 @@ the regression fixtures are independently authored and contain no vendor model t
 
 The LTspice formats normalize whole-file library imports, relative Windows-style paths, `noiseless` resistor flags, `.backanno`, scalar intrinsics and operator precedence, runtime versus parameter-phase evaluation, endpoint-clamped numeric tables (including phase-specialized macros), explicit capacitor/inductor series resistance, the uncoupled inductor default series resistance, closed nonnegative voltage-source series resistance, and explicit transient timing (including omitted or zero plotting step). PULSE, PWL, SINE and explicitly timed EXP share occurrence-bound prepared waveform declarations with the native source binder. Relative PWL times are accumulated, signed scales applied, and duplicate-time ordinates averaged before interpolation. File-backed PWL coordinates share immutable source admission and the same occurrence-bound forcing; see [waveform data resources](docs/ltspice-waveforms.md). Closed waveforms with exact native representations are emitted directly; symbolic coefficients or finite sine trains require the typed waveform manifest, which separates explicit DC bias from transient startup. These passes preserve source provenance and do not require a simulator-wide compatibility mode.
 
-The source-specific transformations have native ngspice OP/DC/AC/transient/noise regressions based on independent LTspice XVII and 24.0.12 measurements. Successful normalization alone does not establish equivalence for arbitrary decks. All LTspice diode models retain an explicit `ltspice_diode` dialect marker and their ordered setters, including lexical LEVEL expressions; the consumer selects the constitutive law after occurrence-specific resolution. Voltage-controlled switch models select an explicit native physical family. The diode marker is a breaking producer/consumer contract coordinated with [solver #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258); it is not raw ngspice syntax. See [diode dispatch](docs/ltspice-diode-dispatch.md). Passive IC and richer parasitic networks, structured/triggered waveforms, analysis-dependent EXP timing defaults, source shunt capacitance, negative or occurrence-parametric voltage-source series resistance, and unsupported expression forms require additional typed preparation or solver support. End-to-end Rust solver acceptance of the generated scalar functions and mandatory waveform declarations depends on its native parameter-expression, macro-expansion and prepared-waveform binding support.
+The source-specific transformations have native ngspice OP/DC/AC/transient/noise regressions based on independent LTspice XVII and 24.0.12 measurements. Successful normalization alone does not establish equivalence for arbitrary decks. All LTspice diode models retain an explicit `ltspice_diode` dialect marker and their ordered setters, including lexical LEVEL expressions; the consumer selects the constitutive law after occurrence-specific resolution. Voltage-controlled switch models select an explicit native physical family. The diode marker is a breaking producer/consumer contract coordinated with [solver #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258); it is not raw ngspice syntax. See [diode dispatch](docs/ltspice-diode-dispatch.md). Passive IC and richer parasitic networks, structured/triggered waveforms, source shunt capacitance, negative or occurrence-parametric voltage-source series resistance, and unsupported expression forms require additional typed preparation or solver support. End-to-end Rust solver acceptance of the generated scalar functions and mandatory waveform declarations depends on its native parameter-expression, macro-expansion and prepared-waveform binding support.
 
 For schematic import, supply the root ASC and any symbol/model search roots.
 The headless importer resolves electrical geometry and symbol metadata,
@@ -682,7 +682,7 @@ Initial Conditions".
 
 ### Prepared independent-source waveforms
 
-Manifest v6 carries `PreparedBundle::waveforms`, keyed by emitted artifact,
+Manifest v17 carries `PreparedBundle::waveforms`, keyed by emitted artifact,
 lexical subcircuit scope and independent source identity. Bind each declaration
 in its actual occurrence's parameter environment using `PreparedWaveform::resolve`.
 The result includes the time-zero DC value, the time-domain forcing, and the
@@ -698,7 +698,7 @@ interpolation approaches its left value. Coincident edges collapse to their
 exterior limits, not artificial finite-duration ramps. DC startup uses the
 right-sided value except while the source is held. PWL may have signed times
 and duplicate times; SIN keeps signed delay and damping. Symbolic timing is
-validated when bound.
+validated when bound. EXP omitted and zero timing defaults stay deferred until the actual transient integration cap is available; DC-only evaluation is independent of the bound transient startup.
 
 The typed payload is authoritative, including when a native-looking source
 card has only its DC placeholder. Consumers must bind the payload before
