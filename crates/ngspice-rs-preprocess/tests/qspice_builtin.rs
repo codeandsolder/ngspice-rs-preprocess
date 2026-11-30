@@ -4,7 +4,9 @@ use model_normalize_ngspice::{
     linked_source::{RootKind, SourceDialect, SourceLinker},
     qspice::{
         Feature, Unsupported,
-        builtin_device::{BuiltinClass, BuiltinPort, builtin_devices},
+        builtin_device::{
+            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerWinding, builtin_devices,
+        },
     },
 };
 use model_preprocess_command::WorkBudget;
@@ -54,11 +56,19 @@ fn legacy_encoding_occurrence_scope_and_unused_ports() -> Result<()> {
     assert_ne!(first.origin.visit, second.origin.visit);
     assert_ne!(first.origin.scope, second.origin.scope);
     assert_eq!(first.instance, "¥´U1");
-    assert_eq!(first.class, BuiltinClass::Function);
-    assert_eq!(first.selector, "AND");
-    assert_eq!(first.ports.len(), 16);
+    let BuiltinLayout::Fixed {
+        class,
+        ports,
+        selector,
+    } = &first.layout
+    else {
+        bail!("expected fixed layout");
+    };
+    assert_eq!(*class, BuiltinClass::Function);
+    assert_eq!(selector, "AND");
+    assert_eq!(ports.len(), 16);
     assert_eq!(
-        first.ports.get(..7).context("missing port slots")?,
+        ports.get(..7).context("missing port slots")?,
         [
             BuiltinPort::Node("vdd".to_owned()),
             BuiltinPort::Node("0".to_owned()),
@@ -70,12 +80,12 @@ fn legacy_encoding_occurrence_scope_and_unused_ports() -> Result<()> {
         ]
     );
     assert!(
-        first.ports[6..]
+        ports[6..]
             .iter()
             .all(|port| *port == BuiltinPort::Unassigned)
     );
     assert_eq!(first.parameter_text, "TTOL={2 * scale} ROUT=10 ROUT=20");
-    assert_eq!(first.ports, second.ports);
+    assert_eq!(first.layout, second.layout);
     assert_eq!(first.parameter_text, second.parameter_text);
     let error = prepare_library(&root)
         .err()
@@ -113,16 +123,21 @@ fn documented_fixed_layouts_and_opaque_selectors() -> Result<()> {
     let devices = builtin_devices(&linked, RootKind::Include, &WorkBudget::default())?;
     assert_eq!(devices.len(), cases.len());
     for (device, (_, class, count, selector)) in devices.iter().zip(cases) {
-        assert_eq!(device.class, class);
-        assert_eq!(device.class.port_count(), count);
-        assert_eq!(device.ports.len(), count);
-        assert_eq!(device.selector, selector);
-        assert_eq!(
-            device.ports.first(),
-            Some(&BuiltinPort::Node("0".to_owned()))
-        );
+        let BuiltinLayout::Fixed {
+            class: actual,
+            ports,
+            selector: model,
+        } = &device.layout
+        else {
+            bail!("expected fixed layout");
+        };
+        assert_eq!(*actual, class);
+        assert_eq!(actual.port_count(), count);
+        assert_eq!(ports.len(), count);
+        assert_eq!(model, selector);
+        assert_eq!(ports.first(), Some(&BuiltinPort::Node("0".to_owned())));
         assert!(
-            device.ports[1..]
+            ports[1..]
                 .iter()
                 .all(|port| *port == BuiltinPort::Unassigned)
         );
@@ -158,10 +173,10 @@ fn malformed_declarations_keep_physical_diagnostics() -> Result<()> {
 }
 
 #[test]
-fn transformer_and_unknown_designators_remain_unqualified() -> Result<()> {
+fn unknown_designators_remain_unqualified() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("deck.lib");
-    for declaration in ["×T1 «a b c d» turns=1 2", "Öother a b c model"] {
+    for declaration in ["Öother a b c model", "Îother a b c model"] {
         fs::write(&path, format!("\u{feff}* source\n{declaration}\n"))?;
         let error = prepare_library(&path)
             .err()
@@ -171,6 +186,78 @@ fn transformer_and_unknown_designators_remain_unqualified() -> Result<()> {
             .context("missing diagnostic")?;
         assert_eq!(diagnostic.feature, Feature::SpecialDevice);
         assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_winding_pairs_preserve_order_and_composite_parameters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        b"* source\n\xd7T1 \xaba b c 0 e f\xbb Turns=1 {n * scale} -2 L={lm} L={lm2}\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let devices = builtin_devices(&linked, RootKind::Include, &WorkBudget::default())?;
+    let [device] = devices.as_slice() else {
+        bail!("expected one transformer");
+    };
+    assert_eq!(device.instance, "×T1");
+    assert_eq!(device.origin.line, 2);
+    assert_eq!(device.origin.path, path.canonicalize()?);
+    let BuiltinLayout::Transformer { windings } = &device.layout else {
+        bail!("expected transformer");
+    };
+    assert_eq!(
+        windings,
+        &[("a", "b"), ("c", "0"), ("e", "f")].map(|(positive, negative)| TransformerWinding {
+            positive: BuiltinPort::Node(positive.to_owned()),
+            negative: BuiltinPort::Node(negative.to_owned())
+        })
+    );
+    assert_eq!(
+        device.parameter_text,
+        "Turns=1 {n * scale} -2 L={lm} L={lm2}"
+    );
+    let error = prepare_library(&path)
+        .err()
+        .context("unqualified transformer accepted")?;
+    let diagnostic = error
+        .downcast_ref::<Unsupported>()
+        .context("missing transformer diagnostic")?;
+    assert_eq!(diagnostic.feature, Feature::SpecialDevice);
+    assert!(
+        diagnostic
+            .detail
+            .contains("×T1 requires a qualified native")
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_transformer_groups_are_diagnosed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bad.lib");
+    for statement in [
+        "×T «a b» Turns=1",
+        "×T «a b c d e» Turns=1 2",
+        "×T «a b c d Turns=1 2",
+        "×T «a b «c d» Turns=1 2",
+        "×T «a b c d» «e f» Turns=1 2",
+        "×T «a = c d» Turns=1 2",
+        "× «a b c d» Turns=1 2",
+    ] {
+        fs::write(&path, format!("\u{feff}* source\n{statement}\n"))?;
+        let error = prepare_library(&path)
+            .err()
+            .context("malformed transformer accepted")?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .context("missing transformer diagnostic")?;
+        assert_eq!(diagnostic.feature, Feature::SpecialDevice);
+        assert_eq!(diagnostic.line, 2);
+        assert!(diagnostic.detail.contains("invalid built-in declaration"));
     }
     Ok(())
 }
