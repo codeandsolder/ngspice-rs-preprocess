@@ -8,36 +8,8 @@ use super::{
     Bias, ChargeEvaluation, Error, Point, PreparedInstance, Result, TerminalPoint, TerminalStorage,
 };
 
-/// Charge (C) per unit of the signed internal deficit coordinate. This is
-/// Berkeley's q-node scaling, not an electrical voltage or terminal charge.
-pub const NQS_STATE_SCALE: f64 = 1e-9;
-
-/// Physical F/Q and Jacobians in D/G/S/B/deficit order, including multiplicity.
-/// The final row is an internal relaxation equation, not electrical KCL.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NqsPoint {
-    pub current: [f64; 5],
-    pub charge: [f64; 5],
-    pub conductance: [[f64; 5]; 5],
-    pub capacitance: [[f64; 5]; 5],
-}
-
-/// Four-terminal intrinsic AC admittance, in physical D/G/S/B order.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AcAdmittance {
-    pub real: [[f64; 4]; 4],
-    pub imaginary: [[f64; 4]; 4],
-}
-
-#[derive(Clone, Copy)]
-struct Relaxation {
-    equilibrium: f64,
-    equilibrium_gradient: [f64; 4],
-    rate: f64,
-    rate_gradient: [f64; 4],
-    partition: [f64; 4],
-    partition_gradient: [[f64; 4]; 4],
-}
+pub use crate::bsim3_common::nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
+use crate::bsim3_common::nqs::{Relaxation, ac_relaxation, augmented, response};
 
 impl Relaxation {
     fn new(
@@ -253,83 +225,6 @@ fn charge_of(point: &Point) -> Result<&ChargeEvaluation> {
         .charge
         .as_ref()
         .ok_or_else(|| Error::Domain("missing BSIM3 intrinsic charge".into()))
-}
-
-fn augmented(
-    terminal: &TerminalPoint,
-    extrinsic: &TerminalStorage,
-    r: Relaxation,
-    deficit: f64,
-    m: f64,
-) -> NqsPoint {
-    let z = NQS_STATE_SCALE * deficit;
-    let relaxation_current = m * r.rate * z;
-    let derivative = m * NQS_STATE_SCALE * r.rate;
-    let relaxation_gradient = r.rate_gradient.map(|v| m * z * v);
-    let mut result = NqsPoint {
-        current: [0.; 5],
-        charge: [0.; 5],
-        conductance: [[0.; 5]; 5],
-        capacitance: [[0.; 5]; 5],
-    };
-    for i in 0..4 {
-        result.current[i] = r.partition[i].mul_add(relaxation_current, terminal.current[i]);
-        result.charge[i] = extrinsic.charge[i];
-        result.conductance[i][4] = r.partition[i] * derivative;
-        for (j, gradient) in relaxation_gradient.into_iter().enumerate() {
-            result.conductance[i][j] = r.partition[i].mul_add(
-                gradient,
-                r.partition_gradient[i][j].mul_add(relaxation_current, terminal.conductance[i][j]),
-            );
-            result.capacitance[i][j] = extrinsic.capacitance[i][j];
-        }
-    }
-    result.current[4] = relaxation_current;
-    result.charge[4] = m * (z - r.equilibrium);
-    result.conductance[4][..4].copy_from_slice(&relaxation_gradient);
-    result.conductance[4][4] = derivative;
-    result.capacitance[4][..4].copy_from_slice(&r.equilibrium_gradient.map(|v| -m * v));
-    result.capacitance[4][4] = m * NQS_STATE_SCALE;
-    result
-}
-
-// Real/imaginary parts of 1/(1+j*x), and x^2/(1+x^2). The reciprocal
-// branch avoids overflow in the high-frequency limit.
-fn response(x: f64) -> [f64; 3] {
-    if x <= 1. {
-        let denominator = x.mul_add(x, 1.);
-        [1. / denominator, -x / denominator, x * x / denominator]
-    } else {
-        let inverse = x.recip();
-        let denominator = inverse.mul_add(inverse, 1.);
-        [
-            inverse * inverse / denominator,
-            -inverse / denominator,
-            1. / denominator,
-        ]
-    }
-}
-
-fn ac_relaxation(
-    terminal: &TerminalPoint,
-    extrinsic: &TerminalStorage,
-    r: Relaxation,
-    omega: f64,
-    m: f64,
-) -> AcAdmittance {
-    let [_, imaginary, high_pass] = response(omega / r.rate);
-    let mut result = AcAdmittance {
-        real: terminal.conductance,
-        imaginary: extrinsic.capacitance.map(|row| row.map(|v| omega * v)),
-    };
-    for i in 0..4 {
-        for j in 0..4 {
-            let gain = m * r.partition[i] * r.rate * r.equilibrium_gradient[j];
-            result.real[i][j] = gain.mul_add(high_pass, result.real[i][j]);
-            result.imaginary[i][j] = gain.mul_add(-imaginary, result.imaginary[i][j]);
-        }
-    }
-    result
 }
 
 fn ac_filtered(

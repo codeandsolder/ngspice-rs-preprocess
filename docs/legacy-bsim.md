@@ -333,3 +333,25 @@ source densities, without transfer-function or artificial Gmin noise.
 
 NQS, kernel assembly and source dispatch remain separate qualification
 stages.
+
+### BSIM3 v3.0 charge-deficit dynamics
+
+The NQS state uses the native equilibrium mobile charge, a diffusion rate
+16*u0temp*vtm/LeffCV², and an absolute drift contribution derived from the
+binned ELM. The current partition is always 40% to the mode-selected drain,
+60% to the source, and -100% to the gate, independently of XPART. Instantaneous
+terminal storage contains only overlap and depletion. The internal equation
+uses a signed deficit coordinate with an explicit 1e-9 C/unit scale.
+XPART<0 removes the unobservable charge-deficit state, rather than retaining
+the singular zero-rate native stamp. The shared augmented F/Q machinery
+preserves the physical derivatives and provides exact small-signal state
+elimination. The AC and transient equations use the same physical law.
+
+Native direct-C witnesses cover 108 bias/geometry/temperature/selector
+points and 648 perturbations, including diffusion-only ELM=0 and
+different multiplicities. Tests independently compare equilibrium charge,
+relaxation rate, their derivatives and instantaneous storage, verify the
+fixed partition, and compare the augmented Jacobian with finite
+differences and the Taylor chain rule. The analytic small-signal
+elimination is checked against an independently formed complex Schur
+complement.

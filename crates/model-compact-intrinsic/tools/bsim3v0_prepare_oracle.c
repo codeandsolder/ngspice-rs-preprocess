@@ -108,14 +108,19 @@ static int read_inputs(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircui
 #define M(name, field) OUT(name, model.BSIM3v0##field)
 
 /* Direct small-signal initialization evaluates the native physical law at
- * the supplied normalized state. Iteration limiting/integration must never run. */
+ * the supplied normalized state. Iteration limiting must never run. */
 double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
 double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
 double DEVpnjlim(double a, double b, double c, double d, int *check) {
     (void)a; (void)b; (void)c; (void)d; (void)check; abort();
 }
 int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
-    (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
+    /* The native NQS MODEINITSMSIG path calls integration before
+     * returning its state values. No time-domain companion is needed. */
+    if (ckt->CKTmode != MODEINITSMSIG || state < 0 || state >= BSIM3v0numStates ||
+        (cap != 0. && cap != 1.)) abort();
+    *geq = *ceq = 0.;
+    return 0;
 }
 
 /* Source-level noise measurement: unity transfer for N_GAIN and the
@@ -167,7 +172,6 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
     state[instance->BSIM3v0vgs] = vgs;
     state[instance->BSIM3v0vbs] = vbs;
     state[instance->BSIM3v0vbd] = vbs - vds;
-    if (instance->BSIM3v0nqsMod != 0) return 1;
     if (BSIM3v0load((GENmodel *)model, ckt)) return 1;
     double selected_d = vds >= 0. ? vds : -vds;
     double selected_g = vds >= 0. ? vgs : vgs - vds;
@@ -196,6 +200,9 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
     OUT("capbs", instance->BSIM3v0capbs);
     OUT("qbd", state[instance->BSIM3v0qbd]);
     OUT("qbs", state[instance->BSIM3v0qbs]);
+    OUT("qcheq", state[instance->BSIM3v0qcheq]);
+    OUT("gtau", instance->BSIM3v0gtau);
+    OUT("tconst", instance->BSIM3v0tconst);
     return argc == 5 ? noise_at(model, ckt, strtod(args[4], NULL)) : 0;
 }
 

@@ -2,6 +2,7 @@
 mod dc;
 mod junction;
 mod noise;
+mod nqs;
 mod terminal;
 pub use dc::{Bsim3V0Bias, Bsim3V0ChannelPoint, Bsim3V0ChargePoint};
 pub use junction::Bsim3V0Junctions;
@@ -527,6 +528,12 @@ impl Bsim3V0ModelSetup {
 }
 
 impl Bsim3V0InstanceSetup {
+    /// Size-binned threshold parameter in the original polarity convention.
+    #[must_use]
+    pub const fn threshold_parameter(&self) -> f64 {
+        self.binned.vth0
+    }
+
     /// Native nonfatal setup diagnostics in C source order.
     #[must_use = "warnings expose ignored parameters and companion defaults"]
     pub fn warnings(&self) -> &[Bsim3V0BodyWarning] {
