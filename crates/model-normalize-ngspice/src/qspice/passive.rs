@@ -1,0 +1,347 @@
+//! Explicit linear physical networks; source-selected topology, not a simulator mode.
+use super::{Feature, bindings, literal, reject};
+use crate::{
+    lexical::{self, Edit, Statement},
+    linked_source::SourceOrigin,
+    param_expression::SpiceExpression,
+    parameter_scope::declarations::Declarations,
+};
+use anyhow::{Context, Result};
+use model_preprocess_command::{Resource, WorkBudget};
+use std::{collections::BTreeSet, ops::Range};
+
+fn scalar(raw: &[u8], origin: &SourceOrigin, budget: &WorkBudget) -> Result<String> {
+    let raw = std::str::from_utf8(raw)?;
+    if literal(raw.as_bytes()).is_some() {
+        return Ok(raw.to_owned());
+    }
+    SpiceExpression::parse_with_budget(raw, budget).map_err(|error| {
+        reject(
+            origin,
+            Feature::PassiveParasitics,
+            &format!("invalid physical scalar: {error:#}"),
+        )
+    })?;
+    if raw.starts_with(['{', '\'']) {
+        Ok(raw.to_owned())
+    } else {
+        budget.charge(Resource::EmittedBytes, raw.len().saturating_add(2))?;
+        Ok(format!("{{{raw}}}"))
+    }
+}
+
+struct Card<'a> {
+    statement: &'a Statement,
+    origin: &'a SourceOrigin,
+    fields: &'a [Range<usize>],
+    budget: &'a WorkBudget,
+    inductor: bool,
+    primary_index: usize,
+    seen: BTreeSet<Vec<u8>>,
+    replacements: Vec<Edit>,
+    additions: Vec<String>,
+    physical: bool,
+    thermal: [Option<String>; 2],
+    vector: Option<Vec<String>>,
+}
+
+impl Card<'_> {
+    fn error(&self, detail: &str) -> anyhow::Error {
+        reject(self.origin, Feature::PassiveParasitics, detail)
+    }
+
+    fn assignment(&self, index: usize) -> bool {
+        self.fields
+            .get(index + 1)
+            .is_some_and(|span| self.statement.text[span.clone()] == *b"=")
+    }
+
+    fn value(&self, index: usize) -> Result<Range<usize>> {
+        self.fields
+            .get(index + 2)
+            .filter(|_| self.assignment(index) && !self.assignment(index + 2))
+            .filter(|span| self.statement.text[(*span).clone()] != *b"=")
+            .cloned()
+            .ok_or_else(|| self.error("physical setter requires an explicit scalar value"))
+    }
+
+    fn replace(&mut self, range: Range<usize>, text: String) {
+        self.replacements.push((range, text.into_bytes()));
+    }
+
+    fn remove(&mut self, range: Range<usize>) {
+        let start = self.statement.text[..range.start].trim_ascii_end().len();
+        self.replacements.push((start..range.end, Vec::new()));
+    }
+
+    fn scalar_field(&mut self, index: usize, target: &str, omit_zero: bool) -> Result<()> {
+        let value = self.value(index)?;
+        let raw = &self.statement.text[value.clone()];
+        if omit_zero && literal(raw) == Some(0.) {
+            self.remove(self.fields[index].start..value.end);
+            return Ok(());
+        }
+        let projected = scalar(raw, self.origin, self.budget)?;
+        if self.statement.text[self.fields[index].clone()] != *target.as_bytes() {
+            self.replace(self.fields[index].clone(), target.to_owned());
+        }
+        if raw != projected.as_bytes() {
+            self.replace(value, projected);
+        }
+        Ok(())
+    }
+
+    fn coefficients(&mut self, index: usize) -> Result<usize> {
+        if !self.assignment(index) {
+            return Err(self.error("TC requires an explicit coefficient list"));
+        }
+        let end_index = (index + 2..self.fields.len())
+            .find(|&at| {
+                let field = &self.statement.text[self.fields[at].clone()];
+                self.assignment(at)
+                    || [b"noiseless".as_slice(), b"noisy", b"verbose", b"satasym"]
+                        .iter()
+                        .any(|key| field.eq_ignore_ascii_case(key))
+            })
+            .unwrap_or(self.fields.len());
+        let end = self.fields[end_index - 1].end;
+        let raw = self.statement.text[self.fields[index + 1].end..end].trim_ascii();
+        let raw = raw
+            .strip_prefix(b"(")
+            .and_then(|inner| inner.strip_suffix(b")"))
+            .unwrap_or(raw);
+        let entries = lexical::waveform_tokens(raw)?;
+        if entries.is_empty() {
+            return Err(self.error("empty QSPICE temperature coefficient list"));
+        }
+        self.budget
+            .charge(Resource::GeneratedNodes, entries.len())?;
+        let values = entries
+            .into_iter()
+            .map(|span| scalar(&raw[span], self.origin, self.budget))
+            .collect::<Result<Vec<_>>>()?;
+        self.vector = Some(values);
+        self.remove(self.fields[index].start..end);
+        self.physical = true;
+        Ok(end_index)
+    }
+
+    fn add_field(&mut self, index: usize, key: &[u8]) -> Result<usize> {
+        let canonical = if key == b"tref" {
+            b"tnom".to_vec()
+        } else {
+            key.to_vec()
+        };
+        if !self.seen.insert(canonical) {
+            return Err(self.error("duplicate physical passive setter"));
+        }
+        match key {
+            b"rpar" | b"rser" | b"cpar" => {
+                let target = match key {
+                    b"rpar" if !self.inductor => "pn_rstorage_shunt",
+                    b"rpar" => "pn_rparallel",
+                    b"rser" => "pn_rseries",
+                    _ if self.inductor => "pn_cparallel",
+                    _ => {
+                        return Err(self
+                            .error("external capacitor parasitic requires a qualified topology"));
+                    }
+                };
+                let value = self.value(index)?;
+                self.physical |= literal(&self.statement.text[value]) != Some(0.);
+                self.scalar_field(index, target, true)?;
+            }
+            b"m" | b"temp" => {
+                let value = self.value(index)?;
+                // A zero-copy or occurrence-varying multiplier must be bound
+                // by physical elaboration, not an ordinary primitive clamp.
+                if key == b"m" {
+                    self.physical |=
+                        literal(&self.statement.text[value]).is_none_or(|value| value <= 0.);
+                }
+                self.scalar_field(index, std::str::from_utf8(key)?, false)?;
+            }
+            b"tnom" | b"tref" => {
+                self.physical = true;
+                self.scalar_field(index, "pn_storage_tnom", false)?;
+            }
+            b"tc" => return self.coefficients(index),
+            b"tc1" | b"tc2" => {
+                let value = self.value(index)?;
+                let projected = scalar(
+                    &self.statement.text[value.clone()],
+                    self.origin,
+                    self.budget,
+                )?;
+                self.thermal[usize::from(key == b"tc2")] = Some(projected);
+                self.remove(self.fields[index].start..value.end);
+                self.physical = true;
+            }
+            b"ic" | b"lser" | b"q" | b"qser" | b"frequency" | b"noiseless" | b"noisy" => {
+                return Err(self.error("source-specific initial condition, frequency-derived loss or noise policy requires a qualified physical law"));
+            }
+            b"isat" | b"lsat" | b"satfrac" | b"vsat" | b"csat" | b"vsatoffset" | b"satasym" => {
+                return Err(reject(
+                    self.origin,
+                    Feature::ModelLaw,
+                    "nonlinear storage requires a qualified constitutive law",
+                ));
+            }
+            _ => return Ok(index + if self.assignment(index) { 3 } else { 1 }),
+        }
+        Ok(index + 3)
+    }
+
+    fn finish(
+        mut self,
+        declarations: &Declarations,
+        damping_disabled: bool,
+        input: &[u8],
+        edits: &mut Vec<Edit>,
+    ) -> Result<()> {
+        if self.inductor && !self.seen.contains(b"rpar".as_slice()) && !damping_disabled {
+            return Err(self.error("implicit inductor Rpar depends on analysis and simulator release; specify Rpar=0 or .option LFT=0 for an ideal inductor"));
+        }
+        let main = self
+            .fields
+            .get(self.primary_index)
+            .context("missing primary storage value")?;
+        if self.physical {
+            if self.primary_index == 3
+                && bindings::passive_model(
+                    self.statement,
+                    self.origin,
+                    declarations,
+                    &self.statement.text[main.clone()],
+                )?
+            {
+                return Err(
+                    self.error("model-backed parasitic storage requires physical model binding")
+                );
+            }
+            // A physical network accepts only resolved physical setters;
+            // reject unknown source geometry or flags before native parsing.
+            if self.seen.iter().any(|key| {
+                !matches!(
+                    key.as_slice(),
+                    b"rpar"
+                        | b"rser"
+                        | b"cpar"
+                        | b"m"
+                        | b"temp"
+                        | b"tnom"
+                        | b"tc"
+                        | b"tc1"
+                        | b"tc2"
+                )
+            }) {
+                return Err(self.error("unqualified setter on a physical storage network"));
+            }
+            if self.vector.is_some() && self.thermal.iter().any(Option::is_some) {
+                return Err(self.error("mixed TC list and TC1/TC2 precedence is not qualified"));
+            }
+            let coefficients = self.vector.take().or_else(|| {
+                self.thermal.iter().any(Option::is_some).then(|| {
+                    self.thermal
+                        .map(|value| value.unwrap_or_else(|| "0".to_owned()))
+                        .into()
+                })
+            });
+            if let Some(coefficients) = coefficients {
+                self.additions
+                    .push(format!("pn_storage_tc=({})", coefficients.join(" ")));
+            }
+            // An explicit zero series marker is sufficient to activate the
+            // physical network even when only M or thermal setters are present.
+            if !self
+                .replacements
+                .iter()
+                .any(|(_, value)| value == b"pn_rseries")
+            {
+                self.additions.push("pn_rseries=0".to_owned());
+            }
+            if !self.inductor {
+                // The documented capacitor current is the external port current.
+                self.additions.push("pn_report_dc=1".to_owned());
+                self.additions.push("pn_control=1".to_owned());
+            }
+        }
+        if !self.additions.is_empty() {
+            let suffix = format!(" {}", self.additions.join(" "));
+            self.budget.charge(Resource::EmittedBytes, suffix.len())?;
+            let end = self
+                .statement
+                .source_ranges(main.end - 1..main.end)
+                .pop()
+                .context("missing storage source anchor")?
+                .end;
+            edits.push((end..end, suffix.into_bytes()));
+        }
+        lexical::replace_spans(self.statement, input, &self.replacements, edits);
+        Ok(())
+    }
+}
+
+pub(super) fn rewrite(
+    statement: &Statement,
+    origin: &SourceOrigin,
+    fields: &[Range<usize>],
+    declarations: &Declarations,
+    damping_disabled: bool,
+    input: &[u8],
+    edits: &mut Vec<Edit>,
+) -> Result<()> {
+    let text = &statement.text;
+    let designator = text[0].to_ascii_lowercase();
+    if fields.get(3..5).is_some_and(|pair| {
+        text[pair[1].clone()] == *b"="
+            && [b"r".as_slice(), b"c", b"l", b"q", b"flux"]
+                .iter()
+                .any(|key| text[pair[0].clone()].eq_ignore_ascii_case(key))
+    }) {
+        return Err(reject(
+            origin,
+            Feature::ModelLaw,
+            "behavioral resistance/reactance requires a qualified Norton, Thevenin, charge or flux law",
+        ));
+    }
+    if designator == b'r' || fields.len() < 4 {
+        return Ok(());
+    }
+    let named_primary = fields
+        .get(4)
+        .is_some_and(|span| text[span.clone()] == *b"=");
+    let mut card = Card {
+        statement,
+        origin,
+        fields,
+        budget: declarations.budget(),
+        inductor: designator == b'l',
+        primary_index: if named_primary { 5 } else { 3 },
+        seen: BTreeSet::new(),
+        replacements: Vec::new(),
+        additions: Vec::new(),
+        physical: false,
+        thermal: [None, None],
+        vector: None,
+    };
+    if named_primary {
+        let expected = if card.inductor {
+            b"inductance".as_slice()
+        } else {
+            b"capacitance".as_slice()
+        };
+        if !text[fields[3].clone()].eq_ignore_ascii_case(expected) {
+            return Err(card.error("unqualified primary storage assignment"));
+        }
+        let value = card.value(3)?;
+        let projected = scalar(&text[value.clone()], origin, declarations.budget())?;
+        card.replace(fields[3].start..value.end, projected);
+    }
+    let mut index = card.primary_index + 1;
+    while index < fields.len() {
+        let key = text[fields[index].clone()].to_ascii_lowercase();
+        index = card.add_field(index, &key)?;
+    }
+    card.finish(declarations, damping_disabled, input, edits)
+}
