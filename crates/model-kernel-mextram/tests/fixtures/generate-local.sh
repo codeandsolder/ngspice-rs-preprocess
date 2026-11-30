@@ -14,7 +14,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 cd "$scratch"
 tar xzf "$archive"
 printf '`include "disciplines.vams"\n' > vacode/discipline.h
-fields='Ic1c2 Iqs xi_w p0star pW eVb2c2star Vjunc Vch Icap_IHC Vte Vtc Qte Qte_s Qtc Qtex XQtex Qts dQteVb2e1'
+fields='Ic1c2 Iqs xi_w p0star pW eVb2c2star Vjunc Vch Icap_IHC Vte Vtc Qte Qte_s Qtc Qtex XQtex Qts dQteVb2e1 If Ir In Ib1 Ib1_s Ib2 Rb2 Ib1b2 qBI qBQ n0 nB Qe_qs Qe Qbe Qbc Qepi Qb1b2 Ib3 Iex XIex Isub XIsub Isf Qex XQex Fex Iavl Gem Izteb'
 awk -v fields="$fields" '
     BEGIN { n=split(fields, vars, " ") }
     /^module / { sub(/dt\);/, "dt, e1, b1, b2, c1, c2, c3, c4);") }
@@ -43,7 +43,10 @@ done
 printf '\n' >> local.tsv
 while read -r polarity ambient mult variant be side bc drop ext outer sub; do
     extra=''
-    if [[ $variant == custom ]]; then extra='pe=.31 pc=.65 ps=.42 xp=.17 mc=.73 xcje=.13 xcjc=.28 xext=.22 vde=.84 vdc=.61 vds=.55 cje=112f cjc=49f cjs=150f rcv=95 scrcv=870 ihc=.007 axi=.12'; fi
+    if [[ $variant == custom ]]; then extra='pe=.31 pc=.65 ps=.42 xp=.17 mc=.73 xcje=.13 xcjc=.28 xext=.22 vde=.84 vdc=.61 vds=.55 cje=112f cjc=49f cjs=150f rcv=95 scrcv=870 ihc=.007 axi=.12 deg=.04 xrec=.17 xibi=.28 mtau=1.3 ke=.75 xqb=.23 exavl=1 izeb=2p nzeb=19'; fi
+    if [[ $variant == basic ]]; then extra='exmod=0 exsub=1 icss=12a'; fi
+    if [[ $variant == limited ]]; then extra='exmod=1 exsub=1 icss=12a'; fi
+    if [[ $variant == unlimited ]]; then extra='exmod=2 exsub=1 icss=12a'; fi
     # Clamp the normalized internal coordinates; use exact decimal printing.
     awk -v p="$polarity" -v be="$be" -v side="$side" -v bc="$bc" -v drop="$drop" -v ext="$ext" -v outer="$outer"  -v substrate="$sub" '
         BEGIN {
@@ -105,5 +108,19 @@ done <<'CASES'
 1 125 .8 custom .9 .95 .55 .08 .65 .75 .4
 1 250 1.5 custom .3 .35 -.2 -.03 -.4 -.5 -.5
 1 27 1 default 1.3 1.2 .9 .3 .8 .7 .7
+1 27 1 custom -2 -1.99 -1 -.1 -.9 -.8 -.5
+-1 27 2 custom .03 .02 .001 -.001 -.001 -.002 -.01
+1 27 1 basic .7 .72 .6 -.05 .65 .75 .1
+1 27 1 limited .7 .72 .6 -.05 .65 .75 .1
+1 27 1 unlimited .7 .72 .6 -.05 .65 .75 .1
+-1 125 2 basic .7 .71 .3 .01 .4 .6 .45
+-1 125 2 limited .7 .71 .3 .01 .4 .6 .45
+-1 125 2 unlimited .7 .71 .3 .01 .4 .6 .45
+1 27 1 default .9 .91 -6 .3 -6.1 -6.2 -1
+1 27 1 custom 1.1 1.12 -8 1.2 -8.1 -8.2 -2
+-1 125 2 custom .9 .91 -5 .3 -5.1 -5.2 -1
+1 27 1 custom -5 -4.98 -.2 -.03 -.1 -.2 -.3
+-1 125 2.5 custom -3 -2.97 .1 .02 .2 .3 -.5
+1 27 1 custom -.000001 .009999 -.1 -.01 -.2 -.3 -.4
 CASES
 cp local.tsv "$output/local.tsv"
