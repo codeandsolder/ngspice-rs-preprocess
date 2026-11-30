@@ -492,6 +492,353 @@ fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatu
     Ok(())
 }
 
+// A germ of the complete prepared equations must reconstruct the independent
+// scalar point, and its derivative must obey the chain rule through every row.
+fn check_dynamic_germ(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    prepared: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    label: &str,
+    order: usize,
+) -> TestResult<[bool; 2]> {
+    let width = voltage.len();
+    let metadata = artifact.metadata(prepared)?;
+    let mut coefficients = vec![0.; width * (order + 1)];
+    coefficients[..width].copy_from_slice(voltage);
+    for (i, k) in (1_u32..).take(width).enumerate() {
+        let scale = if metadata.deficit_row == Some(i) {
+            1e-6
+        } else {
+            1.
+        };
+        coefficients[width + i] = 0.003 * f64::from(k) * scale;
+        coefficients[2 * width + i] = -0.0002 * f64::from(k) * scale;
+    }
+    let mut buffer = TaylorBuffer::new(width, order)?;
+    let mut out = buffer.point();
+    artifact
+        .evaluate_taylor(
+            prepared,
+            TaylorInput {
+                order,
+                coefficients: &coefficients,
+            },
+            &mut out,
+        )
+        .map_err(|error| format!("{label}, order={order}: {error}"))?;
+    let mut partition_branches = [false; 2];
+    if metadata.deficit_row.is_some() {
+        assert!(out.guards.records().iter().any(|g| g.site == 180));
+        if let Some(guard) = out.guards.records().iter().find(|g| g.site == 182) {
+            partition_branches[usize::from(guard.selected)] = true;
+        }
+    } else {
+        assert!(out.guards.records().iter().all(|g| g.site < 180));
+    }
+    check_dynamic_scalar_samples(artifact, prepared, &coefficients, &out, order, label)?;
+    check_dynamic_chain_rule(&coefficients, &out, width, order, label)?;
+    Ok(partition_branches)
+}
+
+fn check_dynamic_scalar_samples(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    prepared: &Prepared<Bsim3V33Kernel>,
+    coefficients: &[f64],
+    out: &model_kernel_api::taylor::TaylorPoint<'_>,
+    order: usize,
+    label: &str,
+) -> TestResult {
+    let width = artifact.descriptor().equations.len();
+    for target in [0., 0.025_f64, 0.0125] {
+        let mut t = target;
+        // A Taylor expansion is valid only on its executed smooth branch.
+        // Bound the sample interval by the recorded physical guard surfaces.
+        for _ in 0..32 {
+            let stable = out.guards.records().iter().all(|guard| {
+                let value = (0..=order).rev().fold(0., |acc: f64, degree| {
+                    acc.mul_add(t, guard.surface.coefficient(degree))
+                });
+                let selected = match guard.predicate {
+                    model_kernel_api::taylor::GuardPredicate::Less => value < 0.,
+                    model_kernel_api::taylor::GuardPredicate::Greater => value > 0.,
+                };
+                value == 0. || selected == guard.selected
+            });
+            if stable {
+                break;
+            }
+            t *= 0.5;
+        }
+        assert!(
+            target == 0. || t > target * 1e-8,
+            "{label}: no positive branch interval"
+        );
+        let reconstruct = |array: &[f64], stride: usize, i: usize| {
+            (0..=order).rev().fold(0., |acc: f64, degree| {
+                acc.mul_add(t, array[degree * stride + i])
+            })
+        };
+        let x = (0..width)
+            .map(|i| reconstruct(coefficients, width, i))
+            .collect::<Vec<_>>();
+        let scalar = sample(artifact, prepared, &x)?;
+        for (kind, (array, expected, stride, abs)) in [
+            (&*out.current, scalar.current.as_slice(), width, 1e-17),
+            (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
+            (
+                &*out.conductance,
+                scalar.conductance.as_slice(),
+                width * width,
+                1e-14,
+            ),
+            (
+                &*out.capacitance,
+                scalar.capacitance.as_slice(),
+                width * width,
+                1e-25,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (i, &expected) in expected.iter().enumerate() {
+                close(
+                    &format!("{label}, scalar kind={kind} index={i} t={t}"),
+                    reconstruct(array, stride, i),
+                    expected,
+                    3e-8,
+                    abs,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_dynamic_chain_rule(
+    coefficients: &[f64],
+    out: &model_kernel_api::taylor::TaylorPoint<'_>,
+    width: usize,
+    order: usize,
+    label: &str,
+) -> TestResult {
+    for (residual, jacobian, absolute) in [
+        (&*out.current, &*out.conductance, 1e-16),
+        (&*out.charge, &*out.capacitance, 1e-27),
+    ] {
+        for degree in 0..order {
+            for row in 0..width {
+                let mut expected = 0.;
+                for j in 0..=degree {
+                    let k = degree - j + 1;
+                    let scale = f64::from(u32::try_from(k)?);
+                    for col in 0..width {
+                        expected += jacobian[j * width * width + row * width + col]
+                            * coefficients[k * width + col]
+                            * scale;
+                    }
+                }
+                let actual =
+                    residual[(degree + 1) * width + row] * f64::from(u32::try_from(degree + 1)?);
+                close(
+                    &format!("{label} chain degree={degree} row={row} abs={absolute}"),
+                    actual,
+                    expected,
+                    3e-8,
+                    absolute,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_taylor_covers_nqs_and_ac_only_layouts_and_state_histories() -> TestResult {
+    let mut partition_branches = [false; 2];
+    let mut witnesses = 0;
+    for capmod in 0..=3 {
+        for xpart in [0., 0.5, 1.] {
+            for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+                let sign = if polarity == MosPolarity::Nmos {
+                    1.
+                } else {
+                    -1.
+                };
+                for (nqs, acnqs) in [(0, 1), (1, 0), (1, 1)] {
+                    for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
+                        let (artifact, _) = artifact(
+                            &mut model_with_parameters(
+                                polarity,
+                                1,
+                                capmod,
+                                [
+                                    ("nqsmod", Integer(nqs)),
+                                    ("acnqsmod", Integer(acnqs)),
+                                    ("xpart", Real(xpart)),
+                                ],
+                            )?,
+                            &instance(squares, 2.)?,
+                            1e-12,
+                            [57; 16],
+                            ChargeRequirement::Dynamic,
+                        )?;
+                        assert_eq!(
+                            artifact.descriptor().taylor,
+                            TaylorCapability::Computed {
+                                max_order: MAX_ORDER
+                            }
+                        );
+                        let mut slots = values(&artifact);
+                        edit(&artifact, &mut slots, "m", 3.)?;
+                        edit(&artifact, &mut slots, "l", 0.8e-6)?;
+                        for temperature in [273.15, 350.] {
+                            let candidate = artifact.prepare(&slots, temperature)?;
+                            for drain in [-0.8_f64, 0.8] {
+                                for (gate, deficit) in [(-0.2, 0.), (1.8, -1.8e-6), (0.4, 2.3e-6)] {
+                                    let mut voltage = vec![drain, gate, 0., drain.min(0.) - 0.35];
+                                    if squares[0] > 0. {
+                                        voltage.push(drain - 0.01);
+                                    }
+                                    if squares[1] > 0. {
+                                        voltage.push(0.01);
+                                    }
+                                    if nqs == 1 {
+                                        voltage.push(deficit);
+                                    }
+                                    for v in &mut voltage {
+                                        *v *= sign;
+                                    }
+                                    let label = format!(
+                                        "CAPMOD={capmod} XPART={xpart} {polarity:?} NQS={nqs}/{acnqs} squares={squares:?} T={temperature} x={voltage:?}"
+                                    );
+                                    let seen = check_dynamic_germ(
+                                        &artifact, &candidate, &voltage, &label, 12,
+                                    )?;
+                                    for i in 0..2 {
+                                        partition_branches[i] |= seen[i];
+                                    }
+                                    if squares == [2., 3.] && temperature == 350. && gate == 1.8 {
+                                        check_dynamic_germ(
+                                            &artifact, &candidate, &voltage, &label, MAX_ORDER,
+                                        )?;
+                                    }
+                                    witnesses += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(partition_branches, [true; 2]);
+    eprintln!("qualified {witnesses} augmented/AC-only Taylor witnesses");
+    Ok(())
+}
+
+#[test]
+fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
+    for capmod in 0..=3 {
+        for xpart in [0., 0.5, 1.] {
+            for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+                let sign = if polarity == MosPolarity::Nmos {
+                    1.
+                } else {
+                    -1.
+                };
+                let (artifact, _) = artifact(
+                    &mut model_with_parameters(
+                        polarity,
+                        1,
+                        capmod,
+                        [("nqsmod", Integer(1)), ("xpart", Real(xpart))],
+                    )?,
+                    &instance([2., 3.], 2.)?,
+                    1e-12,
+                    [58; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                let prepared = artifact.prepare(&values(&artifact), 330.)?;
+                let width = artifact.descriptor().equations.len();
+                let state = artifact
+                    .metadata(&prepared)?
+                    .deficit_row
+                    .ok_or("missing deficit")?;
+                for drain in [-0.8_f64, 0.8] {
+                    let mut voltage = vec![
+                        drain,
+                        1.8,
+                        0.,
+                        drain.min(0.) - 0.35,
+                        drain - 0.01,
+                        0.01,
+                        -1.8e-6,
+                    ];
+                    for value in &mut voltage {
+                        *value *= sign;
+                    }
+                    let scalar = sample(&artifact, &prepared, &voltage)?;
+                    let mut shifted = voltage.clone();
+                    shifted[state] += sign * 2e-6;
+                    let other = sample(&artifact, &prepared, &shifted)?;
+                    let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
+                    coefficients[..width].copy_from_slice(&voltage);
+                    for degree in 1..=MAX_ORDER {
+                        coefficients[degree * width + state] =
+                            sign * 1e-6 / f64::from(u32::try_from(degree)?);
+                    }
+                    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+                    let mut out = buffer.point();
+                    artifact.evaluate_taylor(
+                        &prepared,
+                        TaylorInput {
+                            order: MAX_ORDER,
+                            coefficients: &coefficients,
+                        },
+                        &mut out,
+                    )?;
+                    for degree in 1..=MAX_ORDER {
+                        let dz = coefficients[degree * width + state];
+                        for row in 0..width {
+                            close(
+                                "affine state F",
+                                out.current[degree * width + row],
+                                scalar.conductance[row * width + state] * dz,
+                                2e-12,
+                                1e-20,
+                            );
+                            close(
+                                "affine state Q",
+                                out.charge[degree * width + row],
+                                scalar.capacitance[row * width + state] * dz,
+                                2e-12,
+                                1e-28,
+                            );
+                            for col in 0..width {
+                                let index = row * width + col;
+                                let expected = (other.conductance[index]
+                                    - scalar.conductance[index])
+                                    / (sign * 2e-6)
+                                    * dz;
+                                close(
+                                    "affine state G",
+                                    out.conductance[degree * width * width + index],
+                                    expected,
+                                    2e-8,
+                                    1e-16,
+                                );
+                                assert_eq!(out.capacitance[degree * width * width + index], 0.);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Sources(Vec<(String, f64, Vec<usize>)>);
 impl Sink for Sources {
