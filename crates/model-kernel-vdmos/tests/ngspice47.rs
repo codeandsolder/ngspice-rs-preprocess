@@ -4,11 +4,11 @@ use model_normalize_ngspice::{
     model_card::parse_model_cards,
     vdmos_card::{VdmosPolarity, vdmos_literals},
 };
-use std::{error::Error, path::Path, process::Command};
+use std::{error::Error, process::Command};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn model_from_fixture(fixture: &str) -> Result<(Polarity, PreparedModel)> {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let file = std::env::current_dir()?
         .join("tests/fixtures")
         .join(fixture);
     let source = std::fs::read(&file)?;
@@ -40,7 +40,7 @@ fn prepared_from_fixture(polarity: Polarity, fixture: &str) -> Result<PreparedMo
 }
 
 fn run_oracle(fixture: &str) -> Result<String> {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let file = std::env::current_dir()?
         .join("tests/fixtures")
         .join(fixture);
     let output = Command::new("ngspice").arg("-b").arg(file).output()?;
@@ -818,7 +818,7 @@ fn nmos_hot_quasi_saturation_resistance_sweep() -> Result<()> {
 
 #[test]
 fn all_native_c_oracle_cards_compile_from_plaintext() -> Result<()> {
-    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let fixture_dir = std::env::current_dir()?.join("tests/fixtures");
     let mut fixture_count = 0;
     for entry in std::fs::read_dir(&fixture_dir)? {
         let entry = entry?;
@@ -900,7 +900,7 @@ fn parameterized_oracle(fixture: &str) -> Result<()> {
         parameter_scope::{ModelLibrary, topology::Limits},
     };
     let source = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::env::current_dir()?
             .join("tests/fixtures")
             .join(fixture),
     )?;
@@ -984,7 +984,7 @@ fn ngspice47_parent_evaluated_subcircuit_call_expression() -> Result<()> {
     use model_normalize_ngspice::parameter_scope::ModelLibrary;
     let fixture = "params/scope_expr.cir";
     let source = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::env::current_dir()?
             .join("tests/fixtures")
             .join(fixture),
     )?;
@@ -1026,7 +1026,7 @@ fn compare_linked_source(fixture: &str, model_file: &str, model_line: usize) -> 
         parameter_scope::{ModelLibrary, topology::Limits},
         vdmos_card::VdmosPolarity,
     };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = std::env::current_dir()?
         .join("tests/fixtures")
         .join(fixture);
     let linked = SourceLinker::default().link(&root)?;
