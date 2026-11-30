@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DELTA_4, DcEvaluation};
 
 /// Physical gate, drain and body derivatives in the mode-selected coordinates.
-fn gate(dc: &DcEvaluation) -> Jet {
+const fn gate(dc: &DcEvaluation) -> Jet {
     Jet {
         value: dc.cv.vgs_eff,
         gradient: [dc.cv.d_vgs_eff_dvg, 0., 0.],
@@ -71,10 +71,10 @@ fn flatband_drop<S: Scalar>(
 fn smooth_drain<S: Scalar>(saturation: Jet<S>, drain: Jet<S>) -> Jet<S> {
     let offset = saturation - drain - DELTA_4;
     let root = (offset * offset + saturation * (4. * DELTA_4)).sqrt();
-    if offset.value.compare(0.) != Some(Ordering::Less) {
-        drain * (saturation * 2. / (saturation + drain + DELTA_4 + root))
-    } else {
+    if offset.value.compare(0.) == Some(Ordering::Less) {
         saturation * (Jet::constant(1.) - Jet::constant(2. * DELTA_4) / (root - offset))
+    } else {
+        drain * (saturation * 2. / (saturation + drain + DELTA_4 + root))
     }
 }
 
@@ -239,16 +239,16 @@ impl ChargeModel<'_> {
                 };
             }
             let saturation = overdrive / abulk;
-            let [g_channel, b_channel, source] = if !guards.select(
+            let [g_channel, b_channel, source] = if guards.select(
                 102,
                 GuardPredicate::Less,
                 drain.value,
                 saturation.value,
                 true,
             ) {
-                saturated(overdrive, saturation, xpart)
-            } else {
                 channel(overdrive, abulk, drain, 0., xpart)
+            } else {
+                saturated(overdrive, saturation, xpart)
             };
             // CAPMOD=0 uses a hard threshold rather than the independent
             // accumulation/depletion term of the later models.
@@ -266,16 +266,16 @@ impl ChargeModel<'_> {
         }
         let qbase = if capmod == 1 {
             let arg = g - body - flatband - overdrive;
-            if !guards.select(
+            if guards.select(
                 103,
                 GuardPredicate::Greater,
                 arg.value,
                 S::constant(0.),
                 true,
             ) {
-                arg
-            } else {
                 depletion(arg, k1)
+            } else {
+                arg
             }
         } else {
             let drop = flatband_drop(g, body, flatband, guards);
@@ -322,6 +322,7 @@ impl ChargeModel<'_> {
 }
 
 /// Mode-selected physical intermediates and their local voltage partials.
+#[derive(Clone, Copy)]
 struct EarlierBias<S> {
     gate: Jet<S>,
     body: Jet<S>,
