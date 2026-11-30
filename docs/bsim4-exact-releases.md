@@ -30,3 +30,26 @@ All 1,724 coefficient values and 96 geometry/coordinate values are compared.
 Near a cancelled bin coefficient, the roundoff bound uses the absolute sum
 of its four contributions. No simulator C source is retained in the fixtures.
 This stage alone is not an executable compact-model artifact.
+
+## Model-only setup
+
+`Bsim4ModelDefaults::prepare` binds source-ordered typed assignments to the
+exact release's model catalog, preserving alias identity, given bits and
+native doping/temperature conversions. A shared generated instruction table
+executes source-order setup assignments, conditional defaults, selector
+resets and forced copies. The three release programs retain distinct
+semantics. No C runtime is required. `bin` binds the resulting coefficients
+to the independently verified geometry stage.
+
+The generator uses a restricted parser for the upstream setup grammar,
+rejecting unsupported statements rather than approximating their effects:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_model.py /path/to/ngspice
+```
+
+The catalog contains 887 canonical fields and 892 source keywords in the
+union. Release-specific keyword counts are 758, 836 and 892. Independent
+C setup witnesses cover 21 model states and 17,276 numeric fields with
+their corresponding given bits, including polarity, explicit assignments,
+invalid selectors, aliases and combined/separate gate leakage parameters.

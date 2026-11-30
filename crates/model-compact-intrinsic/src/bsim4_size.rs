@@ -210,7 +210,7 @@ impl Bsim4BinCoordinates {
     ///
     /// # Errors
     /// Nonrepresentable result.
-    pub fn evaluate(self, coefficient: Bsim4SizeCoefficient) -> Result<f64> {
+    pub const fn evaluate(self, coefficient: Bsim4SizeCoefficient) -> Result<f64> {
         let value = coefficient.length.mul_add(self.length, coefficient.base);
         let value = coefficient.width.mul_add(self.width, value);
         finite(
@@ -221,14 +221,18 @@ impl Bsim4BinCoordinates {
 }
 
 impl Bsim4Revision {
-    /// Canonical native field identities binned by this exact release.
-    /// These are internal field names, not necessarily source keyword aliases.
-    pub fn binned_coefficients(self) -> impl Iterator<Item = &'static str> {
-        let mask = match self {
+    pub(crate) const fn mask(self) -> u8 {
+        match self {
             Self::V450 => 1,
             Self::V464 => 2,
             Self::V470 => 4,
-        };
+        }
+    }
+
+    /// Canonical native field identities binned by this exact release.
+    /// These are internal field names, not necessarily source keyword aliases.
+    pub fn binned_coefficients(self) -> impl Iterator<Item = &'static str> {
+        let mask = self.mask();
         catalog::BINNED
             .iter()
             .filter_map(move |&(name, releases)| (releases & mask != 0).then_some(name))

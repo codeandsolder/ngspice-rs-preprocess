@@ -5,6 +5,7 @@
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
 pub mod bsim3v33;
+mod bsim4_model;
 mod bsim4_occurrence;
 mod bsim4_size;
 mod catalog;
@@ -14,6 +15,7 @@ mod hv;
 mod legacy_bsim;
 mod mos_junction;
 
+pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
@@ -131,6 +133,8 @@ pub enum ModelError {
     UnknownHiSimHvVersion(String),
     /// The literal BSIM3 version has no matching upstream implementation.
     UnknownBsim3Version(String),
+    /// No exact BSIM4 physical release matches the selector.
+    UnknownBsim4Version(String),
     /// The input parameter name does not appear in the upstream table.
     UnknownParameter(String),
     /// The provided typed parameter value differs from the upstream declaration.
@@ -177,6 +181,9 @@ impl std::fmt::Display for ModelError {
             Self::UnknownLevel(level) => write!(f, "unsupported intrinsic MOS level {level}"),
             Self::UnknownHiSimHvVersion(version) => {
                 write!(f, "unsupported HiSIM-HV version '{version}'")
+            }
+            Self::UnknownBsim4Version(version) => {
+                write!(f, "unsupported exact BSIM4 version '{version}'")
             }
             Self::UnknownBsim3Version(version) => {
                 write!(f, "unsupported BSIM3 version '{version}'")
