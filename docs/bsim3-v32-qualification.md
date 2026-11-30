@@ -1,6 +1,6 @@
 # BSIM3 v3.2 release qualification
 
-The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The junction and noise laws below are independent physical stages, not claims of a complete device kernel.
+The four v3.2 revisions select distinct physics; no v3.3 channel is admitted as a substitute. The DC, junction and noise laws below are independent physical stages, not claims of a complete device kernel.
 
 ## Qualified physical stages
 
@@ -16,6 +16,14 @@ Reference source revision: ngspice `fa6c2a236507fd440c671de237cad4f49a4e6b68`.
 
 To regenerate, with a configured ngspice source checkout and an external build directory, compile `src/spicelib/devices/bsim3v32/b3v32noi.c` and the harness above against the checkout's generated and source include directories, link both objects with `-lm`, and run the executable. Use the managed compiler wrapper. Preserve the two comment lines in the checked-in fixture. No full simulator build is required for this source-law oracle.
 
+## Native DC and setup history
+
+The shared model defaults, binning, temperature and transport machinery retains a typed physical revision. Model-card lookup uses the exact v3.2 schema, including LMLT, not a v3.3 reinterpretation. The native scalar Newton convention in 3.2 omits the Abulk gate-slope correction; physical differential-series evaluation retains the actual chain rule. The 3.2 zero-VDS convention is explicit.
+
+Native `OccurrenceState` stages each accepted LMLT setup pass, separately from temperature and numeric evaluation. `PreparedInstance::reported_length` reproduces the extra multiplication performed by the native L ask; actual channel geometry uses the stored length, not that readback. A source reset discards occurrence history.
+
+`.github/scripts/generate_bsim3v32_dc_oracle.py` generates `tests/fixtures/bsim3v32-dc.tsv` from the independent ngspice 47 binary. The 576 operating points cover all four revisions, NMOS/PMOS, 27 and 85 °C, all three mobility selectors, geometry binning, threshold shift, mobility multiplier, native LMLT, internal series resistance and reverse/zero/linear/saturated channel biases. The regression checks native terminal currents, scalar derivatives, threshold/saturation voltage, junction currents/conductances and L readback. `bsim3v32-lmlt.cir` exercises repeated OP, temperature change, AC and reset. The source schema tests verify all numeric v3.2 model fields and distinguish v3.3-only parameters.
+
 ## Remaining qualification
 
-Revision-specific defaults, geometry/temperature, intrinsic channel and charge/NQS, complete prepared artifact and circuit-level DC/AC/transient/noise comparisons remain. The v3.2 source-law oracle is not a full-device noise qualification.
+Quasi-static charge, NQS, nonnative ACM geometry, complete prepared artifact and circuit-level AC/transient/noise qualification remain. The model-level DC API does not admit unqualified storage. The v3.2 source-law oracle is not a full-device noise qualification.

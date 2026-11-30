@@ -2,9 +2,10 @@ use model_compact_intrinsic::{
     BoundParameters, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, ModelVariant,
     MosBottomDensity, MosDepletionShape, MosDepletionTemperatureCoefficients,
     MosDiffusionDimensions, MosDiffusionRule, MosDiffusionTerminal, MosJunctionDepletion,
-    MosJunctionOccurrence, MosJunctionSaturation, MosSaturationFallback, MosSeriesResistance,
-    MosSeriesResistanceRule, MosSidewallRule, ParameterScope, ParameterValue,
+    MosJunctionOccurrence, MosJunctionSaturation, MosPolarity, MosSaturationFallback,
+    MosSeriesResistance, MosSeriesResistanceRule, MosSidewallRule, ParameterScope, ParameterValue,
     bsim3v32::{JunctionState, Revision},
+    bsim3v33::ModelDefaults,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -155,7 +156,9 @@ fn junction_temperature_sequence_matches_native() -> TestResult {
                 ("tcjswg", ParameterValue::Real(0.003)),
             ],
         )?;
-        let mut state = JunctionState::from_bound(&bound, 300.15)?;
+        let mut state = ModelDefaults::prepare_v32(&bound, MosPolarity::Nmos, 300.15)?
+            .junction_state()
+            .ok_or("v32 junction state")?;
         for (index, temp) in [300.15, 350.15, 300.15].into_iter().enumerate() {
             let result = state.prepare(temp)?;
             let elevated =
@@ -234,13 +237,18 @@ fn native_dependent_defaults_and_explicit_zero() -> TestResult {
             ("cjswg", ParameterValue::Real(0.)),
         ],
     )?;
-    let state = JunctionState::from_bound(&bound, 300.15)?;
+    let state = ModelDefaults::prepare_v32(&bound, MosPolarity::Nmos, 300.15)?
+        .junction_state()
+        .ok_or("v32 junction state")?;
     let stored = state.stored();
     assert_eq!(stored.bottom, MosBottomDensity::PerSquareMetre(5e-4));
     assert_eq!(stored.gate_edge_shape, stored.sidewall_shape);
     assert_eq!(stored.gate_edge_f_per_m.to_bits(), 0_f64.to_bits());
     let defaulted = BoundParameters::bind(ModelVariant::Bsim3V32, ParameterScope::Model, [])?;
-    let defaulted = JunctionState::from_bound(&defaulted, 300.15)?.stored();
+    let defaulted = ModelDefaults::prepare_v32(&defaulted, MosPolarity::Nmos, 300.15)?
+        .junction_state()
+        .ok_or("v32 junction state")?
+        .stored();
     close(defaulted.gate_edge_f_per_m, defaulted.sidewall_f_per_m);
     Ok(())
 }

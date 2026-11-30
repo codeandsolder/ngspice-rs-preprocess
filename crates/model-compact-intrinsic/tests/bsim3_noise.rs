@@ -1,12 +1,13 @@
 use model_compact_intrinsic::{
-    bsim3_noise::{NoiseParameters, NoisePoint, NoiseRevision},
+    Bsim3Revision,
+    bsim3_noise::{NoiseParameters, NoisePoint},
     bsim3v32::Revision,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const PARAMETERS: NoiseParameters = NoiseParameters {
-    revision: NoiseRevision::V32(Revision::V320),
+    revision: Bsim3Revision::V32(Revision::V320),
     mode: 1,
     multiplier: 2.,
     oxide_capacitance: 0.004,
@@ -98,7 +99,7 @@ fn native_v32_source_laws() -> TestResult {
             gate_voltage
         };
         let parameters = NoiseParameters {
-            revision: NoiseRevision::V32(revision),
+            revision: Bsim3Revision::V32(revision),
             mode: mode.parse()?,
             field_em: *[-1e6, 1e5, 4.1e7]
                 .get(field.parse::<usize>()?)
@@ -147,7 +148,7 @@ fn v32_rejects_v33_only_modes() {
         for mode in [0, 5, 6, 7] {
             assert!(
                 NoiseParameters {
-                    revision: NoiseRevision::V32(revision),
+                    revision: Bsim3Revision::V32(revision),
                     mode,
                     ..PARAMETERS
                 }

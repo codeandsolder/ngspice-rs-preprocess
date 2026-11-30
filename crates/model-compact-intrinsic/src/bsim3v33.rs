@@ -31,7 +31,9 @@ pub use setup::{
 };
 pub use temperature::TemperatureModel;
 
-use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
+use crate::{
+    BoundParameters, Bsim3Revision, ModelError, ModelVariant, ParameterScope, ParameterValue,
+};
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 use std::sync::Arc;
 
@@ -173,6 +175,7 @@ pub struct PreparedInstance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeMode {
     QuasiStatic,
+    UnqualifiedRevision(Bsim3Revision),
     CapMod(i32),
     DisabledPartition,
     NonQuasiStatic { nqs_mod: i32, acnqs_mod: i32 },
@@ -218,6 +221,10 @@ impl ChargeMode {
     pub fn require(self) -> Result<()> {
         match self {
             Self::QuasiStatic => Ok(()),
+            Self::UnqualifiedRevision(revision) => Err(Error::unsupported(
+                format!("BSIM3 {revision:?} storage and NQS are not yet qualified"),
+                "src/spicelib/devices/bsim3v32/b3v32ld.c",
+            )),
             Self::CapMod(cap_mod) => Err(Error::unsupported(
                 format!("BSIM3 capMod={cap_mod} charge model (requires capMod 0–3)"),
                 "src/spicelib/devices/bsim3/b3ld.c (charge model selector)",
@@ -247,6 +254,19 @@ impl PreparedInstance {
         &self.setup
     }
 
+    /// The physical release used for this occurrence.
+    #[must_use = "physical revision is part of the model identity"]
+    pub fn revision(&self) -> Bsim3Revision {
+        self.model.revision()
+    }
+
+    /// Native instance L ask. v3.2 applies LMLT again on readback;
+    /// the actual drawn geometry is `setup().length`.
+    #[must_use = "native readback is distinct from effective geometry"]
+    pub fn reported_length(&self) -> f64 {
+        self.model.scale_length(self.setup.length)
+    }
+
     /// Critical junction voltage used by native trial limiting, in volts.
     #[must_use = "the critical voltage is needed to limit trial junction voltages"]
     pub fn critical_voltage(&self) -> f64 {
@@ -256,6 +276,9 @@ impl PreparedInstance {
     /// Resolved storage-law capability, independent of the DC equations.
     #[must_use = "the mode determines whether charge and noise can be evaluated"]
     pub fn charge_mode(&self) -> ChargeMode {
+        if self.model.revision() != Bsim3Revision::V33 {
+            return ChargeMode::UnqualifiedRevision(self.model.revision());
+        }
         let cap_mod = self.model.values.capmod.value;
         if !(0..=3).contains(&cap_mod) {
             ChargeMode::CapMod(cap_mod)

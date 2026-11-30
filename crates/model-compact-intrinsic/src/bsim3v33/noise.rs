@@ -6,7 +6,7 @@ use super::dc::DcEvaluation;
 use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 pub use crate::bsim3_noise::NoiseDensities;
-use crate::bsim3_noise::{NoiseParameters, NoisePoint, NoiseRevision};
+use crate::bsim3_noise::{NoiseParameters, NoisePoint};
 
 #[derive(Debug, Clone, Copy)]
 pub struct NoiseModel<'a> {
@@ -28,7 +28,7 @@ impl NoiseModel<'_> {
         let p = self.setup;
         let m = self.model;
         let parameters = NoiseParameters {
-            revision: NoiseRevision::V33,
+            revision: m.revision(),
             mode: m.values.noimod.value,
             multiplier: p.multiplier,
             oxide_capacitance: m.oxide_capacitance,

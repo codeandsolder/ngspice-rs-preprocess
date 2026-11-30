@@ -5,10 +5,8 @@
 //! revision selection and the junction-temperature preparation below.
 
 use crate::{
-    BoundParameters, Bsim3JunctionModel, ModelError, ModelVariant, MosBottomDensity,
-    MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionDepletion,
-    MosJunctionSaturation, MosSaturationFallback, ParameterScope, ParameterValue,
-    PreparedBsim3JunctionModel,
+    BoundParameters, Bsim3JunctionModel, ModelError, ModelVariant, MosJunctionDepletion,
+    ParameterScope, ParameterValue, PreparedBsim3JunctionModel,
 };
 
 /// Exact physical revision selected within the BSIM3v3.2 source family.
@@ -63,6 +61,87 @@ impl Revision {
     }
 }
 
+/// Native occurrence state across accepted device setup passes.
+///
+/// In v3.2,
+/// LMLT mutates the drawn length at every setup, not every temperature pass
+/// or Newton load. Retaining the source separately allows a deck reset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OccurrenceState {
+    source: std::sync::Arc<BoundParameters>,
+    length: f64,
+    setup_done: bool,
+}
+
+impl OccurrenceState {
+    /// Bind an unelaborated occurrence. The default drawn length is 5 µm.
+    ///
+    /// # Errors
+    /// Wrong schema/scope or wrong typed length slot.
+    pub fn from_bound(source: BoundParameters) -> Result<Self, ModelError> {
+        if source.variant() != ModelVariant::Bsim3V32 || source.scope() != ParameterScope::Instance
+        {
+            return Err(ModelError::WrongModelScope);
+        }
+        let length_slot = ModelVariant::Bsim3V32
+            .parameter(ParameterScope::Instance, "l")
+            .ok_or_else(|| ModelError::UnknownParameter("l".to_owned()))?
+            .slot;
+        let length = match source.get_slot(length_slot) {
+            Some(ParameterValue::Real(value)) => *value,
+            None => 5e-6,
+            _ => return Err(ModelError::WrongModelScope),
+        };
+        Ok(Self {
+            source: std::sync::Arc::new(source),
+            length,
+            setup_done: false,
+        })
+    }
+
+    /// The original typed card; rebuilding from this resets setup history.
+    #[must_use = "the source card remains distinct from mutated native state"]
+    pub fn source(&self) -> &BoundParameters {
+        &self.source
+    }
+
+    /// Current drawn length after the accepted setup passes.
+    #[must_use = "this is the actual drawn length at the current setup"]
+    pub const fn length(&self) -> f64 {
+        self.length
+    }
+
+    pub(crate) const fn prepared_length(&self) -> Option<f64> {
+        if self.setup_done {
+            Some(self.length)
+        } else {
+            None
+        }
+    }
+
+    /// Stage one native setup pass, without advancing this occurrence.
+    /// Native parameter readback applies LMLT again; it is not the geometry.
+    ///
+    /// # Errors
+    /// Wrong physical family or nonpositive/nonrepresentable scaled length.
+    pub fn next_setup(&self, model: &crate::bsim3v33::ModelDefaults) -> Result<Self, ModelError> {
+        if !matches!(model.revision(), crate::Bsim3Revision::V32(_)) {
+            return Err(ModelError::WrongModelScope);
+        }
+        let length = model.scale_length(self.length);
+        if !length.is_finite() || length <= 0. {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM3 v3.2 drawn length",
+            ));
+        }
+        Ok(Self {
+            source: std::sync::Arc::clone(&self.source),
+            length,
+            setup_done: true,
+        })
+    }
+}
+
 /// Model-owned junction density state across accepted temperature passes.
 ///
 /// Only capacitance densities accumulate in 3.2/3.2.2; junction potentials
@@ -88,83 +167,6 @@ impl JunctionState {
     #[must_use = "the state must be retained for later accepted temperature passes"]
     pub const fn new(revision: Revision, model: Bsim3JunctionModel) -> Self {
         Self { revision, model }
-    }
-
-    /// Bind native v3.2 junction defaults and explicit model-card setters.
-    ///
-    /// The circuit nominal temperature is absolute Kelvin; explicit TNOM is
-    /// Celsius. Gate-side defaults inherit the corresponding sidewall value.
-    /// Geometry and series resistance are selected separately by the caller.
-    ///
-    /// # Errors
-    /// Wrong family, unrecognized release or invalid nominal temperature.
-    pub fn from_bound(
-        source: &BoundParameters,
-        circuit_nominal_k: f64,
-    ) -> Result<Self, ModelError> {
-        let revision = Revision::from_bound(source)?;
-        let lookup = |name: &str| -> Result<Option<f64>, ModelError> {
-            let slot = source
-                .variant()
-                .parameter(ParameterScope::Model, name)
-                .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
-                .slot;
-            match source.get_slot(slot) {
-                None => Ok(None),
-                Some(ParameterValue::Real(value)) => Ok(Some(*value)),
-                Some(_) => Err(ModelError::WrongModelScope),
-            }
-        };
-        let real = |name, default| Ok::<_, ModelError>(lookup(name)?.unwrap_or(default));
-        let nominal_temperature_k =
-            lookup("tnom")?.map_or(circuit_nominal_k, |celsius| celsius + 273.15);
-        if !nominal_temperature_k.is_finite() || nominal_temperature_k <= 0. {
-            return Err(ModelError::InvalidNominalTemperature);
-        }
-        let sidewall_f_per_m = real("cjsw", 5e-10)?;
-        let sidewall_shape = MosDepletionShape {
-            potential_v: real("pbsw", 1.)?,
-            grading: real("mjsw", 0.33)?,
-        };
-        let coefficients = |capacitance, potential| {
-            Ok::<_, ModelError>(MosDepletionTemperatureCoefficients {
-                capacitance_per_k: real(capacitance, 0.)?,
-                potential_v_per_k: real(potential, 0.)?,
-            })
-        };
-        let model = Bsim3JunctionModel {
-            saturation: MosJunctionSaturation {
-                // The native temperature pass clamps negative saturation densities to zero.
-                bottom: MosBottomDensity::PerSquareMetre(real("js", 1e-4)?.max(0.)),
-                sidewall_a_per_m: real("jsw", 0.)?.max(0.),
-                fallback: MosSaturationFallback::ZeroGeometry(1e-14),
-            },
-            depletion: MosJunctionDepletion {
-                bottom: MosBottomDensity::PerSquareMetre(real("cj", 5e-4)?),
-                bottom_shape: MosDepletionShape {
-                    potential_v: real("pb", 1.)?,
-                    grading: real("mj", 0.5)?,
-                },
-                sidewall_f_per_m,
-                sidewall_shape,
-                gate_edge_f_per_m: real("cjswg", sidewall_f_per_m)?,
-                gate_edge_shape: MosDepletionShape {
-                    potential_v: real("pbswg", sidewall_shape.potential_v)?,
-                    grading: real("mjswg", sidewall_shape.grading)?,
-                },
-                fallback_f: 0.,
-            },
-            depletion_temperature: [
-                coefficients("tcj", "tpb")?,
-                coefficients("tcjsw", "tpbsw")?,
-                coefficients("tcjswg", "tpbswg")?,
-            ],
-            nominal_temperature_k,
-            emission_coefficient: real("nj", 1.)?,
-            saturation_temperature_exponent: real("xti", 3.)?,
-            limiting_current_a: real("ijth", 0.1)?,
-        };
-        Ok(Self::new(revision, model))
     }
 
     /// Model-card density readback at the current accepted preparation.

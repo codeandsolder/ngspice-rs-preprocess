@@ -4,6 +4,24 @@
 //! constitutive routines. Binding alone is not proof of complete device support.
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
+/// Exact physical BSIM3 release, independent of the model-card family schema.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bsim3Revision {
+    V32(bsim3v32::Revision),
+    V33,
+}
+
+impl Bsim3Revision {
+    /// Source parameter schema corresponding to this physical release.
+    #[must_use = "the schema is required for native parameter binding"]
+    pub const fn variant(self) -> ModelVariant {
+        match self {
+            Self::V32(_) => ModelVariant::Bsim3V32,
+            Self::V33 => ModelVariant::Bsim3V33,
+        }
+    }
+}
+
 pub mod bsim3_noise;
 pub mod bsim3v32;
 pub mod bsim3v33;

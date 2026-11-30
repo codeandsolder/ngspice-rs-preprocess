@@ -499,7 +499,10 @@ fn prepared_junction_diagnostics_are_the_actual_current_law() -> TestResult {
             ("pd", Real(2e-6)),
         ])?)?;
         let [drain, source] = prepared.setup().junctions();
-        for (junction, expected) in [(drain, 1e-12 * 1e-4 + 2e-6 * 1e-10), (source, 1e-14)] {
+        for (junction, expected) in [
+            (drain, 2e-6_f64.mul_add(1e-10, 1e-12 * 1e-4)),
+            (source, 1e-14),
+        ] {
             let model_compact_intrinsic::PreparedMosJunction::BerkeleyBsim3(junction) = junction
             else {
                 return Err("expected native Berkeley junction".into());
