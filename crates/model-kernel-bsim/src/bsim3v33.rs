@@ -70,6 +70,38 @@ fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
     Error::Domain(error.to_string())
 }
 
+fn physical_taylor(
+    prepared: &Bsim3V33Prepared,
+    voltage: &[Series; 4],
+    deficit: Option<&Series>,
+    guards: &mut GuardRecorder<'_>,
+) -> Result<model_compact_intrinsic::bsim3v33::NqsPoint<Series>> {
+    if let Some(deficit) = deficit {
+        prepared
+            .physical
+            .nqs_taylor(voltage, deficit, prepared.gmin, guards)
+            .map_err(|error| physical_error(&error))
+    } else {
+        let terminal = prepared
+            .physical
+            .terminal_taylor(voltage, prepared.gmin, guards)
+            .map_err(|error| physical_error(&error))?;
+        let storage = terminal
+            .storage
+            .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+        let pad = |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
+        let pad_matrix = |v: [[Series; 4]; 4]| {
+            std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
+        };
+        Ok(model_compact_intrinsic::bsim3v33::NqsPoint {
+            current: pad(terminal.current),
+            charge: pad(storage.charge),
+            conductance: pad_matrix(terminal.conductance),
+            capacitance: pad_matrix(storage.capacitance),
+        })
+    }
+}
+
 fn layout_for(physical: &PreparedInstance) -> Layout {
     let setup = physical.setup();
     Layout::new(SeriesNodes {
@@ -376,36 +408,10 @@ impl Kernel for Bsim3V33Kernel {
             input.coordinate(width, bulk)?,
         ];
         let mut guards = GuardRecorder::new(out.guards);
-        let physical = if let Some(deficit) = deficit {
-            prepared
-                .physical
-                .nqs_taylor(
-                    &voltage,
-                    &input.coordinate(width, deficit)?,
-                    prepared.gmin,
-                    &mut guards,
-                )
-                .map_err(|error| physical_error(&error))?
-        } else {
-            let terminal = prepared
-                .physical
-                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
-                .map_err(|error| physical_error(&error))?;
-            let storage = terminal
-                .storage
-                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
-            let pad =
-                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
-            let pad_matrix = |v: [[Series; 4]; 4]| {
-                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
-            };
-            model_compact_intrinsic::bsim3v33::NqsPoint {
-                current: pad(terminal.current),
-                charge: pad(storage.charge),
-                conductance: pad_matrix(terminal.conductance),
-                capacitance: pad_matrix(storage.capacitance),
-            }
-        };
+        let state = deficit
+            .map(|row| input.coordinate(width, row))
+            .transpose()?;
+        let physical = physical_taylor(prepared, &voltage, state.as_ref(), &mut guards)?;
         let vectors = width * (input.order + 1);
         let matrices = vectors * width;
         if out.current.len() != vectors
