@@ -1,16 +1,16 @@
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4NativeLayout,
-    Bsim4PerimeterMode, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeLayout, Bsim4PerimeterMode,
+    Bsim4Revision, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
     MosJunctionBandgap,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const REVISIONS: [Bsim4JunctionRevision; 3] = [
-    Bsim4JunctionRevision::V450,
-    Bsim4JunctionRevision::V464,
-    Bsim4JunctionRevision::V470,
+const REVISIONS: [Bsim4Revision; 3] = [
+    Bsim4Revision::V450,
+    Bsim4Revision::V464,
+    Bsim4Revision::V470,
 ];
 
 fn close(label: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
@@ -23,7 +23,7 @@ fn close(label: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
 }
 
 fn coefficients(
-    revision: Bsim4JunctionRevision,
+    revision: Bsim4Revision,
     mode: usize,
     drain: bool,
     tunneling: bool,
@@ -75,7 +75,7 @@ fn coefficients(
     } else {
         [1e-3, 2e-10, 3e-10]
     };
-    let shared_emission = !drain || revision == Bsim4JunctionRevision::V450;
+    let shared_emission = !drain || revision == Bsim4Revision::V450;
     let trap_emission = if shared_emission {
         [10., 14., 18.]
     } else {
@@ -103,7 +103,7 @@ fn coefficients(
         bandgap: MosJunctionBandgap::SILICON,
         emission_coefficient: emission,
         saturation_temperature_exponent: xti,
-        tunneling_width_m: if revision == Bsim4JunctionRevision::V450 {
+        tunneling_width_m: if revision == Bsim4Revision::V450 {
             0.
         } else {
             1e-6
@@ -130,7 +130,7 @@ fn coefficients(
     }
 }
 
-fn geometry(drain: bool, fingers: f64, empty: bool) -> Bsim4JunctionGeometry {
+const fn geometry(drain: bool, fingers: f64, empty: bool) -> Bsim4JunctionGeometry {
     Bsim4JunctionGeometry {
         area_m2: if empty {
             0.
@@ -195,7 +195,7 @@ fn release_specific_zero_geometry_fallback() -> TestResult {
             coefficients(revision, 1, false, false).prepare(geometry(false, 4., true), 300.15)?;
         let point = junction.evaluate(-0.2)?;
         let thermal = 1.1f64 * 8.617_087e-5 * 300.15;
-        let expected = if revision == Bsim4JunctionRevision::V450 {
+        let expected = if revision == Bsim4Revision::V450 {
             1e-14 * (-0.2 / thermal).exp_m1()
         } else {
             0.
@@ -216,16 +216,11 @@ mod native {
     use super::*;
     use std::{collections::BTreeMap, fmt::Write as _, process::Command};
 
-    fn model_card(
-        revision: Bsim4JunctionRevision,
-        mode: usize,
-        polarity: &str,
-        tunneling: bool,
-    ) -> String {
+    fn model_card(revision: Bsim4Revision, mode: usize, polarity: &str, tunneling: bool) -> String {
         let version = match revision {
-            Bsim4JunctionRevision::V450 => "4.5.0",
-            Bsim4JunctionRevision::V464 => "4.6.4",
-            Bsim4JunctionRevision::V470 => "4.7.0",
+            Bsim4Revision::V450 => "4.5.0",
+            Bsim4Revision::V464 => "4.6.4",
+            Bsim4Revision::V470 => "4.7.0",
         };
         let mut card = format!(
             ".model n {polarity} level=54 version={version} diomod={mode} permod=0 dwj=0 wint=0 dwc=0 tnom=27\n"
@@ -283,7 +278,7 @@ mod native {
                     part.tunneling.saturation_temperature_exponent,
                     part.tunneling.threshold_v
                 );
-                if revision != Bsim4JunctionRevision::V450 && drain {
+                if revision != Bsim4Revision::V450 && drain {
                     let _ = write!(
                         card,
                         "{njts}={} {tnjts}={}",
@@ -294,7 +289,7 @@ mod native {
                 card.push('\n');
             }
         }
-        if revision == Bsim4JunctionRevision::V450 {
+        if revision == Bsim4Revision::V450 {
             card.push_str("+ njts=10 njtssw=14 njtsswg=18 tnjts=0.1 tnjtssw=0.2 tnjtsswg=0.3\n");
         } else {
             // The common source coefficients use the unsuffixed names.
@@ -335,14 +330,13 @@ mod native {
     }
 
     fn compare(
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
         mode: usize,
         sign: f64,
         temp: f64,
         fingers: f64,
         empty: bool,
-        bias: [f64; 2],
-        tunneling: bool,
+        (bias, tunneling): ([f64; 2], bool),
     ) -> TestResult {
         let [drain, source] = [
             geometry(true, fingers, empty),
@@ -354,7 +348,7 @@ mod native {
         let deck = format!(
             "BSIM4 exact revision junction witness\nvd d 0 {:e}\nvg g 0 {:e}\nvb b 0 {:e}\nm1 d g 0 b n l=1u w={:e} nf={fingers} m=2 ad={:e} as={:e} pd={:e} ps={:e}\n{card}.options temp={temp} tnom=27 gmin=1e-14 reltol=1e-9 abstol=1e-18 vntol=1e-12 bypass=0\n.control\nset num_threads=1\nset numdgt=17\nop\nprint @m1[vbs] @m1[vds] @m1[ibd] @m1[ibs] @m1[gbd] @m1[gbs] @m1[capbd] @m1[capbs]\nquit\n.endc\n.end\n",
             sign * (vbs - vbd),
-            sign * (-1.),
+            -sign,
             sign * vbs,
             2e-6 * fingers,
             drain.area_m2,
@@ -419,7 +413,13 @@ mod native {
                                 ([-0.4, -0.3], true, false),
                             ] {
                                 compare(
-                                    revision, mode, sign, temp, fingers, empty, bias, tunneling,
+                                    revision,
+                                    mode,
+                                    sign,
+                                    temp,
+                                    fingers,
+                                    empty,
+                                    (bias, tunneling),
                                 )?;
                             }
                         }
@@ -579,8 +579,8 @@ mod native {
     }
 }
 
-fn layout(
-    revision: Bsim4JunctionRevision,
+const fn layout(
+    revision: Bsim4Revision,
     mode: u8,
     fingers: f64,
     minimize_source: bool,
@@ -624,7 +624,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             squares: Some(0.),
         };
         let result = input.prepare([explicit, Bsim4DiffusionOverrides::default()]);
-        if revision == Bsim4JunctionRevision::V450 {
+        if revision == Bsim4Revision::V450 {
             assert!(result.is_err()); // 4.5 subtracts gate edge, producing negative physical perimeter.
         } else {
             let result = result?;
@@ -640,7 +640,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             squares: None,
         };
         let result = input.prepare([negative, Bsim4DiffusionOverrides::default()]);
-        if revision == Bsim4JunctionRevision::V470 {
+        if revision == Bsim4Revision::V470 {
             let result = result?;
             assert!(result.reset_negative_area[0]);
             assert!(result.reset_negative_perimeter[0]);
@@ -650,7 +650,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             assert!(result.is_err());
         }
     }
-    let input = layout(Bsim4JunctionRevision::V470, 9, 3., false);
+    let input = layout(Bsim4Revision::V470, 9, 3., false);
     assert!(
         input
             .prepare([Bsim4DiffusionOverrides::default(); 2])
