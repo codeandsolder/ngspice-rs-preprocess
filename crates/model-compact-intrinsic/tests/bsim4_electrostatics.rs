@@ -2,7 +2,9 @@ use model_compact_intrinsic::{
     Bsim4Electrostatics, Bsim4ModelDefaults, Bsim4Revision, ParameterValue,
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+mod bsim4_fixture;
+
+use bsim4_fixture::TestResult;
 
 fn field(model: &Bsim4Electrostatics, name: &str) -> Option<f64> {
     let depletion = model.depletion;
@@ -56,51 +58,18 @@ fn field(model: &Bsim4Electrostatics, name: &str) -> Option<f64> {
 fn size_level_electrostatics_matches_native_c() -> TestResult {
     let mut cases = 0;
     let mut comparisons = 0;
-    for case in include_str!("fixtures/bsim4/electrostatics.tsv")
-        .split("case ")
-        .skip(1)
-    {
-        let mut lines = case.lines();
-        let header: Vec<_> = lines
-            .next()
-            .ok_or("case header")?
-            .split_whitespace()
-            .collect();
-        let [version, id, temperature, length, width, fingers] = header.as_slice() else {
-            return Err("invalid header".into());
-        };
-        let revision = match *version {
-            "5" => Bsim4Revision::V450,
-            "6" => Bsim4Revision::V464,
-            "7" => Bsim4Revision::V470,
-            _ => return Err(format!("invalid version {version}").into()),
-        };
-        let mut inputs = Vec::new();
-        let mut expected = Vec::new();
-        for line in lines {
-            let columns: Vec<_> = line.split_whitespace().collect();
-            match columns.as_slice() {
-                ["input", name, kind, value] => {
-                    let parameter = match *kind {
-                        "real" => ParameterValue::Real(value.parse()?),
-                        "integer" => ParameterValue::Integer(value.parse()?),
-                        "flag" => ParameterValue::Flag(*value == "1"),
-                        _ => return Err(format!("invalid input {line}").into()),
-                    };
-                    inputs.push((*name, parameter));
-                }
-                ["field", name, value] => expected.push((*name, value.parse::<f64>()?)),
-                _ => return Err(format!("invalid fixture {line}").into()),
-            }
-        }
-        let model = Bsim4ModelDefaults::prepare(revision, inputs, 315.15)?;
-        let prepared = model.prepare_electrostatics(
-            length.parse()?,
-            width.parse()?,
-            fingers.parse()?,
-            temperature.parse()?,
-        )?;
-        for (name, value) in expected {
+    for case in bsim4_fixture::cases(include_str!("fixtures/bsim4/electrostatics.tsv")) {
+        let case = case?;
+        assert_eq!(
+            case.instance_inputs,
+            [] as [(&str, model_compact_intrinsic::ParameterValue); 0]
+        );
+        let version = case.revision.version();
+        let id = case.label;
+        let model = Bsim4ModelDefaults::prepare(case.revision, case.model_inputs, 315.15)?;
+        let [length, width, fingers] = case.geometry.ok_or("missing geometry")?;
+        let prepared = model.prepare_electrostatics(length, width, fingers, case.temperature)?;
+        for (name, value) in case.expected {
             let actual = field(&prepared, name).ok_or("unknown physical output")?;
             // These equations include subtractive cancellation in the
             // body-effect calculation. A small absolute floor is only

@@ -59,6 +59,12 @@ pub struct Bsim4InstanceDefaults<'a> {
 }
 
 impl<'a> Bsim4InstanceDefaults<'a> {
+    /// The original model that supplied the instance's inherited defaults.
+    #[must_use]
+    pub const fn model(&self) -> &'a Bsim4ModelDefaults {
+        self.model
+    }
+
     /// Apply ordered native inputs and model-dependent instance defaults.
     ///
     /// The native SCALE argument is not an HSPICE source policy. If the
@@ -196,7 +202,7 @@ impl<'a> Bsim4InstanceDefaults<'a> {
         Some(self.given.contains(self.canonical(name)?))
     }
 
-    fn required(&self, name: &'static str) -> Result<f64> {
+    pub(crate) fn required(&self, name: &'static str) -> Result<f64> {
         self.get(name)
             .ok_or(ModelError::InvalidPhysicalParameter(name))
     }

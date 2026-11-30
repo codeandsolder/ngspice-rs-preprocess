@@ -1,0 +1,4692 @@
+case 5 0 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.86517333488867476
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 1 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.92451015862340435
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 2 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 102686.97795793026
+field u0temp 0.10746301371972233
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.84423378480429678
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.4306351060672278
+field stress_velocity 1.1548732726823694
+field well_mobility 1
+field stress_active 1
+case 5 3 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 81088.496032072522
+field u0temp 0.046855522253045803
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.90357060853902638
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.3961575379775431
+field stress_velocity 1.1402416801977362
+field well_mobility 1
+field stress_active 1
+case 5 4 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 5 5 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 5 6 230 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 95462.806085489894
+field u0temp 0.13970191783563904
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.76983191202573598
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.20494116730401
+field stress_velocity 1.0736263299963829
+field well_mobility 1
+field stress_active 1
+case 5 7 400 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 75856.200758170497
+field u0temp 0.060912178928959546
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.82916873576046535
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1885079939216179
+field stress_velocity 1.0666667411330755
+field well_mobility 1
+field stress_active 1
+case 5 8 230 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 95163.205601441048
+field u0temp 0.10746301371972233
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.85554775837655239
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0702568609712795
+field stress_velocity 1.0702568609712795
+field well_mobility 1
+field stress_active 1
+case 5 9 400 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 75710.355939919682
+field u0temp 0.046855522253045803
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.91488458211128199
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0646159158157005
+field stress_velocity 1.0646159158157005
+field well_mobility 1
+field stress_active 1
+case 5 10 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 50032.334234213457
+field u0temp 0.10746301371972233
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.85088062635952011
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 0.56269068119500498
+field well_mobility 1
+field stress_active 1
+case 5 11 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 44420.860300869143
+field u0temp 0.046855522253045803
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.91021745009424948
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 0.62463257877243661
+field well_mobility 1
+field stress_active 1
+case 5 12 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 13 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 14 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 15 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 5 16 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.80265996495608161
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 5 17 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.8619967886908112
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 5 18 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 5 19 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 5 20 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 96294.686278754918
+field u0temp 0.040098139447657583
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.78637776983941565
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 1.0829821044127768
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 5 21 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 76458.73048953095
+field u0temp 0.017483403825763359
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.84571459357414502
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 1.0751393303026144
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 5 22 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.082986411279872316
+field vfb -1
+field k2 -0.06407064903033291
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.06407064903033291
+field vbsc -4.8063845272621153
+field vtfbphi1 0.54568210590111166
+field vtfbphi2 1.0913642118022233
+field vfbzb -0.89576899702888901
+field sca -0.40000000000000002
+field scb -0.20000000000000001
+field scc 0.10000000000000001
+field sc -9.9999999999999995e-07
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1.044
+field stress_active 0
+case 5 23 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.082986411279872316
+field vfb -1
+field k2 -0.06407064903033291
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.06407064903033291
+field vbsc -4.8063845272621153
+field vtfbphi1 0.54568210590111166
+field vtfbphi2 1.0913642118022233
+field vfbzb -0.95510582076361861
+field sca -0.40000000000000002
+field scb -0.20000000000000001
+field scc 0.10000000000000001
+field sc -9.9999999999999995e-07
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1.044
+field stress_active 0
+case 5 24 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.852568997028889
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 5 25 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.91190582076361859
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 5 26 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.8425501060391597
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 5 27 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.90188692977388907
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 5 28 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.9120117889173972
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 5 29 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.97134861265212669
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 6 0 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.86517333488867476
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 1 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.92451015862340435
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 2 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 102686.97795793026
+field u0temp 0.10746301371972233
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.84423378480429678
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.4306351060672278
+field stress_velocity 1.1548732726823694
+field well_mobility 1
+field stress_active 1
+case 6 3 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 81088.496032072522
+field u0temp 0.046855522253045803
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.90357060853902638
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.3961575379775431
+field stress_velocity 1.1402416801977362
+field well_mobility 1
+field stress_active 1
+case 6 4 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 6 5 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 6 6 230 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 95462.806085489894
+field u0temp 0.13970191783563904
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.76983191202573598
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.20494116730401
+field stress_velocity 1.0736263299963829
+field well_mobility 1
+field stress_active 1
+case 6 7 400 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 75856.200758170497
+field u0temp 0.060912178928959546
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.82916873576046535
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1885079939216179
+field stress_velocity 1.0666667411330755
+field well_mobility 1
+field stress_active 1
+case 6 8 230 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 95163.205601441048
+field u0temp 0.10746301371972233
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.85554775837655239
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0702568609712795
+field stress_velocity 1.0702568609712795
+field well_mobility 1
+field stress_active 1
+case 6 9 400 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 75710.355939919682
+field u0temp 0.046855522253045803
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.91488458211128199
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0646159158157005
+field stress_velocity 1.0646159158157005
+field well_mobility 1
+field stress_active 1
+case 6 10 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 50032.334234213457
+field u0temp 0.10746301371972233
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.85088062635952011
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 0.56269068119500498
+field well_mobility 1
+field stress_active 1
+case 6 11 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 44420.860300869143
+field u0temp 0.046855522253045803
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.91021745009424948
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 0.62463257877243661
+field well_mobility 1
+field stress_active 1
+case 6 12 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 13 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 14 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 15 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 6 16 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.80265996495608161
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 6 17 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.8619967886908112
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 6 18 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 6 19 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 6 20 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 96294.686278754918
+field u0temp 0.040098139447657583
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.78637776983941565
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 1.0829821044127768
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 6 21 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 76458.73048953095
+field u0temp 0.017483403825763359
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.84571459357414502
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 1.0751393303026144
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 6 22 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.096786411279872323
+field vfb -1
+field k2 -0.054870649030332917
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.05487064903033291
+field vbsc -6.8182473535186388
+field vtfbphi1 0.57328210590111173
+field vtfbphi2 1.1465642118022235
+field vfbzb -0.88196899702888898
+field sca 0
+field scb 0
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.998
+field stress_active 0
+case 6 23 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.096786411279872323
+field vfb -1
+field k2 -0.054870649030332917
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.05487064903033291
+field vbsc -6.8182473535186388
+field vtfbphi1 0.57328210590111173
+field vtfbphi2 1.1465642118022235
+field vfbzb -0.94130582076361857
+field sca 0
+field scb 0
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.998
+field stress_active 0
+case 6 24 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.852568997028889
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 6 25 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.91190582076361859
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 6 26 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.8425501060391597
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 6 27 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.90188692977388907
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 6 28 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.9120117889173972
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 6 29 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.97134861265212669
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 7 0 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.86517333488867476
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 1 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+field vth0 0.15339462186998348
+field vfb -1
+field k2 -0.066324778836399506
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.066324778836399506
+field vbsc -6.709400177826085
+field vtfbphi1 0.68649852708133396
+field vtfbphi2 1.3729970541626679
+field vfbzb -0.92451015862340435
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 2 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 102686.97795793026
+field u0temp 0.10746301371972233
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.84423378480429678
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.4306351060672278
+field stress_velocity 1.1548732726823694
+field well_mobility 1
+field stress_active 1
+case 7 3 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.13452162350446453
+field vfb -1
+field k2 -0.050047073640796719
+field eta0 0.087502337698930052
+field vsattemp 81088.496032072522
+field u0temp 0.046855522253045803
+field k2ox -0.050047073640796719
+field vbsc -8.3432010632781619
+field vtfbphi1 0.64875253035029612
+field vtfbphi2 1.2975050607005922
+field vfbzb -0.90357060853902638
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.3961575379775431
+field stress_velocity 1.1402416801977362
+field well_mobility 1
+field stress_active 1
+case 7 4 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 7 5 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 7 6 230 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 95462.806085489894
+field u0temp 0.13970191783563904
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.76983191202573598
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.20494116730401
+field stress_velocity 1.0736263299963829
+field well_mobility 1
+field stress_active 1
+case 7 7 400 3.8000000000000001e-07 3.1999999999999999e-06 2.5
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance mulu0 real 1.3
+instance delvto real 0.080000000000000002
+field vth0 0.19442107369798584
+field vfb -0.92000000000000004
+field k2 -0.052781592263182769
+field eta0 0.083562290935702666
+field vsattemp 75856.200758170497
+field u0temp 0.060912178928959546
+field k2ox -0.052781592263182769
+field vbsc -7.4275098622726148
+field vtfbphi1 0.60855143073733853
+field vtfbphi2 1.2171028614746771
+field vfbzb -0.82916873576046535
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.1885079939216179
+field stress_velocity 1.0666667411330755
+field well_mobility 1
+field stress_active 1
+case 7 8 230 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 95163.205601441048
+field u0temp 0.10746301371972233
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.85554775837655239
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0702568609712795
+field stress_velocity 1.0702568609712795
+field well_mobility 1
+field stress_active 1
+case 7 9 400 3.8000000000000001e-07 3.1999999999999999e-06 4
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real 1.7
+input wlod real -9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.10243480299239172
+field vfb -1
+field k2 -0.054416432584909358
+field eta0 0.081218813621996316
+field vsattemp 75710.355939919682
+field u0temp 0.046855522253045803
+field k2ox -0.054416432584909358
+field vbsc -6.944769823223587
+field vtfbphi1 0.58457888932615054
+field vtfbphi2 1.1691577786523011
+field vfbzb -0.91488458211128199
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.0646159158157005
+field stress_velocity 1.0646159158157005
+field well_mobility 1
+field stress_active 1
+case 7 10 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 50032.334234213457
+field u0temp 0.10746301371972233
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.85088062635952011
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 0.56269068119500498
+field well_mobility 1
+field stress_active 1
+case 7 11 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input kvsat real -1.7
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+field vth0 0.11673498301982005
+field vfb -1
+field k2 -0.052467115960215659
+field eta0 0.084016301716358863
+field vsattemp 44420.860300869143
+field u0temp 0.046855522253045803
+field k2ox -0.052467115960215666
+field vbsc -7.5255810976431396
+field vtfbphi1 0.6131792493810071
+field vtfbphi2 1.2263584987620142
+field vfbzb -0.91021745009424948
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 0.62463257877243661
+field well_mobility 1
+field stress_active 1
+case 7 12 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 13 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 0
+instance sb real 3.9999999999999998e-07
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 14 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.8654886680237035
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 15 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sd real 0
+field vth0 0.096186411279872319
+field vfb -1
+field k2 -0.055270649030332915
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.055270649030332908
+field vbsc -6.7094001778260894
+field vtfbphi1 0.57208210590111142
+field vtfbphi2 1.1441642118022228
+field vfbzb -0.92482549175843309
+field sca 0
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 1
+field stress_active 0
+case 7 16 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.80265996495608161
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 7 17 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+field vth0 0.15901511434749416
+field vfb -1
+field k2 -0.019578913532900838
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.019578913532900838
+field vbsc -30
+field vtfbphi1 0.69773951203635542
+field vtfbphi2 1.3954790240727108
+field vfbzb -0.8619967886908112
+field sca 1.7045454545454546
+field scb 0.00085848286887588437
+field scc 7.0761647943609488e-06
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 0.82951955853609238
+field stress_active 1
+case 7 18 230 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 93110.633478166885
+field u0temp 0.10746301371972233
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.85380409739525387
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.131340202484802
+field stress_velocity 1.0471725251327724
+field well_mobility 1
+field stress_active 1
+case 7 19 400 3.8000000000000001e-07 3.1999999999999999e-06 3
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sc real 3.9999999999999998e-07
+instance sca real 0
+field vth0 0.10787098190832188
+field vfb -1
+field k2 -0.053675001825682363
+field eta0 0.082281693854352578
+field vsattemp 74152.720193077563
+field u0temp 0.046855522253045803
+field k2ox -0.05367500182568237
+field vbsc -7.1582383809162629
+field vtfbphi1 0.59545124715801068
+field vtfbphi2 1.1909024943160214
+field vfbzb -0.91314092112998346
+field sca 0
+field scb 0
+field scc 0
+field sc 3.9999999999999998e-07
+field stress_mobility 1.1208047933950986
+field stress_velocity 1.0427129173877505
+field well_mobility 1
+field stress_active 1
+case 7 20 230 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 96294.686278754918
+field u0temp 0.040098139447657583
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.78637776983941565
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2309150090901642
+field stress_velocity 1.0829821044127768
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 7 21 400 3.8000000000000001e-07 3.1999999999999999e-06 2
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input pmos flag 1
+instance sa real 1.9999999999999999e-07
+instance sb real 3.9999999999999998e-07
+instance sd real 2.9999999999999999e-07
+instance sca real 0.40000000000000002
+instance scb real 0.20000000000000001
+instance scc real 0.10000000000000001
+instance delvto real -0.12
+field vth0 -0.18123783953992459
+field vfb -0.88
+field k2 -0.042867115960215654
+field eta0 0.084016301716358863
+field vsattemp 76458.73048953095
+field u0temp 0.017483403825763359
+field k2ox -0.042867115960215654
+field vbsc -11.636827390966843
+field vtfbphi1 0.6277312030265203
+field vtfbphi2 1.0043699248424325
+field vfbzb -0.84571459357414502
+field sca 0.40000000000000002
+field scb 0.20000000000000001
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1.2124069811768758
+field stress_velocity 1.0751393303026144
+field well_mobility 0.95199999999999996
+field stress_active 1
+case 7 22 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.096786411279872323
+field vfb -1
+field k2 -0.054870649030332917
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.05487064903033291
+field vbsc -6.8182473535186388
+field vtfbphi1 0.57328210590111173
+field vtfbphi2 1.1465642118022235
+field vfbzb -0.88196899702888898
+field sca 0
+field scb 0
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.998
+field stress_active 0
+case 7 23 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+instance sca real -0.40000000000000002
+instance scb real -0.20000000000000001
+instance scc real 0.10000000000000001
+instance sc real -9.9999999999999995e-07
+field vth0 0.096786411279872323
+field vfb -1
+field k2 -0.054870649030332917
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.05487064903033291
+field vbsc -6.8182473535186388
+field vtfbphi1 0.57328210590111173
+field vtfbphi2 1.1465642118022235
+field vfbzb -0.94130582076361857
+field sca 0
+field scb 0
+field scc 0.10000000000000001
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.998
+field stress_active 0
+case 7 24 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.852568997028889
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 7 25 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input ku0we real -3
+instance sca real 1
+field vth0 0.12618641127987232
+field vfb -1
+field k2 -0.035270649030332918
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox -0.035270649030332918
+field vbsc -17.537119433588607
+field vtfbphi1 0.63208210590111147
+field vtfbphi2 1.2641642118022229
+field vfbzb -0.91190582076361859
+field sca 1
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0
+field stress_active 0
+case 7 26 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.8425501060391597
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 7 27 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input k2 real 0.02
+input k1 real 0.5
+instance sca real 0.20000000000000001
+instance mulu0 real 0
+field vth0 0.26618573383170319
+field vfb -1
+field k2 0.024
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0
+field k2ox 0.024
+field vbsc -30
+field vtfbphi1 0.91208075100477304
+field vtfbphi2 1.8241615020095461
+field vfbzb -0.90188692977388907
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 7 28 230 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 88916.230366492149
+field u0temp 0.10746301371972233
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.9120117889173972
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0
+case 7 29 400 3.8000000000000001e-07 3.1999999999999999e-06 1
+input toxe real 2.5000000000000001e-09
+input lint real 1e-08
+input wint real 2e-08
+input xl real 2e-08
+input xw real 2.9999999999999997e-08
+input ku0 real 1.9999999999999999e-07
+input kvsat real 0.29999999999999999
+input kvth0 real 1.4999999999999999e-08
+input stk2 real 2.0000000000000001e-09
+input steta0 real 3e-09
+input lodk2 real 0.69999999999999996
+input lodeta0 real 1.3
+input llodku0 real 0.5
+input wlodku0 real 0.5
+input lku0 real 1.0000000000000001e-05
+input wku0 real 2.0000000000000002e-05
+input pku0 real 3e-09
+input llodvth real 0.5
+input wlodvth real 0.5
+input lkvth0 real 4.0000000000000003e-05
+input wkvth0 real 2.0000000000000002e-05
+input pkvth0 real 1.0000000000000001e-09
+input tku0 real 0.20000000000000001
+input saref real 9.9999999999999995e-07
+input sbref real 1.3e-06
+input wlod real 9.9999999999999995e-08
+input dmcg real 9.9999999999999995e-08
+input wpemod real 1
+input scref real 9.9999999999999995e-07
+input web real 0.29999999999999999
+input wec real 0.20000000000000001
+input kvth0we real 0.029999999999999999
+input k2we real 0.02
+input ku0we real -0.10000000000000001
+input vbm real -40
+instance sca real 0.20000000000000001
+field vth0 -0.068677296793849776
+field vfb -1
+field k2 0.0019696739957897492
+field eta0 0.080000000000000002
+field vsattemp 71115.183246073299
+field u0temp 0.046855522253045803
+field k2ox 0.0019696739957897492
+field vbsc -40
+field vtfbphi1 0.24235468975366725
+field vtfbphi2 0.4847093795073345
+field vfbzb -0.97134861265212669
+field sca 0.20000000000000001
+field scb 0
+field scc 0
+field sc 0
+field stress_mobility 1
+field stress_velocity 1
+field well_mobility 0.97999999999999998
+field stress_active 0

@@ -1,6 +1,8 @@
 use model_compact_intrinsic::{Bsim4Material, Bsim4ModelDefaults, Bsim4Revision, ParameterValue};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+mod bsim4_fixture;
+
+use bsim4_fixture::TestResult;
 
 fn field(material: Bsim4Material, name: &str) -> Option<f64> {
     let oxide = material.oxide;
@@ -30,47 +32,20 @@ fn field(material: Bsim4Material, name: &str) -> Option<f64> {
 fn material_preparation_matches_native_c() -> TestResult {
     let mut cases = 0;
     let mut comparisons = 0;
-    for case in include_str!("fixtures/bsim4/material.tsv")
-        .split("case ")
-        .skip(1)
-    {
-        let mut lines = case.lines();
-        let header: Vec<_> = lines
-            .next()
-            .ok_or("case header")?
-            .split_whitespace()
-            .collect();
-        let [version, id, temperature] = header.as_slice() else {
-            return Err("invalid header".into());
-        };
-        let revision = match *version {
-            "5" => Bsim4Revision::V450,
-            "6" => Bsim4Revision::V464,
-            "7" => Bsim4Revision::V470,
-            _ => return Err(format!("invalid version {version}").into()),
-        };
-        let mut inputs = Vec::new();
-        let mut expected = Vec::new();
-        for line in lines {
-            let columns: Vec<_> = line.split_whitespace().collect();
-            match columns.as_slice() {
-                ["input", name, kind, value] => {
-                    let parameter = match *kind {
-                        "real" => ParameterValue::Real(value.parse()?),
-                        "integer" => ParameterValue::Integer(value.parse()?),
-                        _ => return Err(format!("invalid input {line}").into()),
-                    };
-                    inputs.push((*name, parameter));
-                }
-                ["field", name, value] => expected.push((*name, value.parse::<f64>()?)),
-                _ => return Err(format!("invalid fixture {line}").into()),
-            }
-        }
-        let model = Bsim4ModelDefaults::prepare(revision, inputs, 315.15)?;
-        let material = model.prepare_material(temperature.parse()?)?;
-        let physical_expected = expected.iter().any(|(name, _)| *name == "physical");
+    for case in bsim4_fixture::cases(include_str!("fixtures/bsim4/material.tsv")) {
+        let case = case?;
+        assert_eq!(
+            case.instance_inputs,
+            [] as [(&str, model_compact_intrinsic::ParameterValue); 0]
+        );
+        let version = case.revision.version();
+        let id = case.label;
+        let model = Bsim4ModelDefaults::prepare(case.revision, case.model_inputs, 315.15)?;
+        assert!(case.geometry.is_none());
+        let material = model.prepare_material(case.temperature)?;
+        let physical_expected = case.expected.iter().any(|(name, _)| *name == "physical");
         assert_eq!(material.oxide.physical.is_some(), physical_expected);
-        for (name, value) in expected {
+        for (name, value) in case.expected {
             let actual = field(material, name).ok_or("unknown physical output")?;
             assert!(
                 (actual - value).abs() <= 64. * f64::EPSILON * value.abs().max(1e-300),

@@ -9,6 +9,7 @@ mod bsim4_electrostatics;
 mod bsim4_instance;
 mod bsim4_material;
 mod bsim4_model;
+mod bsim4_native_channel;
 mod bsim4_occurrence;
 mod bsim4_size;
 mod bsim4_transport;
@@ -26,6 +27,9 @@ pub use bsim4_electrostatics::{
 pub use bsim4_instance::Bsim4InstanceDefaults;
 pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
+pub use bsim4_native_channel::{
+    Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
+};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,

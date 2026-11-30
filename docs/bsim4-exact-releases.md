@@ -130,3 +130,16 @@ Regenerate the 86 independent C witnesses (3,196 outputs) with:
 ```sh
 uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_electrostatics.py /path/to/ngspice
 ```
+
+### Native occurrence-local corrections
+
+The shared native stage resolves layout stress (including the C integer loop
+against real NF), WPE coefficient derivation and the version-specific negative
+well-distance clamps. It then applies instance DELVTO and MULU0, resolves VBSC,
+K2OX and the dependent flatband factors. All three pinned C revisions overwrite
+the earlier stress/WPE mobility with the size-level operating mobility times
+MULU0; the intermediate factors remain available for diagnostics. The HSPICE
+source occurrence law is separate and must not apply these native modifiers a
+second time. The independent original-C witness covers 90 occurrences and 1710
+outputs, with fractional NF, inactive stress, WPE derivation, mobility and
+velocity clamps, both polarities and temperatures.
