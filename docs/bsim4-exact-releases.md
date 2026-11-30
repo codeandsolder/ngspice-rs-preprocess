@@ -53,3 +53,25 @@ union. Release-specific keyword counts are 758, 836 and 892. Independent
 C setup witnesses cover 21 model states and 17,276 numeric fields with
 their corresponding given bits, including polarity, explicit assignments,
 invalid selectors, aliases and combined/separate gate leakage parameters.
+
+## Native instance setup
+
+`Bsim4InstanceDefaults::prepare` binds ordered typed native instance
+inputs and model-inherited defaults without allocating electrical nodes.
+It retains the original model reference, preserves individual initial
+condition given bits (including partial IC vectors), and resolves the
+DELVTO/DELVT0 alias. The diffusion overrides retain omission separately
+from a native numerical default such as NRS = 1 or explicit zero.
+
+The upstream SCALE law differs: 4.5.0 scales SA/SB/SD/SC; 4.6.4 and 4.7.0
+do not. WNFLAG is accepted only by the native 4.7.0 input catalog. Its
+source-bin semantics and operating-temperature policy belong to the
+source occurrence preparation, not the native instance setup stage.
+The API accepts SCALE = 1 for already resolved SI parameters.
+
+Regenerate the 21 independent C instance witnesses (805 numeric fields
+and given bits) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_instance.py /path/to/ngspice
+```

@@ -376,7 +376,7 @@ impl Bsim4ModelDefaults {
         Some(self.given[self.revision.field(canonical)?])
     }
 
-    fn required(&self, name: &'static str) -> Result<f64> {
+    pub(crate) fn required(&self, name: &'static str) -> Result<f64> {
         self.get(name)
             .ok_or(ModelError::InvalidPhysicalParameter(name))
     }

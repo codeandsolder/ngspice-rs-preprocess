@@ -130,7 +130,7 @@ fn coefficients(
     }
 }
 
-fn geometry(drain: bool, fingers: f64, empty: bool) -> Bsim4JunctionGeometry {
+const fn geometry(drain: bool, fingers: f64, empty: bool) -> Bsim4JunctionGeometry {
     Bsim4JunctionGeometry {
         area_m2: if empty {
             0.
@@ -336,8 +336,7 @@ mod native {
         temp: f64,
         fingers: f64,
         empty: bool,
-        bias: [f64; 2],
-        tunneling: bool,
+        (bias, tunneling): ([f64; 2], bool),
     ) -> TestResult {
         let [drain, source] = [
             geometry(true, fingers, empty),
@@ -349,7 +348,7 @@ mod native {
         let deck = format!(
             "BSIM4 exact revision junction witness\nvd d 0 {:e}\nvg g 0 {:e}\nvb b 0 {:e}\nm1 d g 0 b n l=1u w={:e} nf={fingers} m=2 ad={:e} as={:e} pd={:e} ps={:e}\n{card}.options temp={temp} tnom=27 gmin=1e-14 reltol=1e-9 abstol=1e-18 vntol=1e-12 bypass=0\n.control\nset num_threads=1\nset numdgt=17\nop\nprint @m1[vbs] @m1[vds] @m1[ibd] @m1[ibs] @m1[gbd] @m1[gbs] @m1[capbd] @m1[capbs]\nquit\n.endc\n.end\n",
             sign * (vbs - vbd),
-            sign * (-1.),
+            -sign,
             sign * vbs,
             2e-6 * fingers,
             drain.area_m2,
@@ -414,7 +413,13 @@ mod native {
                                 ([-0.4, -0.3], true, false),
                             ] {
                                 compare(
-                                    revision, mode, sign, temp, fingers, empty, bias, tunneling,
+                                    revision,
+                                    mode,
+                                    sign,
+                                    temp,
+                                    fingers,
+                                    empty,
+                                    (bias, tunneling),
                                 )?;
                             }
                         }
@@ -574,7 +579,7 @@ mod native {
     }
 }
 
-fn layout(
+const fn layout(
     revision: Bsim4Revision,
     mode: u8,
     fingers: f64,

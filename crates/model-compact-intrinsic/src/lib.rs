@@ -5,6 +5,7 @@
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
 pub mod bsim3v33;
+mod bsim4_instance;
 mod bsim4_model;
 mod bsim4_occurrence;
 mod bsim4_size;
@@ -15,6 +16,7 @@ mod hv;
 mod legacy_bsim;
 mod mos_junction;
 
+pub use bsim4_instance::Bsim4InstanceDefaults;
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
