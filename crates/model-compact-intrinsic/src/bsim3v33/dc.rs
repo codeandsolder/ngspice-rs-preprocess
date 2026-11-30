@@ -916,33 +916,6 @@ impl DcModel<'_> {
     }
 }
 
-/// `@inst[param]` values C's `b3ask.c` reads from the instance after a load.
-impl DcEvaluation {
-    /// The value of a DC operating-point ask keyword, before multiplicity.
-    /// These are C's `IFparm` keywords; `cbs`/`cbd` are capacitances in C and are
-    /// therefore absent, while `ibs`/`ibd` are the junction currents. Charge,
-    /// NQS, noise and gate-current asks are not part of this core.
-    #[must_use = "the returned option distinguishes a supported operating-point observation from an unknown keyword"]
-    pub fn ask(&self, keyword: &str) -> Option<f64> {
-        match keyword.to_ascii_lowercase().as_str() {
-            "id" => Some(self.ids),
-            "gm" => Some(self.gm),
-            "gds" => Some(self.gds),
-            "gmbs" => Some(self.gmbs),
-            "gbd" => Some(self.gbd),
-            "gbs" => Some(self.gbs),
-            "vth" => Some(self.von),
-            "vbs" => Some(self.vbs),
-            "vgs" => Some(self.vgs),
-            "vds" => Some(self.vds),
-            "vdsat" => Some(self.vdsat),
-            "ibs" => Some(self.cbs),
-            "ibd" => Some(self.cbd),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
