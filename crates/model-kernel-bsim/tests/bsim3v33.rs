@@ -633,9 +633,9 @@ fn check_dynamic_chain_rule(
                     let k = degree - j + 1;
                     let scale = f64::from(u32::try_from(k)?);
                     for col in 0..width {
-                        expected += jacobian[j * width * width + row * width + col]
-                            * coefficients[k * width + col]
-                            * scale;
+                        expected = (jacobian[j * width * width + row * width + col]
+                            * coefficients[k * width + col])
+                            .mul_add(scale, expected);
                     }
                 }
                 let actual =
@@ -718,7 +718,10 @@ fn dynamic_taylor_covers_nqs_and_ac_only_layouts_and_state_histories() -> TestRe
                                     for i in 0..2 {
                                         partition_branches[i] |= seen[i];
                                     }
-                                    if squares == [2., 3.] && temperature == 350. && gate == 1.8 {
+                                    if squares.map(f64::to_bits) == [2_f64, 3.].map(f64::to_bits)
+                                        && temperature.to_bits() == 350_f64.to_bits()
+                                        && gate.to_bits() == 1.8_f64.to_bits()
+                                    {
                                         check_dynamic_germ(
                                             &artifact, &candidate, &voltage, &label, MAX_ORDER,
                                         )?;
@@ -780,7 +783,7 @@ fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
                     }
                     let scalar = sample(&artifact, &prepared, &voltage)?;
                     let mut shifted = voltage.clone();
-                    shifted[state] += sign * 2e-6;
+                    shifted[state] = f64::mul_add(sign, 2e-6, shifted[state]);
                     let other = sample(&artifact, &prepared, &shifted)?;
                     let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
                     coefficients[..width].copy_from_slice(&voltage);
@@ -2612,6 +2615,7 @@ fn v32_defaults(
     polarity: MosPolarity,
     sign: f64,
     nqs: i32,
+    extra: impl IntoIterator<Item = (&'static str, ParameterValue)>,
 ) -> TestResult<ModelDefaults> {
     let model = BoundParameters::bind(
         schema,
@@ -2631,7 +2635,9 @@ fn v32_defaults(
             ("capmod", Integer(3)),
             ("nqsmod", Integer(nqs)),
             ("noimod", Integer(1)),
-        ],
+        ]
+        .into_iter()
+        .chain(extra),
     )?;
     Ok(ModelDefaults::prepare_v32(&model, polarity, 300.15)?)
 }
@@ -2728,7 +2734,7 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
             };
             for nqs in [0, 1] {
                 let schema = ModelVariant::from_level_version(49, Some(version))?;
-                let defaults = v32_defaults(schema, version, polarity, sign, nqs)?;
+                let defaults = v32_defaults(schema, version, polarity, sign, nqs, [])?;
                 let source = |length, squares| v32_instance(schema, length, squares);
                 let original = OccurrenceState::from_bound(source(1e-6, 2.)?)?;
                 let accepted = original.next_setup(&defaults)?.next_setup(&defaults)?;
@@ -2807,5 +2813,70 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v32_dynamic_taylor_reconstructs_all_native_charge_modes() -> TestResult {
+    use model_compact_intrinsic::bsim3v32::OccurrenceState;
+    use model_kernel_bsim::bsim3v33::artifact_v32;
+    let mut witnesses = 0;
+    for version in ["3.2", "3.2.2", "3.2.3", "3.2.4"] {
+        let schema = ModelVariant::from_level_version(8, Some(version))?;
+        for capmod in 0..=3 {
+            for xpart in [0., 0.5, 1.] {
+                for (polarity, sign) in [(MosPolarity::Nmos, 1.), (MosPolarity::Pmos, -1.)] {
+                    for nqs in [0, 1] {
+                        let defaults = v32_defaults(
+                            schema,
+                            version,
+                            polarity,
+                            sign,
+                            nqs,
+                            [("capmod", Integer(capmod)), ("xpart", Real(xpart))],
+                        )?;
+                        let occurrence =
+                            OccurrenceState::from_bound(v32_instance(schema, 1e-6, 2.)?)?
+                                .next_setup(&defaults)?;
+                        let mut context = ModelSetup::new(defaults, 350.15)?;
+                        let (artifact, prepared) = artifact_v32(
+                            &mut context,
+                            &occurrence,
+                            1e-12,
+                            [63; 16],
+                            ChargeRequirement::Dynamic,
+                        )?;
+                        assert_eq!(
+                            artifact.descriptor().taylor,
+                            TaylorCapability::Computed {
+                                max_order: MAX_ORDER
+                            }
+                        );
+                        for drain in [-0.8_f64, 0.8] {
+                            let mut voltage =
+                                vec![drain, 1.8, 0., drain.min(0.) - 0.35, drain - 0.01, 0.01];
+                            if nqs == 1 {
+                                voltage.push(-1.8e-6);
+                            }
+                            for value in &mut voltage {
+                                *value *= sign;
+                            }
+                            let label = format!(
+                                "{version} CAPMOD={capmod} XPART={xpart} {polarity:?} NQS={nqs} VDS={drain}"
+                            );
+                            check_dynamic_germ(&artifact, &prepared, &voltage, &label, 12)?;
+                            if nqs == 1 && xpart.to_bits() == 0.5_f64.to_bits() {
+                                check_dynamic_germ(
+                                    &artifact, &prepared, &voltage, &label, MAX_ORDER,
+                                )?;
+                            }
+                            witnesses += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(witnesses, 384);
     Ok(())
 }
