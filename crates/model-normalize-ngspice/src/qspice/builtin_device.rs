@@ -105,26 +105,42 @@ pub struct BuiltinDeclaration {
     pub parameter_text: String,
 }
 
-/// Explicit ideal winding recipe, with static turns expressions retained
-/// until the enclosing electrical occurrence supplies its parameter values.
-/// This is a source binding, not admission of other QSPICE built-ins or
-/// of transformer magnetizing/parasitic options.
+/// Explicit ideal winding recipe.
+///
+/// Static turns expressions are retained until the enclosing electrical
+/// occurrence supplies its parameter values. This is source binding, not
+/// admission of other built-ins or transformer magnetizing/parasitic options.
 #[derive(Clone, Debug)]
 pub struct IdealTransformerRecipe<'a> {
-    /// Original source declaration (identity, winding order and provenance).
-    pub declaration: &'a BuiltinDeclaration,
+    declaration: &'a BuiltinDeclaration,
+    windings: &'a [TransformerWinding],
     turns: Vec<SpiceExpression>,
 }
 
-impl IdealTransformerRecipe<'_> {
+/// One source winding paired with its occurrence-resolved signed turns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoundTransformerWinding<'a> {
+    /// Original ordered terminals.
+    pub terminals: &'a TransformerWinding,
+    /// Turns evaluated in the electrical occurrence.
+    pub turns: f64,
+}
+
+impl<'a> IdealTransformerRecipe<'a> {
+    /// Original source identity and provenance.
+    #[must_use]
+    pub const fn declaration(&self) -> &'a BuiltinDeclaration {
+        self.declaration
+    }
+
     /// Resolve once per electrical occurrence, not per source declaration.
     /// # Errors
     /// Undefined or invalid parameters, zero/nonfinite turns, or work limit.
-    pub fn resolve_turns(
+    pub fn resolve_windings(
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<Vec<f64>> {
+    ) -> Result<Vec<BoundTransformerWinding<'a>>> {
         self.evaluate_turns(context, budget).map_err(|error| {
             reject(
                 &self.declaration.origin,
@@ -138,13 +154,14 @@ impl IdealTransformerRecipe<'_> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<Vec<f64>> {
+    ) -> Result<Vec<BoundTransformerWinding<'a>>> {
         budget.charge(Resource::GeneratedNodes, self.turns.len())?;
         let values = self
             .turns
             .iter()
+            .zip(self.windings)
             .enumerate()
-            .map(|(index, turn)| {
+            .map(|(index, (turn, terminals))| {
                 let value = turn
                     .evaluate_with_budget(context, budget)
                     .with_context(|| format!("winding {} turns", index + 1))?;
@@ -152,13 +169,19 @@ impl IdealTransformerRecipe<'_> {
                     value.is_finite() && value != 0.,
                     "winding turns must be finite and nonzero"
                 );
-                Ok(value)
+                Ok(BoundTransformerWinding {
+                    terminals,
+                    turns: value,
+                })
             })
             .collect::<Result<Vec<_>>>()?;
-        let primary = *values.first().context("missing primary winding turns")?;
+        let primary = values
+            .first()
+            .context("missing primary winding turns")?
+            .turns;
         ensure!(
             values.iter().all(|turn| {
-                let ratio = *turn / primary;
+                let ratio = turn.turns / primary;
                 ratio.is_finite() && ratio != 0.
             }),
             "winding turns ratio is not representable"
@@ -198,6 +221,7 @@ impl BuiltinDeclaration {
             })?;
         Ok(IdealTransformerRecipe {
             declaration: self,
+            windings,
             turns,
         })
     }
