@@ -410,3 +410,21 @@ pub fn evaluate_scalar_tile<K: Kernel + ?Sized>(
     }
     Ok(())
 }
+
+impl<K: crate::ac::AcKernel> PreparedTile<K> {
+    /// Evaluate the exact frequency-domain response of an existing lane,
+    /// without copying or preparing another candidate.
+    /// # Errors
+    /// Invalid lane, bias, frequency, capability or admittance output.
+    pub fn evaluate_lane_ac(
+        &self,
+        lane: usize,
+        coordinates: &[f64],
+        omega: f64,
+        out: &mut crate::ac::AcPoint<'_>,
+    ) -> Result<()> {
+        let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
+        self.artifact
+            .evaluate_ac_data(data, coordinates, omega, out)
+    }
+}

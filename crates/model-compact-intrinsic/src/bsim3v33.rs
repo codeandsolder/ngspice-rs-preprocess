@@ -183,8 +183,37 @@ impl ChargeMode {
         matches!(self, Self::QuasiStatic)
     }
 
+    /// Whether a qualified dynamic law exists, including augmented NQS.
+    #[must_use = "dynamic admission depends on the physical charge law"]
+    pub const fn dynamic_available(self) -> bool {
+        matches!(self, Self::QuasiStatic | Self::NonQuasiStatic { .. })
+    }
+
+    /// Whether the transient law requires a local charge-deficit coordinate.
+    #[must_use = "transient NQS changes the equation layout"]
+    pub const fn transient_nqs(self) -> bool {
+        matches!(self, Self::NonQuasiStatic { nqs_mod: 1, .. })
+    }
+
+    /// Whether frequency-dependent channel admittance replaces the ordinary
+    /// equilibrium F/Q linearization in AC analysis.
+    #[must_use = "ACNQS requires a distinct frequency-dependent law"]
+    pub const fn ac_nqs(self) -> bool {
+        matches!(self, Self::NonQuasiStatic { acnqs_mod: 1, .. })
+    }
+
     /// # Errors
-    /// The requested storage mode has not been qualified.
+    /// The requested dynamic law is unavailable.
+    pub fn require_dynamic(self) -> Result<()> {
+        if self.dynamic_available() {
+            Ok(())
+        } else {
+            self.require()
+        }
+    }
+
+    /// # Errors
+    /// The selected mode does not provide the quasi-static-only contract.
     pub fn require(self) -> Result<()> {
         match self {
             Self::QuasiStatic => Ok(()),
@@ -197,7 +226,7 @@ impl ChargeMode {
                 "b3ld.c (charge computation bypass)",
             )),
             Self::NonQuasiStatic { .. } => Err(Error::unsupported(
-                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
+                "BSIM3 NQS requires explicit dynamic admission (nqsMod/acnqsMod)",
                 "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
             )),
         }
@@ -229,13 +258,13 @@ impl PreparedInstance {
         let cap_mod = self.model.values.capmod.value;
         if !(0..=3).contains(&cap_mod) {
             ChargeMode::CapMod(cap_mod)
+        } else if self.model.values.xpart.value < 0. {
+            ChargeMode::DisabledPartition
         } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
             ChargeMode::NonQuasiStatic {
                 nqs_mod: self.setup.nqs_mod,
                 acnqs_mod: self.setup.acnqs_mod,
             }
-        } else if self.model.values.xpart.value < 0. {
-            ChargeMode::DisabledPartition
         } else {
             ChargeMode::QuasiStatic
         }

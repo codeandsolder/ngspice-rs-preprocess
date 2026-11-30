@@ -10,6 +10,7 @@
 use std::fmt::{Debug, Display, Formatter};
 use std::sync::Arc;
 
+pub mod ac;
 pub mod batch;
 pub mod noise;
 pub mod taylor;

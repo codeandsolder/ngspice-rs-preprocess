@@ -5,7 +5,7 @@ An artifact holds immutable model-specific data and its validated descriptor;
 the circuit engine binds coordinates and owns Newton iteration, numerical
 integration, limiting, accepted/rejected trial state and matrix assembly.
 
-## ABI version 5
+## ABI version 6
 
 The producer supplies a stable content fingerprint and an ordered descriptor.
 Every coordinate declares its physical domain and terminal/hidden binding.
@@ -23,7 +23,13 @@ C = dQ/dx
 
 The engine adds the affine Newton right-hand side and integrates stored
 quantities with its own accepted history. DC uses F and G; linearized AC
-uses G + j*omega*C. Kernel evaluation is stateless. A failed trial must not
+uses G + j*omega*C for memoryless small-signal laws. Dispersive families
+implement the optional `ac::AcKernel` frequency-domain contract; it fills
+validated real and imaginary admittance matrices at equilibrium, with angular
+frequency in rad/s. Neither the AC matrix nor its imaginary part is a
+time-domain storage law. `Artifact::evaluate_ac` and
+`PreparedTile::evaluate_lane_ac` share identity, shape, finite-output,
+conservation and reference-invariance checks. Kernel evaluation is stateless. A failed trial must not
 be consumed. A new candidate is prepared independently; a structural slot
 cannot change without constructing a new artifact and rebinding topology.
 Source-level parameter parsing is not part of this interface.

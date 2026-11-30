@@ -93,13 +93,52 @@ impl PreparedInstance {
         let m = self.setup().multiplier;
         let d = &point.dc;
         let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
+        let mut result = self.conductive_terminal(&point.dc, 1.);
+        result.storage = point.charge.as_ref().map(|charge| {
+            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
+        });
+        if result
+            .current
+            .iter()
+            .chain(result.conductance.iter().flatten())
+            .any(|x| !x.is_finite())
+            || result.storage.as_ref().is_some_and(|storage| {
+                storage
+                    .charge
+                    .iter()
+                    .chain(storage.capacitance.iter().flatten())
+                    .any(|x| !x.is_finite())
+            })
+        {
+            return Err(super::Error::Domain(
+                "nonfinite physical terminal residual or Jacobian".into(),
+            ));
+        }
+        Ok(result)
+    }
+
+    // ACNQS scales only channel transport, never junction/substrate branches.
+    // Assembling the weighted branch directly avoids cancellation when its
+    // response approaches zero at high frequency.
+    pub(super) fn conductive_terminal(
+        &self,
+        d: &super::DcEvaluation,
+        channel_scale: f64,
+    ) -> TerminalPoint {
+        let sign = f64::from(self.setup().polarity);
+        let m = self.setup().multiplier;
+        let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
         let mut result = TerminalPoint {
             current: [0.; 4],
             conductance: [[0.; 4]; 4],
             storage: None,
         };
         for (end, current, derivative) in [
-            (low, d.ids, [d.gds, d.gm, d.gmbs]),
+            (
+                low,
+                channel_scale * d.ids,
+                [d.gds, d.gm, d.gmbs].map(|v| channel_scale * v),
+            ),
             (3, d.isub, [d.gbds, d.gbgs, d.gbbs]),
         ] {
             branch(
@@ -125,27 +164,7 @@ impl PreparedInstance {
                 gradient,
             );
         }
-        result.storage = point.charge.as_ref().map(|charge| {
-            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
-        });
-        if result
-            .current
-            .iter()
-            .chain(result.conductance.iter().flatten())
-            .any(|x| !x.is_finite())
-            || result.storage.as_ref().is_some_and(|storage| {
-                storage
-                    .charge
-                    .iter()
-                    .chain(storage.capacitance.iter().flatten())
-                    .any(|x| !x.is_finite())
-            })
-        {
-            return Err(super::Error::Domain(
-                "nonfinite physical terminal residual or Jacobian".into(),
-            ));
-        }
-        Ok(result)
+        result
     }
 }
 

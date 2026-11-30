@@ -5,8 +5,7 @@
 
 use super::terminal::{extrinsic_storage, intrinsic_capacitance, oriented_gradient};
 use super::{
-    ChargeEvaluation, ChargeMode, Error, Point, PreparedInstance, Result, TerminalPoint,
-    TerminalStorage,
+    Bias, ChargeEvaluation, Error, Point, PreparedInstance, Result, TerminalPoint, TerminalStorage,
 };
 
 /// Charge (C) per unit of the signed internal deficit coordinate. This is
@@ -114,38 +113,25 @@ fn partition(
     }
 }
 
-fn orientation(point: &Point) -> [usize; 2] {
+const fn orientation(point: &Point) -> [usize; 2] {
     if point.dc.mode >= 0 { [0, 2] } else { [2, 0] }
 }
 
 impl PreparedInstance {
-    fn nqs_sample(
-        &self,
-        voltage: [f64; 4],
-        gmin: f64,
-    ) -> Result<(TerminalPoint, Point, TerminalStorage)> {
-        let mode = self.charge_mode();
-        if !matches!(
-            mode,
-            ChargeMode::QuasiStatic | ChargeMode::NonQuasiStatic { .. }
-        ) || self.model.values.xpart.value < 0.
-        {
-            mode.require()?;
-            return Err(Error::Domain(
-                "BSIM3 negative XPART disables storage".into(),
-            ));
-        }
+    fn dynamic_sample(&self, voltage: [f64; 4], gmin: f64) -> Result<(Bias, Point)> {
+        self.charge_mode().require_dynamic()?;
         let bias = self.normalized_bias(voltage);
         let point = self.evaluate_with_charge(bias, gmin, true)?;
-        let terminal = self.terminal_from_sample(bias, &point)?;
-        let charge = charge_of(&point)?;
-        let extrinsic = extrinsic_storage(
+        Ok((bias, point))
+    }
+
+    fn instantaneous_storage(&self, bias: Bias, charge: &ChargeEvaluation) -> TerminalStorage {
+        extrinsic_storage(
             charge,
             bias.vgs - bias.vbs,
             f64::from(self.setup().polarity),
             self.setup().multiplier,
-        );
-        Ok((terminal, point, extrinsic))
+        )
     }
 
     /// Evaluate the transient NQS augmented constitutive equations at a
@@ -154,13 +140,30 @@ impl PreparedInstance {
     /// # Errors
     /// NQS disabled, unqualified charge selector, or nonfinite equations.
     pub fn nqs_point(&self, voltage: [f64; 4], deficit: f64, gmin: f64) -> Result<NqsPoint> {
+        self.nqs_point_observed(voltage, deficit, gmin)
+            .map(|(point, _)| point)
+    }
+
+    /// Assemble the augmented point and its original constitutive sample.
+    /// Intrinsic equilibrium charge observations are not terminal storage.
+    /// # Errors
+    /// NQS disabled or invalid physical equations.
+    pub fn nqs_point_observed(
+        &self,
+        voltage: [f64; 4],
+        deficit: f64,
+        gmin: f64,
+    ) -> Result<(NqsPoint, Point)> {
         if self.setup().nqs_mod != 1 || !deficit.is_finite() {
             return Err(Error::Domain(
                 "BSIM3 NQS requires enabled transient state and finite deficit".into(),
             ));
         }
-        let (terminal, point, extrinsic) = self.nqs_sample(voltage, gmin)?;
-        let relaxation = Relaxation::new(self, charge_of(&point)?, orientation(&point))?;
+        let (bias, point) = self.dynamic_sample(voltage, gmin)?;
+        let charge = charge_of(&point)?;
+        let terminal = self.conductive_terminal(&point.dc, 1.);
+        let extrinsic = self.instantaneous_storage(bias, charge);
+        let relaxation = Relaxation::new(self, charge, orientation(&point))?;
         let result = augmented(
             &terminal,
             &extrinsic,
@@ -178,7 +181,26 @@ impl PreparedInstance {
         {
             return Err(Error::Domain("nonfinite BSIM3 augmented NQS point".into()));
         }
-        Ok(result)
+        Ok((result, point))
+    }
+
+    /// Time-domain storage without a deficit coordinate, including ACNQS-only
+    /// occurrences. The independent frequency law never replaces this charge.
+    /// # Errors
+    /// An unavailable charge law or a required augmented state.
+    pub fn dynamic_terminal_point_observed(
+        &self,
+        voltage: [f64; 4],
+        gmin: f64,
+    ) -> Result<(TerminalPoint, Point)> {
+        if self.charge_mode().transient_nqs() {
+            return Err(Error::Domain(
+                "BSIM3 transient NQS requires a deficit coordinate".into(),
+            ));
+        }
+        let (bias, point) = self.dynamic_sample(voltage, gmin)?;
+        let terminal = self.terminal_from_sample(bias, &point)?;
+        Ok((terminal, point))
     }
 
     /// Exact native small-signal response with the equilibrium deficit state
@@ -189,16 +211,22 @@ impl PreparedInstance {
         if !omega.is_finite() || omega < 0. {
             return Err(Error::Domain("invalid BSIM3 angular frequency".into()));
         }
-        let (terminal, point, extrinsic) = self.nqs_sample(voltage, gmin)?;
+        let (bias, point) = self.dynamic_sample(voltage, gmin)?;
         let charge = charge_of(&point)?;
         let m = self.setup().multiplier;
         let result = if self.setup().acnqs_mod == 1 {
             let relaxation = Relaxation::new(self, charge, orientation(&point))?;
+            let extrinsic = self.instantaneous_storage(bias, charge);
+            let response = response(omega / relaxation.rate);
+            let terminal = self.conductive_terminal(&point.dc, response[0]);
             ac_filtered(&terminal, &point, &extrinsic, relaxation.rate, omega, m)?
         } else if self.setup().nqs_mod == 1 {
             let relaxation = Relaxation::new(self, charge, orientation(&point))?;
+            let terminal = self.conductive_terminal(&point.dc, 1.);
+            let extrinsic = self.instantaneous_storage(bias, charge);
             ac_relaxation(&terminal, &extrinsic, relaxation, omega, m)
         } else {
+            let terminal = self.terminal_from_sample(bias, &point)?;
             let storage = terminal
                 .storage
                 .as_ref()
@@ -298,8 +326,8 @@ fn ac_relaxation(
     for i in 0..4 {
         for j in 0..4 {
             let gain = m * r.partition[i] * r.rate * r.equilibrium_gradient[j];
-            result.real[i][j] += gain * high_pass;
-            result.imaginary[i][j] -= gain * imaginary;
+            result.real[i][j] = gain.mul_add(high_pass, result.real[i][j]);
+            result.imaginary[i][j] = gain.mul_add(-imaginary, result.imaginary[i][j]);
         }
     }
     result
@@ -313,7 +341,7 @@ fn ac_filtered(
     omega: f64,
     m: f64,
 ) -> Result<AcAdmittance> {
-    let [real, imaginary, high_pass] = response(omega / rate);
+    let [_, imaginary, high_pass] = response(omega / rate);
     let [high, low] = orientation(point);
     let intrinsic = intrinsic_capacitance(charge_of(point)?, m, [high, low]);
     let d = &point.dc;
@@ -325,23 +353,19 @@ fn ac_filtered(
     for j in 0..4 {
         let channel = [gradient[j], -gradient[j]];
         for (row, value) in [high, low].into_iter().zip(channel) {
-            result.real[row][j] -= high_pass * value;
-            result.imaginary[row][j] += imaginary * value;
+            result.imaginary[row][j] = imaginary.mul_add(value, result.imaginary[row][j]);
         }
         for (row, value) in [
             (0, intrinsic[0][j]),
             (2, intrinsic[2][j]),
             (1, -(intrinsic[0][j] + intrinsic[2][j])),
         ] {
-            result.real[row][j] += rate * high_pass * value;
-            result.imaginary[row][j] += (rate * -imaginary) * value;
+            result.real[row][j] = (rate * high_pass).mul_add(value, result.real[row][j]);
+            result.imaginary[row][j] = (rate * -imaginary).mul_add(value, result.imaginary[row][j]);
         }
         let bulk = omega * intrinsic[3][j];
         result.imaginary[3][j] += bulk;
         result.imaginary[1][j] -= bulk;
     }
-    // The DC limit is exact; response.real is represented by 1-high_pass
-    // for the channel contribution above, avoiding subtracting twice.
-    let _ = real;
     Ok(result)
 }
