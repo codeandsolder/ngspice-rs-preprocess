@@ -72,7 +72,7 @@ capability, symbolic source models, occurrence-local parameter expressions,
 ordered lexical bin candidates and exact elaboration order. The primary deck
 contains an intentionally non-native `prepared_bsim3_v1` model anchor at
 each occurrence. Consumers must bind these anchors to the corresponding
-artifacts, never pass them to a native MOS parser. `HspiceBsim3Deck::compile_candidate`
+artifacts, never pass them to a native MOS parser. `HspiceMosDeck::compile_bsim3_candidate`
 resolves options once, shares model contexts across occurrences, selects bins
 using the current drawn geometry and applies ordered physical checks before
 returning a complete independent candidate. Failure discards the candidate.
@@ -201,12 +201,11 @@ unchanged.
 `model-prepare-mos` owns source-selected MOS physical preparation, independent
 of the lexical dialect translator. The source compiler projects a selected
 model into `HspiceMosModel` (typed family, exact release, polarity and ordered
-parameter expressions) and emits `HspiceBsim3Deck` occurrence recipes. Source
+parameter expressions) and emits `HspiceMosDeck` occurrence recipes. Source
 locations, mapping provenance and lexical scopes are not transported; candidate
 expressions refer to the scalar declarations of the elaborated deck. Consumers
-use `compile_candidate` to resolve these expressions and select the physical
-artifact for each occurrence. BSIM4 preparation methods are available on the
-same typed source-model identity. The existing physical kernels and source
+use `compile_bsim3_candidate` to resolve these expressions and select the physical
+artifact for each occurrence. The same shared recipe type also exposes `bind_bsim4_candidate`. It retains the exact channel release, ordered alternatives, resolved model/instance coefficients, half-open per-finger or total-width binning, and source geometry before/after lithography. The candidate binds the previously qualified physical policies and preserves omitted versus explicit-zero dimensions. `BoundBsim4Occurrence::prepare_physical` requires the exact channel's binned primary coefficients and effective junction/gate widths, and applies modifiers once. It does not execute channel physics. The prepared target transports these recipes in manifest v19 (`bsim4`), with mandatory `prepared_bsim4_v1` anchors; native execution is not admitted for these markers until exact-release channel integration is qualified. The existing physical kernels and source
 selection policies are shared, not reimplemented.
 
 The `model-prepare-mos` transport integration test constructs and compiles a

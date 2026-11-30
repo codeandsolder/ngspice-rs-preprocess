@@ -7,12 +7,11 @@ use serde::{Deserialize, Serialize};
 mod bsim3_device;
 mod bsim3_junction;
 mod bsim4_occurrence;
+mod bsim4_recipe;
+pub use bsim4_recipe::BoundBsim4Occurrence;
 mod mos_linear_reverse;
-pub use bsim3_device::{
-    HspiceBsim3Artifact, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext,
-    HspiceBsim3CompileOptions, HspiceBsim3Deck, HspiceBsim3Model, HspiceBsim3OccurrenceRecipe,
-    MosBinAxis,
-};
+mod mos_recipe;
+pub use bsim3_device::{HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model};
 pub use bsim3_junction::{
     HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
@@ -20,6 +19,10 @@ pub use bsim3_junction::{
 pub use bsim4_occurrence::{
     Bsim4PhysicalOccurrenceInput, Bsim4SeriesInput, HspiceBsim4Occurrence,
     HspiceBsim4PhysicalPolicy,
+};
+pub use mos_recipe::{
+    HspiceMosBinCandidate, HspiceMosCandidateContext, HspiceMosDeck, HspiceMosOccurrenceRecipe,
+    MosBinAxis,
 };
 
 /// Source-selected BSIM3 junction defaults (levels 49 and 53).
