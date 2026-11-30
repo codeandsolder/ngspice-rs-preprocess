@@ -300,3 +300,82 @@ fn builtin_inspection_preserves_mixed_dialect_origin_and_budget() -> Result<()> 
     assert!(builtin_devices(&linked, RootKind::Deck, &budget).is_err());
     Ok(())
 }
+
+#[test]
+fn ideal_transformer_turns_bind_at_each_occurrence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    // The source declaration keeps its three ordered pairs. The shared
+    // numeric pass must interpret the embedded decimal 2k5 as 2.5k.
+    fs::write(
+        &path,
+        "\u{feff}.subckt tr a b c d e f n=2\n×T «a b c d e f» TuRnS=2k5 {n * 1k} -1250\n.ends tr\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.ideal_transformer_recipe(&budget)?;
+    assert_eq!(recipe.declaration.instance, "×T");
+    for (n, expected) in [(2., [2500., 2000., -1250.]), (4., [2500., 4000., -1250.])] {
+        let turns = recipe.resolve_turns(
+            &mut |name: &str| {
+                assert_eq!(name, "n");
+                Ok(n)
+            },
+            &budget,
+        )?;
+        assert_eq!(turns, expected);
+    }
+    let invalid = recipe
+        .resolve_turns(&mut |_: &str| Ok(0.), &budget)
+        .err()
+        .context("zero occurrence turns accepted")?;
+    let diagnostic = invalid
+        .downcast_ref::<Unsupported>()
+        .context("missing occurrence diagnostic")?;
+    assert_eq!(diagnostic.line, 2);
+    assert_eq!(diagnostic.feature, Feature::ModelLaw);
+    Ok(())
+}
+
+#[test]
+fn ideal_transformer_binding_never_discards_unqualified_attributes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    for attributes in [
+        "",
+        "Turns=1",
+        "Turns=1 2 3",
+        "Turns=1 0",
+        "Turns=1 2 turns=2 3",
+        "Turns=1 2 L=1m",
+        "Turns=1 2 Rser=0",
+        "Turns=1 2 Rpar=0",
+        "Turns=1 {1/0}",
+        "Turns=1 {1^^0}",
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d» {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let error = declaration
+            .ideal_transformer_recipe(&budget)
+            .err()
+            .with_context(|| format!("invalid binding accepted: {attributes}"))?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .context("missing source diagnostic")?;
+        assert_eq!(diagnostic.feature, Feature::ModelLaw);
+        assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}

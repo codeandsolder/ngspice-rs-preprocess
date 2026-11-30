@@ -1,8 +1,9 @@
 //! Source-only specialized built-in declarations, before physical binding.
-use super::{Feature, reject};
+use super::{Feature, numeric, reject};
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
     linked_source::{LinkedSource, RootKind, SourceOrigin},
+    param_expression::{SpiceExpression, SpiceExpressionContext},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -102,6 +103,159 @@ pub struct BuiltinDeclaration {
     /// Uninterpreted parameter tail. Composite values and duplicate fields
     /// retain source order until the selected family supplies their grammar.
     pub parameter_text: String,
+}
+
+/// Explicit ideal winding recipe, with static turns expressions retained
+/// until the enclosing electrical occurrence supplies its parameter values.
+/// This is a source binding, not admission of other QSPICE built-ins or
+/// of transformer magnetizing/parasitic options.
+#[derive(Clone, Debug)]
+pub struct IdealTransformerRecipe<'a> {
+    /// Original source declaration (identity, winding order and provenance).
+    pub declaration: &'a BuiltinDeclaration,
+    turns: Vec<SpiceExpression>,
+}
+
+impl IdealTransformerRecipe<'_> {
+    /// Resolve once per electrical occurrence, not per source declaration.
+    /// # Errors
+    /// Undefined or invalid parameters, zero/nonfinite turns, or work limit.
+    pub fn resolve_turns(
+        &self,
+        context: &mut impl SpiceExpressionContext,
+        budget: &WorkBudget,
+    ) -> Result<Vec<f64>> {
+        self.evaluate_turns(context, budget).map_err(|error| {
+            reject(
+                &self.declaration.origin,
+                Feature::ModelLaw,
+                &format!("{}: {error:#}", self.declaration.instance),
+            )
+        })
+    }
+
+    fn evaluate_turns(
+        &self,
+        context: &mut impl SpiceExpressionContext,
+        budget: &WorkBudget,
+    ) -> Result<Vec<f64>> {
+        budget.charge(Resource::GeneratedNodes, self.turns.len())?;
+        let values = self
+            .turns
+            .iter()
+            .enumerate()
+            .map(|(index, turn)| {
+                let value = turn
+                    .evaluate_with_budget(context, budget)
+                    .with_context(|| format!("winding {} turns", index + 1))?;
+                ensure!(
+                    value.is_finite() && value != 0.,
+                    "winding turns must be finite and nonzero"
+                );
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let primary = *values.first().context("missing primary winding turns")?;
+        ensure!(
+            values.iter().all(|turn| {
+                let ratio = *turn / primary;
+                ratio.is_finite() && ratio != 0.
+            }),
+            "winding turns ratio is not representable"
+        );
+        Ok(values)
+    }
+}
+
+impl BuiltinDeclaration {
+    /// Bind the explicitly specified turns of a documented ideal transformer.
+    /// Unknown physical attributes are not ignored; a different physical
+    /// binding is needed for nonideal magnetizing, loss or leakage laws.
+    /// The caller still owns source identity, reference and electrical
+    /// admission; this method does not enable execution in normalization.
+    /// # Errors
+    /// Incorrect declaration class, malformed or duplicate attributes,
+    /// unqualified physical options, invalid turns expression or work limit.
+    pub fn ideal_transformer_recipe(
+        &self,
+        budget: &WorkBudget,
+    ) -> Result<IdealTransformerRecipe<'_>> {
+        let BuiltinLayout::Transformer { windings } = &self.layout else {
+            return Err(reject(
+                &self.origin,
+                Feature::SpecialDevice,
+                "not a transformer declaration",
+            ));
+        };
+        let turns = self
+            .parse_ideal_turns(windings.len(), budget)
+            .map_err(|error| {
+                reject(
+                    &self.origin,
+                    Feature::ModelLaw,
+                    &format!("{}: {error:#}", self.instance),
+                )
+            })?;
+        Ok(IdealTransformerRecipe {
+            declaration: self,
+            turns,
+        })
+    }
+
+    fn parse_ideal_turns(&self, count: usize, budget: &WorkBudget) -> Result<Vec<SpiceExpression>> {
+        let text = &self.parameter_text;
+        budget.charge(Resource::ScannedBytes, text.len())?;
+        let fields = tokens(text.as_bytes())?;
+        budget.charge(Resource::GeneratedNodes, fields.len())?;
+        let field = |index: usize| fields.get(index).map(|range| &text[range.clone()]);
+        let mut turns = None;
+        let mut index = 0;
+        // Attribute boundaries are explicit key/equal pairs. Balanced
+        // grouped expressions stay one field, including equality inside a
+        // group. Preserve winding order and never conflate duplicate keys.
+        while let Some(name) = field(index) {
+            ensure!(
+                field(index + 1) == Some("="),
+                "expected transformer attribute assignment: {name}"
+            );
+            index += 2;
+            let start = index;
+            while field(index).is_some() && field(index + 1) != Some("=") {
+                index += 1;
+            }
+            ensure!(
+                start < index,
+                "missing value for transformer attribute {name}"
+            );
+            ensure!(
+                name.eq_ignore_ascii_case("turns"),
+                "transformer attribute {name} requires a qualified physical law"
+            );
+            ensure!(turns.is_none(), "duplicate transformer turns assignment");
+            ensure!(
+                index - start == count,
+                "expected {count} turns expressions, got {}",
+                index - start
+            );
+            let expressions = fields[start..index]
+                .iter()
+                .map(|range| {
+                    let normalized =
+                        numeric::scalar_expression(&text[range.clone()], &self.origin, budget)?;
+                    let expression = SpiceExpression::parse_with_budget(&normalized, budget)?;
+                    if let Some(value) = expression.known_value(budget)? {
+                        ensure!(
+                            value.is_finite() && value != 0.,
+                            "winding turns must be finite and nonzero"
+                        );
+                    }
+                    Ok(expression)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            turns = Some(expressions);
+        }
+        turns.context("explicit turns required for the ideal transformer binding")
+    }
 }
 
 pub(crate) fn is_declaration(text: &[u8]) -> bool {
