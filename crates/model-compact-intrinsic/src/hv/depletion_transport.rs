@@ -85,8 +85,11 @@ fn surface_integral(
     } else {
         delta * cap_distance((delta - density) / delta, 4.)
     };
-    let integral =
-        beta * drift_density * pds * 0.5 + drain.transport_carrier - source.transport_carrier;
+    // Form the diffusion difference before adding the drift contribution.
+    // Adding either carrier to the tiny drift term first loses the drift
+    // when the two endpoint carrier densities nearly coincide.
+    let diffusion = drain.transport_carrier - source.transport_carrier;
+    let integral = beta * drift_density * pds * 0.5 + diffusion;
     (pds, difference, integral)
 }
 

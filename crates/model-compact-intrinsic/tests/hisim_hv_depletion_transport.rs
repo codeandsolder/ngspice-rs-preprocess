@@ -184,3 +184,32 @@ fn independent_depletion_transport_jacobians() -> TestResult {
     assert!(count > 4000);
     Ok(())
 }
+
+#[test]
+fn coincident_carriers_preserve_drift_integral() -> TestResult {
+    let line = include_str!("fixtures/hisim-hv-depletion-transport-ngspice47.txt")
+        .lines()
+        .nth(1)
+        .ok_or("missing transport fixture")?;
+    let values: Vec<f64> = line
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    let mut row: [f64; 41] = values[..41].try_into()?;
+    row[1] = row[0];
+    row[2] = -1e-4;
+    row[3] = -1e-4;
+    row[4] = -1.;
+    row[5] = row[4];
+    row[8] = 1e-4;
+    // At coincident potentials and carrier densities the diffusion
+    // contribution is exactly zero; only the native Pds floor remains.
+    let expected = 0.5 * row[10] * (-(row[2] + row[3])) * (10. * f64::EPSILON);
+    let point = eval(&row, [0.; 4])?;
+    assert!(
+        (point.drift_diffusion_integral.value - expected).abs() <= 4. * f64::EPSILON * expected,
+        "expected {expected:e}, got {:e}",
+        point.drift_diffusion_integral.value
+    );
+    Ok(())
+}
