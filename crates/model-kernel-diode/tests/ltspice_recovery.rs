@@ -1,0 +1,504 @@
+//! Independent LTspice 24.0.12 terminal witnesses. A dense complex reduction
+//! of the ABI Jacobian treats the hidden current states as general unknowns.
+use model_kernel_api::{
+    Artifact, Binding, EquationKind, PointBuffer, Prepared,
+    noise::{Injection, Sink, Source},
+};
+use model_kernel_diode::{
+    artifact::ltspice::{SemiconductorKernel, artifact},
+    compile_ltspice,
+    ltspice_semiconductor::{Instance, SourceModel},
+};
+use std::{collections::BTreeMap, sync::Arc};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Complex {
+    re: f64,
+    im: f64,
+}
+
+impl Complex {
+    const fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+    fn norm(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+    fn add(self, b: Self) -> Self {
+        Self::new(self.re + b.re, self.im + b.im)
+    }
+    fn sub(self, b: Self) -> Self {
+        Self::new(self.re - b.re, self.im - b.im)
+    }
+    fn mul(self, b: Self) -> Self {
+        Self::new(
+            self.re.mul_add(b.re, -self.im * b.im),
+            self.re.mul_add(b.im, self.im * b.re),
+        )
+    }
+    fn div(self, b: Self) -> Self {
+        let d = b.re.mul_add(b.re, b.im * b.im);
+        Self::new(
+            self.re.mul_add(b.re, self.im * b.im) / d,
+            self.im.mul_add(b.re, -self.re * b.im) / d,
+        )
+    }
+    const fn neg(self) -> Self {
+        Self::new(-self.re, -self.im)
+    }
+}
+
+// Test-only general pivoted elimination, independent of the family law.
+fn solve(mut a: Vec<Vec<Complex>>, mut rhs: Vec<Complex>) -> Result<Vec<Complex>> {
+    let n = rhs.len();
+    for i in 0..n {
+        let pivot = (i..n)
+            .max_by(|&x, &y| a[x][i].norm().total_cmp(&a[y][i].norm()))
+            .ok_or("missing pivot")?;
+        if a[pivot][i].norm() == 0. {
+            return Err("singular hidden matrix".into());
+        }
+        a.swap(i, pivot);
+        rhs.swap(i, pivot);
+        for j in i + 1..n {
+            let m = a[j][i].div(a[i][i]);
+            for k in i + 1..n {
+                a[j][k] = a[j][k].sub(m.mul(a[i][k]));
+            }
+            rhs[j] = rhs[j].sub(m.mul(rhs[i]));
+        }
+    }
+    let mut result = vec![Complex::default(); n];
+    for i in (0..n).rev() {
+        let sum = (i + 1..n).fold(rhs[i], |r, j| r.sub(a[i][j].mul(result[j])));
+        result[i] = sum.div(a[i][i]);
+    }
+    Ok(result)
+}
+
+struct Circuit {
+    artifact: Arc<Artifact<SemiconductorKernel>>,
+    candidate: Prepared<SemiconductorKernel>,
+    point: PointBuffer,
+    coordinates: Vec<f64>,
+}
+
+impl Circuit {
+    fn new(model: &SourceModel, instance: Instance) -> Result<Self> {
+        let artifact = artifact(model, instance, true, [90; 16])?;
+        let values = artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .map(|p| p.default)
+            .collect::<Vec<_>>();
+        let candidate = artifact.prepare(&values, 300.15)?;
+        let width = artifact.descriptor().equations.len();
+        Ok(Self {
+            artifact,
+            candidate,
+            point: PointBuffer::new(width)?,
+            coordinates: vec![0.; width],
+        })
+    }
+
+    fn eval(&mut self) -> Result<()> {
+        self.artifact
+            .evaluate(&self.candidate, &self.coordinates, &mut self.point.point())?;
+        Ok(())
+    }
+
+    fn jacobian(&mut self, frequency: f64) -> Result<Vec<Vec<Complex>>> {
+        self.eval()?;
+        let p = self.point.point();
+        let n = self.coordinates.len();
+        let omega = std::f64::consts::TAU * frequency;
+        Ok((0..n)
+            .map(|row| {
+                (0..n)
+                    .map(|col| {
+                        Complex::new(
+                            p.conductance[row * n + col],
+                            omega * p.capacitance[row * n + col],
+                        )
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    fn bias(&mut self, voltage: f64) -> Result<()> {
+        self.coordinates[0] = voltage;
+        let n = self.coordinates.len();
+        for _ in 0..100 {
+            self.eval()?;
+            let point = self.point.point();
+            let rhs = point.current[2..]
+                .iter()
+                .map(|&v| Complex::new(-v, 0.))
+                .collect();
+            let a = (2..n)
+                .map(|row| {
+                    (2..n)
+                        .map(|col| Complex::new(point.conductance[row * n + col], 0.))
+                        .collect()
+                })
+                .collect();
+            let delta = solve(a, rhs)?;
+            let max = delta.iter().map(|v| v.norm()).fold(0., f64::max);
+            for (x, d) in self.coordinates[2..].iter_mut().zip(delta) {
+                *x += d.re;
+            }
+            if max < 1e-15 {
+                self.eval()?;
+                return Ok(());
+            }
+        }
+        Err("reference Newton did not converge".into())
+    }
+
+    fn hidden_response(matrix: &[Vec<Complex>], rhs: Vec<Complex>) -> Result<Vec<Complex>> {
+        solve(
+            matrix[2..].iter().map(|row| row[2..].to_vec()).collect(),
+            rhs,
+        )
+    }
+
+    fn admittance(&mut self, frequency: f64) -> Result<Complex> {
+        let y = self.jacobian(frequency)?;
+        let hidden = Self::hidden_response(&y, y[2..].iter().map(|row| row[0].neg()).collect())?;
+        Ok(y[0][2..]
+            .iter()
+            .zip(hidden)
+            .fold(y[0][0], |sum, (&coef, x)| sum.add(coef.mul(x))))
+    }
+
+    fn noise(&mut self, frequency: f64) -> Result<[f64; 3]> {
+        #[derive(Default)]
+        struct Sources(Vec<(String, f64, Vec<Injection>)>);
+        impl Sink for Sources {
+            fn push(&mut self, source: Source<'_>) -> model_kernel_api::Result<()> {
+                self.0.push((
+                    source.name.to_owned(),
+                    source.density,
+                    source.injections.to_vec(),
+                ));
+                Ok(())
+            }
+        }
+        let y = self.jacobian(frequency)?;
+        let mut sources = Sources::default();
+        self.artifact.evaluate_noise(
+            &self.candidate,
+            &self.coordinates,
+            frequency,
+            &mut sources,
+        )?;
+        let mut power = [0.; 3];
+        for (name, density, injections) in sources.0 {
+            let mut rhs = vec![Complex::default(); y.len()];
+            for i in injections {
+                rhs[i.row] = rhs[i.row].add(Complex::new(i.re, i.im));
+            }
+            let hidden = Self::hidden_response(&y, rhs[2..].to_vec())?;
+            let terminal = y[0][2..]
+                .iter()
+                .zip(hidden)
+                .fold(rhs[0], |sum, (&coef, x)| sum.sub(coef.mul(x)));
+            let category = if name.ends_with("_series") {
+                0
+            } else if name.ends_with("_shot") {
+                1
+            } else if name.ends_with("_flicker") {
+                2
+            } else {
+                return Err(format!("unknown source {name}").into());
+            };
+            power[category] += density * terminal.norm().powi(2);
+        }
+        Ok(power.map(f64::sqrt))
+    }
+}
+
+fn near(actual: f64, expected: f64, abs: f64, rel: f64, label: &str) -> Result<()> {
+    if (actual - expected).abs() > rel.mul_add(expected.abs(), abs) {
+        return Err(format!("{label}: {actual:.17e} != {expected:.17e}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn active_recovery_floor_geometry_and_temperature() -> Result<()> {
+    let mut circuits = BTreeMap::new();
+    let mut samples = 0;
+    for row in include_str!("fixtures/ltspice/vp-floor.tsv")
+        .lines()
+        .skip(1)
+    {
+        let v = row
+            .split('\t')
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let &[
+            id,
+            area,
+            multiplier,
+            series,
+            rs,
+            rsw,
+            isw,
+            temperature,
+            trs,
+            frequency,
+            real,
+            imaginary,
+        ] = v.as_slice()
+        else {
+            return Err("floor witness shape".into());
+        };
+        let id = id as usize;
+        if let std::collections::btree_map::Entry::Vacant(slot) = circuits.entry(id) {
+            let model = compile_ltspice([
+                ("is", 1e-30),
+                ("n", 1.5),
+                ("tt", 5e-9),
+                ("vp", 0.5),
+                ("rs", rs),
+                ("trs1", trs),
+                ("isw", isw),
+                ("ns", 2.),
+                ("perim", 2.),
+                ("rsw", rsw),
+            ])?;
+            let mut circuit = Circuit::new(
+                &model,
+                Instance {
+                    area,
+                    multiplier,
+                    series,
+                    temperature: temperature + 273.15,
+                    gmin: 1e-3,
+                    ..Instance::default()
+                },
+            )?;
+            circuit.bias(0.3)?;
+            slot.insert(circuit);
+        }
+        let actual = circuits
+            .get_mut(&id)
+            .ok_or("missing circuit")?
+            .admittance(frequency)?;
+        let expected = Complex::new(real, imaginary);
+        // Independent vendor tiny-series conductance subtracts nearly equal
+        // current terms: 0 and 1 micro-ohm traces agree bitwise, but differ
+        // up to 3.9e-7 from the independently evaluated normalized law.
+        let tolerance = if rs <= 1e-6 { 5e-7 } else { 2e-10 };
+        near(
+            actual.sub(expected).norm(),
+            0.,
+            tolerance * expected.norm(),
+            0.,
+            &format!("case {id}, {frequency} Hz: {actual:?} vs {expected:?}"),
+        )?;
+        samples += 1;
+    }
+    assert_eq!(samples, 864);
+    assert_eq!(circuits.len(), 216);
+    Ok(())
+}
+
+#[test]
+fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
+    let model = compile_ltspice([
+        ("is", 1e-12),
+        ("n", 1.5),
+        ("rs", 0.1),
+        ("tt", 5e-9),
+        ("vp", 0.5),
+        ("cjo", 1e-9),
+        ("isw", 1e-10),
+        ("ns", 2.),
+        ("perim", 2.),
+        ("rsw", 0.2),
+        ("cjsw", 0.4e-9),
+        ("kf", 1e-12),
+    ])?;
+    for area in [0.5, 1., 2.] {
+        let mut circuit = Circuit::new(
+            &model,
+            Instance {
+                area,
+                ..Instance::default()
+            },
+        )?;
+        let equations = &circuit.artifact.descriptor().equations;
+        assert_eq!(equations.len(), 5);
+        assert_eq!(
+            equations
+                .iter()
+                .filter(|e| e.kind == EquationKind::Internal && e.binding == Binding::Hidden)
+                .count(),
+            2
+        );
+        circuit.bias(0.7)?;
+        let origin = circuit.coordinates.clone();
+        let p = circuit.point.point();
+        let jacobian = p.conductance.to_vec();
+        let storage = p.capacitance.to_vec();
+        let residual = p.current.to_vec();
+        let charge = p.charge.to_vec();
+        let n = origin.len();
+        for col in 0..n {
+            let h = 1e-7;
+            circuit.coordinates[col] = origin[col] + h;
+            circuit.eval()?;
+            let p = circuit.point.point();
+            let plus = p.current.to_vec();
+            let plus_q = p.charge.to_vec();
+            circuit.coordinates[col] = origin[col] - h;
+            circuit.eval()?;
+            let p = circuit.point.point();
+            for row in 0..n {
+                near(
+                    (plus[row] - p.current[row]) / (2. * h),
+                    jacobian[row * n + col],
+                    2e-9,
+                    3e-6,
+                    "F derivative",
+                )?;
+                near(
+                    (plus_q[row] - p.charge[row]) / (2. * h),
+                    storage[row * n + col],
+                    2e-17,
+                    3e-6,
+                    "Q derivative",
+                )?;
+            }
+            circuit.coordinates[col] = origin[col];
+        }
+        circuit.eval()?;
+        assert_eq!(circuit.point.point().current, residual);
+        assert_eq!(circuit.point.point().charge, charge);
+        let noise = circuit.noise(1e8)?;
+        assert!(noise.iter().all(|value| value.is_finite() && *value >= 0.));
+        assert!(noise.iter().all(|value| *value > 0.));
+        let mut slots = circuit
+            .artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .map(|p| p.default)
+            .collect::<Vec<_>>();
+        slots[0] = 0.;
+        assert!(circuit.artifact.prepare(&slots, 300.15).is_err());
+    }
+    for (vp, tt, area, multiplier) in [
+        (0., 5e-9, 1., 1.),
+        (0.5, 0., 1., 1.),
+        (0.5, 5e-9, 0., 1.),
+        (0.5, 5e-9, 1., 0.),
+    ] {
+        let model = compile_ltspice([("vp", vp), ("tt", tt)])?;
+        let instance = Instance {
+            area,
+            multiplier,
+            ..Instance::default()
+        };
+        let circuit = Circuit::new(&model, instance)?;
+        assert!(
+            circuit
+                .artifact
+                .descriptor()
+                .equations
+                .iter()
+                .all(|e| e.kind != EquationKind::Internal)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn active_recovery_noise_components() -> Result<()> {
+    let mut circuits = BTreeMap::new();
+    let mut samples = 0;
+    for row in include_str!("fixtures/ltspice/vp-noise.tsv")
+        .lines()
+        .skip(1)
+    {
+        let (name, data) = row.split_once('\t').ok_or("noise case name")?;
+        let data = data
+            .split('\t')
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let &[
+            area,
+            multiplier,
+            series,
+            bias,
+            rs,
+            vp,
+            kf,
+            perimeter,
+            rsw,
+            gmin,
+            frequency,
+            thermal,
+            shot,
+            flicker,
+        ] = data.as_slice()
+        else {
+            return Err("noise witness shape".into());
+        };
+        if let std::collections::btree_map::Entry::Vacant(slot) = circuits.entry(name) {
+            let model = compile_ltspice([
+                ("is", 1e-12),
+                ("n", 1.5),
+                ("tt", 5e-9),
+                ("vp", vp),
+                ("rs", rs),
+                ("cjo", 1e-9),
+                ("vj", 0.8),
+                ("m", 0.4),
+                ("kf", kf),
+                ("af", 1.),
+                ("isw", 1e-10),
+                ("ns", 2.),
+                ("perim", perimeter),
+                ("rsw", rsw),
+                ("cjsw", 0.4e-9),
+                ("vjsw", 0.7),
+                ("mjsw", 0.4),
+            ])?;
+            let mut circuit = Circuit::new(
+                &model,
+                Instance {
+                    area,
+                    multiplier,
+                    series,
+                    gmin,
+                    ..Instance::default()
+                },
+            )?;
+            circuit.bias(bias)?;
+            slot.insert(circuit);
+        }
+        let actual = circuits
+            .get_mut(name)
+            .ok_or("missing noise circuit")?
+            .noise(frequency)?;
+        for (i, (a, b)) in actual.into_iter().zip([thermal, shot, flicker]).enumerate() {
+            near(
+                a,
+                b,
+                1e-20,
+                2e-6,
+                &format!("{name} {frequency} Hz component {i}"),
+            )?;
+            samples += 1;
+        }
+    }
+    assert_eq!(samples, 17 * 25 * 3);
+    Ok(())
+}
