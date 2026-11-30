@@ -242,6 +242,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-prepare-mos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "model-compact-intrinsic",
+ "model-kernel-api",
+ "model-kernel-bsim",
+ "model-normalize-ngspice",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "model-prepare-osdi"
 version = "0.1.0"
 dependencies = [
@@ -273,6 +287,7 @@ dependencies = [
  "model-kernel-bsim",
  "model-kernel-diode",
  "model-normalize-ngspice",
+ "model-prepare-mos",
  "model-preprocess-command",
  "serde",
  "serde_json",
@@ -315,6 +330,7 @@ dependencies = [
  "model-import-ltspice",
  "model-kernel-diode",
  "model-normalize-ngspice",
+ "model-prepare-mos",
  "model-preprocess-command",
  "model-preprocess-simplis",
  "model-statistics",

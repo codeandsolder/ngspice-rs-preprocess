@@ -2,6 +2,7 @@
 //! an omitted automatic diffusion geometry into an explicit zero.
 
 use super::{HspiceBsim3JunctionInput, HspiceBsim3Junctions, JunctionLaw, finite_coefficient};
+use crate::MosParameter;
 use anyhow::{Result, bail, ensure};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosDiffusionRule, MosDiffusionTerminal,
@@ -10,7 +11,6 @@ use model_compact_intrinsic::{
         Error as ChannelError, JunctionGeometry, OccurrenceModifiers, OccurrencePreparation,
     },
 };
-use model_normalize_ngspice::model_card::ModelParameter;
 
 /// Global element options resolved in their own lexical scope.
 ///
@@ -88,7 +88,7 @@ impl HspiceBsim3Junctions {
     /// scaling or GEO selector.
     pub fn bind_occurrence_geometry(
         &self,
-        fields: &[ModelParameter],
+        fields: &[MosParameter],
         options: HspiceBsim3OccurrenceOptions,
         gate_width_m: f64,
         mut evaluate: impl FnMut(&str) -> Result<f64>,

@@ -12,16 +12,16 @@ use model_normalize_ngspice::{
     parameter_scope::ModelLibrary,
     statement_token_spans,
 };
+use model_prepare_mos::{
+    HspiceBsim3BinCandidate, HspiceBsim3CandidateContext, HspiceBsim3Deck,
+    HspiceBsim3OccurrenceRecipe, HspiceMosJunctionMode, MosBinAxis,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
     lower_spice_expression,
     source_dialect::{
         ScopedStatement,
-        model_mapping::{
-            HspiceBsim3BinCandidate, HspiceBsim3CandidateContext, HspiceBsim3Deck,
-            HspiceBsim3OccurrenceRecipe, HspiceMosJunctionMode, MappingTable, ModelSelection,
-            ModelTarget, MosBinAxis,
-        },
+        model_mapping::{MappingTable, ModelSelection, ModelTarget},
     },
 };
 use std::{
@@ -116,9 +116,7 @@ pub fn qualify_model(selection: &mut ModelSelection) -> Result<()> {
             .as_deref()
             .context("missing BSIM4 version")?,
     )?;
-    let junction = selection
-        .hspice_mos_junction()?
-        .context("missing BSIM4 junction selection")?;
+    let junction = selection.hspice_mos_model()?.hspice_mos_junction()?;
     ensure!(
         junction.mode == HspiceMosJunctionMode::BerkeleyIsolated,
         "HSPICE BSIM4 ACM mode requires distinct junction kernel"
@@ -555,7 +553,8 @@ impl Bsim3Preparation<'_> {
                     ModelTarget::PreparedSolverV1,
                     self.budget,
                 )?;
-                deck.models.insert(alias.clone(), selection);
+                deck.models
+                    .insert(alias.clone(), selection.hspice_mos_model()?);
             }
             candidates.push(HspiceBsim3BinCandidate {
                 model: alias,
@@ -569,7 +568,7 @@ impl Bsim3Preparation<'_> {
             anchor: anchor.clone(),
             instance_name: text[spans[0].clone()].to_owned(),
             candidates,
-            fields,
+            fields: fields.into_iter().map(Into::into).collect(),
         };
         ensure!(
             deck.occurrences.insert(anchor.clone(), recipe).is_none(),

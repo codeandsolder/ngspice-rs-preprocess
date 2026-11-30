@@ -1,9 +1,8 @@
 use anyhow::{Context, Result};
 use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
-use model_preprocess_simplis::source_dialect::model_mapping::HspiceBsim3CandidateContext;
+use model_prepare_mos::{HspiceBsim3CandidateContext, HspiceBsim3Deck};
 use ngspice_rs_preprocess::{
-    Cancellation, HspiceBsim3Deck, InputFormat, ModelTarget, Options, PreparedBundle, Request,
-    SourceInput, prepare,
+    Cancellation, InputFormat, ModelTarget, Options, PreparedBundle, Request, SourceInput, prepare,
 };
 use std::{fs, path::Path};
 
@@ -144,7 +143,6 @@ fn shared_model_coefficients_are_resolved_once_per_candidate() -> Result<()> {
         .values()
         .next()
         .context("missing shared model")?
-        .card
         .parameters
         .iter()
         .find(|field| field.name.eq_ignore_ascii_case("vth0"))
