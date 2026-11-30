@@ -95,6 +95,37 @@ fn source_maps_retain_child_and_library_lines() -> Result<()> {
     Ok(())
 }
 
+// C ngspice can verify schematic wiring on the original common source
+// subset, but cannot execute the solver-specific prepared device contract.
+fn linked_schematic(
+    root: &Path,
+    search_paths: &[PathBuf],
+) -> Result<model_normalize_ngspice::linked_source::LinkedSource> {
+    let mut session = SourceSession::new(AdmissionConfig::default(), Cancellation::default());
+    let admitted = session.load(root)?;
+    let imported = model_import_ltspice::import(
+        &admitted,
+        search_paths,
+        &mut session,
+        Options::default().output_bytes,
+    )?;
+    SourceLinker {
+        search_paths: search_paths.to_vec(),
+        dialect: SourceDialect::Ltspice,
+    }
+    .link_admitted(
+        &AdmittedSource {
+            path: admitted.path.clone(),
+            bytes: imported.bytes.into(),
+        },
+        RootKind::Deck,
+        LinkLimits {
+            output_bytes: Options::default().output_bytes,
+        },
+        &mut session,
+    )
+}
+
 fn numerical_data(dir: &Path, deck: &[u8], name: &str) -> Result<Vec<Vec<f64>>> {
     let mut deck = deck
         .strip_suffix(b".end\n")
@@ -153,7 +184,40 @@ fn imported_hierarchical_rc_matches_independent_native_deck() -> Result<()> {
     )?;
     let bundle = prepared(&root)?;
     let reference = b"reference\nV1 in 0 PULSE(0 1 1u 1u 1u 2m 4m) AC 1\nX1 in out cell\nC1 out 0 1u\n.subckt cell in out\nR1 in out 1k\n.ends cell\n.end\n";
-    let measured = numerical_data(dir.path(), &bundle.primary.bytes, "imported")?;
+    let output = std::str::from_utf8(&bundle.primary.bytes)?;
+    let capacitor = output
+        .lines()
+        .find(|line| line.starts_with("C1 out 0 1u "))
+        .context("missing imported capacitor")?;
+    let fields = model_normalize_ngspice::model_card::parse_assignments(
+        capacitor
+            .strip_prefix("C1 out 0 1u ")
+            .context("unexpected capacitor card")?,
+    )?;
+    let coefficients = fields
+        .iter()
+        .map(|field| {
+            Ok((
+                field.name.as_str(),
+                field
+                    .expression
+                    .as_deref()
+                    .context("missing passive coefficient")?
+                    .parse::<f64>()?,
+            ))
+        })
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    assert_eq!(
+        coefficients,
+        std::collections::BTreeMap::from([
+            ("pn_gterminal_positive_storage_dc", 1e-12),
+            ("pn_gterminal_positive_storage_tran", 1e-12),
+            ("pn_report_dc", 1.),
+            ("pn_control", 1.),
+        ])
+    );
+    let linked = linked_schematic(&root, &[])?;
+    let measured = numerical_data(dir.path(), &linked.bytes, "imported")?;
     let expected = numerical_data(dir.path(), reference, "reference")?;
     for (observed, expected) in measured.iter().zip(&expected) {
         ensure!(!observed.is_empty(), "empty numerical trace");
@@ -260,29 +324,7 @@ fn imported_semiconductor_terminal_and_library_bindings_match_native_deck() -> R
     // the importer's original LTspice source for this independent topology
     // and binding oracle, on the ordinary shared semiconductor subset. The
     // prepared output and provenance above separately check dialect lowering.
-    let mut session = SourceSession::new(AdmissionConfig::default(), Cancellation::default());
-    let admitted = session.load(&root)?;
-    let imported = model_import_ltspice::import(
-        &admitted,
-        std::slice::from_ref(&lib),
-        &mut session,
-        Options::default().output_bytes,
-    )?;
-    let linked = SourceLinker {
-        search_paths: vec![lib],
-        dialect: SourceDialect::Ltspice,
-    }
-    .link_admitted(
-        &AdmittedSource {
-            path: admitted.path.clone(),
-            bytes: imported.bytes.into(),
-        },
-        RootKind::Deck,
-        LinkLimits {
-            output_bytes: Options::default().output_bytes,
-        },
-        &mut session,
-    )?;
+    let linked = linked_schematic(&root, &[lib])?;
     let observed = numerical_data(dir.path(), &linked.bytes, "device-import")?;
     let expected = numerical_data(dir.path(), reference.as_bytes(), "device-reference")?;
     for (observed, expected) in observed.iter().zip(&expected) {
