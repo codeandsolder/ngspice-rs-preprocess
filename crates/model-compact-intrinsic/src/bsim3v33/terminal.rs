@@ -54,7 +54,7 @@ pub(super) fn oriented_gradient<S: Scalar>(
     result
 }
 
-fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
+pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
     Bias {
         vds: (drain - source).scale(sign),
         vgs: (gate - source).scale(sign),
@@ -64,7 +64,7 @@ fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> B
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-fn assemble_current<S: Scalar>(
+pub(super) fn assemble_current<S: Scalar>(
     d: &DcEvaluation<S>,
     sign: f64,
     m: f64,
@@ -181,7 +181,12 @@ impl PreparedInstance {
         gmin: f64,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<TerminalPoint<Series>> {
-        self.charge_mode().require()?;
+        self.charge_mode().require_dynamic()?;
+        if self.charge_mode().transient_nqs() {
+            return Err(super::Error::Domain(
+                "BSIM3 transient NQS requires a deficit coordinate".into(),
+            ));
+        }
         let sign = f64::from(self.setup().polarity);
         let m = self.setup().multiplier;
         let bias = terminal_bias(*voltage, sign);
@@ -234,9 +239,13 @@ fn terminal_storage<S: Scalar>(
     [high, low]: [usize; 2],
 ) -> TerminalStorage<S> {
     let mut result = extrinsic_storage(c, vgb, sign, m);
-    for (row, charge) in [(high, c.qdrn), (1, c.qgate), (low, c.qsrc), (3, c.qbulk)] {
+    for (row, charge) in [(high, c.qdrn), (low, c.qsrc), (3, c.qbulk)] {
         result.charge[row] = charge.mul_add(S::constant(sign * m), result.charge[row]);
     }
+    // The gate is the dependent charge. Keep the two small mobile charges
+    // and the independent bulk charge, without subtracting large gate/bulk
+    // values to obtain mobile storage.
+    result.charge[1] = -(result.charge[0] + result.charge[2] + result.charge[3]);
     let intrinsic = intrinsic_capacitance(c, m, [high, low]);
     for (row, intrinsic_row) in result.capacitance.iter_mut().zip(intrinsic) {
         for (value, derivative) in row.iter_mut().zip(intrinsic_row) {
@@ -254,7 +263,6 @@ pub(super) fn intrinsic_capacitance<S: Scalar>(
 ) -> [[S; 4]; 4] {
     let mut matrix = [[S::constant(0.); 4]; 4];
     for (row, gate, drain, bulk) in [
-        (1, c.cggb, c.cgdb, c.body_partials[0]),
         (high, c.cdgb, c.cddb, c.body_partials[1]),
         (3, c.cbgb, c.cbdb, c.body_partials[2]),
     ] {
@@ -262,6 +270,10 @@ pub(super) fn intrinsic_capacitance<S: Scalar>(
     }
     let [gate, drain, bulk] = c.qsrc_gradient;
     matrix[low] = oriented_gradient([high, low], drain.scale(m), gate.scale(m), bulk.scale(m));
+    // Form the dependent gate column entries only after the independent
+    // rows have been reference-completed. Separate source-column sums of
+    // algebraically equivalent gate and bulk laws lose high-order KCL.
+    matrix[1] = std::array::from_fn(|col| -(matrix[0][col] + matrix[2][col] + matrix[3][col]));
     matrix
 }
 
