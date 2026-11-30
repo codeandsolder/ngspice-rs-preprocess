@@ -1,0 +1,171 @@
+# BSIM4 exact-release physical preparation
+
+This work uses the ngspice 47 reference checkout at
+`059066b532f7073fccf4173ef269309eafdc7f0c`. The reference directories are
+`bsim4v5` (4.5.0), `bsim4v6` (the registered 4.6.4 implementation, with
+subsequent upstream corrections), and `bsim4v7` (4.7.0).
+These are separate physical revisions, not aliases of 4.8.3.
+
+## Size stage
+
+`Bsim4SizeModel::prepare` evaluates the shared Lnew/Wnew, independent DC
+and CV corrections, and junction width laws from all three temperature
+routines. Omitted CV coefficients inherit the corresponding DC coefficient;
+an omitted DWJ inherits the DWC offset before the common width correction.
+Widths are per finger at this stage, and source lithography scaling precedes
+it. Nonpositive effective dimensions are errors, never silently clamped.
+The exact revision supplies its set of L/W/P-binned field identities
+(133, 143, and 155 respectively), and `Bsim4BinCoordinates::evaluate`
+uses a shared coefficient law. Model defaults and dependent thermal
+coefficients are separate preparation stages.
+
+The fixture generator compiles the original pinned C arithmetic for these
+stages into a temporary standalone witness. Regenerate with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_size.py /path/to/ngspice
+```
+
+All 1,724 coefficient values and 96 geometry/coordinate values are compared.
+Near a cancelled bin coefficient, the roundoff bound uses the absolute sum
+of its four contributions. No simulator C source is retained in the fixtures.
+This stage alone is not an executable compact-model artifact.
+
+## Model-only setup
+
+`Bsim4ModelDefaults::prepare` binds source-ordered typed assignments to the
+exact release's model catalog, preserving alias identity, given bits and
+native doping/temperature conversions. A shared generated instruction table
+executes source-order setup assignments, conditional defaults, selector
+resets and forced copies. The three release programs retain distinct
+semantics. No C runtime is required. `bin` binds the resulting coefficients
+to the independently verified geometry stage.
+
+The generator uses a restricted parser for the upstream setup grammar,
+rejecting unsupported statements rather than approximating their effects:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_model.py /path/to/ngspice
+```
+
+The catalog contains 887 canonical fields and 892 source keywords in the
+union. Release-specific keyword counts are 758, 836 and 892. Independent
+C setup witnesses cover 21 model states and 17,276 numeric fields with
+their corresponding given bits, including polarity, explicit assignments,
+invalid selectors, aliases and combined/separate gate leakage parameters.
+
+## Native instance setup
+
+`Bsim4InstanceDefaults::prepare` binds ordered typed native instance
+inputs and model-inherited defaults without allocating electrical nodes.
+It retains the original model reference, preserves individual initial
+condition given bits (including partial IC vectors), and resolves the
+DELVTO/DELVT0 alias. The diffusion overrides retain omission separately
+from a native numerical default such as NRS = 1 or explicit zero.
+
+The upstream SCALE law differs: 4.5.0 scales SA/SB/SD/SC; 4.6.4 and 4.7.0
+do not. WNFLAG is accepted only by the native 4.7.0 input catalog. Its
+source-bin semantics and operating-temperature policy belong to the
+source occurrence preparation, not the native instance setup stage.
+The API accepts SCALE = 1 for already resolved SI parameters.
+
+Regenerate the 21 independent C instance witnesses (805 numeric fields
+and given bits) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_instance.py /path/to/ngspice
+```
+
+## Thermal transport
+
+`Bsim4ModelDefaults::prepare_transport` binds size and temperature from
+the same exact model. It implements the supported TEMPMOD ratio, linear
+and power laws, mobility normalization, short-channel mobility factor,
+saturation velocity, width-normalized internal/external resistance,
+external negative-resistance clamping, temperature-adjusted leakage
+coefficients and explicit VTL source-end limiting.
+
+The pinned 4.7.0 reference exposes TVOFFCV but never assigns its
+zero-initialized size-dependent slot. Preserve the observed reference
+behavior rather than importing a different version's law. The native
+temperature input is the circuit temperature; occurrence-level source
+temperature selection happens outside this stage.
+
+Regenerate the 72 independent C witnesses (1,636 field comparisons) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_transport.py /path/to/ngspice
+```
+
+## Material and oxide preparation
+
+`Bsim4ModelDefaults::prepare_material` resolves the electrical oxide,
+mobility-reference oxide and, where available at this stage, physical oxide.
+It preserves the exact TOXE/TOXP/DTOX precedence, 4.7.0 TOXM inheritance,
+EOT compatibility mode, non-silicon bandgap/thermal constants, intrinsic
+carrier concentration, and overlap coefficients. The physical oxide is
+explicitly absent for noncompatibility material mode until the later
+bias-dependent EOT extraction is implemented.
+
+The independent C material-stage witness covers 108 model/temperature
+combinations and 1,704 outputs:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_material.py /path/to/ngspice
+```
+
+## Size-dependent electrostatics
+
+`Bsim4ModelDefaults::prepare_electrostatics` composes material and thermal
+stages with native depletion, derived NDEP, given-bit dependent K1/K2 and
+VFB/VTH0, short-channel and zero-bias flatband factors, overlap capacitance,
+and polarity/release-specific gate-tunneling constants. Native size-level
+electrostatics are kept separate from occurrence-local layout stress and
+source modifiers. The 4.5.0 lateral depletion length follows its original
+silicon expression; 4.6.4 and 4.7.0 account for oxide permittivity and
+custom material.
+
+Regenerate the 86 independent C witnesses (3,196 outputs) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_electrostatics.py /path/to/ngspice
+```
+
+### Native occurrence-local corrections
+
+The shared native stage resolves layout stress (including the C integer loop
+against real NF), WPE coefficient derivation and the version-specific negative
+well-distance clamps. It then applies instance DELVTO and MULU0, resolves VBSC,
+K2OX and the dependent flatband factors. All three pinned C revisions overwrite
+the earlier stress/WPE mobility with the size-level operating mobility times
+MULU0; the intermediate factors remain available for diagnostics. The HSPICE
+source occurrence law is separate and must not apply these native modifiers a
+second time. The independent original-C witness covers 90 occurrences and 1710
+outputs, with fractional NF, inactive stress, WPE derivation, mobility and
+velocity clamps, both polarities and temperatures.
+
+## Bias-dependent electrostatics
+
+`Bsim4InstanceDefaults::prepare_bias` binds immutable occurrence-local
+coefficients before scalar or normalized Taylor evaluation. Inputs are
+polarity-normalized and source-referenced; the evaluator selects the exact
+one-sided forward/reverse mode and retains both original poly-depleted
+gate voltages. The shared stage resolves body smoothing, depletion,
+short-channel and narrow-width threshold shifts, DIBL, subthreshold slope
+and noise carrier density, pocket DITS and effective gate overdrive.
+Only 4.7.0 applies its additional DVTP2–5 term with the native extended
+exponential; custom material gate permittivity is used only in the
+releases that support it. Executed branch surfaces use the producer's
+common guard recorder. The native lower-overdrive exponential branch
+intentionally rounds the sum before taking its logarithm.
+
+The numeric fixture `tests/fixtures/bsim4/bias.tsv` was evaluated from
+the original pinned b4v5/v6/v7 load arithmetic and the corresponding
+original setup/temperature routines, without executing the solver's
+Rust equations. It contains 44 native model/geometry/temperature cases
+and 484 bias points, with 9,680 comparisons of intermediates and
+threshold/overdrive first derivatives. Reverse-mode derivatives are
+mapped back into the original source-referenced coordinates. The tests
+also compare scalar and Taylor coefficient zero and qualify both
+one-sided germs at zero drain bias. This is a channel preparation and
+electrostatic stage, not a complete executable current/charge artifact.
