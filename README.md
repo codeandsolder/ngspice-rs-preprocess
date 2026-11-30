@@ -252,11 +252,21 @@ For a consumer implementing prepared-model ABI v6, explicitly select
 `--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
 CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
 mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
-v18). The default `native-ngspice` target continues to reject these cards.
+v19). The default `native-ngspice` target continues to reject these cards.
 Recipes retain the source expressions, lexical model alternatives, and
-elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
+elaboration order; `HspiceMosDeck::compile_bsim3_candidate` resolves them
 against the current simulation parameter snapshot and produces the physical
 artifacts. A native ngspice executable cannot consume the prepared anchors.
+For exact HSPICE BSIM4 releases 4.5.0, 4.6.4 and 4.7.0 the prepared
+target emits mandatory `prepared_bsim4_v1` anchors and a separate
+`PreparedBundle::bsim4` recipe table using the same transport type.
+`HspiceMosDeck::bind_bsim4_candidate` selects the exact model and binds
+source geometry, junction/series policies and occurrence modifiers. These
+are physical preparation inputs, **not an executable channel artifact**.
+The consumer must reject this marker until its matching channel revision
+is qualified. The native-ngspice export remains a distinct target for its
+previously qualified subset, never a fallback for the prepared target.
+
 See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.
 
 This is not blanket HSPICE equivalence. Unqualified physical variants,
@@ -297,10 +307,10 @@ manifest's `model_selections` list records original projected card text,
 source identity, lexical scope, dialect, declared and effective version,
 and selection origin. Model selections retain the admitted physical line
 span, including continuations. The mixed-deck occurrence binder additionally
-publishes `model_bindings` in manifest v18. Each binding indexes
+publishes `model_bindings` in manifest v19. Each binding indexes
 `model_selections`, records the enclosing electrical instance path and
 identifies the unique specialized model alias. Its kind distinguishes a
-native model, a projected MOS network, and a prepared BSIM3 recipe candidate.
+native model, a projected MOS network, and prepared BSIM3/BSIM4 recipe candidates.
 These identities do not authorize a consumer to change an arbitrary source
 field directly on the native alias: a physical projection may require
 candidate re-preparation. Unreferenced prepared declarations retain their

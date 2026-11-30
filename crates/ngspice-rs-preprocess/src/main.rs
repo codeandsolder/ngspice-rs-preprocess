@@ -240,7 +240,8 @@ struct Manifest<'a> {
     analysis_plan: &'a Option<ngspice_rs_preprocess::analysis_plan::AnalysisPlan>,
     waveforms: &'a [ngspice_rs_preprocess::waveform::PreparedWaveform],
     pwl_resistors: &'a [ngspice_rs_preprocess::pwl_resistor::PreparedPwlResistor],
-    bsim3: &'a model_prepare_mos::HspiceBsim3Deck,
+    bsim3: &'a model_prepare_mos::HspiceMosDeck,
+    bsim4: &'a model_prepare_mos::HspiceMosDeck,
 }
 
 #[derive(Serialize)]
@@ -255,7 +256,7 @@ struct ManifestArtifact<'a> {
 
 fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
     Manifest {
-        version: 18,
+        version: 19,
         input_format: bundle.format,
         power_target: bundle.power_target,
         model_target: bundle.model_target,
@@ -283,6 +284,7 @@ fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
         waveforms: &bundle.waveforms,
         pwl_resistors: &bundle.pwl_resistors,
         bsim3: &bundle.bsim3,
+        bsim4: &bundle.bsim4,
     }
 }
 

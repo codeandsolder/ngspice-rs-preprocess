@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -54,6 +54,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     assert_eq!(manifest["power_target"], "native-ngspice");
     assert_eq!(manifest["model_target"], "native-ngspice");
     assert_eq!(manifest["bsim3"]["occurrence_order"], serde_json::json!([]));
+    assert_eq!(manifest["bsim4"]["occurrence_order"], serde_json::json!([]));
     assert_eq!(manifest["pwl_resistors"], serde_json::json!([]));
     assert_eq!(manifest["required_code_models"], serde_json::json!([]));
     assert_eq!(manifest["input_format"], "native-deck");
@@ -250,7 +251,7 @@ fn linked_logic_runtime_is_declared_by_companion_and_bundle() -> Result<()> {
 
 #[test]
 fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
-    use model_prepare_mos::HspiceBsim3Deck;
+    use model_prepare_mos::HspiceMosDeck;
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("input.cir");
     let output = dir.path().join("bundle");
@@ -269,9 +270,9 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     assert_eq!(manifest["model_target"], "prepared-solver-v1");
-    let recipe: HspiceBsim3Deck = serde_json::from_value(manifest["bsim3"].clone())?;
+    let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim3"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);
     let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
         serde_json::from_value(manifest["model_bindings"].clone())?;
@@ -310,7 +311,7 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     assert!(result.status.success(), "{result:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     let recipe: ModelSweepRecipe = serde_json::from_value(manifest["model_sweep_recipe"].clone())?;
     assert_eq!(recipe.bindings().len(), 2);
     let target = |parameter: &str| SweepTarget::ModelParameter {

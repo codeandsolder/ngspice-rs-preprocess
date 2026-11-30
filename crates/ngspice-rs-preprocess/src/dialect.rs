@@ -88,7 +88,8 @@ fn bundle(
         analysis_plan: None,
         waveforms: Vec::new(),
         pwl_resistors: Vec::new(),
-        bsim3: super::HspiceBsim3Deck::default(),
+        bsim3: super::HspiceMosDeck::default(),
+        bsim4: super::HspiceMosDeck::default(),
     }
 }
 
