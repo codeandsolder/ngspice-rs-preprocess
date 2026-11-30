@@ -297,8 +297,10 @@ fn remainder(left: f64, right: f64) -> f64 {
     left - product
 }
 
-/// Prepared expression special form. The first alternative is the static
-/// substitution, the second is the runtime expression. Runtime consumers
+/// Prepared expression special form.
+///
+/// The first alternative is the static substitution, the second is the
+/// runtime expression. Runtime consumers
 /// select after expanding macros in the calling occurrence; scalar consumers
 /// evaluate only the first alternative.
 pub const LTSPICE_PHASE_SELECT: &str = "ltspice_phase_select";

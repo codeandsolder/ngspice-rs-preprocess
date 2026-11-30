@@ -568,10 +568,10 @@ pub fn call_arguments(
         }
     }
     balanced.finish()?;
-    if !text[start..end].trim_ascii().is_empty() {
-        arguments.push(start..end);
-    } else {
+    if text[start..end].trim_ascii().is_empty() {
         ensure!(arguments.is_empty(), "empty final function argument");
+    } else {
+        arguments.push(start..end);
     }
     budget.charge(Resource::GeneratedNodes, arguments.len())?;
     Ok((span, arguments))
