@@ -1,8 +1,11 @@
 //! Native v3.0 size and temperature preparation, independent of solver state.
 mod dc;
 mod junction;
+mod noise;
+mod terminal;
 pub use dc::{Bsim3V0Bias, Bsim3V0ChannelPoint, Bsim3V0ChargePoint};
 pub use junction::Bsim3V0Junctions;
+pub use terminal::Bsim3V0TerminalSample;
 
 use super::{Bsim3V0ModelSetup, EPS_OXIDE, VARIANT, slot};
 use crate::bsim3_common::BinningFactors;
@@ -397,6 +400,7 @@ pub struct Bsim3V0InstanceSetup {
     /// Sidewall junction potential clamped by the native temperature pass.
     pub pbsw: f64,
     channel_model: dc::ChannelModel,
+    noise_model: noise::NoiseModel,
     drain_junction: junction::Junction,
     source_junction: junction::Junction,
     binned: BinnedParameters,
@@ -512,6 +516,7 @@ impl Bsim3V0ModelSetup {
             pb: self.real("pb")?.max(0.1),
             pbsw: self.real("pbsw")?.max(0.1),
             channel_model: dc::ChannelModel::new(self)?,
+            noise_model: noise::NoiseModel::new(self)?,
             drain_junction: junction::Junction::new(self, drain_diffusion)?,
             source_junction: junction::Junction::new(self, source_diffusion)?,
             binned,

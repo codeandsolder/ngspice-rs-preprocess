@@ -8,9 +8,13 @@
 mod size;
 mod size_data;
 
+pub use crate::bsim3_common::noise::NoiseDensities;
+pub use crate::bsim3_common::terminal::{TerminalPoint, TerminalStorage};
+
 pub use size::{
     Bsim3V0Bias, Bsim3V0BodyWarning, Bsim3V0ChannelPoint, Bsim3V0ChargePoint, Bsim3V0Diffusion,
-    Bsim3V0Geometry, Bsim3V0InstanceSetup, Bsim3V0Junctions, size_dependent_names,
+    Bsim3V0Geometry, Bsim3V0InstanceSetup, Bsim3V0Junctions, Bsim3V0TerminalSample,
+    size_dependent_names,
 };
 
 use crate::{

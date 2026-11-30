@@ -33,27 +33,7 @@ const CHARGE: f64 = 1.602_176_620_8e-19;
 /// `noisedef.h` `N_MINLOG`.
 const N_MINLOG: f64 = 1.0e-38;
 
-/// The bias-dependent part of every generator C's `BSIM3noise` emits, with the
-/// multiplicity already applied as C applies it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NoiseDensities {
-    /// Thermal conductance of the drain series resistance
-    /// (C `drainConductance * m`), injected between the drain and its prime node.
-    pub drain_conductance: f64,
-    /// The same for the source.
-    pub source_conductance: f64,
-    /// The channel thermal source's conductance argument to `NevalSrc`
-    /// (injected between the drain and source prime nodes).
-    pub channel: f64,
-    /// The flicker source's bias-dependent numerator, after the C operation
-    /// `noizDens *= <factor>` in `N_GAIN`, injected between the drain and source
-    /// prime nodes.
-    pub flicker_numerator: f64,
-    /// C's three frequency-law factors after `pow(f, EF)`.
-    pub flicker_factors: [f64; 3],
-    /// C's `EF`.
-    pub flicker_exponent: f64,
-}
+pub use crate::bsim3_common::noise::NoiseDensities;
 
 /// The BSIM3 noise model for one defaulted model and one set-up instance.
 #[derive(Debug, Clone, Copy)]

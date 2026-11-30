@@ -31,7 +31,7 @@ pub struct Bsim3V0ChannelPoint<S = f64> {
     pub ids: S,
     /// Physical derivative of the signed drain-to-source current.
     pub dids: [S; 3],
-    /// Impact-ionization current from the mode-selected drain to body.
+    /// Native impact-ionization current, redistributed by the terminal law.
     pub isub: S,
     /// Derivative of impact-ionization current in the original coordinates.
     pub disub: [S; 3],
@@ -51,13 +51,13 @@ pub struct Bsim3V0ChannelPoint<S = f64> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ChannelModel {
-    cox: f64,
+    pub(super) cox: f64,
     tox: f64,
     tnom: f64,
     mobmod: i32,
     ngate_given: bool,
     capmod: i32,
-    xpart: f64,
+    pub(super) xpart: f64,
 }
 
 impl ChannelModel {
