@@ -116,7 +116,9 @@ while IFS= read -r item; do
             cmp -- "$temporary/source/$tracked" "$extracted/$relative"
         fi
     done < <(git -C "$root" ls-tree -r --name-only -z "$revision" -- "$crate_path")
-    packaged=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$extracted/Cargo.toml")
+    # Managed Cargo may forward stdin into its runtime. Keep it separate
+    # from the package-list stream so no entries can be consumed.
+    packaged=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$extracted/Cargo.toml" </dev/null)
     jq -e --arg name "$name" --arg version "$version" '
         .packages | length == 1 and
         (.[0] | .name == $name and .version == $version and
@@ -158,7 +160,7 @@ while IFS= read -r item; do
     name=$(jq -r .name <<<"$item")
     version=$(jq -r .version <<<"$item")
     cargo metadata --locked --offline --format-version 1 "${registry[@]}" \
-        --manifest-path "$temporary/vendor/$name-$version/Cargo.toml" >/dev/null
+        --manifest-path "$temporary/vendor/$name-$version/Cargo.toml" </dev/null >/dev/null
 done < <(jq -c '.[]' <<<"$selection")
 
 # Exercise the public model/engine contract from the exact published-format
