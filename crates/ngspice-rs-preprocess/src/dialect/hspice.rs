@@ -707,7 +707,7 @@ fn validate_device(
                     | b'X'
                     | b'D'
                     | b'M'
-            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W')
+            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q')
                 || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
                 || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
