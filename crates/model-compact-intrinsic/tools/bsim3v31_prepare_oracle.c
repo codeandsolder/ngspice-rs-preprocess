@@ -118,5 +118,30 @@ int main(int argc, char **argv) {
     PARAM("prt", prt); PARAM("wr", wr); PARAM("cdsc", cdsc);
     PARAM("nfactor", nfactor); PARAM("vsat", vsat);
     PARAM("cgsl", cgsl); PARAM("cgdl", cgdl); PARAM("cf", cf);
+    PARAM("checked_npeak", npeak);
+    PARAM("checked_phi", phi); PARAM("checked_sqrtphi", sqrtPhi);
+    PARAM("checked_phis3", phis3); PARAM("checked_xdep0", Xdep0);
+    PARAM("checked_sqrtxdep0", sqrtXdep0); PARAM("checked_litl", litl);
+    PARAM("checked_vbi", vbi); PARAM("checked_cdep0", cdep0);
+    PARAM("checked_k1", k1); PARAM("checked_k2", k2);
+    PARAM("checked_vbx", vbx); PARAM("checked_vbm", vbm);
+    PARAM("checked_gamma1", gamma1); PARAM("checked_gamma2", gamma2);
+    PARAM("checked_vfb", vfb); PARAM("checked_vth0", vth0);
+    PARAM("checked_vbsc", vbsc); PARAM("checked_theta0vb0", theta0vb0);
+    PARAM("checked_thetarout", thetaRout);
+    PARAM("checked_a1", a1); PARAM("checked_a2", a2);
+    PARAM("checked_cgso", cgso); PARAM("checked_cgdo", cgdo);
+    PARAM("checked_cgbo", cgbo);
+    DEVICE("checked_drain_conductance", drainConductance);
+    DEVICE("checked_source_conductance", sourceConductance);
+#define MODEL(name, field) OUT("checked_temp_" name, model.BSIM3v1##field)
+    MODEL("pb", bulkJctPotential); MODEL("pbsw", sidewallJctPotential);
+    MODEL("pbswg", GatesidewallJctPotential);
+    MODEL("jct_temp_sat_cur_density", jctTempSatCurDensity);
+    MODEL("jct_sidewall_temp_sat_cur_density", jctSidewallTempSatCurDensity);
+    MODEL("unit_area_temp_jct_cap", unitAreaJctCap);
+    MODEL("unit_length_sidewall_temp_jct_cap", unitLengthSidewallJctCap);
+    MODEL("unit_length_gate_sidewall_temp_jct_cap", unitLengthGateSidewallJctCap);
+    MODEL("vcrit", vcrit); MODEL("factor1", factor1); MODEL("vtm", vtm);
     return 0;
 }

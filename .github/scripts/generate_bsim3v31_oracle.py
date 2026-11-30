@@ -54,6 +54,38 @@ SIZE_CASES = [
 ]
 
 
+CHECK_CASES = SIZE_CASES + [
+    ("a2-upper", 325.15,
+     "nmos=1 paramchk=1 a2=2 a1=.2 rdsw=-10 cgso=-1e-10 cgdo=-2e-10 cgbo=-3e-10 "
+     "k1=.6 vbm=-4 gamma1=.45 nsub=3e16 js=4e-4 jsw=2e-9 pb=.03 pbsw=.05 pbswg=.09",
+     "l=1e-6 w=2e-6 pd=1e-6 ps=0"),
+    ("a2-lower", 280.15,
+     "pmos=1 paramchk=1 a2=.003 a1=.1 rdsw=.0001 k2=-.03 vth0=-.6 lvth0=-.1 "
+     "rsh=20 cjsw=0 cjswg=0 js=-1e-4 jsw=-1e-9",
+     "l=8e-7 w=2e-6 nrd=2 nrs=4 pd=0 ps=0"),
+    ("doping-derived", 340.15,
+     "nmos=1 gamma1=.65 gamma2=.3 vbx=.1 vbm=2 nsub=4e16 tox=1e-8 "
+     "js=2e-4 jsw=4e-10 tnom=55 nj=1.3 xti=2.2",
+     "l=3e-7 w=1e-6"),
+    ("explicit-no-check", 300.15,
+     "pmos=1 paramchk=0 a2=2 a1=.1 rdsw=-1 cgdo=-2e-10 vth0=-.5",
+     "l=1e-6 w=2e-6"),
+]
+
+FATAL_CASES = [
+    ("zero-tox", "tox=0"),
+    ("zero-nch", "nch=0"),
+    ("negative-dvt1", "dvt1=-1"),
+    ("negative-dsub", "dsub=-1"),
+    ("negative-delta", "delta=-1"),
+    ("negative-clc", "clc=-1e-7"),
+    ("zero-u0", "u0=0"),
+    ("zero-vsat", "vsat=0"),
+    ("zero-pclm", "pclm=0"),
+    ("negative-drout", "drout=-1"),
+]
+
+
 def native_model(ngspice: str, directory: Path) -> None:
     source = (CRATE / "src/catalog/legacy_bsim.rs").read_text()
     section = source.split("pub const BSIM3_V1_MODEL:")[1].split("];")[0]
@@ -81,9 +113,9 @@ def native_model(ngspice: str, directory: Path) -> None:
         )
 
 
-def native_sizes(oracle: str, directory: Path) -> None:
+def native_sizes(oracle: str, directory: Path, checked: bool = False) -> None:
     lines = []
-    for label, kelvin, model, instance in SIZE_CASES:
+    for label, kelvin, model, instance in CHECK_CASES if checked else SIZE_CASES:
         fields = [
             (scope, *field.split("=")) for scope, text in [("m", model), ("i", instance)]
             for field in text.split()
@@ -96,9 +128,27 @@ def native_sizes(oracle: str, directory: Path) -> None:
             stderr=subprocess.STDOUT, text=True, check=True,
         )
         for name, value in re.findall(r"^(\w+)\t(\S+)$", result.stdout, re.M):
-            lines.append(f"v {name} {value}\n")
+            if checked or not name.startswith("checked_") or name in {"checked_pd", "checked_ps"}:
+                lines.append(f"v {name} {value}\n")
+        if checked:
+            lines.extend(f"warning {line}\n" for line in result.stdout.splitlines()
+                         if line.startswith("Warning:"))
         lines.append("end\n")
-    (DEST / "sizes.txt").write_text("".join(lines))
+    (DEST / ("checked-sizes.txt" if checked else "sizes.txt")).write_text("".join(lines))
+
+
+def native_fatal(oracle: str, directory: Path) -> None:
+    lines = []
+    for label, assignment in FATAL_CASES:
+        keyword, value = assignment.split("=")
+        result = subprocess.run(
+            [oracle, "300.15"], input=f"m nmos 1\nm {keyword} {value}\n",
+            cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            check=False,
+        )
+        assert result.returncode != 0, (label, result.stdout)
+        lines.append(f"{label} {keyword} {value}\n")
+    (DEST / "fatal-sizes.txt").write_text("".join(lines))
 
 
 if __name__ == "__main__":
@@ -107,3 +157,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bsim3v31-oracle-") as directory:
         native_model(ngspice, Path(directory))
         native_sizes(oracle, Path(directory))
+        native_sizes(oracle, Path(directory), checked=True)
+        native_fatal(oracle, Path(directory))

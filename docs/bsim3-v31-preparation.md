@@ -31,6 +31,36 @@ reproduction instructions in
 
 SizePreparation explicitly represents the stage *before* native model
 checks and subsequent threshold derivation. It is not a prepared
-constitutive kernel. Complete model temperature state, native checks,
-threshold, channel, charge, junction, noise, NQS, and common artifact
-qualification remain required before executable v3.1 admission.
+constitutive kernel. The checked preparation stage below completes model temperature,
+native checks and threshold derivation. Channel, charge, junction,
+noise, NQS, and common artifact qualification remain required before
+executable v3.1 admission.
+
+## Checked physical preparation
+
+The model-wide thermal pass shares the band-gap, intrinsic-carrier
+density and saturation-current temperature equations with later bulk
+BSIM3. The v3.1 junction potentials clamp to 0.1 V before preparation;
+junction capacitance densities remain nominal (no TCJ/TPB setters).
+ModelSetup retains transactional model-level overlap corrections:
+PARAMCHK=1 applies the A2, A1, RDSW/RDS0 and overlap bounds in native
+check order. The original model card remains immutable.
+
+The common electrostatic derivation computes the effective doping,
+surface potential, body-effect coefficients, flat-band voltage,
+threshold, depletion and short-channel coefficients from the checked
+size. The v3.1-specific VBM diagnostic is retained when explicit K1/K2
+select their paired defaults. There is no v3.3-only oxide thickness or
+centroid correction in the v3.1 result.
+
+Diffusion perimeters are corrected independently for each occurrence
+when sidewall capacitance is positive. Native b3v1temp.c invokes the
+check only for the first occurrence of a new cached L/W size; applying
+the same physical perimeter correction independently avoids that
+cache-order dependence. Series resistance and diffusion dimensions
+also remain occurrence-local.
+
+Ten synthetic native C setup cards qualify 770 numerical observations,
+27 ordered warning strings and ten independent fatal parameter
+rejections. The checked state is still separate from executable
+bias-dependent current and charge evaluation.

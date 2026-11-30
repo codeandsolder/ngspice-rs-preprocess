@@ -202,52 +202,86 @@ fn size_value(
     })
 }
 
-fn check_size_case(case: &str) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut model = Vec::new();
-    let mut instance = Vec::new();
-    let mut values = Vec::new();
-    let mut polarity = MosPolarity::Nmos;
-    let mut rows = case.lines();
-    let (label, kelvin) = rows
-        .next()
-        .ok_or("missing case")?
-        .split_once(' ')
-        .ok_or("missing temperature")?;
-    for row in rows {
-        let mut fields = row.split_ascii_whitespace();
-        let kind = fields.next().ok_or("missing row kind")?;
-        let name = fields.next().ok_or("missing name")?;
-        let value = fields.next().ok_or("missing value")?;
-        match kind {
-            "m" => {
-                if name == "pmos" && value == "1" {
-                    polarity = MosPolarity::Pmos;
-                }
-                model.push((name, typed_value(ParameterScope::Model, name, value)?));
+struct SizeCase<'a> {
+    label: &'a str,
+    kelvin: f64,
+    model: ModelDefaults,
+    source: BoundParameters,
+    values: Vec<(&'a str, f64)>,
+    warnings: Vec<&'a str>,
+}
+
+impl<'a> SizeCase<'a> {
+    fn parse(case: &'a str) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut model = Vec::new();
+        let mut instance = Vec::new();
+        let mut values = Vec::new();
+        let mut warnings = Vec::new();
+        let mut polarity = MosPolarity::Nmos;
+        let mut rows = case.lines();
+        let (label, kelvin) = rows
+            .next()
+            .ok_or("missing case")?
+            .split_once(' ')
+            .ok_or("missing temperature")?;
+        for row in rows {
+            if let Some(warning) = row.strip_prefix("warning ") {
+                warnings.push(warning);
+                continue;
             }
-            "i" => instance.push((name, typed_value(ParameterScope::Instance, name, value)?)),
-            // These are post-check perimeter diagnostics for the next stage.
-            // The input geometry in SizePreparation intentionally precedes
-            // model checking.
-            "v" if !name.starts_with("checked_") => values.push((name, value.parse::<f64>()?)),
-            "v" => {}
-            _ => return Err("malformed size witness".into()),
+            let mut fields = row.split_ascii_whitespace();
+            let kind = fields.next().ok_or("missing row kind")?;
+            let name = fields.next().ok_or("missing name")?;
+            let value = fields.next().ok_or("missing value")?;
+            match kind {
+                "m" => {
+                    if name == "pmos" && value == "1" {
+                        polarity = MosPolarity::Pmos;
+                    }
+                    model.push((name, typed_value(ParameterScope::Model, name, value)?));
+                }
+                "i" => instance.push((name, typed_value(ParameterScope::Instance, name, value)?)),
+                "v" => values.push((name, value.parse::<f64>()?)),
+                _ => return Err("malformed size witness".into()),
+            }
         }
+        let model = prepare(&model, polarity)?;
+        let source =
+            BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, instance)?;
+        Ok(Self {
+            label,
+            kelvin: kelvin.parse()?,
+            model,
+            source,
+            values,
+            warnings,
+        })
     }
-    let model = prepare(&model, polarity)?;
-    let source = BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, instance)?;
-    let size = model.prepare_size(&source, kelvin.parse()?)?;
-    for (name, expected) in &values {
-        let actual =
-            size_value(&size, name).ok_or_else(|| format!("{label}: unrepresented {name}"))?;
+
+    fn compare(&self, name: &str, actual: Option<f64>, expected: f64) -> TestResult {
+        let actual = actual.ok_or_else(|| format!("{}: unrepresented {name}", self.label))?;
         let tolerance = 3e-14 * actual.abs().max(expected.abs());
         assert!(
             (actual - expected).abs() <= tolerance,
-            "{label}/{name}: actual {actual:.17e}, expected {expected:.17e}"
+            "{}/{name}: actual {actual:.17e}, expected {expected:.17e}",
+            self.label
         );
+        Ok(())
+    }
+}
+
+fn check_size_case(case: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let case = SizeCase::parse(case)?;
+    let size = case.model.prepare_size(&case.source, case.kelvin)?;
+    let mut count = 0;
+    for &(name, expected) in &case.values {
+        if !name.starts_with("checked_") {
+            case.compare(name, size_value(&size, name), expected)?;
+            count += 1;
+        }
     }
     assert!(size.coefficient("alpha1").is_none());
-    Ok(values.len())
+    Ok(count)
 }
 
 #[test]
@@ -273,5 +307,115 @@ fn invalid_geometry_is_rejected_before_binning() -> TestResult {
     let source = BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, [])?;
     assert!(model.prepare_size(&source, 0.).is_err());
     assert!(model.prepare_size(&source, 300.15).is_ok());
+    Ok(())
+}
+
+#[test]
+fn native_checked_preparation_witnesses() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::ModelSetup;
+    let mut count = 0;
+    let mut cases = 0;
+    let mut diagnostics = 0;
+    for case in include_str!("fixtures/bsim3v31/checked-sizes.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let case = SizeCase::parse(case.strip_suffix("end\n").ok_or("missing case end")?)?;
+        let mut setup = ModelSetup::new(case.model.clone(), case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        for &(name, expected) in &case.values {
+            let actual = match name {
+                "checked_pd" => Some(prepared.perimeters[0]),
+                "checked_ps" => Some(prepared.perimeters[1]),
+                "checked_cgso" => Some(prepared.overlaps[0]),
+                "checked_cgdo" => Some(prepared.overlaps[1]),
+                "checked_cgbo" => Some(prepared.overlaps[2]),
+                "checked_drain_conductance" => Some(prepared.series_conductances[0]),
+                "checked_source_conductance" => Some(prepared.series_conductances[1]),
+                field if field.starts_with("checked_temp_") => {
+                    setup.temperature_value(field.trim_start_matches("checked_temp_"))
+                }
+                field if field.starts_with("checked_") => {
+                    prepared.coefficient(field.trim_start_matches("checked_"))
+                }
+                field => size_value(prepared.size(), field),
+            };
+            case.compare(name, actual, expected)?;
+            count += 1;
+        }
+        let warnings: Vec<_> = prepared
+            .warnings
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(warnings, case.warnings, "{}", case.label);
+        diagnostics += warnings.len();
+        cases += 1;
+    }
+    assert_eq!(cases, 10);
+    assert_eq!(count, 770);
+    assert_eq!(diagnostics, 27);
+    Ok(())
+}
+
+#[test]
+fn native_fatal_parameter_rejections() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::ModelSetup;
+    let source = BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, [])?;
+    for row in include_str!("fixtures/bsim3v31/fatal-sizes.txt").lines() {
+        let mut fields = row.split_ascii_whitespace();
+        let label = fields.next().ok_or("missing case label")?;
+        let key = fields.next().ok_or("missing parameter")?;
+        let value = fields.next().ok_or("missing value")?;
+        let model = prepare(
+            &[(key, typed_value(ParameterScope::Model, key, value)?)],
+            MosPolarity::Nmos,
+        )?;
+        let result =
+            ModelSetup::new(model, 300.15).and_then(|mut setup| setup.prepare_instance(&source));
+        assert!(result.is_err(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_state_is_transactional_and_occurrence_local() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::ModelSetup;
+    let defaults = prepare(
+        &[
+            ("paramchk", Integer(1)),
+            ("cgdo", Real(-1e-10)),
+            ("rsh", Real(25.)),
+        ],
+        MosPolarity::Nmos,
+    )?;
+    let mut setup = ModelSetup::new(defaults, 300.15)?;
+    let original = setup.clone();
+    let bad = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Instance,
+        [("l", Real(0.))],
+    )?;
+    assert!(setup.prepare_instance(&bad).is_err());
+    assert_eq!(setup, original);
+    let first = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Instance,
+        [("nrd", Real(1.)), ("nrs", Real(2.))],
+    )?;
+    let second = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Instance,
+        [("nrd", Real(4.)), ("nrs", Real(0.)), ("ps", Real(20e-6))],
+    )?;
+    let first = setup.prepare_instance(&first)?;
+    let second = setup.prepare_instance(&second)?;
+    assert!(first.warnings.iter().any(|d| d.message.contains("cgdo")));
+    assert!(!second.warnings.iter().any(|d| d.message.contains("cgdo")));
+    assert_eq!(first.overlaps, second.overlaps);
+    assert_eq!(first.series_conductances, [0.04, 0.02]);
+    assert_eq!(second.series_conductances, [0.01, 0.]);
+    assert_eq!(first.perimeters, [5e-6, 5e-6]);
+    assert_eq!(second.perimeters, [5e-6, 20e-6]);
     Ok(())
 }

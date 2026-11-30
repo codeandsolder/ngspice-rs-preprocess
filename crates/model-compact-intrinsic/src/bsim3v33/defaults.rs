@@ -102,7 +102,9 @@ fn bound<'a>(source: &'a BoundParameters, name: &str) -> Result<Option<&'a Param
         // These two fields were introduced in the v3.3 schema. Their zero
         // defaults are never source-visible in v3.2 and their laws are disabled.
         if source.variant() == ModelVariant::Bsim3V1
-            || (source.variant() == ModelVariant::Bsim3V32 && matches!(name, "acnqsmod" | "lintnoi")) {
+            || (source.variant() == ModelVariant::Bsim3V32
+                && matches!(name, "acnqsmod" | "lintnoi"))
+        {
             return Ok(None);
         }
         return Err(ModelError::UnknownParameter(name.to_owned()).into());

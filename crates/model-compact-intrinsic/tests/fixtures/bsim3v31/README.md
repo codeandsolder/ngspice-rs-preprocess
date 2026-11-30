@@ -28,3 +28,11 @@ gcc -O2 -ffunction-sections -fdata-sections \
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
   /path/to/ngspice /path/to/bsim3v31-oracle
 ```
+
+`checked-sizes.txt` contains the six size cases plus four additional
+cases covering PARAMCHK correction, explicit K1/K2, doping-derived
+body effect, model-level junction temperature and unchecked selectors.
+The same native C harness emits pre-check geometry, post-check
+coefficients, thermal model fields and native diagnostics.
+`fatal-sizes.txt` records ten inputs rejected by the native C setup
+process. The generator verifies each rejection independently.

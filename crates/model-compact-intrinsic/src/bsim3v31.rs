@@ -237,3 +237,203 @@ impl ModelDefaults {
         Ok(prepared)
     }
 }
+
+use crate::bsim3v33::{
+    Diagnostic, TemperatureModel,
+    setup::{
+        CheckContext, ElectrostaticModel, Electrostatics, ModelChecks, SizeRevision,
+        derive_electrostatics,
+    },
+};
+
+/// Accepted model-level temperature and overlap state. The original model card
+/// stays immutable; native PARAMCHK overlap resets persist only after a
+/// successful occurrence preparation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSetup {
+    defaults: ModelDefaults,
+    temperature: TemperatureModel,
+    checks: ModelChecks,
+}
+
+/// Fully checked size-dependent physical inputs, before bias evaluation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedInstance {
+    size: SizePreparation,
+    electrostatics: Electrostatics,
+    /// Corrected drain and source perimeters, independently per occurrence.
+    pub perimeters: [f64; 2],
+    /// Source, drain and bulk overlaps, respectively, in farads.
+    pub overlaps: [f64; 3],
+    /// Drain and source series conductances, respectively, in siemens.
+    pub series_conductances: [f64; 2],
+    /// Diagnostics in the native setup/check/threshold order.
+    pub warnings: Vec<Diagnostic>,
+}
+
+impl ModelSetup {
+    /// Prepare the model-wide thermal state using the native v3.1 equations.
+    /// No later temperature-dependent junction capacitance coefficients apply.
+    ///
+    /// # Errors
+    /// Invalid physical temperature or nonfinite temperature quantities.
+    pub fn new(defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
+        let temperature =
+            TemperatureModel::from_values(&defaults.values, temperature_k, SizeRevision::V31)?;
+        let checks = ModelChecks::from_values(&defaults.values);
+        Ok(Self {
+            defaults,
+            temperature,
+            checks,
+        })
+    }
+
+    /// Model-level operating temperature values by physical name.
+    #[must_use = "temperature values are inputs to the physical junction law"]
+    pub fn temperature_value(&self, name: &str) -> Option<f64> {
+        self.temperature.get(name)
+    }
+
+    /// Check the size-dependent parameters and derive the native electrostatic
+    /// state. Failed candidates cannot alter accepted model overlap defaults.
+    ///
+    /// # Errors
+    /// Invalid occurrence binding, fatal native parameter checks or nonfinite
+    /// physical preparation.
+    pub fn prepare_instance(&mut self, source: &BoundParameters) -> Result<PreparedInstance> {
+        let temp = self
+            .temperature
+            .get("temp")
+            .ok_or(ModelError::WrongModelScope)?;
+        let mut size = self.defaults.prepare_size(source, temp)?;
+        let mut checks = self.checks;
+        let mut warnings = Vec::new();
+        size.adjusted = size
+            .adjusted
+            .check_common(
+                &self.defaults.values,
+                &mut checks,
+                CheckContext {
+                    version_warning: false,
+                    revision: SizeRevision::V31,
+                    native_junctions: true,
+                    perimeters: size.instance.perimeters,
+                },
+                &mut warnings,
+            )?
+            .0;
+        let geometry = size.adjusted.geometry;
+        let mut perimeters = size.instance.perimeters;
+        if ["cjsw", "cjswg"]
+            .into_iter()
+            .any(|name| self.defaults.get(name).is_some_and(|value| value > 0.))
+        {
+            perimeters = perimeters.map(|value| value.max(geometry.weff));
+        }
+        let electrostatics = derive_electrostatics(
+            ElectrostaticModel {
+                values: &self.defaults.values,
+                polarity: if self.defaults.polarity == MosPolarity::Nmos {
+                    1.
+                } else {
+                    -1.
+                },
+                cox: self.defaults.oxide_capacitance,
+                revision: SizeRevision::V31,
+            },
+            &mut size.adjusted.binned,
+            geometry,
+            &self.temperature,
+            &mut warnings,
+        );
+        let cf = size.adjusted.binned.cf;
+        let overlaps = [
+            (checks.cgso + cf) * geometry.weff_cv,
+            (checks.cgdo + cf) * geometry.weff_cv,
+            checks.cgbo * geometry.leff_cv,
+        ];
+        let rsh = self
+            .defaults
+            .get("rsh")
+            .ok_or(ModelError::WrongModelScope)?;
+        let series_conductances = size.instance.squares.map(|squares| {
+            let resistance = rsh * squares;
+            if resistance > 0. {
+                resistance.recip()
+            } else {
+                0.
+            }
+        });
+        let result = PreparedInstance {
+            size,
+            electrostatics,
+            perimeters,
+            overlaps,
+            series_conductances,
+            warnings,
+        };
+        if !result.size.adjusted.binned.is_finite()
+            || !result
+                .electrostatic_values()
+                .into_iter()
+                .chain(overlaps)
+                .chain(series_conductances)
+                .all(f64::is_finite)
+        {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 v3.1 checked preparation".into(),
+            ));
+        }
+        self.checks = checks;
+        Ok(result)
+    }
+}
+
+impl PreparedInstance {
+    /// Checked size and temperature-adjusted coefficients.
+    #[must_use = "the size is the checked occurrence's physical input"]
+    pub const fn size(&self) -> &SizePreparation {
+        &self.size
+    }
+
+    /// Native derived electrostatic quantities by name, or a checked binned
+    /// coefficient. The internal flat-band voltage is not a model-card setter.
+    #[must_use = "the returned option identifies a physical prepared quantity"]
+    pub fn coefficient(&self, name: &str) -> Option<f64> {
+        let e = &self.electrostatics;
+        Some(match name {
+            "nch" | "npeak" => e.npeak,
+            "phi" => e.phi,
+            "sqrtphi" => e.sqrt_phi,
+            "phis3" => e.phis3,
+            "xdep0" => e.xdep0,
+            "sqrtxdep0" => e.sqrtxdep0,
+            "litl" => e.litl,
+            "vbi" => e.vbi,
+            "cdep0" => e.cdep0,
+            "vbsc" => e.vbsc,
+            "theta0vb0" => e.theta0vb0,
+            "thetarout" => e.thetarout,
+            "vfb" => self.size.adjusted.binned.vfb,
+            field => self.size.coefficient(field)?,
+        })
+    }
+
+    const fn electrostatic_values(&self) -> [f64; 12] {
+        let e = &self.electrostatics;
+        [
+            e.npeak,
+            e.phi,
+            e.sqrt_phi,
+            e.phis3,
+            e.xdep0,
+            e.sqrtxdep0,
+            e.litl,
+            e.vbi,
+            e.cdep0,
+            e.vbsc,
+            e.theta0vb0,
+            e.thetarout,
+        ]
+    }
+}

@@ -15,7 +15,8 @@
 )]
 
 use super::Diagnostic;
-use super::defaults::ModelDefaults;
+use super::defaults::{ModelDefaults, ModelValues};
+use super::setup::SizeRevision;
 use super::{Error, Result};
 
 // `b3temp.c` local constants, deliberately not the NIST values of `const.h`.
@@ -67,41 +68,52 @@ impl TemperatureModel {
     /// # Errors
     /// Nonfinite or nonphysical temperature, or nonfinite derived quantities.
     pub fn new(defaults: &ModelDefaults, temp: f64) -> Result<Self> {
-        let tnom = defaults.values.tnom.value;
+        Self::from_values(&defaults.values, temp, SizeRevision::V33)
+    }
+
+    pub(crate) fn from_values(
+        values: &ModelValues,
+        temp: f64,
+        revision: SizeRevision,
+    ) -> Result<Self> {
+        let tnom = values.tnom.value;
         if tnom <= 0. || !temp.is_finite() || temp <= 0. {
             return Err(Error::Domain(
                 "BSIM3 temperature processing needs positive temperatures".into(),
             ));
         }
         let mut warnings = Vec::new();
+        let early = revision == SizeRevision::V31;
 
         // Junction potentials are clamped before anything uses them.
         let mut clamp_potential = |given: f64, message: &'static str| {
             if given < 0.1 {
-                warnings.push(Diagnostic::warning(
-                    message,
-                    "src/spicelib/devices/bsim3/b3temp.c",
-                ));
+                if !early {
+                    warnings.push(Diagnostic::warning(
+                        message,
+                        "src/spicelib/devices/bsim3/b3temp.c",
+                    ));
+                }
                 0.1
             } else {
                 given
             }
         };
         let pb = clamp_potential(
-            defaults.values.pb.value,
+            values.pb.value,
             "Given pb is less than 0.1. Pb is set to 0.1.",
         );
         let pbsw = clamp_potential(
-            defaults.values.pbsw.value,
+            values.pbsw.value,
             "Given pbsw is less than 0.1. Pbsw is set to 0.1.",
         );
         let pbswg = clamp_potential(
-            defaults.values.pbswg.value,
+            values.pbswg.value,
             "Given pbswg is less than 0.1. Pbswg is set to 0.1.",
         );
 
         let vcrit = CONST_VT0 * (CONST_VT0 / (CONST_ROOT2 * 1.0e-14)).ln();
-        let factor1 = (EPS_SI / EPS_OX * defaults.values.tox.value).sqrt();
+        let factor1 = (EPS_SI / EPS_OX * values.tox.value).sqrt();
 
         let vtm0 = KB_OVER_Q * tnom;
         let eg0 = 1.16 - 7.02e-4 * tnom * tnom / (tnom + 1108.0);
@@ -113,23 +125,19 @@ impl TemperatureModel {
         let eg = 1.16 - 7.02e-4 * temp * temp / (temp + 1108.0);
 
         let (jct_temp_sat_cur, jct_sidewall_temp_sat_cur) = if temp == tnom {
-            (defaults.values.js.value, defaults.values.jsw.value)
+            (values.js.value, values.jsw.value)
         } else {
-            let exponent = defaults
-                .values
+            let exponent = values
                 .xti
                 .value
                 .mul_add((temp / tnom).ln(), eg0 / vtm0 - eg / vtm);
-            let scale = (exponent / defaults.values.nj.value).exp();
-            (
-                defaults.values.js.value * scale,
-                defaults.values.jsw.value * scale,
-            )
+            let scale = (exponent / values.nj.value).exp();
+            (values.js.value * scale, values.jsw.value * scale)
         };
         let jct_temp_sat_cur_density = jct_temp_sat_cur.max(0.);
         let jct_sidewall_temp_sat_cur_density = jct_sidewall_temp_sat_cur.max(0.);
 
-        let delta_temp = temp - tnom;
+        let delta_temp = if early { 0. } else { temp - tnom };
         let mut scale_capacitance = |cap: f64, coefficient: f64, message: &'static str| {
             let scaled = coefficient * delta_temp;
             if scaled >= -1.0 {
@@ -147,24 +155,24 @@ impl TemperatureModel {
             }
         };
         let unit_area_temp_jct_cap = scale_capacitance(
-            defaults.values.cj.value,
-            defaults.values.tcj.value,
+            values.cj.value,
+            values.tcj.value,
             "Temperature effect has caused cj to be negative. Cj is clamped to zero.",
         );
         let unit_length_sidewall_temp_jct_cap = scale_capacitance(
-            defaults.values.cjsw.value,
-            defaults.values.tcjsw.value,
+            values.cjsw.value,
+            values.tcjsw.value,
             "Temperature effect has caused cjsw to be negative. Cjsw is clamped to zero.",
         );
         let unit_length_gate_sidewall_temp_jct_cap = scale_capacitance(
-            defaults.values.cjswg.value,
-            defaults.values.tcjswg.value,
+            values.cjswg.value,
+            values.tcjswg.value,
             "Temperature effect has caused cjswg to be negative. Cjswg is clamped to zero.",
         );
 
-        let raw_pb = defaults.values.tpb.value.mul_add(-delta_temp, pb);
-        let raw_pbsw = defaults.values.tpbsw.value.mul_add(-delta_temp, pbsw);
-        let raw_pbswg = defaults.values.tpbswg.value.mul_add(-delta_temp, pbswg);
+        let raw_pb = values.tpb.value.mul_add(-delta_temp, pb);
+        let raw_pbsw = values.tpbsw.value.mul_add(-delta_temp, pbsw);
+        let raw_pbswg = values.tpbswg.value.mul_add(-delta_temp, pbswg);
         let phi_b = raw_pb.max(0.01);
         let phi_bsw = raw_pbsw.max(0.01);
         let phi_bswg = raw_pbswg.max(0.01);
