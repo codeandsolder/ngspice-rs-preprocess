@@ -192,7 +192,7 @@ struct LocalPoint {
     width: usize,
 }
 impl LocalPoint {
-    fn new(width: usize) -> Self {
+    const fn new(width: usize) -> Self {
         let zero = 0.;
         Self {
             current: [zero; MAX_WIDTH],
@@ -395,9 +395,8 @@ impl Kernel for Bsim3V0Kernel {
         } else {
             let terminal = prepared
                 .physical
-                .terminal_sample(voltage, &mut guards)
-                .map_err(|error| domain(&error))?
-                .terminal;
+                .terminal_taylor(&voltage, &mut guards)
+                .map_err(|error| domain(&error))?;
             let storage = terminal
                 .storage
                 .ok_or(Error::Unsupported("BSIM3v0 storage"))?;

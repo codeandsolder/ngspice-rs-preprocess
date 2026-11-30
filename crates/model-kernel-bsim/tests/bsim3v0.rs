@@ -278,3 +278,232 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
     }
     Ok(())
 }
+
+fn dynamic_artifact(row: &[f64]) -> TestResult<model_kernel_bsim::bsim3v0::Compiled> {
+    dynamic_artifact_mode(row, false)
+}
+
+fn dynamic_artifact_mode(
+    row: &[f64],
+    diffusion: bool,
+) -> TestResult<model_kernel_bsim::bsim3v0::Compiled> {
+    let sign = row[3];
+    let polarity = if sign > 0. {
+        MosPolarity::Nmos
+    } else {
+        MosPolarity::Pmos
+    };
+    let selector = |value: f64| -> TestResult<model_compact_intrinsic::ParameterValue> {
+        Ok(Integer(match value {
+            0. => 0,
+            1. => 1,
+            2. => 2,
+            _ => return Err("invalid selector".into()),
+        }))
+    };
+    let mut assignments = vec![
+        ("version", Text("3.0".into())),
+        ("vth0", Real(sign * 0.6)),
+        ("k1", Real(0.5)),
+        ("k2", Real(-0.02)),
+        ("tox", Real(8e-9)),
+        ("capmod", selector(row[0])?),
+        ("xpart", Real(row[1])),
+        ("nqsmod", selector(row[2])?),
+        ("js", Real(0.)),
+        ("alpha0", Real(0.)),
+        ("cgso", Real(3e-10)),
+        ("cgdo", Real(2e-10)),
+        ("cjsw", Real(1e-10)),
+    ];
+    if diffusion {
+        assignments.push(("elm", Real(0.)));
+    }
+    let model = source_model(8, polarity, 300.15, &assignments)?;
+    Ok(artifact(
+        &model,
+        &[
+            ("l", Real(1e-6)),
+            ("w", Real(5e-6)),
+            ("m", Real(2.)),
+            ("ad", Real(2e-12)),
+            ("as", Real(3e-12)),
+            ("pd", Real(7e-6)),
+            ("ps", Real(9e-6)),
+            ("nrd", Real(0.)),
+            ("nrs", Real(0.)),
+        ],
+        row[4] + 273.15,
+        0.,
+        [2; 16],
+    )?)
+}
+
+fn reference_rows(data: &str) -> TestResult<Vec<Vec<f64>>> {
+    Ok(data
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| line.split_whitespace().map(str::parse::<f64>).collect())
+        .collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn native_ac_terminal_admittance() -> TestResult {
+    for row in reference_rows(include_str!("fixtures/bsim3v0/ac.txt"))? {
+        let (artifact, prepared) = dynamic_artifact(&row)?;
+        let mut voltage = row[5..9].to_vec();
+        let hidden = artifact.metadata(&prepared)?.deficit_row;
+        if hidden.is_some() {
+            voltage.push(0.);
+        }
+        let n = voltage.len();
+        let mut r = vec![0.; n * n];
+        let mut i = r.clone();
+        artifact.evaluate_ac(
+            &prepared,
+            &voltage,
+            row[10],
+            &mut AcPoint {
+                real: &mut r,
+                imaginary: &mut i,
+            },
+        )?;
+        let col = (0..4)
+            .find(|&col| f64::from(u32::try_from(col).unwrap_or_default()) == row[9])
+            .ok_or("column")?;
+        for out in 0..4 {
+            let at = out * n + col;
+            let (mut real, mut imag) = (r[at], i[at]);
+            if let Some(h) = hidden {
+                let (ar, ai) = (r[out * n + h], i[out * n + h]);
+                let (br, bi) = (r[h * n + col], i[h * n + col]);
+                let (cr, ci) = (r[h * n + h], i[h * n + h]);
+                let norm = cr * cr + ci * ci;
+                let (pr, pi) = (ar * br - ai * bi, ar * bi + ai * br);
+                real -= (pr * cr + pi * ci) / norm;
+                imag -= (pi * cr - pr * ci) / norm;
+            }
+            close(real, -row[11 + 2 * out], 2e-9, 1e-14);
+            close(imag, -row[12 + 2 * out], 2e-9, 1e-14);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_transient_terminal_currents() -> TestResult {
+    let mut largest_native_kcl_error = 0_f64;
+    for (diffusion, fixture) in [
+        (false, include_str!("fixtures/bsim3v0/transient.txt")),
+        (
+            true,
+            include_str!("fixtures/bsim3v0/transient-diffusion.txt"),
+        ),
+    ] {
+        for row in reference_rows(fixture)? {
+            let (artifact, prepared) = dynamic_artifact_mode(&row, diffusion)?;
+            let mut voltage = row[6..10].to_vec();
+            if artifact.metadata(&prepared)?.deficit_row.is_some() {
+                voltage.push(row[14] / model_compact_intrinsic::bsim3v0::NQS_STATE_SCALE);
+            }
+            let n = voltage.len();
+            let point = sample(&artifact, &prepared, &voltage)?;
+            let native_imbalance = row[15..19].iter().sum::<f64>().abs();
+            if diffusion || n == 4 {
+                close(native_imbalance, 0., 0., 1e-14);
+            } else {
+                largest_native_kcl_error = largest_native_kcl_error.max(native_imbalance);
+            }
+            for out in 0..4 {
+                let current = point.dq[out * n..out * n + 4]
+                    .iter()
+                    .zip(&row[10..14])
+                    .fold(point.f[out], |a, (c, v)| c.mul_add(*v, a));
+                let correction = if n == 5 {
+                    let forward = row[3] * (voltage[0] - voltage[2]) >= 0.;
+                    let dxpart = if forward { 0.4 } else { 0.6 };
+                    // The native reverse-mode drift Newton entries retain
+                    // mode-selected D/S derivatives, whereas the F/Q
+                    // Jacobian is in original terminal order. Native gt*
+                    // also lacks the physical polarity chain factor.
+                    let gts = row[3] * point.df[4 * n + if forward { 2 } else { 0 }];
+                    match out {
+                        0 => (0.5 - dxpart) * gts * voltage[2],
+                        2 => {
+                            row[3]
+                                * (1. - dxpart)
+                                * (point.df[4 * n + 1] - point.df[4 * n + 3])
+                                * voltage[3]
+                        }
+                        _ => 0.,
+                    }
+                } else {
+                    0.
+                };
+                // The two native matrix defects are measured in the
+                // oracle only, not inserted into the physical kernel.
+                // QS native integration error at 0.1 ps is at most
+                // 3.82 nA in these trajectories. The direct-C charge
+                // derivatives have separate, much tighter witnesses.
+                close(
+                    current + correction,
+                    -row[15 + out],
+                    2e-6,
+                    if n == 4 { 5e-9 } else { 2e-11 },
+                );
+            }
+        }
+    }
+    assert!(largest_native_kcl_error > 1e-6);
+    Ok(())
+}
+
+#[test]
+fn native_transient_hidden_state_trajectory() -> TestResult {
+    use model_compact_intrinsic::bsim3v0::NQS_STATE_SCALE;
+    for (diffusion, fixture) in [
+        (false, include_str!("fixtures/bsim3v0/transient.txt")),
+        (
+            true,
+            include_str!("fixtures/bsim3v0/transient-diffusion.txt"),
+        ),
+    ] {
+        for ramp in reference_rows(fixture)?.chunks_exact(7) {
+            let first = &ramp[0];
+            if first[2] == 0. {
+                continue;
+            }
+            let (artifact, prepared) = dynamic_artifact_mode(first, diffusion)?;
+            let mut voltage = first[6..10].to_vec();
+            for (v, rate) in voltage.iter_mut().zip(&first[10..14]) {
+                *v -= rate * first[5];
+            }
+            voltage.push(0.);
+            let mut time = 0.;
+            let mut state = 0.;
+            let initial = sample(&artifact, &prepared, &voltage)?;
+            let mut previous_q = initial.q[4];
+            let mut previous_f = initial.f[4];
+            for row in ramp {
+                while time < row[5] {
+                    let next = (time + 0.25e-12_f64).min(row[5]);
+                    for (i, v) in voltage[..4].iter_mut().enumerate() {
+                        *v = row[10 + i].mul_add(next - row[5], row[6 + i]);
+                    }
+                    voltage[4] = 0.;
+                    let point = sample(&artifact, &prepared, &voltage)?;
+                    let half_step = (next - time) * 0.5;
+                    let g = point.df[24];
+                    let c = point.dq[24];
+                    state =
+                        (previous_q - point.q[4] - half_step * previous_f) / (c + half_step * g);
+                    previous_q = c.mul_add(state, point.q[4]);
+                    previous_f = g * state;
+                    time = next;
+                }
+                close(state * NQS_STATE_SCALE, row[14], 5e-6, 1e-21);
+            }
+        }
+    }
+    Ok(())
+}

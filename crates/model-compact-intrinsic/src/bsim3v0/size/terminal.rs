@@ -88,6 +88,23 @@ impl Bsim3V0InstanceSetup {
         })
     }
 
+    /// Evaluate only the quasi-static physical terminal germ, avoiding
+    /// return of the additional constitutive observations at the ABI boundary.
+    /// # Errors
+    /// NQS requires a deficit coordinate; invalid bias is rejected.
+    pub fn terminal_taylor(
+        &self,
+        voltage: &[model_kernel_api::taylor::arithmetic::Series; 4],
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<TerminalPoint<model_kernel_api::taylor::arithmetic::Series>, ModelError> {
+        if self.nqs_enabled() {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM3v0 NQS state required",
+            ));
+        }
+        Ok(self.terminal_sample(*voltage, guards)?.terminal)
+    }
+
     fn terminal_current<S: Scalar>(
         &self,
         channel: &Bsim3V0ChannelPoint<S>,

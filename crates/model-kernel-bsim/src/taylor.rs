@@ -4,7 +4,7 @@ use model_kernel_api::taylor::{TaylorPoint, arithmetic::Series};
 
 // Borrow the already evaluated germ rather than introduce another by-value
 // return frame around the large constitutive series in a debug build.
-pub(super) fn stamp_taylor_output(
+pub fn stamp_taylor_output(
     out: &mut TaylorPoint<'_>,
     rows: &[usize],
     width: usize,
@@ -51,11 +51,7 @@ pub(super) fn stamp_taylor_output(
 /// its row and its column, even when a high-order coefficient nearly
 /// cancels in a particular terminal. The external series nodes have no
 /// storage; the independent NQS equation is not part of electrical KCL.
-pub(super) fn complete_terminal_storage(
-    charge: &mut [f64],
-    capacitance: &mut [f64],
-    rows: [usize; 4],
-) {
+pub fn complete_terminal_storage(charge: &mut [f64], capacitance: &mut [f64], rows: [usize; 4]) {
     let width = charge.len();
     let mut dependent_charge = rows[0];
     let mut pivot = (rows[0], rows[0]);

@@ -331,8 +331,8 @@ exercise both polarities, temperatures, geometry, multiplicities,
 frequency and forward/reverse bias. Noise is returned as independent
 source densities, without transfer-function or artificial Gmin noise.
 
-NQS, kernel assembly and source dispatch remain separate qualification
-stages.
+The NQS and prepared artifact stages below complete the revision-specific
+producer binding. Native solver integration remains a consumer responsibility.
 
 ### BSIM3 v3.0 charge-deficit dynamics
 
@@ -355,3 +355,61 @@ fixed partition, and compare the augmented Jacobian with finite
 differences and the Taylor chain rule. The analytic small-signal
 elimination is checked against an independently formed complex Schur
 complement.
+
+
+### BSIM3 v3.0 prepared kernel
+
+`model_kernel_bsim::bsim3v0` binds source levels 8 and 49 with the
+native first literal VERSION selector, preserves ordered model and
+instance setters, and owns immutable model/occurrence preparation.
+The artifact exposes a 4–7 row structure: public D/G/S/B, optional
+drain/source sheet nodes, and the optional independent charge-deficit
+state. Physical startup metadata includes polarity, threshold,
+junction limiting voltage and all explicitly given IC components.
+The caller owns acceptance, integration and trial history.
+
+The scalar point, AC, noise and normalized Taylor evaluators use the same
+physical law. AC is the augmented equilibrium F+jωQ, with the hidden
+charge equation retained for the consumer's solve. Noise comes from
+the independently qualified native source-density equations.
+Taylor stamping is coefficient-wise, with no dense series assembly
+frame. The terminal storage has only nine independent electrical
+partials: the remaining row and column follow from charge conservation
+and reference invariance. Completion selects a well-scaled dependent
+row and column at each coefficient to avoid forming a tiny entry from
+large cancelling terms. This changes neither the physical equations
+nor the ABI conservation tolerance. The hidden NQS row is not part
+of electrical charge conservation. Full-order tests exercise
+forward/reverse NMOS/PMOS, all series topologies, QS/NQS and immutable
+candidate preparation.
+
+
+Independent native ngspice-47 dynamic witnesses comprise 864 AC points
+(1 MHz, 1 GHz, 1 THz; four independent excitations), 1,008 default-drift
+transient points and 504 diffusion-only NQS points. Both polarities,
+orientations, CAPMOD 0/1/2, XPART 0/0.5/1 and transient temperatures
+0/85 C are covered. The transient source is held at nonzero common-mode
+potential. Positive junction areas, JS=0, ALPHA0=0 and GMIN=0 isolate
+the dynamic comparison from the independently qualified DC stamp defects.
+
+The original C NQS transient DPsp entry uses 0.5*gts instead of
+dxpart*gts, and SPb uses sxpart*gtg instead of sxpart*gtb. The reference
+comparison predicts these two discrepancies from the relaxation
+derivatives (native gt* omit the physical polarity chain factor and
+retain mode-selected D/S order even in reverse mode). The original
+supply currents remain in the fixtures; the physical kernel does not
+include either defect. Diffusion-only ELM=0 directly validates KCL.
+The AC terminal admittance is compared after complex Schur elimination
+of the explicit deficit state. Independent trapezoidal integration
+of the hidden physical F/Q equation with 0.25 ps maximum step matches
+native charge-deficit trajectories to approximately 2.2 ppm. The
+native QS terminal current has finite-step error below 4 nA, while
+the corrected NQS terminal comparison agrees within 0.23 pA.
+
+Reproduction, using a pinned ngspice-47 executable and an existing
+scratch directory:
+```sh
+for mode in ac transient transient-diffusion; do
+  uv run --no-project python -B .github/scripts/generate_bsim3v0_dynamic_oracle.py     /path/to/ngspice /path/to/scratch "$mode" > "$mode.txt"
+done
+```
