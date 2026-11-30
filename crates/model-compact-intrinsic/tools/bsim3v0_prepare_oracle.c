@@ -9,6 +9,8 @@
 #include "ngspice/const.h"
 #include "ngspice/cpextern.h"
 #include "ngspice/smpdefs.h"
+#include "ngspice/noisedef.h"
+#include "ngspice/stringutil.h"
 #include "bsim3v0def.h"
 #include "bsim3v0ext.h"
 #include <stdarg.h>
@@ -116,7 +118,44 @@ int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state
     (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
 }
 
-static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *ckt, char **args) {
+/* Source-level noise measurement: unity transfer for N_GAIN and the
+ * standard native thermal source conversion for THERMNOISE. No noise
+ * integration, allocation or circuit adjoint computation is exercised. */
+void NevalSrc(double *density, double *log_density, CKTcircuit *ckt,
+              int type, int node1, int node2, double param) {
+    (void)node1; (void)node2;
+    if (type == N_GAIN) *density = 1.;
+    else if (type == THERMNOISE) *density = 4. * CONSTboltz * ckt->CKTtemp * param;
+    else abort();
+    if (log_density) *log_density = log(fmax(*density, N_MINLOG));
+}
+double Nintegrate(double a, double b, double c, Ndata *data) {
+    (void)a; (void)b; (void)c; (void)data; abort();
+}
+void *trealloc(const void *p, size_t size) { (void)p; (void)size; abort(); }
+char *tprintf(const char *format, ...) { (void)format; abort(); }
+
+static int noise_at(BSIM3v0model *model, CKTcircuit *ckt, double frequency) {
+    double density[BSIM3v0NSRCS] = {0};
+    NOISEAN job = {0};
+    Ndata data = {0};
+    double total = 0.;
+    job.NstartFreq = frequency;
+    ckt->CKTcurJob = (JOB *)&job;
+    data.freq = frequency;
+    data.prtSummary = 1;
+    data.outpVector = density;
+    if (BSIM3v0noise(N_DENS, N_CALC, (GENmodel *)model, ckt, &data, &total)) return 1;
+    if (data.outNumber != BSIM3v0NSRCS) return 1;
+    OUT("noise_rd", density[BSIM3v0RDNOIZ]);
+    OUT("noise_rs", density[BSIM3v0RSNOIZ]);
+    OUT("noise_id", density[BSIM3v0IDNOIZ]);
+    OUT("noise_flicker", density[BSIM3v0FLNOIZ]);
+    OUT("noise_total", total);
+    return 0;
+}
+
+static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *ckt, int argc, char **args) {
     double state[BSIM3v0numStates] = {0};
     ckt->CKTstate0 = state;
     ckt->CKTmode = MODEINITSMSIG;
@@ -141,6 +180,7 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
         + instance->BSIM3v0gbds * selected_d + instance->BSIM3v0gbgs * selected_g;
     OUT("ids", instance->BSIM3v0cd + instance->BSIM3v0cbd);
     OUT("isub", isub);
+    OUT("native_substrate_stamp", isub + instance->BSIM3v0gbbs * (selected_b - vbseff));
     OUT("mobility", instance->BSIM3v0ueff);
     OUT("qinv", instance->BSIM3v0qinv);
     OUT("vth", instance->BSIM3v0von);
@@ -151,11 +191,12 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
     /* The direct load uses zero circuit Gmin, not a physical shunt. */
     OUT("ibd", instance->BSIM3v0cbd);
     OUT("ibs", instance->BSIM3v0cbs);
+    OUT("gbd", instance->BSIM3v0gbd);
     OUT("capbd", instance->BSIM3v0capbd);
     OUT("capbs", instance->BSIM3v0capbs);
     OUT("qbd", state[instance->BSIM3v0qbd]);
     OUT("qbs", state[instance->BSIM3v0qbs]);
-    return 0;
+    return argc == 5 ? noise_at(model, ckt, strtod(args[4], NULL)) : 0;
 }
 
 int main(int argc, char **argv) {
@@ -174,7 +215,7 @@ int main(int argc, char **argv) {
     if (BSIM3v0temp((GENmodel *)&model, &ckt)) return 1;
     struct bsim3v0SizeDependParam *p = instance.pParam;
     if (!p) return 1;
-    if (argc == 4) return channel(&model, &instance, &ckt, argv);
+    if (argc == 4 || argc == 5) return channel(&model, &instance, &ckt, argc, argv);
     if (argc != 1) return 1;
     P("cdsc", cdsc);
     P("cdscb", cdscb);

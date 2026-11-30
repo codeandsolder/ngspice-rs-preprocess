@@ -54,7 +54,7 @@ cc -std=gnu11 -O2 -ffp-contract=off \
   -I /path/to/obj/src/include -I /path/to/ngspice/src/include \
   -I /path/to/ngspice/src/spicelib/devices/bsim3v0 \
   /path/to/bsim3v0_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v0/{b3v0.c,b3v0mpar.c,b3v0par.c,b3v0set.c,b3v0temp.c,b3v0ld.c} \
+  /path/to/ngspice/src/spicelib/devices/bsim3v0/{b3v0.c,b3v0mpar.c,b3v0par.c,b3v0set.c,b3v0temp.c,b3v0ld.c,b3v0noi.c} \
   -lm -o bsim3v0_prepare_oracle
 sed '/^--$/,$d' default-size.txt | ./bsim3v0_prepare_oracle
 ```
@@ -128,3 +128,24 @@ The C harness sets Gmin=0 and returns actual physical storage/current,
 not circuit shunt current or a native Newton slope. At a diode knee the
 central difference is not a derivative; the test separately checks the
 exact scalar capped branch and the neighboring open branches.
+
+## Terminal currents and noise
+
+Regenerate the terminal and noise witnesses with the same compiled harness:
+
+```sh
+uv run --no-project python .github/scripts/generate_bsim3v0_terminal_oracle.py \
+  --oracle /path/to/bsim3v0_prepare_oracle --ngspice /path/to/ngspice
+uv run --no-project python .github/scripts/generate_bsim3v0_noise_oracle.py \
+  --oracle /path/to/bsim3v0_prepare_oracle
+```
+
+The 72 terminal OPs use four independent voltage supplies and nonzero
+common-mode voltage. The fixture records the unmodified executable
+terminal currents, the substrate-current intercept discrepancy from the
+C load, and the extra source-row current m*gbd*Vd independently measured
+from its bulk-drain conductance. The tests verify the native KCL defect
+before removing it and compare the conservative physical terminal law.
+The 180 noise points invoke the original C noise routine with unity
+transfer and thermal conversion 4*k*T*G. The harness does not implement
+the flicker or channel-noise laws.

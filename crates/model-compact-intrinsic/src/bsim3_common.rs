@@ -1,5 +1,7 @@
 //! Shared Berkeley bulk BSIM3 arithmetic.
 pub mod charge;
+pub mod noise;
+pub mod terminal;
 
 #[derive(Clone, Copy)]
 pub struct BinningFactors {

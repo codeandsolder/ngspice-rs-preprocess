@@ -260,9 +260,8 @@ forward differentiation over scalar or Taylor-series coordinates.
 VBS/VGS/VDS are polarity-normalized; source/drain orientation and
 all physical branch choices are selected from the actual bias germ.
 The reported current and Jacobian are signed in the original normalized
-coordinates, and the substrate-current branch is from the mode-selected
-drain to body. Multiplicity and electrical terminal assembly are consumer
-responsibilities. Native v3.0 threshold, hard floors, poly-depletion cap,
+coordinates, and the intrinsic substrate-current magnitude is returned separately.
+The terminal assembly applies the revision-specific branch placement. Native v3.0 threshold, hard floors, poly-depletion cap,
 mobility modes, lambda, output modulation and impact-ionization formulas
 are retained; no v3.3 continuation is substituted. The stable saturation
 root is shared with v3.3, and conjugate drain smoothing preserves exact
@@ -308,5 +307,29 @@ central perturbations, and 81 second forward perturbations for the
 VDS=0 one-sided derivative. Charge, current, capacitance and physical
 derivatives match the native value law. Both scalar and Taylor
 evaluation preserve conservation and disjoint per-terminal guard sites.
-Noise, NQS, complete terminal/kernel assembly and source dispatch remain
-separate physical qualification stages.
+### BSIM3 v3.0 terminal assembly and noise
+
+The original v3.0 DC load places impact-ionization current between the
+mode-selected **source** and bulk, not the later revision's drain and
+bulk. The physical terminal law preserves that placement, applies
+polarity and multiplicity, and uses the exact constitutive derivatives.
+It does not reproduce the C load's substrate intercept evaluated with
+Vbseff but stamped against Vbs, or the extra +gbd coefficient in SPdp
+which violates KCL and gauge invariance. The executable terminal fixture
+retains the original currents and independently measures both correction
+terms using the pinned native C load. The extra source current is
+m*gbd*Vd, where Vd is the absolute physical drain potential.
+
+Noise uses the native v3.0 NOI=2 mobility/inversion-charge conductance
+and strong/weak inversion flicker expression. Other selectors use
+(2/3)|gm+gds| and the native basic flicker expression with total
+occurrence drain current raised to AF. The historical additional
+Celsius-to-kelvin offset in the physical flicker expression is retained;
+thermal noise uses the actual absolute temperature. Series resistance
+sources are occurrence-specific. Native source density comparisons
+exercise both polarities, temperatures, geometry, multiplicities,
+frequency and forward/reverse bias. Noise is returned as independent
+source densities, without transfer-function or artificial Gmin noise.
+
+NQS, kernel assembly and source dispatch remain separate qualification
+stages.
