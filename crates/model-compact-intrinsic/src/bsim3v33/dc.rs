@@ -24,6 +24,8 @@ use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 use super::temperature::TemperatureModel;
 use super::{Error, Result};
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use std::cmp::Ordering;
 
 const EXP_THRESHOLD: f64 = 34.0;
 const MIN_EXP: f64 = 1.713_908_431e-15;
@@ -50,7 +52,7 @@ pub struct Bias {
 /// charge model sees exactly the values (and rounding) C's single pass used.
 /// Derivatives are with respect to the polarity-scaled device bias.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CvIntermediates {
+pub struct CvIntermediates<S = f64> {
     /// Thermal voltage (C `model->BSIM3vtm`).
     pub vtm: f64,
     /// Oxide capacitance per area (C `model->BSIM3cox`).
@@ -60,47 +62,47 @@ pub struct CvIntermediates {
     /// Surface potential parameter (C `pParam->BSIM3phi`).
     pub phi: f64,
     /// Effective gate-source voltage after poly depletion.
-    pub vgs_eff: f64,
+    pub vgs_eff: S,
     /// Its gate derivative.
-    pub d_vgs_eff_dvg: f64,
+    pub d_vgs_eff_dvg: S,
     /// Threshold voltage.
-    pub vth: f64,
+    pub vth: S,
     /// Its drain derivative.
-    pub d_vth_dvd: f64,
+    pub d_vth_dvd: S,
     /// Its body derivative.
-    pub d_vth_dvb: f64,
+    pub d_vth_dvb: S,
     /// `vgs_eff - vth`, before the subthreshold smoothing.
-    pub vgst: f64,
+    pub vgst: S,
     /// Smoothed body-source voltage.
-    pub vbseff: f64,
+    pub vbseff: S,
     /// Its body derivative.
-    pub d_vbseff_dvb: f64,
+    pub d_vbseff_dvb: S,
     /// Surface potential at `vbseff` (C `Phis`).
-    pub phis: f64,
+    pub phis: S,
     /// Its body derivative (C `dPhis_dVb`).
-    pub d_phis_dvb: f64,
+    pub d_phis_dvb: S,
     /// Square root of the surface potential (C `sqrtPhis`).
-    pub sqrt_phis: f64,
+    pub sqrt_phis: S,
     /// C `dsqrtPhis_dVb`.
-    pub d_sqrt_phis_dvb: f64,
+    pub d_sqrt_phis_dvb: S,
     /// Bulk-charge factor before the mobility gate term.
-    pub abulk0: f64,
+    pub abulk0: S,
     /// Its body derivative.
-    pub d_abulk0_dvb: f64,
+    pub d_abulk0_dvb: S,
     /// Subthreshold slope factor.
-    pub n: f64,
+    pub n: S,
     /// Its drain derivative.
-    pub d_n_dvd: f64,
+    pub d_n_dvd: S,
     /// Its body derivative.
-    pub d_n_dvb: f64,
+    pub d_n_dvb: S,
     /// Smoothed gate overdrive used by the DC current.
-    pub vgsteff: f64,
+    pub vgsteff: S,
     /// Its gate derivative.
-    pub d_vgsteff_dvg: f64,
+    pub d_vgsteff_dvg: S,
     /// Its drain derivative.
-    pub d_vgsteff_dvd: f64,
+    pub d_vgsteff_dvd: S,
     /// Its body derivative.
-    pub d_vgsteff_dvb: f64,
+    pub d_vgsteff_dvb: S,
 }
 
 /// DC currents, conductances and observables from one `b3ld.c` evaluation.
@@ -178,6 +180,70 @@ pub struct DcModel<'a> {
     pub setup: &'a InstanceSetup,
 }
 
+/// Bias-dependent body electrostatics. Slopes with respect to the effective
+/// body potential stay distinct from the smoothing derivative. Both the
+/// scalar C-style load and the physical differential load consume this law.
+#[derive(Clone, Copy)]
+struct BodySurface<S> {
+    vbseff: S,
+    dvbseff_dvb: S,
+    phis: S,
+    dphis_dvb: S,
+    sqrt_phis: S,
+    dsqrt_phis_dvb: S,
+}
+
+fn body_surface<S: Scalar>(
+    vbs: S,
+    vbsc: f64,
+    phi: f64,
+    phis3: f64,
+    guards: &mut GuardRecorder<'_>,
+) -> BodySurface<S> {
+    let t0 = vbs.offset(-vbsc).offset(-0.001);
+    let t1 = S::constant(0.004)
+        .mul_add(S::constant(-vbsc), t0 * t0)
+        .sqrt();
+    // The reference clamps the smoothed potential to the applied body
+    // voltage. At a constant zero bias take the forward derivative; a
+    // nonconstant zero germ selects its actual right-hand branch.
+    let (vbseff, dvbseff_dvb) =
+        if guards.select(1, GuardPredicate::Less, vbs, S::constant(0.), true) {
+            let conjugate = t1 + vbs.offset(-vbsc).offset(0.001);
+            let value = if t0.compare(0.) == Some(Ordering::Less) {
+                S::constant(vbsc) + t0.midpoint(t1)
+            } else {
+                vbs - vbs.scale(0.002) / conjugate
+            };
+            (value, S::constant(1.).midpoint(t0 / t1))
+        } else {
+            (vbs, S::constant(1.))
+        };
+    let (phis, dphis_dvb, sqrt_phis, dsqrt_phis_dvb) =
+        if guards.select(2, GuardPredicate::Greater, vbseff, S::constant(0.), true) {
+            let t0 = S::constant(phi) / (S::constant(phi) + vbseff);
+            let sqrt_phis = S::constant(phis3) / S::constant(0.5).mul_add(vbseff, S::constant(phi));
+            (
+                t0.scale(phi),
+                -t0 * t0,
+                sqrt_phis,
+                sqrt_phis.scale(-0.5) * sqrt_phis / S::constant(phis3),
+            )
+        } else {
+            let phis = S::constant(phi) - vbseff;
+            let root = phis.sqrt();
+            (phis, S::constant(-1.), root, S::constant(-0.5) / root)
+        };
+    BodySurface {
+        vbseff,
+        dvbseff_dvb,
+        phis,
+        dphis_dvb,
+        sqrt_phis,
+        dsqrt_phis_dvb,
+    }
+}
+
 impl DcModel<'_> {
     /// Evaluate the DC currents and conductances at `bias`.
     ///
@@ -216,38 +282,21 @@ impl DcModel<'_> {
         };
 
         // Body-effect and depletion charge.
-        let vbsc = p.derived.vbsc;
         let phi = p.derived.phi;
-        let t0 = vbs - vbsc - 0.001;
-        let t1 = 0.004f64.mul_add(-vbsc, t0 * t0).sqrt();
-        // The reference clamps the smoothed potential to the applied
-        // body voltage. In exact arithmetic the clamp is active for VBS > 0;
-        // differentiate the active branch, not the discarded smoothing law.
-        // At the kink VBS = 0 choose the forward-side derivative.
-        let (vbseff, dvbseff_dvb) = if vbs >= 0. {
-            (vbs, 1.)
-        } else {
-            let conjugate = t1 + (vbs - vbsc + 0.001);
-            let value = if t0 >= 0. {
-                vbs - 0.002 * vbs / conjugate
-            } else {
-                vbsc + f64::midpoint(t0, t1)
-            };
-            (value, f64::midpoint(1.0, t0 / t1))
-        };
-        let (sqrt_phis, dsqrt_phis_dvb, phis, dphis_dvb);
-        if vbseff > 0.0 {
-            let t0 = phi / (phi + vbseff);
-            phis = phi * t0;
-            dphis_dvb = -t0 * t0;
-            sqrt_phis = p.derived.phis3 / 0.5f64.mul_add(vbseff, phi);
-            dsqrt_phis_dvb = -0.5 * sqrt_phis * sqrt_phis / p.derived.phis3;
-        } else {
-            phis = phi - vbseff;
-            dphis_dvb = -1.0;
-            sqrt_phis = phis.sqrt();
-            dsqrt_phis_dvb = -0.5 / sqrt_phis;
-        }
+        let BodySurface {
+            vbseff,
+            dvbseff_dvb,
+            phis,
+            dphis_dvb,
+            sqrt_phis,
+            dsqrt_phis_dvb,
+        } = body_surface(
+            vbs,
+            p.derived.vbsc,
+            phi,
+            p.derived.phis3,
+            &mut GuardRecorder::disabled(),
+        );
         let xdep = p.derived.xdep0 * sqrt_phis / p.derived.sqrtphi;
         let dxdep_dvb = (p.derived.xdep0 / p.derived.sqrtphi) * dsqrt_phis_dvb;
 
@@ -1083,5 +1132,88 @@ impl DcEvaluation {
             "ibd" => Some(self.cbd),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
+
+    fn sample(germ: Series, time: f64) -> f64 {
+        (0..=germ.order())
+            .rev()
+            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
+    }
+
+    fn close(actual: f64, expected: f64) {
+        let tolerance = 2e-11_f64.mul_add(actual.abs().max(expected.abs()), 2e-14);
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+            "{actual:.17e} != {expected:.17e}"
+        );
+    }
+
+    fn check_chain(value: Series, slope: Series, coordinate: Series, order: usize) {
+        for n in 0..order {
+            let expected = (0..=n)
+                .map(|k| {
+                    slope.coefficient(k) * (n - k + 1) as f64 * coordinate.coefficient(n - k + 1)
+                })
+                .sum::<f64>();
+            close((n + 1) as f64 * value.coefficient(n + 1), expected);
+        }
+    }
+
+    #[test]
+    fn body_surface_series_follow_physical_voltage_and_chain_rules()
+    -> std::result::Result<(), model_kernel_api::Error> {
+        for bias in [-5., -2., -0.5, -1e-8, 0., 0.02, 0.5] {
+            for rate in [-0.03, 0.03] {
+                let mut coefficients = [0.; 13];
+                coefficients[..3].copy_from_slice(&[bias, rate, -0.002]);
+                let voltage = Series::from_coefficients(coefficients)?;
+                let mut trace = GuardTrace::default();
+                let germ = body_surface(
+                    voltage,
+                    -2.,
+                    0.7,
+                    0.7_f64.powf(1.5),
+                    &mut GuardRecorder::new(&mut trace),
+                );
+                assert_eq!(trace.records().len(), 2);
+                assert_eq!(
+                    trace.records()[0].selected,
+                    bias < 0. || (bias == 0. && rate < 0.)
+                );
+                check_chain(germ.vbseff, germ.dvbseff_dvb, voltage, 12);
+                check_chain(germ.phis, germ.dphis_dvb, germ.vbseff, 12);
+                check_chain(germ.sqrt_phis, germ.dsqrt_phis_dvb, germ.vbseff, 12);
+                // Near the clamp, do not evaluate outside the selected germ.
+                let time = if bias.abs() < 1e-6 && bias != 0. {
+                    1e-8
+                } else {
+                    1e-3
+                };
+                let point = body_surface(
+                    sample(voltage, time),
+                    -2.,
+                    0.7,
+                    0.7_f64.powf(1.5),
+                    &mut GuardRecorder::disabled(),
+                );
+                for (value, expected) in [
+                    (germ.vbseff, point.vbseff),
+                    (germ.phis, point.phis),
+                    (germ.sqrt_phis, point.sqrt_phis),
+                    (germ.dvbseff_dvb, point.dvbseff_dvb),
+                    (germ.dphis_dvb, point.dphis_dvb),
+                    (germ.dsqrt_phis_dvb, point.dsqrt_phis_dvb),
+                ] {
+                    close(sample(value, time), expected);
+                }
+            }
+        }
+        Ok(())
     }
 }

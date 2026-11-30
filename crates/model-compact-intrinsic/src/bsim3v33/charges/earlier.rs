@@ -353,12 +353,22 @@ impl EarlierCharge<f64> {
 }
 
 /// CAPMOD=1 has an abrupt overlap branch, unlike the smoothed CAPMOD>=2 law.
-pub(super) fn abrupt_overlap(v: f64, base: f64, extra: f64, kappa: f64) -> (f64, f64) {
-    if v < 0. {
-        let root = (1. - 4. * v / kappa).sqrt();
-        (base + extra / root, (base + 2. * extra / (root + 1.)) * v)
+pub(super) fn abrupt_overlap<S: Scalar>(
+    v: S,
+    base: f64,
+    extra: f64,
+    kappa: f64,
+    site: u16,
+    guards: &mut GuardRecorder<'_>,
+) -> (S, S) {
+    if guards.select(site, GuardPredicate::Less, v, S::constant(0.), extra != 0.) {
+        let root = (S::constant(1.) - v.scale(4.) / S::constant(kappa)).sqrt();
+        (
+            S::constant(base) + S::constant(extra) / root,
+            (S::constant(base) + S::constant(2. * extra) / root.offset(1.)) * v,
+        )
     } else {
-        (base + extra, (base + extra) * v)
+        (S::constant(base + extra), v.scale(base + extra))
     }
 }
 

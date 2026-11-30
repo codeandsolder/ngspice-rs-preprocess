@@ -23,11 +23,13 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
-use super::dc::{Bias, DcEvaluation};
+use super::dc::{Bias, CvIntermediates, DcEvaluation};
 use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 use super::{Error, Result};
 use crate::differential::Jet;
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use std::cmp::Ordering;
 
 mod earlier;
 
@@ -206,11 +208,11 @@ impl ChannelCharge {
 /// Common C-V overdrive and effective body-potential intermediates.
 /// Derivatives here use the DC core's effective body coordinate.
 #[derive(Clone, Copy)]
-struct CvPreamble {
-    body: f64,
-    body_slope: f64,
-    overdrive: f64,
-    gradient: [f64; 3],
+struct CvPreamble<S = f64> {
+    body: S,
+    body_slope: S,
+    overdrive: S,
+    gradient: [S; 3],
 }
 
 impl ChargeModel<'_> {
@@ -231,8 +233,12 @@ impl ChargeModel<'_> {
         let vds = bias.vds;
         let channel = match capmod {
             0 => self.capmod_zero(dc, bias),
-            1 | 2 => self.capmod_one_two(dc, self.cv_preamble(dc), capmod),
-            3 => self.ctm(dc, self.cv_preamble(dc)),
+            1 | 2 => self.capmod_one_two(
+                dc,
+                self.cv_preamble(&dc.cv, &mut GuardRecorder::disabled()),
+                capmod,
+            ),
+            3 => self.ctm(dc, self.cv_preamble(&dc.cv, &mut GuardRecorder::disabled())),
             _ => {
                 return Err(Error::unsupported(
                     "unqualified BSIM3 charge selector",
@@ -246,13 +252,20 @@ impl ChargeModel<'_> {
         let ck = p.binned.ckappa;
         let vgd = vgs - vds;
 
-        let overlap = |voltage, base, extra| match capmod {
+        let overlap = |voltage, base, extra, site| match capmod {
             0 => (base, base * voltage),
-            1 => earlier::abrupt_overlap(voltage, base, extra, ck),
+            1 => earlier::abrupt_overlap(
+                voltage,
+                base,
+                extra,
+                ck,
+                site,
+                &mut GuardRecorder::disabled(),
+            ),
             _ => overlap_cv(voltage, base, extra, ck),
         };
-        let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl);
-        let (cgso, qgso) = overlap(vgs, cgso_param, p.weff_cv * p.binned.cgsl);
+        let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl, 150);
+        let (cgso, qgso) = overlap(vgs, cgso_param, p.weff_cv * p.binned.cgsl, 151);
 
         let cgbo = p.derived.cgbo;
 
@@ -319,48 +332,60 @@ impl ChargeModel<'_> {
         Ok(result)
     }
 
-    fn cv_preamble(&self, dc: &DcEvaluation) -> CvPreamble {
+    fn cv_preamble<S: Scalar>(
+        &self,
+        cv: &CvIntermediates<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> CvPreamble<S> {
         let p = self.setup;
-        let cv = &dc.cv;
-        // ---- b3ld.c C-V preamble: VbseffCV, CoxWL and the noff VgsteffCV.
-        let (vbseff_cv, dvbseff_cv_dvb) = if cv.vbseff < 0.0 {
-            (cv.vbseff, 1.0)
-        } else {
-            // C `VbseffCV = phi - Phis`.
-            (cv.phi - cv.phis, -cv.d_phis_dvb)
-        };
-        let noff = cv.n * p.binned.noff;
-        let dnoff_dvd = p.binned.noff * cv.d_n_dvd;
-        let dnoff_dvb = p.binned.noff * cv.d_n_dvb;
-        let t0 = cv.vtm * noff;
-        let voffcv = p.binned.voffcv;
-        let vgst_nvt = (cv.vgst - voffcv) / t0;
-        let (vgsteff, dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb) = if vgst_nvt > EXP_THRESHOLD {
-            (
-                cv.vgst - voffcv,
-                cv.d_vgs_eff_dvg,
-                -cv.d_vth_dvd,
-                -cv.d_vth_dvb,
-            )
-        } else if vgst_nvt < -EXP_THRESHOLD {
-            let vgsteff = t0 * MIN_EXP.ln_1p();
+        let (vbseff_cv, dvbseff_cv_dvb) =
+            if guards.select(80, GuardPredicate::Less, cv.vbseff, S::constant(0.), true) {
+                (cv.vbseff, S::constant(1.))
+            } else {
+                (S::constant(cv.phi) - cv.phis, -cv.d_phis_dvb)
+            };
+        let noff = cv.n.scale(p.binned.noff);
+        let dnoff_dvd = cv.d_n_dvd.scale(p.binned.noff);
+        let dnoff_dvb = cv.d_n_dvb.scale(p.binned.noff);
+        let t0 = noff.scale(cv.vtm);
+        let vgst = cv.vgst.offset(-p.binned.voffcv);
+        let vgst_nvt = vgst / t0;
+        let (vgsteff, dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb) = if guards.select(
+            81,
+            GuardPredicate::Greater,
+            vgst_nvt,
+            S::constant(EXP_THRESHOLD),
+            true,
+        ) {
+            (vgst, cv.d_vgs_eff_dvg, -cv.d_vth_dvd, -cv.d_vth_dvb)
+        } else if guards.select(
+            82,
+            GuardPredicate::Less,
+            vgst_nvt,
+            S::constant(-EXP_THRESHOLD),
+            true,
+        ) {
+            let vgsteff = t0.scale(MIN_EXP.ln_1p());
             let dvd = vgsteff / noff;
-            (vgsteff, 0.0, dvd * dnoff_dvd, dvd * dnoff_dvb)
+            (vgsteff, S::constant(0.), dvd * dnoff_dvd, dvd * dnoff_dvb)
         } else {
-            let exp_vgst = vgst_nvt.exp();
-            let vgsteff = t0 * exp_vgst.ln_1p();
-            let dvg = exp_vgst / (1.0 + exp_vgst);
-            let dvd = (vgsteff / noff).mul_add(
-                dnoff_dvd,
-                -dvg * ((cv.vgst - voffcv) / noff).mul_add(dnoff_dvd, cv.d_vth_dvd),
-            );
-            let dvb = (vgsteff / noff).mul_add(
-                dnoff_dvb,
-                -dvg * ((cv.vgst - voffcv) / noff).mul_add(dnoff_dvb, cv.d_vth_dvb),
-            );
+            // Scaled softplus: the positive-side identity retains the
+            // small nonlinear tail without subtracting nearly equal
+            // large terms in its voltage and scale derivatives.
+            let magnitude = vgst_nvt.abs();
+            let tail = (-magnitude).exp();
+            let log_tail = tail.ln_1p();
+            let denominator = tail.offset(1.);
+            let (vgsteff, dvg) = if vgst_nvt.compare(0.) == Some(Ordering::Less) {
+                (t0 * log_tail, tail / denominator)
+            } else {
+                (t0.mul_add(log_tail, vgst), denominator.recip())
+            };
+            let scale_slope = (magnitude * tail / denominator + log_tail).scale(cv.vtm);
+            let dvd = scale_slope.mul_add(dnoff_dvd, -dvg * cv.d_vth_dvd);
+            let dvb = scale_slope.mul_add(dnoff_dvb, -dvg * cv.d_vth_dvb);
             (vgsteff, dvg * cv.d_vgs_eff_dvg, dvd, dvb)
         };
-
         CvPreamble {
             body: vbseff_cv,
             body_slope: dvbseff_cv_dvb,
@@ -757,22 +782,215 @@ impl ChargeModel<'_> {
 
 /// Bias-dependent overlap charge and its derivative. Rationalized
 /// square-root offsets retain the small correction for large positive bias.
-fn overlap_cv(v: f64, base: f64, extra: f64, kappa: f64) -> (f64, f64) {
-    let offset = v + DELTA_1;
-    let root = offset.mul_add(offset, 4.0 * DELTA_1).sqrt();
-    let negative_half = if offset > 0.0 {
-        -2.0 * DELTA_1 / (offset + root)
+fn overlap_cv<S: Scalar>(v: S, base: f64, extra: f64, kappa: f64) -> (S, S) {
+    let offset = v.offset(DELTA_1);
+    let root = offset.mul_add(offset, S::constant(4.0 * DELTA_1)).sqrt();
+    let negative_half = if offset.compare(0.) == Some(Ordering::Greater) {
+        S::constant(-2.0 * DELTA_1) / (offset + root)
     } else {
-        0.5 * (offset - root)
+        (offset - root).scale(0.5)
     };
-    let ratio = -4.0 * negative_half / kappa;
-    let secondary = (1.0 + ratio).sqrt();
-    let secondary_offset = ratio / (secondary + 1.0);
+    let ratio = negative_half.scale(-4.) / S::constant(kappa);
+    let secondary = ratio.offset(1.).sqrt();
+    let secondary_offset = ratio / secondary.offset(1.);
     let correction = secondary_offset / secondary * (-negative_half / root);
-    let capacitance = extra.mul_add(-correction, base + extra);
-    let charge = extra.mul_add(
-        -negative_half * (secondary_offset / (secondary + 1.0)),
-        (base + extra) * v,
+    let capacitance = S::constant(extra).mul_add(-correction, S::constant(base + extra));
+    let charge = S::constant(extra).mul_add(
+        -negative_half * (secondary_offset / secondary.offset(1.)),
+        v.scale(base + extra),
     );
     (capacitance, charge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
+
+    fn sample(germ: Series, time: f64) -> f64 {
+        (0..=germ.order())
+            .rev()
+            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
+    }
+
+    #[track_caller]
+    fn close(actual: f64, expected: f64) {
+        let tolerance = 2e-11_f64.mul_add(actual.abs().max(expected.abs()), 1e-26);
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+            "{actual:.17e} != {expected:.17e}"
+        );
+    }
+
+    // Independent analytic inputs emulate an upstream constitutive producer;
+    // all voltage partials have known closed form, including n and vth.
+    fn cv_inputs<S: Scalar>([gate, drain, body]: [S; 3]) -> CvIntermediates<S> {
+        let vgs_eff = gate.scale(0.9);
+        let vth = S::constant(0.7) - drain.scale(0.02) - body.scale(0.2);
+        let n = S::constant(1.4) + drain.scale(0.04) - body.scale(0.1);
+        let phis = S::constant(0.7) - body;
+        let root = phis.sqrt();
+        CvIntermediates {
+            vtm: 0.028,
+            cox: 0.01,
+            tox: 1e-8,
+            phi: 0.7,
+            vgs_eff,
+            d_vgs_eff_dvg: S::constant(0.9),
+            vth,
+            d_vth_dvd: S::constant(-0.02),
+            d_vth_dvb: S::constant(-0.2),
+            vgst: vgs_eff - vth,
+            vbseff: body,
+            d_vbseff_dvb: S::constant(1.),
+            phis,
+            d_phis_dvb: S::constant(-1.),
+            sqrt_phis: root,
+            d_sqrt_phis_dvb: S::constant(-0.5) / root,
+            abulk0: S::constant(1.),
+            d_abulk0_dvb: S::constant(0.),
+            n,
+            d_n_dvd: S::constant(0.04),
+            d_n_dvb: S::constant(-0.1),
+            vgsteff: S::constant(0.),
+            d_vgsteff_dvg: S::constant(0.),
+            d_vgsteff_dvd: S::constant(0.),
+            d_vgsteff_dvb: S::constant(0.),
+        }
+    }
+
+    #[test]
+    fn cv_overdrive_series_and_partials_cover_all_exponential_regimes()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            BoundParameters, ModelVariant, MosPolarity, ParameterScope,
+            ParameterValue::Real,
+            bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
+        };
+        let params = BoundParameters::bind(
+            ModelVariant::Bsim3V33,
+            ParameterScope::Model,
+            [("noff", Real(1.2)), ("voffcv", Real(0.03))],
+        )?;
+        let mut setup = ModelSetup::new(
+            ModelDefaults::prepare(
+                &params,
+                MosPolarity::Nmos,
+                300.15,
+                SelectedVersion::select(None)?,
+            )?,
+            330.,
+        )?;
+        let instance =
+            setup.prepare_instance(&bind_instance([("l", Real(1e-6)), ("w", Real(5e-6))])?)?;
+        let model = ChargeModel {
+            model: &instance.model,
+            setup: &instance.setup,
+        };
+        for gate in [-3., 0.3, 0.8, 1.5, 4.] {
+            for body in [-0.2, 0.1] {
+                let base = [gate, 0.4, body];
+                let rates = [0.12, -0.07, 0.02];
+                let curve = [-0.01, 0.004, -0.003];
+                let germs = std::array::from_fn(|i| {
+                    Series::from_coefficients([base[i], rates[i], curve[i], 0., 0., 0., 0., 0., 0.])
+                        .unwrap()
+                });
+                let mut trace = GuardTrace::default();
+                let result =
+                    model.cv_preamble(&cv_inputs(germs), &mut GuardRecorder::new(&mut trace));
+                assert!(trace.records().iter().any(|guard| guard.site == 81));
+                // The exact time derivative is the contraction of the three
+                // local partials with their independent coordinate rates.
+                for n in 0..8 {
+                    let mut expected = 0.;
+                    for (derivative, input) in result.gradient.iter().zip(germs) {
+                        for k in 0..=n {
+                            expected += derivative.coefficient(k)
+                                * (n - k + 1) as f64
+                                * input.coefficient(n - k + 1);
+                        }
+                    }
+                    close(
+                        (n + 1) as f64 * result.overdrive.coefficient(n + 1),
+                        expected,
+                    );
+                }
+                for time in [0., 0.001, 0.002] {
+                    let point = model.cv_preamble(
+                        &cv_inputs(germs.map(|germ| sample(germ, time))),
+                        &mut GuardRecorder::disabled(),
+                    );
+                    close(sample(result.overdrive, time), point.overdrive);
+                    for (actual, expected) in result.gradient.iter().zip(point.gradient) {
+                        close(sample(*actual, time), expected);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn overlap_series_match_charge_derivative_and_one_sided_joins()
+    -> std::result::Result<(), model_kernel_api::Error> {
+        for bias in [-2., -0.02, -1e-8, 0., 0.4, 3.] {
+            for rate in [-0.07, 0.07] {
+                for capmod in [1, 2] {
+                    let mut coefficients = [0.; 65];
+                    coefficients[..3].copy_from_slice(&[bias, rate, -0.003]);
+                    let v = Series::from_coefficients(coefficients)?;
+                    let mut trace = GuardTrace::default();
+                    let (cap, charge) = if capmod == 1 {
+                        earlier::abrupt_overlap(
+                            v,
+                            1e-12,
+                            3e-12,
+                            0.6,
+                            150,
+                            &mut GuardRecorder::new(&mut trace),
+                        )
+                    } else {
+                        overlap_cv(v, 1e-12, 3e-12, 0.6)
+                    };
+                    assert!(cap.is_finite() && charge.is_finite());
+                    if capmod == 1 {
+                        let [guard] = trace.records() else {
+                            panic!("expected one overlap guard")
+                        };
+                        assert_eq!(guard.selected, bias < 0. || (bias == 0. && rate < 0.));
+                    }
+                    for n in 0..64 {
+                        let expected = (0..=n)
+                            .map(|k| {
+                                cap.coefficient(k) * (n - k + 1) as f64 * v.coefficient(n - k + 1)
+                            })
+                            .sum::<f64>();
+                        close((n + 1) as f64 * charge.coefficient(n + 1), expected);
+                    }
+                    let time = if bias.abs() < 1e-6 && bias != 0. {
+                        1e-8
+                    } else {
+                        1e-3
+                    };
+                    let voltage = sample(v, time);
+                    let (c, q) = if capmod == 1 {
+                        earlier::abrupt_overlap(
+                            voltage,
+                            1e-12,
+                            3e-12,
+                            0.6,
+                            150,
+                            &mut GuardRecorder::disabled(),
+                        )
+                    } else {
+                        overlap_cv(voltage, 1e-12, 3e-12, 0.6)
+                    };
+                    close(sample(cap, time), c);
+                    close(sample(charge, time), q);
+                }
+            }
+        }
+        Ok(())
+    }
 }
