@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub mod ac;
 pub mod batch;
 pub mod noise;
+pub mod residual;
 pub mod taylor;
 pub mod trial;
 

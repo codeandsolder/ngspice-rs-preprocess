@@ -676,7 +676,7 @@ impl model_kernel_api::ac::AcKernel for AcProbe {
         if matches!(self, Self::Incomplete) {
             return Ok(());
         }
-        let h = g / (1. + omega * omega);
+        let h = g / omega.mul_add(omega, 1.);
         out.real
             .copy_from_slice(&[h, -h, 0., -h, h, 0., 0., 0., 1.]);
         out.imaginary.copy_from_slice(&[
