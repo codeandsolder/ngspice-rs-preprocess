@@ -33,7 +33,7 @@ impl Bsim4Revision {
     }
 
     /// The exact native instance source parameter type.
-    #[must_use]
+    #[must_use = "the exact instance schema determines the accepted value type"]
     pub fn instance_parameter_type(self, name: &str) -> Option<ParameterType> {
         Some(self.instance_input(name)?.2)
     }
@@ -60,7 +60,7 @@ pub struct Bsim4InstanceDefaults<'a> {
 
 impl<'a> Bsim4InstanceDefaults<'a> {
     /// The original model that supplied the instance's inherited defaults.
-    #[must_use]
+    #[must_use = "the bound instance retains its original model"]
     pub const fn model(&self) -> &'a Bsim4ModelDefaults {
         self.model
     }
@@ -191,13 +191,13 @@ impl<'a> Bsim4InstanceDefaults<'a> {
     }
 
     /// Numeric instance value in physical units, after setup.
-    #[must_use]
+    #[must_use = "resolved coefficients determine physical preparation"]
     pub fn get(&self, name: &str) -> Option<f64> {
         self.values.get(self.canonical(name)?).copied()
     }
 
     /// Native given bit (OFF has no native given bit).
-    #[must_use]
+    #[must_use = "source provenance controls native default precedence"]
     pub fn is_given(&self, name: &str) -> Option<bool> {
         Some(self.given.contains(self.canonical(name)?))
     }
@@ -207,14 +207,14 @@ impl<'a> Bsim4InstanceDefaults<'a> {
             .ok_or(ModelError::InvalidPhysicalParameter(name))
     }
 
-    #[must_use]
+    #[must_use = "selector resets describe the effective physical model"]
     pub fn resets(&self) -> &[Bsim4SelectorReset] {
         &self.resets
     }
 
     /// Explicit IC voltages in VDS, VGS, VBS order; omitted entries remain
     /// absent so the circuit can supply its normal initial conditions.
-    #[must_use]
+    #[must_use = "explicit startup constraints must retain their given status"]
     pub fn initial_conditions(&self) -> [Option<f64>; 3] {
         INITIAL_CONDITIONS.map(|key| self.given.contains(key).then(|| self.values[key]))
     }
@@ -223,7 +223,7 @@ impl<'a> Bsim4InstanceDefaults<'a> {
     ///
     /// A native default NRS/NRD of one does not mean that one square was
     /// supplied. The topology preparation still needs the given bit.
-    #[must_use]
+    #[must_use = "explicit geometry controls physical diffusion preparation"]
     pub fn diffusion_overrides(&self) -> [Bsim4DiffusionOverrides; 2] {
         [["ad", "pd", "nrd"], ["as", "ps", "nrs"]].map(|[a, p, r]| {
             let given = |key| self.given.contains(key).then(|| self.values[key]);

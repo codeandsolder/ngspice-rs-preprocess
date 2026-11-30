@@ -143,3 +143,29 @@ source occurrence law is separate and must not apply these native modifiers a
 second time. The independent original-C witness covers 90 occurrences and 1710
 outputs, with fractional NF, inactive stress, WPE derivation, mobility and
 velocity clamps, both polarities and temperatures.
+
+## Bias-dependent electrostatics
+
+`Bsim4InstanceDefaults::prepare_bias` binds immutable occurrence-local
+coefficients before scalar or normalized Taylor evaluation. Inputs are
+polarity-normalized and source-referenced; the evaluator selects the exact
+one-sided forward/reverse mode and retains both original poly-depleted
+gate voltages. The shared stage resolves body smoothing, depletion,
+short-channel and narrow-width threshold shifts, DIBL, subthreshold slope
+and noise carrier density, pocket DITS and effective gate overdrive.
+Only 4.7.0 applies its additional DVTP2–5 term with the native extended
+exponential; custom material gate permittivity is used only in the
+releases that support it. Executed branch surfaces use the producer's
+common guard recorder. The native lower-overdrive exponential branch
+intentionally rounds the sum before taking its logarithm.
+
+The numeric fixture `tests/fixtures/bsim4/bias.tsv` was evaluated from
+the original pinned b4v5/v6/v7 load arithmetic and the corresponding
+original setup/temperature routines, without executing the solver's
+Rust equations. It contains 44 native model/geometry/temperature cases
+and 484 bias points, with 9,680 comparisons of intermediates and
+threshold/overdrive first derivatives. Reverse-mode derivatives are
+mapped back into the original source-referenced coordinates. The tests
+also compare scalar and Taylor coefficient zero and qualify both
+one-sided germs at zero drain bias. This is a channel preparation and
+electrostatic stage, not a complete executable current/charge artifact.

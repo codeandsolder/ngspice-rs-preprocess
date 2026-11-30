@@ -100,7 +100,7 @@ pub struct Bsim4BinnedModel {
 }
 
 impl Bsim4BinnedModel {
-    #[must_use]
+    #[must_use = "resolved coefficients determine physical preparation"]
     pub fn get(&self, canonical: &str) -> Option<f64> {
         let index = self
             .coefficients
@@ -109,7 +109,7 @@ impl Bsim4BinnedModel {
         Some(self.coefficients[index].1)
     }
 
-    #[must_use]
+    #[must_use = "the binned values define the prepared channel"]
     pub fn coefficients(&self) -> &[(&'static str, f64)] {
         &self.coefficients
     }
@@ -130,7 +130,7 @@ impl Bsim4Revision {
         }
     }
 
-    #[must_use]
+    #[must_use = "the source revision identifies the selected physical law"]
     pub const fn version(self) -> &'static str {
         match self {
             Self::V450 => "4.5.0",
@@ -165,7 +165,7 @@ impl Bsim4Revision {
     }
 
     /// Exact native source keyword type (including aliases).
-    #[must_use]
+    #[must_use = "the exact model schema determines the accepted value type"]
     pub fn model_parameter_type(self, name: &str) -> Option<ParameterType> {
         Some(self.input(name)?.2.parameter_type())
     }
@@ -338,12 +338,12 @@ impl Bsim4ModelDefaults {
         Ok(())
     }
 
-    #[must_use]
+    #[must_use = "the exact release identifies the physical model"]
     pub const fn revision(&self) -> Bsim4Revision {
         self.revision
     }
 
-    #[must_use]
+    #[must_use = "polarity determines normalized terminal orientation"]
     pub fn polarity(&self) -> MosPolarity {
         if self.values[catalog::TYPE] > 0. {
             MosPolarity::Nmos
@@ -352,18 +352,18 @@ impl Bsim4ModelDefaults {
         }
     }
 
-    #[must_use]
+    #[must_use = "the source revision identifies the selected physical law"]
     pub fn version(&self) -> &str {
         &self.version
     }
 
-    #[must_use]
+    #[must_use = "selector resets describe the effective physical model"]
     pub fn resets(&self) -> &[Bsim4SelectorReset] {
         &self.resets
     }
 
     /// Read a canonical native model field, excluding the version string.
-    #[must_use]
+    #[must_use = "resolved coefficients determine physical preparation"]
     pub fn get(&self, canonical: &str) -> Option<f64> {
         let slot = self.revision.field(canonical)?;
         (slot != catalog::VERSION).then_some(self.values[slot])
@@ -371,7 +371,7 @@ impl Bsim4ModelDefaults {
 
     /// Read the native given bit, including values overwritten by a coupled
     /// source default (e.g. a shared gate leakage coefficient).
-    #[must_use]
+    #[must_use = "source provenance controls native default precedence"]
     pub fn is_given(&self, canonical: &str) -> Option<bool> {
         Some(self.given[self.revision.field(canonical)?])
     }
