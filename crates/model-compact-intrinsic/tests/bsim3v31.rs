@@ -444,7 +444,8 @@ fn check_junction_sample(
         "charge",
         "capacitance",
     ]) {
-        let tolerance = 5e-14 * actual.abs().max(expected.abs()) + 64. * f64::EPSILON * scale;
+        let tolerance =
+            (64. * f64::EPSILON).mul_add(scale, 5e-14 * actual.abs().max(expected.abs()));
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{label}/{name} at {voltage:.17e}: actual {actual:.17e}, expected {expected:.17e}, tolerance {tolerance:.3e}"
@@ -475,18 +476,18 @@ fn native_fixed_voltage_junction_witnesses() -> TestResult {
                 .split_ascii_whitespace()
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            let [vbd, vbs, ibd, gbd, qbd, capbd, ibs, gbs, qbs, capbs] =
+            let [drain_bias, source_bias, di, dg, dq, dc, si, sg, sq, sc] =
                 <[f64; 10]>::try_from(values).map_err(|_| "invalid sample length")?;
             check_junction_sample(
                 &prepared.junctions[0],
-                vbd,
-                [ibd, gbd, qbd, capbd],
+                drain_bias,
+                [di, dg, dq, dc],
                 case.label,
             )?;
             check_junction_sample(
                 &prepared.junctions[1],
-                vbs,
-                [ibs, gbs, qbs, capbs],
+                source_bias,
+                [si, sg, sq, sc],
                 case.label,
             )?;
             count += 8;
@@ -504,5 +505,85 @@ fn native_fixed_voltage_junction_witnesses() -> TestResult {
         }
     }
     assert_eq!(count, 768);
+    Ok(())
+}
+
+#[test]
+fn native_channel_current_and_newton_witnesses() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::{Bias, ModelSetup};
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for case in include_str!("fixtures/bsim3v31/channel.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let (header, samples) = case
+            .strip_suffix("end\n")
+            .ok_or("missing case end")?
+            .split_once("sample ")
+            .ok_or("missing channel samples")?;
+        let case = SizeCase::parse(header)?;
+        let mut setup = ModelSetup::new(case.model, case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        for row in samples.lines() {
+            let values = row
+                .trim_start_matches("sample ")
+                .split_ascii_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [vds, vgs, vbs, expected @ ..] =
+                <[f64; 15]>::try_from(values).map_err(|_| "invalid sample length")?;
+            let dc = prepared.evaluate_dc(Bias { vds, vgs, vbs })?;
+            let actual = [
+                dc.ids,
+                dc.gm,
+                dc.gds,
+                dc.gmbs,
+                dc.isub,
+                dc.gbgs,
+                dc.gbds,
+                dc.gbbs,
+                dc.von,
+                dc.vdsat,
+                dc.ueff,
+                dc.dc_inversion_charge,
+            ];
+            for ((actual, expected), name) in actual.into_iter().zip(expected).zip([
+                "ids", "gm", "gds", "gmbs", "isub", "gbgs", "gbds", "gbbs", "von", "vdsat", "ueff",
+                "qinv",
+            ]) {
+                // The reference's non-rationalized saturation root amplifies
+                // rounding in the nearly linear regime. The impact-ionization
+                // exponential further amplifies errors in that root. The
+                // comparison retains a tight relative bound at all scales.
+                let roundoff = if vds == 0.
+                    && matches!(
+                        name,
+                        "ids" | "gm" | "gmbs" | "isub" | "gbgs" | "gbds" | "gbbs"
+                    ) {
+                    8. * f64::EPSILON
+                        * dc.gds.abs()
+                        * vgs.abs().max(vbs.abs()).max(dc.vdsat.abs()).max(1.)
+                } else {
+                    0.
+                };
+                let tolerance = 5e-8_f64.mul_add(actual.abs().max(expected.abs()), roundoff);
+                if !actual.is_finite() || (actual - expected).abs() > tolerance {
+                    failures.push(format!(
+                        "{}/{name} ({vds},{vgs},{vbs}): {actual:.17e} vs {expected:.17e}",
+                        case.label
+                    ));
+                }
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 5400);
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
     Ok(())
 }

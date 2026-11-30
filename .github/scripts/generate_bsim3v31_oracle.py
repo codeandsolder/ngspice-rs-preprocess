@@ -210,6 +210,55 @@ def native_junctions(oracle: str, directory: Path) -> None:
     (DEST / "junctions.txt").write_text("".join(lines))
 
 
+CHANNEL_CASES = [
+    ("default-n", 300.15, "nmos=1", "l=1e-6 w=2e-6"),
+    ("default-p", 300.15, "pmos=1", "l=7e-7 w=3e-6"),
+    ("mob2-cold", 245.15,
+     "nmos=1 mobmod=2 ua=1e-9 ub=3e-19 uc=-.03 rdsw=100 prwg=.1 prwb=.1 "
+     "alpha0=1e-7 beta0=15 pclm=1.5 pdiblc1=.2 pdiblc2=.005",
+     "l=4e-7 w=2e-6"),
+    ("mob3-hot", 370.15,
+     "pmos=1 mobmod=3 ngate=1e20 ua=1e-9 ub=3e-19 uc=-.03 "
+     "alpha0=2e-7 beta0=7 eta0=.1 etab=-.04 pdiblcb=.1 a1=.15 a2=.7 "
+     "lua1=2e-9 wub1=-1e-18 puc1=-.003",
+     "l=8e-7 w=4e-6"),
+    ("bulk-continuation", 300.15,
+     "nmos=1 k1=.5 k2=-.03 a0=1.5 ags=3 b0=-1e-6 b1=1e-6 "
+     "keta=-.1 alpha0=3e-7 beta0=1",
+     "l=7e-7 w=2e-6"),
+    ("short-channel", 330.15,
+     "nmos=1 tox=5e-9 nch=4e17 ngate=5e19 dvt0=2 dvt1=.4 dvt2=-.04 "
+     "rdsw=200 prwg=.3 prwb=.2 a1=-.2 a2=.8 alpha0=1e-6 beta0=5",
+     "l=2e-7 w=1e-6"),
+]
+
+def native_channel(oracle: str, directory: Path) -> None:
+    lines = []
+    output_names = ["dc_ids", "dc_gm", "dc_gds", "dc_gmbs", "dc_isub",
+                    "dc_gbgs", "dc_gbds", "dc_gbbs", "dc_von", "dc_vdsat",
+                    "dc_ueff", "dc_qinv"]
+    for label, kelvin, model, instance in CHANNEL_CASES:
+        fields = [(scope, *field.split("=")) for scope, text in [("m", model), ("i", instance)]
+                  for field in text.split()]
+        lines.append(f"case {label} {kelvin}\n")
+        inputs = "".join(" ".join(field) + "\n" for field in fields)
+        lines.append(inputs)
+        for vg in [-1., .2, .7, 1.4, 3.]:
+            for vd in [-1.2, -.02, 0., .02, 1.2]:
+                for vb in [-1.2, -.2, .1]:
+                    result = subprocess.run(
+                        [oracle, str(kelvin), str(vd), str(vg), str(vb)],
+                        input=inputs, cwd=directory, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True, check=True,
+                    )
+                    found = dict(re.findall(r"^(dc_\w+)\t(\S+)$", result.stdout, re.M))
+                    assert set(found) == set(output_names), (label, vd, vg, vb, result.stdout)
+                    lines.append("sample " + " ".join([str(vd), str(vg), str(vb)]
+                        + [found[name] for name in output_names]) + "\n")
+        lines.append("end\n")
+    (DEST / "channel.txt").write_text("".join(lines))
+
+
 if __name__ == "__main__":
     ngspice, oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
     DEST.mkdir(parents=True, exist_ok=True)
@@ -219,3 +268,4 @@ if __name__ == "__main__":
         native_sizes(oracle, Path(directory), checked=True)
         native_fatal(oracle, Path(directory))
         native_junctions(oracle, Path(directory))
+        native_channel(oracle, Path(directory))

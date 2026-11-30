@@ -84,20 +84,29 @@ fn short_channel<S: Scalar>(
 }
 
 impl DcModel<'_> {
-    pub(super) fn electrostatics<S: Scalar>(
+    pub(super) fn electrostatics<S: Scalar, const PHYSICAL: bool>(
         &self,
         Bias { vbs, vgs, vds }: Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Electrostatics<S> {
         let p = self.setup;
-        let m = self.model;
         let t = self.temperature;
-        let cox = m.oxide_capacitance;
-        let tox = m.values.tox.value;
+        let cox = self.oxide_capacitance;
+        let tox = self.tox;
         let vtm = t.vtm;
         let phi = p.derived.phi;
         let type_ = f64::from(p.polarity);
-        let body = body_surface(vbs, p.derived.vbsc, phi, p.derived.phis3, guards);
+        let mut body = body_surface(vbs, p.derived.vbsc, phi, p.derived.phis3, guards);
+        let native_v31 = !PHYSICAL && self.revision == super::ChannelRevision::V31;
+        if native_v31 {
+            let t0 = vbs.offset(-p.derived.vbsc).offset(-0.001);
+            let root = S::constant(0.004)
+                .mul_add(S::constant(-p.derived.vbsc), t0 * t0)
+                .sqrt();
+            // The original load retains the smoothed Newton slope even
+            // when its potential is clamped to the applied body voltage.
+            body.dvbseff_dvb = S::constant(1.).midpoint(t0 / root);
+        }
         let vbseff = body.vbseff;
         let sqrt_phis = body.sqrt_phis;
         let dsqrt_phis_dvb = body.dsqrt_phis_dvb;
@@ -271,7 +280,12 @@ impl DcModel<'_> {
             )
         } else {
             let exp_vgst = vgst_nvt.exp();
-            let t1 = t10 * exp_vgst.ln_1p();
+            let t1 = t10
+                * if native_v31 {
+                    exp_vgst.offset(1.).ln()
+                } else {
+                    exp_vgst.ln_1p()
+                };
             let dt1_dvg = exp_vgst / exp_vgst.offset(1.);
             let dt1_dvb = (t1 / n).mul_add(dn_dvb, -dt1_dvg * (vgst / n).mul_add(dn_dvb, dvth_dvb));
             let dt1_dvd = (t1 / n).mul_add(dn_dvd, -dt1_dvg * (vgst / n).mul_add(dn_dvd, dvth_dvd));
@@ -456,11 +470,7 @@ mod tests {
                 )?;
                 let instance = setup
                     .prepare_instance(&bind_instance([("l", Real(0.7e-6)), ("w", Real(2e-6))])?)?;
-                let model = DcModel {
-                    model: &instance.model,
-                    setup: &instance.setup,
-                    temperature: &instance.temperature,
-                };
+                let model = DcModel::new(&instance.model, &instance.temperature, &instance.setup);
                 for vgs in [-4., -1., 0.2, 0.8, 1.7, 5.] {
                     for vds in [0.02, 0.5, 1.8] {
                         for vbs in [-2., -0.4, 0.15, 0.8] {
@@ -474,7 +484,7 @@ mod tests {
                                 let vds = germ(vds, rates[1])?;
                                 let vbs = germ(vbs, rates[2])?;
                                 let mut trace = GuardTrace::default();
-                                let e = model.electrostatics(
+                                let e = model.electrostatics::<_, true>(
                                     Bias { vgs, vds, vbs },
                                     &mut GuardRecorder::new(&mut trace),
                                 );
@@ -546,7 +556,7 @@ mod tests {
                                     &format!("mobility {mobmod} {context}"),
                                 );
                                 let time = 0.001;
-                                let point = model.electrostatics(
+                                let point = model.electrostatics::<_, true>(
                                     Bias {
                                         vgs: sample(vgs, time),
                                         vds: sample(vds, time),

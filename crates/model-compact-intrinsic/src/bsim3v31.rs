@@ -21,7 +21,7 @@ use crate::{
 /// processing. Only v3.1 catalog entries are observable.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelDefaults {
-    values: ModelValues,
+    pub(crate) values: ModelValues,
     version: f64,
     version_given: bool,
     /// Resolved physical model polarity.
@@ -243,19 +243,23 @@ impl ModelDefaults {
 
 use crate::bsim3v33::{
     Diagnostic, TemperatureModel,
+    dc::DcModel,
     setup::{
         CheckContext, ElectrostaticModel, Electrostatics, ModelChecks, SizeRevision,
         derive_electrostatics,
     },
 };
 
+pub use crate::bsim3v33::{Bias, DcEvaluation};
+use std::sync::Arc;
+
 /// Accepted model-level temperature and overlap state. The original model card
 /// stays immutable; native PARAMCHK overlap resets persist only after a
 /// successful occurrence preparation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelSetup {
-    defaults: ModelDefaults,
-    temperature: TemperatureModel,
+    defaults: Arc<ModelDefaults>,
+    temperature: Arc<TemperatureModel>,
     checks: ModelChecks,
     junction_model: junction::JunctionModel,
 }
@@ -263,6 +267,8 @@ pub struct ModelSetup {
 /// Fully checked size-dependent physical inputs, before bias evaluation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedInstance {
+    model: Arc<ModelDefaults>,
+    temperature: Arc<TemperatureModel>,
     size: SizePreparation,
     electrostatics: Electrostatics,
     /// Corrected drain and source perimeters, independently per occurrence.
@@ -287,8 +293,8 @@ impl ModelSetup {
         let checks = ModelChecks::from_values(&defaults.values);
         let junction_model = junction::JunctionModel::new(&defaults, &temperature)?;
         Ok(Self {
-            defaults,
-            temperature,
+            defaults: Arc::new(defaults),
+            temperature: Arc::new(temperature),
             checks,
             junction_model,
         })
@@ -381,6 +387,8 @@ impl ModelSetup {
             )?,
         ];
         let result = PreparedInstance {
+            model: Arc::clone(&self.defaults),
+            temperature: Arc::clone(&self.temperature),
             size,
             electrostatics,
             perimeters,
@@ -405,6 +413,44 @@ impl ModelSetup {
 }
 
 impl PreparedInstance {
+    /// Evaluate the polarity-normalized intrinsic channel and junction DC law.
+    /// Multiplicity and solver regularization remain external.
+    /// # Errors
+    /// Invalid biases or nonrepresentable physical outputs.
+    pub fn evaluate_dc(&self, bias: Bias) -> Result<DcEvaluation> {
+        self.evaluate_dc_law::<f64, false>(
+            bias,
+            &mut model_kernel_api::taylor::GuardRecorder::disabled(),
+        )
+    }
+
+    pub(crate) fn evaluate_dc_law<
+        S: model_kernel_api::taylor::arithmetic::Scalar,
+        const PHYSICAL: bool,
+    >(
+        &self,
+        bias: Bias<S>,
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<DcEvaluation<S>> {
+        if ![bias.vbs, bias.vgs, bias.vds].into_iter().all(S::is_finite) {
+            return Err(Error::Domain("nonfinite BSIM3 v3.1 bias".into()));
+        }
+        let junctions = self
+            .junctions
+            .map(crate::PreparedMosJunction::BerkeleyBsim3);
+        let points = [
+            junctions[0].evaluate_law(bias.vbs - bias.vds, 160, guards)?,
+            junctions[1].evaluate_law(bias.vbs, 164, guards)?,
+        ];
+        DcModel::v31(
+            &self.model,
+            &self.temperature,
+            &self.size.adjusted,
+            &self.electrostatics,
+        )
+        .evaluate_law::<S, PHYSICAL>(bias, 0., points, guards)
+    }
+
     /// Checked size and temperature-adjusted coefficients.
     #[must_use = "the size is the checked occurrence's physical input"]
     pub const fn size(&self) -> &SizePreparation {
@@ -463,5 +509,150 @@ impl PreparedInstance {
             e.theta0vb0,
             e.thetarout,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
+
+    fn germ(value: f64, rate: f64) -> model_kernel_api::Result<Series> {
+        let mut coefficients = [0.; 13];
+        coefficients[..3].copy_from_slice(&[value, rate, -0.02 * rate]);
+        Series::from_coefficients(coefficients)
+    }
+
+    fn sample(germ: Series, time: f64) -> f64 {
+        (0..=germ.order())
+            .rev()
+            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
+    }
+
+    #[track_caller]
+    fn close(actual: f64, expected: f64, scale: f64) {
+        let tolerance = 2e-8_f64.mul_add(
+            actual.abs().max(expected.abs()),
+            128. * f64::EPSILON * scale,
+        );
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+            "{actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"
+        );
+    }
+
+    fn check_chain(current: Series, partials: [Series; 3], coordinates: [Series; 3]) {
+        for (n, degree) in (1_u32..).take(12).enumerate() {
+            let mut sum = 0.;
+            let mut scale = 0.;
+            for (slope, coordinate) in partials.into_iter().zip(coordinates) {
+                for (k, factor) in (1_u32..=degree).rev().enumerate() {
+                    let term = slope.coefficient(k)
+                        * f64::from(factor)
+                        * coordinate.coefficient(n - k + 1);
+                    sum += term;
+                    scale += term.abs();
+                }
+            }
+            close(f64::from(degree) * current.coefficient(n + 1), sum, scale);
+        }
+    }
+
+    #[test]
+    fn full_order_channel_physical_germs_obey_current_derivatives()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use ParameterValue::{Integer, Real};
+        for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+            for mobility in 1..=3 {
+                let source = BoundParameters::bind(
+                    ModelVariant::Bsim3V1,
+                    ParameterScope::Model,
+                    [
+                        ("mobmod", Integer(mobility)),
+                        ("k1", Real(0.5)),
+                        ("k2", Real(-0.02)),
+                        ("rdsw", Real(80.)),
+                        ("prwg", Real(0.2)),
+                        ("prwb", Real(0.1)),
+                        ("a0", Real(1.5)),
+                        ("ags", Real(3.)),
+                        ("b0", Real(-1e-6)),
+                        ("b1", Real(1e-6)),
+                        ("alpha0", Real(2e-7)),
+                        ("beta0", Real(2.)),
+                    ],
+                )?;
+                let defaults = ModelDefaults::prepare(&source, polarity, 300.15, "3.1")?;
+                let mut setup = ModelSetup::new(defaults, 345.15)?;
+                let occurrence = BoundParameters::bind(
+                    ModelVariant::Bsim3V1,
+                    ParameterScope::Instance,
+                    [("l", Real(0.7e-6)), ("w", Real(2e-6))],
+                )?;
+                let instance = setup.prepare_instance(&occurrence)?;
+                for gate in [-0.5, 0.6, 1.5, 3.] {
+                    for drain in [-1.2, -0.02, 0., 0.02, 1.2] {
+                        for body in [-0.8, 0.15] {
+                            for rate in [-0.04, 0.04] {
+                                let bias = Bias {
+                                    vgs: germ(gate, 0.08)?,
+                                    vds: germ(drain, rate)?,
+                                    vbs: germ(body, -0.03)?,
+                                };
+                                let mut trace = GuardTrace::default();
+                                let dc = instance.evaluate_dc_law::<_, true>(
+                                    bias,
+                                    &mut GuardRecorder::new(&mut trace),
+                                )?;
+                                let coordinates = [dc.vgs, dc.vds, dc.vbs];
+                                check_chain(dc.ids, [dc.gm, dc.gds, dc.gmbs], coordinates);
+                                check_chain(dc.isub, [dc.gbgs, dc.gbds, dc.gbbs], coordinates);
+                                // Taylor reconstruction is valid only on the
+                                // selected side of every executed guard.
+                                // In particular CLM activates 1e-10 V past
+                                // the effective drain drop, extremely close
+                                // to the zero-VDS germ. Localize the test's
+                                // sample to the actual constitutive segment.
+                                let mut time = 0.001;
+                                let (point, time) = loop {
+                                    let mut scalar_trace = GuardTrace::default();
+                                    let point = instance.evaluate_dc_law::<_, true>(
+                                        Bias {
+                                            vgs: sample(bias.vgs, time),
+                                            vds: sample(bias.vds, time),
+                                            vbs: sample(bias.vbs, time),
+                                        },
+                                        &mut GuardRecorder::new(&mut scalar_trace),
+                                    )?;
+                                    if trace.records().iter().map(|g| (g.site, g.selected)).eq(
+                                        scalar_trace.records().iter().map(|g| (g.site, g.selected)),
+                                    ) {
+                                        break (point, time);
+                                    }
+                                    time *= 0.5;
+                                    assert!(
+                                        time > 1e-13,
+                                        "no representable sample inside the selected germ"
+                                    );
+                                };
+                                for (label, series, value) in [
+                                    ("ids", dc.ids, point.ids),
+                                    ("isub", dc.isub, point.isub),
+                                    ("qinv", dc.dc_inversion_charge, point.dc_inversion_charge),
+                                ] {
+                                    let observed = sample(series, time);
+                                    let tolerance = 2e-8 * observed.abs().max(value.abs());
+                                    assert!(
+                                        (observed - value).abs() <= tolerance,
+                                        "{polarity:?} MOBMOD={mobility} {label} VGS={gate} VDS={drain} VBS={body} rate={rate}: {observed:.17e} != {value:.17e}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

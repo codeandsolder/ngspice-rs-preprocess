@@ -15,15 +15,19 @@ unchanged by the subsequent threshold derivation. The two
 `checked_pd`/`checked_ps` observations per case record a *later* check
 stage, not pre-check geometry. They are retained for subsequent qualification.
 
-Compile the harness against a configured checkout of the reference (include
+Generate a temporary observation-only copy of the native load, then
+compile the harness against a configured checkout of the reference (include
 the build's generated headers before the source headers):
 
 ```sh
+uv run --no-project python .github/scripts/instrument_bsim3v31_reference.py \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1ld.c /path/to/b3v1ld-observed.c
 gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,ld}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  /path/to/b3v1ld-observed.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
   /path/to/ngspice /path/to/bsim3v31-oracle
@@ -43,3 +47,11 @@ BSIM3v1load in small-signal initialization, with zero GMIN and no
 integration. Each row has independent native current, conductance,
 charge and capacitance observations for both junctions. The generator
 provides the exact card and bias inputs.
+
+
+`channel.txt` contains 450 intrinsic bias points from six independent cards.
+Each sample row contains normalized VDS, VGS, VBS; Ids, gm, gds, gmbs,
+Isub, gbgs, gbds, gbbs, threshold, saturation voltage, mobility and the
+DC inversion charge. The observation-only instrumentation captures Ids
+and Isub before stamping to avoid cancellation through junction current
+or the linearized substrate intercept. No constitutive source is altered.

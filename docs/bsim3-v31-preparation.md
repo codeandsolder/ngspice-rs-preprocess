@@ -84,3 +84,37 @@ cases qualify 768 values, including the fixed knee, cold/hot operation,
 both polarities, zero geometry, zero density and asymmetric junctions.
 The native comparisons are polarity-normalized and exclude solver
 limiting and integration.
+
+## Intrinsic channel transport
+
+The common BSIM3 DC evaluator consumes the checked physical coefficients
+of each revision, rather than a later model's complete instance object.
+The v3.1 view supplies the unscaled K1/K2, its own effective geometry,
+binned mobility temperature state, flat-band voltage and threshold.
+The substrate current is the physical impact-ionization current, not
+the native linearized C-substrate stamp intercept. The inversion charge
+for noise is obtained directly from the DC transport pass.
+
+The native diagnostic evaluation retains the historical Newton slope of
+the clamped body potential and bulk-factor continuation, and native
+subthreshold logarithm rounding. The physical series evaluation instead
+uses the actual derivative of the selected body clamp and bulk factor,
+stable log1p and rationalized saturation/effective drain roots. Branch
+guards describe the selected piecewise law. Exactly zero drain voltage
+does not acquire a spurious physical channel current from subtraction
+roundoff.
+
+Six native C cards cover three mobility modes, both polarities, 450
+forward/reverse/zero-drain bias points, 5,400 scalar observations
+including current, Newton conductances, substrate current, and inversion
+charge. Native rounding residuals at VDS=0 are bounded by local
+conductance times voltage and machine epsilon; the remaining reference
+comparison uses a relative 5e-8 tolerance (maximum observed nonzero
+relative discrepancy 3.04e-8, on the cold mobility-mode-2 saturation
+root and impact-ionization derivative).
+
+The independent oracle captures Ids and Isub directly from the original
+C load immediately before native stamping. This avoids subtraction
+cancellation when recovering small channel currents from junction-
+contaminated drain asks. The observation callback does not change any
+constitutive equation.

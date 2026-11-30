@@ -37,7 +37,7 @@ bool cp_getvar(char *name, enum cp_types type, void *retval, size_t rsize) {
     (void)name; (void)type; (void)retval; (void)rsize;
     return false;
 }
-/* Topology is deliberately inert; no residual or load evaluation is called. */
+/* Topology is inert; the load runs only in small-signal initialization. */
 double *SMPmakeElt(SMPmatrix *matrix, int row, int col) {
     (void)matrix; (void)row; (void)col;
     static double dummy;
@@ -99,6 +99,13 @@ int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state
     (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
 }
 
+/* Observation-only instrumentation in a temporary copy of b3v1ld.c. */
+static double captured_ids, captured_isub;
+void bsim3v31_capture_channel(double ids, double isub) {
+    captured_ids = ids;
+    captured_isub = isub;
+}
+
 static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt, char **argv) {
     double state[BSIM3v1numStates] = {0};
     ckt->CKTstate0 = state;
@@ -112,6 +119,14 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
     state[device->BSIM3v1vbs] = vbs;
     state[device->BSIM3v1vbd] = vbs - vds;
     if (device->BSIM3v1nqsMod != 0 || BSIM3v1load((GENmodel *)model, ckt)) return 1;
+    OUT("dc_ids", captured_ids);
+    OUT("dc_gm", device->BSIM3v1gm); OUT("dc_gds", device->BSIM3v1gds);
+    OUT("dc_gmbs", device->BSIM3v1gmbs);
+    OUT("dc_isub", captured_isub);
+    OUT("dc_gbgs", device->BSIM3v1gbgs); OUT("dc_gbds", device->BSIM3v1gbds);
+    OUT("dc_gbbs", device->BSIM3v1gbbs);
+    OUT("dc_von", device->BSIM3v1von); OUT("dc_vdsat", device->BSIM3v1vdsat);
+    OUT("dc_ueff", device->BSIM3v1ueff); OUT("dc_qinv", device->BSIM3v1qinv);
     OUT("j_vbd", vbs - vds); OUT("j_vbs", vbs);
     OUT("j_ibd", device->BSIM3v1cbd); OUT("j_ibs", device->BSIM3v1cbs);
     OUT("j_gbd", device->BSIM3v1gbd); OUT("j_gbs", device->BSIM3v1gbs);
