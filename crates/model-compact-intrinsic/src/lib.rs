@@ -45,6 +45,7 @@ mod differential;
 mod hv;
 mod legacy_bsim;
 mod mos_junction;
+mod soi3;
 
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
@@ -58,6 +59,9 @@ pub use legacy_bsim::{
     LegacyBsimJunctionLaw, LegacyBsimOverlap, PreparedLegacyBsimInstance, PreparedLegacyBsimModel,
     evaluate_bsim1_intrinsic, evaluate_bsim2_intrinsic, evaluate_legacy_bsim_intrinsic,
     legacy_bsim_threshold, prepare_legacy_bsim_model,
+};
+pub use soi3::{
+    PreparedSoi3Model, Soi3ChannelLengthModulation, Soi3Electrostatics, prepare_soi3_model,
 };
 
 pub use mos_junction::{
