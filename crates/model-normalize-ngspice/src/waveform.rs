@@ -195,7 +195,9 @@ impl ExponentialForcing {
 }
 
 /// Occurrence-bound exponential law whose missing coefficients depend on
-/// the actual transient integration cap. The producer selects the scale
+/// the actual transient integration cap.
+///
+/// The producer selects the scale
 /// and omission rules; the consumer supplies only the bound maximum step.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExponentialDefaults {
