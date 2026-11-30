@@ -120,7 +120,7 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
     double state[BSIM3v0numStates] = {0};
     ckt->CKTstate0 = state;
     ckt->CKTmode = MODEINITSMSIG;
-    ckt->CKTgmin = 1e-16;
+    ckt->CKTgmin = 0.;
     double vds = strtod(args[1], NULL);
     double vgs = strtod(args[2], NULL);
     double vbs = strtod(args[3], NULL);
@@ -148,6 +148,11 @@ static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *c
     OUT("qg", state[instance->BSIM3v0qg]);
     OUT("qd", state[instance->BSIM3v0qd]);
     OUT("qb", state[instance->BSIM3v0qb]);
+    /* The direct load uses zero circuit Gmin, not a physical shunt. */
+    OUT("ibd", instance->BSIM3v0cbd);
+    OUT("ibs", instance->BSIM3v0cbs);
+    OUT("capbd", instance->BSIM3v0capbd);
+    OUT("capbs", instance->BSIM3v0capbs);
     OUT("qbd", state[instance->BSIM3v0qbd]);
     OUT("qbs", state[instance->BSIM3v0qbs]);
     return 0;

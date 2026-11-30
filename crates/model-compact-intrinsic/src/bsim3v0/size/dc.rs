@@ -1,6 +1,9 @@
 //! Native BSIM3 v3.0 intrinsic channel law. Source: b3v0ld.c.
 //! Derivatives are taken through the actual value law, not through the C
 //! Newton linearization (which is not always its mathematical derivative).
+mod charges;
+pub use charges::Bsim3V0ChargePoint;
+
 use super::{Bsim3V0InstanceSetup, Bsim3V0ModelSetup, CHARGE, EPS_SI, slot};
 use crate::{ModelError, MosPolarity, bsim3_common::saturation_root, differential::Jet};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
@@ -53,6 +56,8 @@ pub(super) struct ChannelModel {
     tnom: f64,
     mobmod: i32,
     ngate_given: bool,
+    capmod: i32,
+    xpart: f64,
 }
 
 impl ChannelModel {
@@ -63,6 +68,8 @@ impl ChannelModel {
             tnom: model.real("tnom")?,
             mobmod: model.integer("mobmod")?,
             ngate_given: model.is_given(slot("ngate")?),
+            capmod: model.integer("capmod")?,
+            xpart: model.real("xpart")?,
         })
     }
 }
@@ -71,9 +78,17 @@ impl ChannelModel {
 struct Surface<S: Scalar> {
     vbseff: Jet<S>,
     sqrt_phis: Jet<S>,
+    phis: Jet<S>,
     xdep: Jet<S>,
     threshold: Jet<S>,
-    vgsteff: Jet<S>,
+    overdrive: Overdrive<S>,
+}
+
+struct Overdrive<S: Scalar> {
+    gate: Jet<S>,
+    normalized: Jet<S>,
+    thermal: Jet<S>,
+    dc: Jet<S>,
 }
 
 fn floor<S: Scalar>(
@@ -149,16 +164,20 @@ impl Bsim3V0InstanceSetup {
         } else {
             Jet::constant(e.vbsc) - Jet::constant(0.002 * e.vbsc) / (root - t0)
         };
-        let sqrt_phis = if guards.select(
+        let (phis, sqrt_phis) = if guards.select(
             1,
             GuardPredicate::Greater,
             vbseff.value,
             S::constant(0.),
             true,
         ) {
-            Jet::constant(e.phi_three_halves) / (vbseff * 0.5 + e.phi)
+            (
+                Jet::constant(e.phi * e.phi) / (vbseff + e.phi),
+                Jet::constant(e.phi_three_halves) / (vbseff * 0.5 + e.phi),
+            )
         } else {
-            (Jet::constant(e.phi) - vbseff).sqrt()
+            let phis = Jet::constant(e.phi) - vbseff;
+            (phis, phis.sqrt())
         };
         let xdep = sqrt_phis * (e.xdep0 / e.sqrt_phi);
         let length = self.geometry.leff;
@@ -201,13 +220,14 @@ impl Bsim3V0InstanceSetup {
             6,
             guards,
         );
-        let vgsteff = self.effective_overdrive(gate, threshold, n, guards);
+        let overdrive = self.effective_overdrive(gate, threshold, n, guards);
         Surface {
             vbseff,
             sqrt_phis,
+            phis,
             xdep,
             threshold,
-            vgsteff,
+            overdrive,
         }
     }
 
@@ -217,7 +237,7 @@ impl Bsim3V0InstanceSetup {
         threshold: Jet<S>,
         n: Jet<S>,
         guards: &mut GuardRecorder<'_>,
-    ) -> Jet<S> {
+    ) -> Overdrive<S> {
         let p = &self.binned;
         let e = &self.electrostatics;
         let m = &self.channel_model;
@@ -287,7 +307,12 @@ impl Bsim3V0InstanceSetup {
             };
             n * (2. * m.cox / e.cdep0) * exp + 1.
         };
-        numerator / denominator
+        Overdrive {
+            gate: effective_gate,
+            normalized,
+            thermal,
+            dc: numerator / denominator,
+        }
     }
 
     fn transport<S: Scalar>(
@@ -299,7 +324,7 @@ impl Bsim3V0InstanceSetup {
         let e = &self.electrostatics;
         let m = &self.channel_model;
         let g = self.geometry;
-        let overdrive = surface.vgsteff;
+        let overdrive = surface.overdrive.dc;
         let body = surface.sqrt_phis - e.sqrt_phi;
         let width = floor(
             Jet::constant(g.weff) - (overdrive * p.dwg + body * p.dwb) * 2.,
@@ -340,6 +365,7 @@ impl Bsim3V0InstanceSetup {
             width,
             resistance,
             abulk,
+            abulk0,
             mobility,
         }
     }
@@ -350,6 +376,7 @@ struct Transport<S: Scalar> {
     width: Jet<S>,
     resistance: Jet<S>,
     abulk: Jet<S>,
+    abulk0: Jet<S>,
     mobility: Jet<S>,
 }
 
@@ -382,6 +409,13 @@ fn effective_drain<S: Scalar>(
     }
 }
 
+struct ChannelState<S: Scalar> {
+    drain: Jet<S>,
+    surface: Surface<S>,
+    transport: Transport<S>,
+    reverse: bool,
+}
+
 impl Bsim3V0InstanceSetup {
     /// Evaluate intrinsic current and its physical Jacobian, with the same
     /// constitutive law for scalar biases and exact time-series germs.
@@ -393,6 +427,21 @@ impl Bsim3V0InstanceSetup {
         bias: Bsim3V0Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim3V0ChannelPoint<S>, ModelError> {
+        let state = self.channel_state(bias, guards)?;
+        self.channel_current(
+            state.drain,
+            &state.surface,
+            &state.transport,
+            state.reverse,
+            guards,
+        )
+    }
+
+    fn channel_state<S: Scalar>(
+        &self,
+        bias: Bsim3V0Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<ChannelState<S>, ModelError> {
         if ![bias.vds, bias.vgs, bias.vbs]
             .into_iter()
             .all(Scalar::is_finite)
@@ -410,7 +459,12 @@ impl Bsim3V0InstanceSetup {
         };
         let surface = self.surface(drain, gate, bulk, guards);
         let transport = self.transport(&surface, guards);
-        self.channel_current(drain, &surface, &transport, reverse, guards)
+        Ok(ChannelState {
+            drain,
+            surface,
+            transport,
+            reverse,
+        })
     }
 
     fn channel_current<S: Scalar>(
@@ -430,8 +484,9 @@ impl Bsim3V0InstanceSetup {
             resistance,
             abulk,
             mobility,
+            ..
         } = *transport;
-        let overdrive = surface.vgsteff;
+        let overdrive = surface.overdrive.dc;
         let vgst2vtm = overdrive + 2. * self.thermal_voltage;
         let esatl = Jet::constant(2. * self.thermal.vsattemp * length) / mobility;
         let wvcoxrds = width * (self.thermal.vsattemp * m.cox) * resistance;

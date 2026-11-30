@@ -275,6 +275,38 @@ temperature, forward/reverse operation, and short-channel behavior.
 Direct pinned C load witnesses additionally compare internal mobility,
 inversion charge, substrate current, and substrate-current derivatives.
 The Taylor test exercises exact one-sided mode guards at zero VDS and
-higher-order current/derivative consistency. Charge storage, junction,
-noise, NQS, prepared-kernel assembly and source dispatch remain separate
-physical qualification stages.
+higher-order current/derivative consistency. The intrinsic substrate-current magnitude is independently qualified;
+native v3.0 terminal redistribution is a separate stage.
+
+### BSIM3 v3.0 storage and junctions
+
+The native CAPMOD=1 selector uses its abrupt accumulation/depletion,
+channel saturation and overlap laws. All other CAPMOD values select
+the native smoothed path, not the later revisions' CAPMOD numbering.
+The v3.0 CV overdrive uses the shared DC electrostatic intermediates
+but replaces the DC overdrive strictly inside its exponential range.
+Outside that range it retains the native DC overdrive. Both branches
+and all three XPART partitions reuse the exact common Berkeley channel
+partition and overlap primitives with v3.3; XPART<0 disables intrinsic
+channel storage but retains overlap and junction charge. The shared
+saturation smoothing retains the small-drain limit even in deep
+subthreshold. Original-terminal charge derivatives are obtained from
+the conserved value law, including one-sided mode transitions.
+
+The v3.0 junction uses area-only JS (the zero-area fallback is 1e-14 A
+even when perimeter is nonzero) and the fixed reference thermal
+voltage, not the circuit-temperature voltage. At -0.5 V it switches
+to constant reverse current; at +0.5 V the forward current is capped.
+The physical derivative is zero on both constant branches, rather
+than the nonzero C Newton slope above the forward knee. Independent
+bottom and entire-sidewall depletion components use the common guarded
+MOS depletion primitive. No artificial Gmin is included in these
+intrinsic current or charge responses.
+
+The direct pinned C load comparisons cover 297 base points, 1,782
+central perturbations, and 81 second forward perturbations for the
+VDS=0 one-sided derivative. Charge, current, capacitance and physical
+derivatives match the native value law. Both scalar and Taylor
+evaluation preserve conservation and disjoint per-terminal guard sites.
+Noise, NQS, complete terminal/kernel assembly and source dispatch remain
+separate physical qualification stages.

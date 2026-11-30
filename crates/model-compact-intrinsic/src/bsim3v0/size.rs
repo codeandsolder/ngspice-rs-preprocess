@@ -1,6 +1,8 @@
 //! Native v3.0 size and temperature preparation, independent of solver state.
 mod dc;
-pub use dc::{Bsim3V0Bias, Bsim3V0ChannelPoint};
+mod junction;
+pub use dc::{Bsim3V0Bias, Bsim3V0ChannelPoint, Bsim3V0ChargePoint};
+pub use junction::Bsim3V0Junctions;
 
 use super::{Bsim3V0ModelSetup, EPS_OXIDE, VARIANT, slot};
 use crate::bsim3_common::BinningFactors;
@@ -395,6 +397,8 @@ pub struct Bsim3V0InstanceSetup {
     /// Sidewall junction potential clamped by the native temperature pass.
     pub pbsw: f64,
     channel_model: dc::ChannelModel,
+    drain_junction: junction::Junction,
+    source_junction: junction::Junction,
     binned: BinnedParameters,
     electrostatics: Electrostatics,
     thermal: ThermalSize,
@@ -490,13 +494,15 @@ impl Bsim3V0ModelSetup {
                 "BSIM3v0 binned parameters",
             ));
         }
+        let drain_diffusion = diffusion(self, &source, ["ad", "pd", "nrd"])?;
+        let source_diffusion = diffusion(self, &source, ["as", "ps", "nrs"])?;
         Ok(Bsim3V0InstanceSetup {
             geometry,
             polarity: self.polarity(),
             multiplier: positive(instance_real(&source, "m", 1.)?, "m")?,
             nqs_mod: instance_integer(&source, "nqsmod", self.integer("nqsmod")?)?,
-            drain: diffusion(self, &source, ["ad", "pd", "nrd"])?,
-            source: diffusion(self, &source, ["as", "ps", "nrs"])?,
+            drain: drain_diffusion,
+            source: source_diffusion,
             initial_voltages,
             off,
             temperature,
@@ -506,6 +512,8 @@ impl Bsim3V0ModelSetup {
             pb: self.real("pb")?.max(0.1),
             pbsw: self.real("pbsw")?.max(0.1),
             channel_model: dc::ChannelModel::new(self)?,
+            drain_junction: junction::Junction::new(self, drain_diffusion)?,
+            source_junction: junction::Junction::new(self, source_diffusion)?,
             binned,
             electrostatics,
             thermal,
