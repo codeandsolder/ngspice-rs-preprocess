@@ -96,3 +96,20 @@ Regenerate the 72 independent C witnesses (1,636 field comparisons) with:
 ```sh
 uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_transport.py /path/to/ngspice
 ```
+
+## Material and oxide preparation
+
+`Bsim4ModelDefaults::prepare_material` resolves the electrical oxide,
+mobility-reference oxide and, where available at this stage, physical oxide.
+It preserves the exact TOXE/TOXP/DTOX precedence, 4.7.0 TOXM inheritance,
+EOT compatibility mode, non-silicon bandgap/thermal constants, intrinsic
+carrier concentration, and overlap coefficients. The physical oxide is
+explicitly absent for noncompatibility material mode until the later
+bias-dependent EOT extraction is implemented.
+
+The independent C material-stage witness covers 108 model/temperature
+combinations and 1,704 outputs:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_material.py /path/to/ngspice
+```

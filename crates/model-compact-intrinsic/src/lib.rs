@@ -6,6 +6,7 @@
 
 pub mod bsim3v33;
 mod bsim4_instance;
+mod bsim4_material;
 mod bsim4_model;
 mod bsim4_occurrence;
 mod bsim4_size;
@@ -18,6 +19,7 @@ mod legacy_bsim;
 mod mos_junction;
 
 pub use bsim4_instance::Bsim4InstanceDefaults;
+pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
