@@ -27,6 +27,7 @@ use super::dc::{Bias, CvIntermediates, DcEvaluation};
 use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 use super::{Error, Result};
+use crate::bsim3_common::charge::{abrupt_overlap, channel, overlap_cv};
 use crate::differential::Jet;
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 use std::cmp::Ordering;
@@ -38,8 +39,6 @@ const MIN_EXP: f64 = 1.713_908_431e-15;
 const MAX_EXP: f64 = 5.834_617_425e14;
 /// `b3ld.c` `EPSSI` (rounded, not the platform's permittivity).
 const EPS_SI: f64 = 1.035_94e-10;
-/// `b3ld.c` `DELTA_1`.
-const DELTA_1: f64 = 0.02;
 /// `b3ld.c` `DELTA_3`.
 const DELTA_3: f64 = 0.02;
 /// `b3ld.c` `DELTA_4`.
@@ -268,7 +267,7 @@ impl ChargeModel<'_> {
 
         let mut overlap = |voltage: S, base, extra, site| match capmod {
             0 => (S::constant(base), voltage.scale(base)),
-            1 => earlier::abrupt_overlap(voltage, base, extra, ck, site, guards),
+            1 => abrupt_overlap(voltage, base, extra, ck, site, guards),
             _ => overlap_cv(voltage, base, extra, ck),
         };
         let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl, 150);
@@ -695,7 +694,7 @@ impl ChargeModel<'_> {
             ],
         };
         let [gate, bulk, source, mobile] =
-            earlier::channel(overdrive, abulk, drain, 1e-20, m.values.xpart.value);
+            channel(overdrive, abulk, drain, 1e-20, m.values.xpart.value);
         let total = mobile * oxide;
         let qsrc = source * oxide;
         ChannelCharge::differentiated(
@@ -710,26 +709,6 @@ impl ChargeModel<'_> {
 
 /// Bias-dependent overlap charge and its derivative. Rationalized
 /// square-root offsets retain the small correction for large positive bias.
-fn overlap_cv<S: Scalar>(v: S, base: f64, extra: f64, kappa: f64) -> (S, S) {
-    let offset = v.offset(DELTA_1);
-    let root = offset.mul_add(offset, S::constant(4.0 * DELTA_1)).sqrt();
-    let negative_half = if offset.compare(0.) == Some(Ordering::Greater) {
-        S::constant(-2.0 * DELTA_1) / (offset + root)
-    } else {
-        (offset - root).scale(0.5)
-    };
-    let ratio = negative_half.scale(-4.) / S::constant(kappa);
-    let secondary = ratio.offset(1.).sqrt();
-    let secondary_offset = ratio / secondary.offset(1.);
-    let correction = secondary_offset / secondary * (-negative_half / root);
-    let capacitance = S::constant(extra).mul_add(-correction, S::constant(base + extra));
-    let charge = S::constant(extra).mul_add(
-        -negative_half * (secondary_offset / secondary.offset(1.)),
-        v.scale(base + extra),
-    );
-    (capacitance, charge)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,7 +849,7 @@ mod tests {
                     let v = Series::from_coefficients(coefficients)?;
                     let mut trace = GuardTrace::default();
                     let (cap, charge) = if capmod == 1 {
-                        earlier::abrupt_overlap(
+                        abrupt_overlap(
                             v,
                             1e-12,
                             3e-12,
@@ -903,7 +882,7 @@ mod tests {
                     };
                     let voltage = sample(v, time);
                     let (c, q) = if capmod == 1 {
-                        earlier::abrupt_overlap(
+                        abrupt_overlap(
                             voltage,
                             1e-12,
                             3e-12,

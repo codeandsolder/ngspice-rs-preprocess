@@ -108,3 +108,23 @@ numerical callbacks execute. It exposes native Ueff, Qinv and Isub
 (the latter by undoing the stored linearization intercept), and repeats
 the six independent perturbations for substrate-current derivatives.
 The same native load exposes terminal charges for future CV witnesses.
+
+## Charge and junction witnesses
+
+Regenerate the nine `*-cv.txt` matrices using the pinned direct load
+oracle (same source and build flags as above):
+
+```sh
+uv run --no-project python .github/scripts/generate_bsim3v0_cv_oracle.py \
+  --oracle /path/to/bsim3v0_prepare_oracle
+```
+
+The 297 base biases and six additional perturbations per bias exercise
+both polarities, all three XPART partitions, CAPMOD=1 and CAPMOD=0/2/3,
+disabled intrinsic charge, all junction voltage regions, zero geometric
+area and zero saturation density. The exact VDS=0 points also use a
+second forward perturbation for the forward-oriented charge derivative.
+The C harness sets Gmin=0 and returns actual physical storage/current,
+not circuit shunt current or a native Newton slope. At a diode knee the
+central difference is not a derivative; the test separately checks the
+exact scalar capped branch and the neighboring open branches.

@@ -1,4 +1,5 @@
-//! Shared Berkeley bulk BSIM3 size-binning arithmetic.
+//! Shared Berkeley bulk BSIM3 arithmetic.
+pub mod charge;
 
 #[derive(Clone, Copy)]
 pub struct BinningFactors {
