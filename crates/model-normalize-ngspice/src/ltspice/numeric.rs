@@ -117,30 +117,32 @@ fn explicit_exponent(text: &mut &[u8]) -> Result<i64> {
     Ok(if negative { -exponent } else { exponent })
 }
 
-fn suffix(text: &[u8], value: &mut f64) -> Result<i64> {
+fn suffix(text: &[u8]) -> Result<(i64, bool)> {
     ensure!(
         text.iter().all(u8::is_ascii_alphabetic),
         "invalid numeric suffix"
     );
     let prefix = text.get(..3);
     if prefix.is_some_and(|word| word.eq_ignore_ascii_case(b"meg")) {
-        return Ok(6);
+        return Ok((6, false));
     }
     if prefix.is_some_and(|word| word.eq_ignore_ascii_case(b"mil")) {
-        *value *= 25.4;
-        return Ok(-6);
+        return Ok((-6, true));
     }
-    Ok(match text.first().map(u8::to_ascii_lowercase) {
-        Some(b't') => 12,
-        Some(b'g') => 9,
-        Some(b'k') => 3,
-        Some(b'm') => -3,
-        Some(b'u') => -6,
-        Some(b'n') => -9,
-        Some(b'p') => -12,
-        Some(b'f') => -15,
-        _ => 0,
-    })
+    Ok((
+        match text.first().map(u8::to_ascii_lowercase) {
+            Some(b't') => 12,
+            Some(b'g') => 9,
+            Some(b'k') => 3,
+            Some(b'm') => -3,
+            Some(b'u') => -6,
+            Some(b'n') => -9,
+            Some(b'p') => -12,
+            Some(b'f') => -15,
+            _ => 0,
+        },
+        false,
+    ))
 }
 
 /// Decode one ordinary numeric literal using the `LTspice` expression grammar.
@@ -151,17 +153,121 @@ fn suffix(text: &[u8], value: &mut f64) -> Result<i64> {
 /// # Errors
 /// Returns an error for malformed or nonfinite numeric literals.
 pub fn parse_numeric_literal(raw: &str) -> Result<f64> {
+    decode(raw, 0)
+}
+
+fn decode(raw: &str, extra_exponent: i64) -> Result<f64> {
     let mut text = raw.trim().as_bytes();
     let negative = sign(&mut text);
     let (mut value, fraction) = significand(&mut text)?;
     let exponent = explicit_exponent(&mut text)?;
-    let engineering = suffix(text, &mut value)?;
+    let (engineering, mil) = suffix(text)?;
+    if mil {
+        value *= 25.4;
+    }
     let value = scale_decimal(
         value,
         exponent
             .saturating_add(fraction)
-            .saturating_add(engineering),
+            .saturating_add(engineering)
+            .saturating_add(extra_exponent),
     );
     ensure!(value.is_finite(), "nonfinite numeric literal {raw}");
     Ok(if negative { -value } else { value })
+}
+
+/// Decode a percent literal in the runtime grammar. An embedded percent
+/// separator (`3%25`) first converts the fractional mantissa, then scales it;
+/// a trailing percent suffix instead adds -2 to the engineering exponent.
+pub(crate) fn percent_value(whole: &str, fraction: &str) -> Result<f64> {
+    if fraction.is_empty() {
+        return decode(whole, -2);
+    }
+    ensure!(
+        whole.bytes().all(|byte| byte.is_ascii_digit()),
+        "fractional percent suffix requires an integer prefix"
+    );
+    Ok(parse_numeric_literal(&format!("{whole}.{fraction}"))? * 0.01)
+}
+
+/// Convert a literal used in the static parameter expression grammar.
+/// Unlike the behavioral decoder, static arithmetic uses a correctly
+/// rounded decimal conversion followed by engineering scaling.
+///
+/// # Errors
+/// Malformed or nonfinite numeric literals.
+pub fn parse_parameter_literal(raw: &str) -> Result<f64> {
+    let raw = raw.trim();
+    let mut tail = raw.as_bytes();
+    sign(&mut tail);
+    significand(&mut tail)?;
+    explicit_exponent(&mut tail)?;
+    let (exponent, mil) = suffix(tail)?;
+    let mantissa = raw[..raw.len() - tail.len()]
+        .replace(['d', 'D'], "e")
+        .parse::<f64>()?;
+    let scale = if mil {
+        25.4e-6
+    } else {
+        scale_decimal(1.0, exponent)
+    };
+    let value = mantissa * scale;
+    ensure!(value.is_finite(), "nonfinite parameter literal {raw}");
+    Ok(value)
+}
+
+/// Convert the static value consumed by a runtime parameter substitution.
+/// The simulator emits 15 significant decimal digits (general format) before
+/// the direct runtime parser consumes the generated literal.
+///
+/// # Errors
+/// A nonfinite value, or a substituted value outside the finite range.
+pub fn substitute_parameter(value: f64) -> Result<f64> {
+    use anyhow::Context as _;
+    use std::fmt::Write as _;
+    ensure!(value.is_finite(), "nonfinite parameter substitution");
+    if value == 0.0 {
+        return Ok(value);
+    }
+    let scientific = format!("{:.14e}", value.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .context("missing decimal exponent")?;
+    let exponent = exponent.parse::<i32>()?;
+    let digits = mantissa.replace('.', "");
+    let digits = digits.trim_end_matches('0');
+    let mut raw = String::new();
+    if value.is_sign_negative() {
+        raw.push('-');
+    }
+    if (-4..15).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            raw.push_str("0.");
+            for _ in 0..-point {
+                raw.push('0');
+            }
+            raw.push_str(digits);
+        } else {
+            let point = usize::try_from(point)?;
+            if point >= digits.len() {
+                raw.push_str(digits);
+                for _ in digits.len()..point {
+                    raw.push('0');
+                }
+            } else {
+                raw.push_str(&digits[..point]);
+                raw.push('.');
+                raw.push_str(&digits[point..]);
+            }
+        }
+    } else {
+        raw.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            raw.push('.');
+            raw.push_str(&digits[1..]);
+        }
+        write!(raw, "e{exponent}")?;
+    }
+    parse_numeric_literal(&raw)
 }

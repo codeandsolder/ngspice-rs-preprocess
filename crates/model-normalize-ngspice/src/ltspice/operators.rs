@@ -3,7 +3,10 @@
 //! Reuse the parameter-expression parser; never rewrite a positional node,
 //! model or device identifier as arithmetic.
 
-use crate::{expression_start, lexical, param_expression::lower_ltspice};
+use crate::{
+    expression_start, lexical,
+    param_expression::{LtspicePhase, lower_ltspice_if_needed},
+};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::ops::Range;
@@ -114,14 +117,38 @@ fn rewrite_expression(
         span.start += 1;
         span.end -= 1;
     }
-    if !needs_lowering(&text[span.clone()]) {
+    let force = needs_lowering(&text[span.clone()]);
+    let raw = std::str::from_utf8(&text[span.clone()])?;
+    if !force && !raw.bytes().any(|byte| byte.is_ascii_digit()) {
         return Ok(());
     }
-    let raw = std::str::from_utf8(&text[span.clone()])?;
-    match lower_ltspice(raw, runtime, budget) {
-        Ok(lowered) => lexical::replace_span(statement, span, lowered.as_bytes(), edits),
+    let phase = if runtime {
+        LtspicePhase::Runtime
+    } else {
+        LtspicePhase::Static
+    };
+    match lower_ltspice_if_needed(raw, phase, force, budget) {
+        Ok(Some(lowered)) => lexical::replace_span(statement, span, lowered.as_bytes(), edits),
+        Ok(None) => {}
         Err(error) => {
             budget.check()?;
+            if !force {
+                // A positional value/flag list is not one expression. Only
+                // complete scalar fields can be lowered independently.
+                let fields = lexical::tokens(raw.as_bytes())?;
+                if fields.len() > 1 {
+                    for field in fields {
+                        rewrite_expression(
+                            statement,
+                            span.start + field.start..span.start + field.end,
+                            edits,
+                            runtime,
+                            budget,
+                        )?;
+                    }
+                }
+                return Ok(());
+            }
             let groups = braced_ranges(text, span.clone())?;
             let mut outside = span.start;
             for group in &groups {
@@ -155,9 +182,6 @@ fn rewrite_card(
     let Some(start) = expression_start(text, first)? else {
         return Ok(());
     };
-    if !needs_lowering(&text[start..]) {
-        return Ok(());
-    }
     let lower = first.to_ascii_lowercase();
     match lower.as_slice() {
         b".func" | b".if" | b".elseif" => {
@@ -187,7 +211,7 @@ fn rewrite_card(
                     statement,
                     span,
                     edits,
-                    !lower.starts_with(b".") && !lower.starts_with(b"x"),
+                    !matches!(lower.first(), Some(b'.' | b'x' | b'v' | b'i')),
                     budget,
                 )?;
             }

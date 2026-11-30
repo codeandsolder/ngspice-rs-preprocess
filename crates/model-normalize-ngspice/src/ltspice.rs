@@ -6,7 +6,8 @@
 mod constants;
 mod functions;
 mod numeric;
-pub use numeric::parse_numeric_literal;
+pub(crate) use numeric::percent_value as numeric_percent_value;
+pub use numeric::{parse_numeric_literal, parse_parameter_literal, substitute_parameter};
 mod operators;
 pub mod output_options;
 mod sources;
@@ -93,7 +94,7 @@ const HELPERS: &[(&[u8], &str)] = &[
 /// Free parameters must instead be resolved at the actual occurrence.
 pub(crate) fn closed_scalar(raw: &[u8], budget: &WorkBudget) -> Result<Option<f64>> {
     let text = std::str::from_utf8(raw)?.trim();
-    if let Ok(value) = crate::model_card::parse_spice_constant(text) {
+    if let Ok(value) = crate::param_expression::parse_ltspice_numeric_field(text) {
         return Ok(Some(value));
     }
     constants::try_evaluate(text, true, budget)

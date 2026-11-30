@@ -167,7 +167,7 @@ fn name_token(raw: &str, start: usize, dialect: Dialect) -> Result<(Token, usize
 
 /// Runtime SPICE numeric literals use percent as an engineering suffix;
 /// the parameter language instead recognizes a remainder operator.
-fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(String, usize)> {
+fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(f64, usize)> {
     let bytes = raw.as_bytes();
     let whole = &raw[start..percent];
     let mut end = percent + 1;
@@ -175,19 +175,13 @@ fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(String, u
         end += 1;
     }
     let fraction = &raw[percent + 1..end];
-    let number = if fraction.is_empty() {
+    if fraction.is_empty() {
         while bytes.get(end).is_some_and(u8::is_ascii_alphabetic) {
             end += 1;
         }
-        format!("{:.17e}", parse_spice_constant(whole)? * 0.01)
-    } else {
-        ensure!(
-            whole.bytes().all(|byte| byte.is_ascii_digit()),
-            "fractional percent suffix requires an integer prefix"
-        );
-        format!("{whole}.{fraction}e-2")
-    };
-    Ok((number, end))
+    }
+    let value = crate::ltspice::numeric_percent_value(whole, fraction)?;
+    Ok((value, end))
 }
 
 /// Parse an entire runtime numeric field, including the percent suffix,
@@ -198,11 +192,11 @@ pub(crate) fn parse_ltspice_numeric_field(raw: &str) -> Result<f64> {
         |number| (-1., number),
     );
     let Some(percent) = number.find('%') else {
-        return parse_spice_constant(raw);
+        return crate::ltspice::parse_numeric_literal(raw);
     };
-    let (lowered, end) = percent_literal(number, 0, percent)?;
+    let (value, end) = percent_literal(number, 0, percent)?;
     ensure!(end == number.len(), "invalid numeric percent field {raw}");
-    Ok(sign * parse_spice_constant(&lowered)?)
+    Ok(sign * value)
 }
 
 fn single_token(
@@ -278,16 +272,26 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
                 && bytes.get(cursor) == Some(&b'%')
             {
                 let (number, end) = percent_literal(raw, start, cursor)?;
-                tokens.push(Token::SourceAtom(number));
+                tokens.push(Token::Value(number));
                 cursor = end;
                 continue;
             }
             let literal = &raw[start..cursor];
-            let value = parse_spice_constant(literal)?;
             tokens.push(if dialect == Dialect::Ltspice {
-                Token::SourceAtom(literal.to_owned())
+                let value = if runtime && brace_depth == 0 {
+                    crate::ltspice::parse_numeric_literal(literal)?
+                } else {
+                    crate::ltspice::parse_parameter_literal(literal)?
+                };
+                if parse_spice_constant(literal)
+                    .is_ok_and(|native| native.to_bits() == value.to_bits())
+                {
+                    Token::SourceAtom(literal.to_owned())
+                } else {
+                    Token::Value(value)
+                }
             } else {
-                Token::Value(value)
+                Token::Value(parse_spice_constant(literal)?)
             });
             continue;
         }
@@ -630,13 +634,45 @@ impl SpiceExpression {
     }
 }
 
+/// The source scalar grammar is selected before lowering. Static groups
+/// in a bound source coefficient are evaluated at its occurrence and then
+/// converted to the numerical runtime representation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LtspicePhase {
+    Static,
+    Runtime,
+    BoundScalar,
+}
+
+impl LtspicePhase {
+    const fn runtime(self) -> bool {
+        !matches!(self, Self::Static)
+    }
+}
+
 /// Lower `LTspice` operator precedence and Boolean coercion before native
-/// function-name lowering. Numeric spellings and circuit probe names remain
-/// untouched. The ordinary native evaluator never receives source atoms.
-pub(crate) fn lower_ltspice(raw: &str, runtime: bool, budget: &WorkBudget) -> Result<String> {
+/// function-name lowering. Direct runtime literals become exact native
+/// numeric representations; static literals retain their distinct conversion.
+pub(crate) fn lower_ltspice(raw: &str, phase: LtspicePhase, budget: &WorkBudget) -> Result<String> {
+    lower_ltspice_if_needed(raw, phase, true, budget)?
+        .context("missing required LTspice expression lowering")
+}
+
+/// Preserve untouched source spellings when the native parser has the same
+/// literal values and the caller has no operator rewrite to perform.
+pub(crate) fn lower_ltspice_if_needed(
+    raw: &str,
+    phase: LtspicePhase,
+    force: bool,
+    budget: &WorkBudget,
+) -> Result<Option<String>> {
     budget.charge(Resource::EvaluationSteps, raw.len().max(1))?;
+    let tokens = tokenize(raw, Dialect::Ltspice, phase.runtime())?;
+    if !force && !tokens.iter().any(|token| matches!(token, Token::Value(_))) {
+        return Ok(None);
+    }
     let mut parser = Parser {
-        tokens: tokenize(raw, Dialect::Ltspice, runtime)?,
+        tokens,
         offset: 0,
         dialect: Dialect::Ltspice,
         budget,
@@ -648,12 +684,17 @@ pub(crate) fn lower_ltspice(raw: &str, runtime: bool, budget: &WorkBudget) -> Re
         parser.peek()
     );
     let mut output = String::new();
-    expression.render_ltspice(&mut output, budget)?;
-    Ok(output)
+    expression.render_ltspice(&mut output, phase, budget)?;
+    Ok(Some(output))
 }
 
 impl Expr {
-    fn render_ltspice(&self, out: &mut String, budget: &WorkBudget) -> Result<()> {
+    fn render_ltspice(
+        &self,
+        out: &mut String,
+        phase: LtspicePhase,
+        budget: &WorkBudget,
+    ) -> Result<()> {
         use std::fmt::Write as _;
         let _depth = budget.enter()?;
         budget.charge(Resource::EvaluationSteps, 1)?;
@@ -669,9 +710,15 @@ impl Expr {
             Self::Number(value) => write!(out, "{value}")?,
             Self::SourceAtom(value) | Self::Symbol(value) => out.push_str(value),
             Self::ParameterGroup(value) => {
-                out.push('{');
-                value.render_ltspice(out, budget)?;
-                out.push('}');
+                if phase == LtspicePhase::BoundScalar {
+                    out.push_str("ltspice_substitute(");
+                    value.render_ltspice(out, LtspicePhase::Static, budget)?;
+                    out.push(')');
+                } else {
+                    out.push('{');
+                    value.render_ltspice(out, LtspicePhase::Static, budget)?;
+                    out.push('}');
+                }
             }
             Self::Unary(op, child) => {
                 if *op == UnaryOp::Not {
@@ -679,7 +726,7 @@ impl Expr {
                 } else {
                     write!(out, "({}", op.symbol())?;
                 }
-                child.render_ltspice(out, budget)?;
+                child.render_ltspice(out, phase, budget)?;
                 out.push(')');
             }
             Self::SourceBinary(op, lhs, rhs) => {
@@ -691,22 +738,22 @@ impl Expr {
                             SourceBinaryOp::Shared(_) => "mod",
                         };
                         write!(out, "{function}(")?;
-                        lhs.render_ltspice(out, budget)?;
+                        lhs.render_ltspice(out, phase, budget)?;
                         out.push(',');
-                        rhs.render_ltspice(out, budget)?;
+                        rhs.render_ltspice(out, phase, budget)?;
                     }
                     SourceBinaryOp::Shared(op @ (BinaryOp::And | BinaryOp::Or)) => {
                         out.push_str("((");
-                        lhs.render_ltspice(out, budget)?;
+                        lhs.render_ltspice(out, phase, budget)?;
                         write!(out, ">0.5){}(", op.symbol())?;
-                        rhs.render_ltspice(out, budget)?;
+                        rhs.render_ltspice(out, phase, budget)?;
                         out.push_str(">0.5)");
                     }
                     SourceBinaryOp::Shared(op) => {
                         out.push('(');
-                        lhs.render_ltspice(out, budget)?;
+                        lhs.render_ltspice(out, phase, budget)?;
                         out.push_str(op.symbol());
-                        rhs.render_ltspice(out, budget)?;
+                        rhs.render_ltspice(out, phase, budget)?;
                     }
                 }
                 out.push(')');
@@ -714,11 +761,11 @@ impl Expr {
             Self::Binary(_, _, _) => bail!("native expression cannot be lowered as LTspice source"),
             Self::Conditional(condition, yes, no) => {
                 out.push_str("if(");
-                condition.render_ltspice(out, budget)?;
+                condition.render_ltspice(out, phase, budget)?;
                 out.push(',');
-                yes.render_ltspice(out, budget)?;
+                yes.render_ltspice(out, phase, budget)?;
                 out.push(',');
-                no.render_ltspice(out, budget)?;
+                no.render_ltspice(out, phase, budget)?;
                 out.push(')');
             }
             Self::Call(name, arguments) => {
@@ -727,7 +774,7 @@ impl Expr {
                     if index != 0 {
                         out.push(',');
                     }
-                    argument.render_ltspice(out, budget)?;
+                    argument.render_ltspice(out, phase, budget)?;
                 }
                 out.push(')');
             }
@@ -964,7 +1011,7 @@ mod tests {
             ("1?0?3:4:5", "if(1,if(0,3,4),5)"),
             ("1||0&&0", "((((1>0.5)||(0>0.5))>0.5)&&(0>0.5))"),
         ] {
-            let actual = lower_ltspice(input, false, &budget)?;
+            let actual = lower_ltspice(input, LtspicePhase::Static, &budget)?;
             ensure!(actual == lowered, "{input}: {actual} != {lowered}");
         }
         ensure!(evaluate("2^3^2")?.to_bits() == 64_f64.to_bits());

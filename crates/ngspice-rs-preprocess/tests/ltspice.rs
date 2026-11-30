@@ -1784,3 +1784,130 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
     near(program.value_at(0.0035, true)?, 3.25)?;
     Ok(())
 }
+
+#[test]
+fn numeric_literal_chronology_is_exact_for_inline_and_file_pwl() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(dir.path().join("wave.txt"), "0 1 +.1 2 +.2 3 .3 4 1 6\n")?;
+    for source in [
+        "PWL REPEAT FOR 2 (0 1 +.1 2 +.2 3 .3 4 1 6) ENDREPEAT",
+        "PWL REPEAT FOR 2 FILE=wave.txt ENDREPEAT",
+        "PWL REPEAT FOR 2 (0 1 +.1 2) FILE=tail.txt ENDREPEAT",
+    ] {
+        fs::write(dir.path().join("tail.txt"), "+.2 3 .3 4 1 6\n")?;
+        fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+        let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+        let [wave] = bundle.waveforms.as_slice() else {
+            anyhow::bail!("missing repeat waveform");
+        };
+        let bound = wave.resolve(parse_spice_constant)?;
+        let Forcing::StructuredPwl(program) = bound.forcing else {
+            anyhow::bail!("missing structured PWL");
+        };
+        let coincident = 0.300_000_000_000_000_04_f64;
+        let index = program.lower_bound(coincident)?;
+        let knot = program.knot(index)?.context("missing coincident knot")?;
+        assert_eq!(knot.time.to_bits(), coincident.to_bits(), "{source}");
+        near(knot.right, 4.)?;
+    }
+    for source in [
+        "PWL REPEAT FOR 2 (0 1 .3 2 0.29999999999999993 3 1 4) ENDREPEAT",
+        "PWL REPEAT FOR 2 (0 1 1.0000000000000002 2 1 3 2 4) ENDREPEAT",
+    ] {
+        fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+        assert!(
+            prepared(&root, InputFormat::LtspiceDeck).is_err(),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn vendor_waveform_literals_and_occurrence_substitution_match_bits() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for row in include_str!("fixtures/ltspice/numeric-waveform-phase.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [
+            literal,
+            inline_bits,
+            file_bits,
+            bare_bits,
+            _,
+            parameter_bits,
+            _,
+        ] = fields.as_slice()
+        else {
+            anyhow::bail!("invalid numeric phase witness {row}");
+        };
+        fs::write(
+            dir.path().join("wave.txt"),
+            format!("0 {literal} 1 {literal}\n"),
+        )?;
+        let mut deck = format!(
+            "title\nVinline a 0 PWL REPEAT FOR 2 (0 {literal} 1 {literal}) ENDREPEAT\nVfile b 0 PWL REPEAT FOR 2 FILE=wave.txt ENDREPEAT\nVbare c 0 {literal}\n"
+        );
+        if *parameter_bits != "-" {
+            use std::fmt::Write as _;
+            writeln!(
+                deck,
+                ".param p={literal}\nVparam d 0 PWL REPEAT FOR 2 (0 {{p}} 1 {{p}}) ENDREPEAT"
+            )?;
+        }
+        deck.push_str(".end\n");
+        fs::write(&root, deck)?;
+        let bundle = prepared(&root, InputFormat::LtspiceDeck)
+            .with_context(|| format!("preparing {literal}"))?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        let bare = text
+            .lines()
+            .find(|line| line.starts_with("Vbare "))
+            .context("missing bare source")?;
+        let bare = bare
+            .split_whitespace()
+            .last()
+            .context("missing bare scalar")?;
+        assert_eq!(
+            model_normalize_ngspice::model_card::parse_spice_constant(bare)?.to_bits(),
+            u64::from_str_radix(bare_bits, 16)?,
+            "bare {literal}"
+        );
+        let cases = [
+            ("Vinline", *inline_bits),
+            ("Vfile", *file_bits),
+            ("Vparam", *parameter_bits),
+        ];
+        for (name, bits) in cases {
+            if bits == "-" {
+                continue;
+            }
+            let waveform = bundle
+                .waveforms
+                .iter()
+                .find(|wave| wave.source.eq_ignore_ascii_case(name))
+                .context("missing phase waveform")?;
+            let bound = waveform
+                .resolve(|raw| library.evaluate_scalar(0, raw, &[]))
+                .with_context(|| format!("binding {name} {literal}"))?;
+            let Forcing::StructuredPwl(program) = bound.forcing else {
+                anyhow::bail!("missing repeat law");
+            };
+            assert_eq!(
+                program.value_at(0., true)?.to_bits(),
+                u64::from_str_radix(bits, 16)?,
+                "{name} {literal}"
+            );
+        }
+    }
+    Ok(())
+}

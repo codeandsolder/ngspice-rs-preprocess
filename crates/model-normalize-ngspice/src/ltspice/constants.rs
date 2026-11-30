@@ -4,7 +4,7 @@
 use super::{HELPERS, table};
 use crate::{
     lexical,
-    param_expression::{SpiceExpression, SpiceExpressionContext, lower_ltspice},
+    param_expression::{LtspicePhase, SpiceExpression, SpiceExpressionContext, lower_ltspice},
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -13,7 +13,12 @@ use std::collections::BTreeMap;
 const PREFIX: &str = "__lt_constant_";
 
 fn lower(raw: &str, runtime_literal: bool, budget: &WorkBudget) -> Result<SpiceExpression> {
-    let lowered = lower_ltspice(raw, runtime_literal, budget)?;
+    let phase = if runtime_literal {
+        LtspicePhase::BoundScalar
+    } else {
+        LtspicePhase::Static
+    };
+    let lowered = lower_ltspice(raw, phase, budget)?;
     let bytes = lowered.as_bytes();
     let mut edits = Vec::new();
     for span in lexical::function_calls(bytes, 0) {
