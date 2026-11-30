@@ -82,7 +82,7 @@ pub enum BuiltinLayout {
 }
 
 impl BuiltinLayout {
-    fn port_count(&self) -> usize {
+    const fn port_count(&self) -> usize {
         match self {
             Self::Fixed { ports, .. } => ports.len(),
             Self::Transformer { windings } => windings.len().saturating_mul(2),

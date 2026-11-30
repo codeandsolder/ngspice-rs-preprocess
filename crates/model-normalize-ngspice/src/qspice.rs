@@ -666,3 +666,10 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
         waveforms,
     })
 }
+
+/// Non-ASCII devices with neither an external-module nor a built-in source layout.
+pub(crate) fn unqualified_special_designator(text: &[u8]) -> bool {
+    text.first().is_some_and(|byte| !byte.is_ascii())
+        && !external_module::is_declaration(text)
+        && !builtin_device::is_declaration(text)
+}
