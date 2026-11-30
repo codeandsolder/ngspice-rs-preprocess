@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 16);
+    assert_eq!(manifest["version"], 17);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -269,7 +269,7 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 16);
+    assert_eq!(manifest["version"], 17);
     assert_eq!(manifest["model_target"], "prepared-solver-v1");
     let recipe: HspiceBsim3Deck = serde_json::from_value(manifest["bsim3"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);

@@ -719,7 +719,14 @@ pub fn normalize_mapped(
     dialect: SourceDialect,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
-    normalize_selected(input, kind, SourceDialects::Uniform(dialect), None, budget)
+    normalize_selected(
+        input,
+        kind,
+        SourceDialects::Uniform(dialect),
+        None,
+        None,
+        budget,
+    )
 }
 
 /// Native emitted source and identity changes from all selected lowerers.
@@ -729,6 +736,8 @@ pub struct NativeNormalization {
     pub mapped: MappedNormalization,
     /// Source device declarations that changed identity during lowering.
     pub renamed: Vec<RenamedDevice>,
+    /// Data-resource references admitted while lowering the linked circuit.
+    pub data_sources: Vec<linked_source::DataSourceVisit>,
 }
 
 /// A declaration whose designator changed during native lowering.
@@ -754,8 +763,9 @@ pub struct RenamedDevice {
 pub fn normalize_linked(
     linked: &linked_source::LinkedSource,
     kind: linked_source::RootKind,
-    budget: &WorkBudget,
+    session: &mut model_preprocess_command::SourceSession,
 ) -> Result<NativeNormalization> {
+    let budget = &session.budget().clone();
     let dialects = SourceDialects::Linked(linked);
     for visit in &linked.visits {
         anyhow::ensure!(
@@ -794,18 +804,28 @@ pub fn normalize_linked(
             Some(projection.lines.as_slice()),
         )
     });
-    let mut mapped = normalize_selected(input, kind, dialects, origins, budget)?;
+    let mut resources = linked_source::DataResources {
+        linked,
+        session,
+        visits: Vec::new(),
+    };
+    let mut mapped =
+        normalize_selected(input, kind, dialects, origins, Some(&mut resources), budget)?;
     passes.append(&mut mapped.model.passes);
     mapped.model.passes = passes;
     mapped.waveforms.extend(waveforms);
-    if dialects.includes(SourceDialect::Pspice) || dialects.includes(SourceDialect::Tina) {
-        pspice::lower_mapped(mapped, kind, dialects, budget)
-    } else {
-        Ok(NativeNormalization {
-            mapped,
-            renamed: Vec::new(),
-        })
-    }
+    let mut result =
+        if dialects.includes(SourceDialect::Pspice) || dialects.includes(SourceDialect::Tina) {
+            pspice::lower_mapped(mapped, kind, dialects, budget)?
+        } else {
+            NativeNormalization {
+                mapped,
+                renamed: Vec::new(),
+                data_sources: Vec::new(),
+            }
+        };
+    result.data_sources = resources.visits;
+    Ok(result)
 }
 
 fn normalize_selected(
@@ -813,6 +833,7 @@ fn normalize_selected(
     kind: linked_source::RootKind,
     dialects: SourceDialects<'_>,
     origins: Option<&[usize]>,
+    resources: Option<&mut linked_source::DataResources<'_>>,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
     ensure_textual(input)?;
@@ -879,7 +900,7 @@ fn normalize_selected(
         waveforms: Vec::new(),
     };
     if dialects.includes(SourceDialect::Ltspice) {
-        ltspice::normalize(mapped, kind, dialects, budget)
+        ltspice::normalize(mapped, kind, dialects, resources, budget)
     } else {
         Ok(mapped)
     }

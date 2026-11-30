@@ -67,6 +67,63 @@ pub struct SourceVisit {
     pub declaration: Option<usize>,
 }
 
+/// A data resource referenced by an electrical source statement. Data
+/// references do not introduce lexical scopes or circuit include occurrences.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct DataSourceVisit {
+    /// Canonical immutable data resource.
+    #[serde(serialize_with = "serialize_path")]
+    pub path: PathBuf,
+    /// Original source statement that references this data.
+    pub reference: SourceOrigin,
+}
+
+/// Data admission shares the linked graph's original source session, not
+/// the operating system working directory or a second filesystem cache.
+pub(crate) struct DataResources<'a> {
+    pub(crate) linked: &'a LinkedSource,
+    pub(crate) session: &'a mut SourceSession,
+    pub(crate) visits: Vec<DataSourceVisit>,
+}
+
+impl DataResources<'_> {
+    pub(crate) fn load_ltspice(&mut self, requested: &str, line: usize) -> Result<AdmittedSource> {
+        ensure!(!requested.is_empty(), "empty LTspice data pathname");
+        if !cfg!(windows) {
+            ensure!(
+                !requested.starts_with("\\\\") && requested.as_bytes().get(1) != Some(&b':'),
+                "LTspice Windows absolute data pathname {requested} requires an explicit host path"
+            );
+        }
+        let root = self.linked.visits.first().context("missing linked root")?;
+        // Unlike .include, PWL data paths are relative to the simulation
+        // netlist, even when declared in an included subcircuit.
+        let directory = root.path.parent().context("linked root has no directory")?;
+        let path = directory.join(requested.replace('\\', "/"));
+        let source = self.session.load_data(&path)?;
+        let reference = self
+            .linked
+            .origin(line)
+            .context("missing data reference origin")?;
+        let budget = self.session.budget();
+        budget.charge(Resource::SourceVisits, 1)?;
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            source
+                .path
+                .as_os_str()
+                .len()
+                .saturating_add(reference.path.as_os_str().len()),
+        )?;
+        self.visits.push(DataSourceVisit {
+            path: source.path.clone(),
+            reference: reference.clone(),
+        });
+        Ok(source)
+    }
+}
+
 fn serialize_path<S: serde::Serializer>(
     path: &Path,
     serializer: S,

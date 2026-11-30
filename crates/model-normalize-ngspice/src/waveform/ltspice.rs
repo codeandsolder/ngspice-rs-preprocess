@@ -2,7 +2,8 @@
 //! The dialect-specific input is resolved into shared, numeric forcing.
 
 use super::{
-    ExponentialForcing, Forcing, Knot, Repeat, RepeatLimit, Scalar, optional, pulse_knots, scalar,
+    ExponentialDefaults, ExponentialForcing, Forcing, Knot, Repeat, RepeatLimit, Scalar, optional,
+    pulse_knots, scalar,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -30,10 +31,51 @@ pub struct LtspicePoint {
     pub value: Scalar,
 }
 
+/// Ordered PWL coordinate and repeated-section declarations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "section", content = "fields", rename_all = "kebab-case")]
+pub enum LtspicePwlSection {
+    Points(Vec<LtspicePoint>),
+    Repeat {
+        count: LtspiceRepeatCount,
+        sections: Vec<Self>,
+    },
+}
+
+/// A repeat count remains symbolic until the source occurrence is bound.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "kebab-case")]
+pub enum LtspiceRepeatCount {
+    Finite(Scalar),
+    Forever,
+}
+
+impl LtspicePwlSection {
+    fn map_scalars(&mut self, apply: &mut impl FnMut(&mut Scalar) -> Result<()>) -> Result<()> {
+        match self {
+            Self::Points(points) => {
+                for point in points {
+                    apply(&mut point.time)?;
+                    apply(&mut point.value)?;
+                }
+            }
+            Self::Repeat { count, sections } => {
+                if let LtspiceRepeatCount::Finite(count) = count {
+                    apply(count)?;
+                }
+                for section in sections {
+                    section.map_scalars(apply)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Ordered numeric PWL coordinate declarations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LtspicePwl {
-    pub points: Vec<LtspicePoint>,
+    pub sections: Vec<LtspicePwlSection>,
     pub time_scale: Scalar,
     pub value_scale: Scalar,
 }
@@ -50,33 +92,62 @@ pub struct LtspiceSine {
     pub count: Option<Scalar>,
 }
 
-/// Exponential source with explicit timing fields. Analysis-dependent
-/// omitted/zero time constants and fall delay need a bound analysis plan.
+/// Exponential source with optional timing fields. Missing delay and
+/// zero/missing time constants are retained until analysis binding.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LtspiceExp {
     pub initial: Scalar,
     pub pulsed: Scalar,
-    pub rise_delay: Scalar,
-    pub rise_tau: Scalar,
-    pub fall_delay: Scalar,
-    pub fall_tau: Scalar,
+    pub rise_delay: Option<Scalar>,
+    pub rise_tau: Option<Scalar>,
+    pub fall_delay: Option<Scalar>,
+    pub fall_tau: Option<Scalar>,
 }
 
 impl LtspiceExp {
     fn forcing(&self, resolve: &mut impl FnMut(&str) -> Result<f64>) -> Result<Forcing> {
-        let exponential = ExponentialForcing {
-            initial: scalar(&self.initial, resolve)?,
-            pulsed: scalar(&self.pulsed, resolve)?,
-            rise_delay: scalar(&self.rise_delay, resolve)?,
-            rise_tau: scalar(&self.rise_tau, resolve)?,
-            fall_delay: scalar(&self.fall_delay, resolve)?,
-            fall_tau: scalar(&self.fall_tau, resolve)?,
+        let initial = scalar(&self.initial, resolve)?;
+        let pulsed = scalar(&self.pulsed, resolve)?;
+        let mut field = |value: &Option<Scalar>| {
+            value
+                .as_deref()
+                .map(|value| scalar(value, resolve))
+                .transpose()
         };
+        let rise_delay = field(&self.rise_delay)?;
+        let rise_tau = field(&self.rise_tau)?;
+        let fall_delay = field(&self.fall_delay)?;
+        let fall_tau = field(&self.fall_tau)?;
         ensure!(
-            exponential.rise_tau > 0. && exponential.fall_tau > 0. && exponential.fall_delay != 0.,
-            "LTspice EXP zero/default timing or nonpositive time constant needs qualified analysis binding"
+            rise_tau.is_none_or(|value| value >= 0.) && fall_tau.is_none_or(|value| value >= 0.),
+            "negative LTspice EXP time constant is not qualified"
         );
-        Ok(Forcing::Exponential(exponential))
+        let defaults = ExponentialDefaults {
+            initial,
+            pulsed,
+            rise_delay,
+            rise_tau: rise_tau.filter(|value| *value != 0.),
+            fall_delay: fall_delay.filter(|value| *value != 0.),
+            fall_tau: fall_tau.filter(|value| *value != 0.),
+            max_step_fraction: 0.001,
+        };
+        if let (Some(rise_delay), Some(rise_tau), Some(fall_delay), Some(fall_tau)) = (
+            defaults.rise_delay,
+            defaults.rise_tau,
+            defaults.fall_delay,
+            defaults.fall_tau,
+        ) {
+            Ok(Forcing::Exponential(ExponentialForcing {
+                initial,
+                pulsed,
+                rise_delay,
+                rise_tau,
+                fall_delay,
+                fall_tau,
+            }))
+        } else {
+            Ok(Forcing::ExponentialDefaults(defaults))
+        }
     }
 }
 
@@ -218,9 +289,20 @@ impl LtspicePwl {
         let time_scale = scalar(&self.time_scale, resolve)?;
         let value_scale = scalar(&self.value_scale, resolve)?;
         ensure!(time_scale != 0., "LTspice PWL time scale must be nonzero");
+        if self
+            .sections
+            .iter()
+            .any(|section| matches!(section, LtspicePwlSection::Repeat { .. }))
+        {
+            return super::ltspice_pwl::compile(&self.sections, time_scale, value_scale, resolve);
+        }
         let mut previous = 0.;
-        let mut pairs = Vec::with_capacity(self.points.len());
-        for point in &self.points {
+        let mut pairs = Vec::new();
+        let points = self.sections.iter().flat_map(|section| match section {
+            LtspicePwlSection::Points(points) => points.as_slice(),
+            LtspicePwlSection::Repeat { .. } => &[],
+        });
+        for point in points {
             let time = scalar(&point.time, resolve)?;
             previous = if point.relative {
                 previous + time
@@ -312,14 +394,16 @@ impl LtspiceWaveform {
         };
         match self {
             Self::Exp(exp) => {
-                for value in [
-                    &mut exp.initial,
-                    &mut exp.pulsed,
-                    &mut exp.rise_delay,
-                    &mut exp.rise_tau,
-                    &mut exp.fall_delay,
-                    &mut exp.fall_tau,
-                ] {
+                for value in [&mut exp.initial, &mut exp.pulsed].into_iter().chain(
+                    [
+                        &mut exp.rise_delay,
+                        &mut exp.rise_tau,
+                        &mut exp.fall_delay,
+                        &mut exp.fall_tau,
+                    ]
+                    .into_iter()
+                    .filter_map(Option::as_mut),
+                ) {
                     apply(value)?;
                 }
             }
@@ -343,9 +427,8 @@ impl LtspiceWaveform {
             Self::Pwl(pwl) => {
                 apply(&mut pwl.time_scale)?;
                 apply(&mut pwl.value_scale)?;
-                for point in &mut pwl.points {
-                    apply(&mut point.time)?;
-                    apply(&mut point.value)?;
+                for section in &mut pwl.sections {
+                    section.map_scalars(&mut apply)?;
                 }
             }
             Self::Sine(sine) => {

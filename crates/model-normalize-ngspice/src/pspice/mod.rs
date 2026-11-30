@@ -938,5 +938,6 @@ pub(crate) fn lower_mapped(
             input_lines,
         },
         renamed,
+        data_sources: Vec::new(),
     })
 }
