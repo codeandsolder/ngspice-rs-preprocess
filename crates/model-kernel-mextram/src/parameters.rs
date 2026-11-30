@@ -42,6 +42,17 @@ macro_rules! parameters {
             }
         }
         impl $name {
+            fn assign(&mut self, name: &str, value: f64) -> Result<bool> {
+                match name {
+                    $(stringify!($key) => {
+                        validate_scalar(name, value, $lo, $hi)?;
+                        self.$key = value;
+                    })+
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            }
+
             pub(crate) fn validate(self) -> Result<()> {
                 $(validate_scalar(stringify!($key), self.$key, $lo, $hi)?;)+
                 Ok(())
@@ -330,11 +341,65 @@ impl Default for Model {
 }
 
 impl Model {
+    /// Set a canonical 504.12.1 physical parameter. Source-specific aliases,
+    /// level selection, multiplicity and thermal topology are bound outside
+    /// the nominal physical model.
+    ///
+    /// # Errors
+    /// Unknown parameter, invalid flag or scalar outside its domain.
+    pub fn set_parameter(&mut self, name: &str, value: f64) -> Result<()> {
+        let name = name.to_ascii_lowercase();
+        let name = if name == "as" { "as_" } else { &name };
+        match name {
+            "exmod" => {
+                self.reverse_gain = match value {
+                    0. => ReverseGain::Basic,
+                    1. => ReverseGain::OhmicAsymptote,
+                    2. => ReverseGain::NoOhmicAsymptote,
+                    _ => return Err(flag_error(name, value)),
+                }
+            }
+            "exavl" => {
+                self.avalanche = if flag(name, value)? {
+                    Avalanche::Distributed
+                } else {
+                    Avalanche::Basic
+                }
+            }
+            "exphi" => self.distributed_base = flag(name, value)?,
+            "exsub" => self.reverse_substrate = flag(name, value)?,
+            "kavl" => self.avalanche_noise = flag(name, value)?,
+            "kc" => {
+                self.rf_noise = match value {
+                    0. => 0,
+                    1. => 1,
+                    2. => 2,
+                    _ => return Err(flag_error(name, value)),
+                }
+            }
+            _ => {
+                if !(self.base.assign(name, value)?
+                    || self.collector.assign(name, value)?
+                    || self.resistances.assign(name, value)?
+                    || self.junctions.assign(name, value)?
+                    || self.charge.assign(name, value)?
+                    || self.temperature.assign(name, value)?
+                    || self.noise.assign(name, value)?
+                    || self.substrate.assign(name, value)?
+                    || self.thermal.assign(name, value)?)
+                {
+                    return Err(Error::Domain(format!("unknown 504.12.1 parameter {name}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Validate every nominal physical parameter.
     ///
     /// # Errors
     /// Invalid parameter or an undefined transit-time ratio.
-    pub fn validate(self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.base.validate()?;
         self.collector.validate()?;
         self.resistances.validate()?;
@@ -350,5 +415,17 @@ impl Model {
             ));
         }
         Ok(())
+    }
+}
+
+fn flag_error(name: &str, value: f64) -> Error {
+    Error::Domain(format!("invalid 504.12.1 flag {name}={value}"))
+}
+
+fn flag(name: &str, value: f64) -> Result<bool> {
+    match value {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err(flag_error(name, value)),
     }
 }

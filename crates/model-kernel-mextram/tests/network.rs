@@ -1,8 +1,7 @@
-use model_kernel_api::{
-    Result,
-    taylor::arithmetic::{Scalar, Series},
+use model_kernel_api::{PointBuffer, Result};
+use model_kernel_mextram::{
+    Device, DeviceKernel, MAX_ROWS, Model, Node, Occurrence, Polarity, ThermalMode, artifact,
 };
-use model_kernel_mextram::{Device, MAX_ROWS, Model, Node, Polarity, ThermalMode};
 
 #[derive(Clone, Copy)]
 struct Case {
@@ -16,7 +15,7 @@ struct Case {
 }
 
 impl Case {
-    fn device(self) -> Result<Device> {
+    fn model(self) -> Model {
         let mut model = Model {
             polarity: self.polarity,
             ..Model::default()
@@ -26,13 +25,19 @@ impl Case {
         model.junctions.cbeo = 25e-15;
         model.junctions.cbco = 31e-15;
         model.temperature.dta = 7.;
-        Device::new(
-            model,
-            self.ambient + 273.15,
-            self.multiplicity,
-            self.substrate,
-            self.thermal,
-            1e-13,
+        model
+    }
+
+    fn artifact(self) -> Result<std::sync::Arc<model_kernel_api::Artifact<DeviceKernel>>> {
+        artifact(
+            &self.model(),
+            Occurrence {
+                multiplicity: self.multiplicity,
+                substrate: self.substrate,
+                thermal: self.thermal,
+                ..Occurrence::default()
+            },
+            [1; 16],
         )
     }
 }
@@ -112,8 +117,10 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .collect::<Vec<_>>();
     for case in CASES {
-        let device = case.device()?;
-        let layout = device.layout();
+        let artifact = case.artifact()?;
+        let instance = artifact.prepare(&[case.multiplicity, 1e-13], case.ambient + 273.15)?;
+        let layout =
+            model_kernel_mextram::Layout::new(&case.model(), case.substrate, case.thermal)?;
         let width = layout.count();
         let reference = rows
             .iter()
@@ -132,7 +139,9 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
             assert_eq!(reference[row][2], name);
             coordinates[row] = reference[row][3].parse()?;
         }
-        let point = device.evaluate(&coordinates[..width])?;
+        let mut buffer = PointBuffer::new(width)?;
+        let mut point = buffer.point();
+        artifact.evaluate(&instance, &coordinates[..width], &mut point)?;
         let electrical = |values: &[f64]| {
             values
                 .iter()
@@ -140,19 +149,9 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                 .filter_map(|(i, value)| (Some(i) != thermal).then_some(*value))
                 .collect::<Vec<_>>()
         };
-        conserved(&electrical(point.current()));
-        conserved(&electrical(point.charge()));
-        let mut conductance = [[0.; MAX_ROWS]; MAX_ROWS];
-        let mut capacitance = [[0.; MAX_ROWS]; MAX_ROWS];
+        conserved(&electrical(point.current));
+        conserved(&electrical(point.charge));
         for column in 0..width {
-            let mut germ = [Series::constant(0.); MAX_ROWS];
-            for index in 0..width {
-                germ[index] = Series::from_coefficients([
-                    coordinates[index],
-                    f64::from(u8::from(index == column)),
-                ])?;
-            }
-            let tangent = device.evaluate(&germ[..width])?;
             for row in 0..width {
                 let witness = reference[column * width + row];
                 assert_eq!(witness[1].parse::<usize>()?, column);
@@ -160,50 +159,38 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                 let current = witness[4].parse()?;
                 let g = witness[5].parse()?;
                 let c = witness[6].parse()?;
-                conductance[row][column] = tangent.current()[row].coefficient(1);
-                capacitance[row][column] = tangent.charge()[row].coefficient(1);
                 compare(
-                    point.current()[row],
+                    point.current[row],
                     current,
                     1e-15,
                     &format!("{label} DC"),
                     &mut failures,
                 );
                 compare(
-                    conductance[row][column],
+                    point.conductance[row * width + column],
                     g,
                     1e-15,
                     &format!("{label} G"),
                     &mut failures,
                 );
                 compare(
-                    capacitance[row][column],
+                    point.capacitance[row * width + column],
                     c,
                     1e-23,
                     &format!("{label} C"),
                     &mut failures,
                 );
             }
-            conserved(&electrical(
-                &tangent
-                    .current()
-                    .iter()
-                    .map(|value| value.coefficient(1))
-                    .collect::<Vec<_>>(),
-            ));
-            conserved(&electrical(
-                &tangent
-                    .charge()
-                    .iter()
-                    .map(|value| value.coefficient(1))
-                    .collect::<Vec<_>>(),
-            ));
         }
         // Every equation, including heat balance, is invariant under a common
         // electrical potential shift. Thermal coordinates are not shifted.
         for row in 0..width {
-            conserved(&electrical(&conductance[row][..width]));
-            conserved(&electrical(&capacitance[row][..width]));
+            conserved(&electrical(
+                &point.conductance[row * width..(row + 1) * width],
+            ));
+            conserved(&electrical(
+                &point.capacitance[row * width..(row + 1) * width],
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -223,7 +210,7 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     let mut model = Model::default();
                     model.resistances.rcblx = outer;
                     model.resistances.rcbli = inner;
-                    let device = Device::new(model, 300., 1., substrate, thermal, 1e-13)?;
+                    let device = Device::new(&model, 300., 1., substrate, thermal, 1e-13)?;
                     let layout = device.layout();
                     assert_eq!(
                         layout.count(),

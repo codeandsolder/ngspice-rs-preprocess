@@ -102,7 +102,6 @@ impl Layout {
             count: 0,
             terminals: 0,
         };
-        use Node::{B, B1, B2, C, C1, C2, C3, C4, E, E1, S, Thermal};
         for node in [C, B, E] {
             layout.add(node);
         }
@@ -134,7 +133,7 @@ impl Layout {
         Ok(layout)
     }
 
-    fn add(&mut self, node: Node) {
+    const fn add(&mut self, node: Node) {
         self.slots[node as usize] = self.count;
         self.nodes[self.count] = Some(node);
         self.count += 1;
@@ -208,7 +207,7 @@ impl Device {
     /// # Errors
     /// Invalid topology, physical parameters or conductance floor.
     pub fn new(
-        model: Model,
+        model: &Model,
         ambient: f64,
         multiplicity: f64,
         substrate: bool,
@@ -218,7 +217,7 @@ impl Device {
         if !gmin.is_finite() || gmin < 0. {
             return Err(Error::Domain("invalid 504.12.1 conductance floor".into()));
         }
-        let layout = Layout::new(&model, substrate, thermal)?;
+        let layout = Layout::new(model, substrate, thermal)?;
         let prepared = model.prepare(ambient, multiplicity)?;
         if thermal != ThermalMode::Isothermal && prepared.thermal_resistance() == 0. {
             return Err(Error::Domain("thermal resistance underflow".into()));
@@ -246,6 +245,29 @@ impl Device {
     /// # Errors
     /// Incorrect coordinate shape or nonrepresentable physical state.
     pub fn evaluate<S: Scalar>(&self, coordinates: &[S]) -> Result<DevicePoint<S>> {
+        let Physical {
+            bias,
+            epilayer,
+            junction,
+            intrinsic,
+            reverse,
+            high_field,
+        } = self.physical(coordinates)?;
+        let mut assembly = Assembly::new(bias);
+        assembly.contacts();
+        assembly.intrinsic(epilayer, intrinsic, high_field);
+        assembly.reverse(reverse);
+        assembly.storage(
+            junction,
+            intrinsic,
+            reverse,
+            self.prepared.model(),
+            self.prepared.multiplicity(),
+        );
+        assembly.thermal(&self.prepared, epilayer, intrinsic, high_field);
+        assembly.finish()
+    }
+    pub(super) fn physical<'a, S: Scalar>(&self, coordinates: &'a [S]) -> Result<Physical<'a, S>> {
         let bias = Bias::new(self, coordinates)?;
         let temperature = bias.temperature;
         let epilayer = self.prepared.epilayer(
@@ -272,27 +294,31 @@ impl Device {
             epilayer,
             intrinsic,
         )?;
-        let mut assembly = Assembly::new(bias);
-        assembly.contacts();
-        assembly.intrinsic(epilayer, intrinsic, high_field);
-        assembly.reverse(reverse);
-        assembly.storage(
+        Ok(Physical {
+            bias,
+            epilayer,
             junction,
             intrinsic,
             reverse,
-            self.prepared.model(),
-            self.prepared.multiplicity(),
-        );
-        assembly.thermal(&self.prepared, epilayer, intrinsic, high_field);
-        assembly.finish()
+            high_field,
+        })
     }
 }
 
-struct Bias<'a, S> {
+pub struct Physical<'a, S> {
+    pub bias: Bias<'a, S>,
+    pub epilayer: Epilayer<S>,
+    pub junction: Depletion<S>,
+    pub intrinsic: Intrinsic<S>,
+    pub reverse: Reverse<S>,
+    pub high_field: HighField<S>,
+}
+
+pub struct Bias<'a, S> {
     layout: Layout,
     coordinates: &'a [S],
     polarity: f64,
-    temperature: Temperature<S>,
+    pub temperature: Temperature<S>,
 }
 
 impl<'a, S: Scalar> Bias<'a, S> {
@@ -319,7 +345,7 @@ impl<'a, S: Scalar> Bias<'a, S> {
         })
     }
 
-    fn voltage(&self, positive: Node, negative: Node) -> S {
+    pub(super) fn voltage(&self, positive: Node, negative: Node) -> S {
         (self.coordinates[self.layout.slot(positive)]
             - self.coordinates[self.layout.slot(negative)])
         .scale(self.polarity)
@@ -360,7 +386,7 @@ impl<'a, S: Scalar> Bias<'a, S> {
     }
 }
 
-use Node::{B, B1, B2, C, C1, C2, C3, C4, E, E1};
+use Node::{B, B1, B2, C, C1, C2, C3, C4, E, E1, S, Thermal};
 
 struct Assembly<'a, S> {
     bias: Bias<'a, S>,
@@ -450,7 +476,7 @@ impl<'a, S: Scalar> Assembly<'a, S> {
         junction: Depletion<S>,
         intrinsic: Intrinsic<S>,
         reverse: Reverse<S>,
-        model: Model,
+        model: &Model,
         multiplicity: f64,
     ) {
         self.branch(
