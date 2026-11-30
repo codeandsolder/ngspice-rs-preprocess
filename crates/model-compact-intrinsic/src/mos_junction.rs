@@ -444,7 +444,7 @@ pub struct MosDepletionComponent {
 }
 
 /// Stored depletion charge and its voltage derivative, relative to zero bias.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MosDepletionPoint<S = f64> {
     pub charge_c: S,
     pub capacitance_f: S,
@@ -580,7 +580,7 @@ pub struct MosLinearReverseJunction {
 
 /// Junction current and total stored charge, with their voltage derivatives.
 /// The voltage is forward-positive and all results are per device.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MosJunctionPoint<S = f64> {
     pub current_a: S,
     pub conductance_s: S,
@@ -640,7 +640,8 @@ impl MosLinearReverseJunction {
                 GuardPredicate::Less,
                 voltage_v,
                 S::constant(self.reverse_transition_v),
-                self.deep_reverse_conductance_s != saturation && self.reverse_transition_v != 0.,
+                self.deep_reverse_conductance_s.to_bits() != saturation.to_bits()
+                    && self.reverse_transition_v != 0.,
             ) {
                 (
                     S::constant(self.deep_reverse_conductance_s).mul_add(

@@ -30,6 +30,7 @@ pub use setup::{
 pub use temperature::TemperatureModel;
 
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
+use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 use std::sync::Arc;
 
 /// Physical preparation or constitutive evaluation error, without deck
@@ -260,26 +261,8 @@ impl PreparedInstance {
     /// # Errors
     /// Nonfinite input/output or failure of a declared physical law.
     pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<Point> {
-        if ![bias.vbs, bias.vgs, bias.vds, gmin]
-            .into_iter()
-            .all(f64::is_finite)
-            || gmin < 0.
-        {
-            return Err(Error::Domain(
-                "invalid BSIM3 bias or junction regularization".into(),
-            ));
-        }
-        let [drain, source] = self.setup.junctions;
-        let junctions = [
-            drain.evaluate(bias.vbs - bias.vds)?,
-            source.evaluate(bias.vbs)?,
-        ];
-        let dc = dc::DcModel {
-            model: &self.model,
-            temperature: &self.temperature,
-            setup: &self.setup,
-        }
-        .evaluate(bias, gmin, junctions)?;
+        let (dc, junctions) =
+            self.evaluate_dc::<f64, false>(bias, gmin, &mut GuardRecorder::disabled())?;
         let charge = if self.charge_mode().available() {
             Some(
                 charges::ChargeModel {
@@ -292,6 +275,38 @@ impl PreparedInstance {
             None
         };
         Ok(Point { dc, charge })
+    }
+
+    /// Common mode-selected DC and junction evaluation. The physical germ
+    /// path uses exactly the prepared occurrence's temperature and geometry.
+    fn evaluate_dc<S: Scalar, const PHYSICAL: bool>(
+        &self,
+        bias: Bias<S>,
+        gmin: f64,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
+        if ![bias.vbs, bias.vgs, bias.vds]
+            .into_iter()
+            .all(Scalar::is_finite)
+            || !gmin.is_finite()
+            || gmin < 0.
+        {
+            return Err(Error::Domain(
+                "invalid BSIM3 bias or junction regularization".into(),
+            ));
+        }
+        let [drain, source] = self.setup.junctions;
+        let junctions = [
+            drain.evaluate_law(bias.vbs - bias.vds, 160, guards)?,
+            source.evaluate_law(bias.vbs, 164, guards)?,
+        ];
+        let dc = dc::DcModel {
+            model: &self.model,
+            temperature: &self.temperature,
+            setup: &self.setup,
+        }
+        .evaluate_law::<S, PHYSICAL>(bias, gmin, junctions, guards)?;
+        Ok((dc, junctions))
     }
 
     /// Evaluate native noise generators consistently with the same bias and
