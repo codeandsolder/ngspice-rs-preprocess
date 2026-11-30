@@ -1,39 +1,245 @@
 //! Standalone HSPICE resource admission and native artifact preparation.
 //! HSPICE compatibility is local to source resources; no simulator global
 //! compatibility flag is set by this producer.
-use super::{SourceExpansion, analysis_plan};
+use super::analysis_plan;
 use crate::{
-    AdmittedSource, Cancellation, ModelTarget, NativeProjection, Options, PreparedBundle, Request,
-    Resource, SourceSession, WorkBudget, native_bundle,
+    AdmittedSource, Cancellation, LinkedLocation, ModelTarget, NativeProjection, Options,
+    OriginLine, PreparedBundle, Request, Resource, SourceGraph, SourceSession, WorkBudget,
+    display_path, native_bundle,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
-    linked_source::RootKind,
+    NormalizationPass, SourceStatement,
+    controlled_transfer::ControlledTransfer,
+    linked_source::{LinkLimits, LinkedSource, RootKind, SourceLinker},
     model_card::{
         FunctionSignature, parse_function_signature, parse_parameter_declarations,
         parse_parameter_fields,
     },
     statement_token_spans,
+    waveform::PreparedWaveform,
 };
 use model_preprocess_simplis::{
-    lower_spice_expression,
-    source_dialect::{DialectContext, SourceDialect},
+    LibrarySourceGraph, lower_spice_expression, parse_standalone_library,
+    source_dialect::{
+        DeviceIdentity, DialectContext, ScopedStatement, SourceDialect,
+        model_mapping::ModelSelection,
+    },
 };
-use std::fmt::Write as _;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 mod analysis;
 mod bsim4_catalog;
 mod hierarchy;
+mod ltspice;
+pub mod model_sweep;
 mod models;
 mod mos;
+mod projection;
+mod pspice;
+mod simetrix;
 
 pub(super) const HSPICE: DialectContext = DialectContext {
     language: SourceDialect::Hspice,
     separator: None,
 };
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct LinkedExpansion {
+    pub(super) context: DialectContext,
+    pub(super) statements: Vec<ScopedStatement>,
+    pub(super) sources: BTreeSet<String>,
+    origins: Vec<OriginLine>,
+    graph: SourceGraph,
+}
+
+impl LinkedExpansion {
+    pub(super) fn into_library(
+        self,
+        source: String,
+        budget: &WorkBudget,
+    ) -> Result<crate::ParsedLibrary> {
+        budget.charge(Resource::GeneratedNodes, self.origins.len())?;
+        let locations = self
+            .origins
+            .into_iter()
+            .map(|origin| origin.linked.context("missing admitted library occurrence"))
+            .collect::<Result<Vec<_>>>()?;
+        parse_standalone_library(
+            source,
+            self.sources,
+            self.context,
+            self.statements,
+            Some(LibrarySourceGraph {
+                graph: self.graph,
+                locations,
+            }),
+            budget,
+        )
+    }
+}
+
+/// Resource admission and lexical projection are shared with native decks.
+/// HSPICE-specific semantics begin only after the graph has been admitted.
+pub(super) fn linked_resource(
+    source: &AdmittedSource,
+    inherited: DialectContext,
+    kind: RootKind,
+    request: &Request,
+    options: &Options,
+    session: &mut SourceSession,
+) -> Result<LinkedExpansion> {
+    let linked = SourceLinker {
+        search_paths: request.search_paths.clone(),
+        dialect: inherited.language,
+    }
+    .link_admitted_with_separator(
+        source,
+        kind,
+        LinkLimits {
+            output_bytes: options.output_bytes,
+        },
+        inherited.separator,
+        session,
+    )?;
+    project_expansion(linked, kind, None, session.budget())
+}
+
+fn project_expansion(
+    linked: LinkedSource,
+    kind: RootKind,
+    mapped: Option<&[OriginLine]>,
+    budget: &WorkBudget,
+) -> Result<LinkedExpansion> {
+    let root = linked.visits.first().context("missing root source visit")?;
+    let context = DialectContext {
+        language: root.dialect,
+        separator: root.separator,
+    };
+    let mut statements = Vec::new();
+    let mut origins = Vec::new();
+    for row in linked.logical_statements(kind, budget)? {
+        let (statement, origin) = project_linked_row(&linked, row, kind, mapped, budget)?;
+        statements.push(statement);
+        origins.push(origin);
+    }
+    let mut sources = BTreeSet::new();
+    for visit in &linked.visits {
+        let name = display_path(&visit.path);
+        budget.charge(Resource::EmittedBytes, name.len())?;
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        sources.insert(name);
+    }
+    Ok(LinkedExpansion {
+        context,
+        statements,
+        sources,
+        origins,
+        graph: SourceGraph {
+            visits: linked.visits,
+            scopes: linked.scopes,
+            data_sources: Vec::new(),
+        },
+    })
+}
+
+fn project_linked_row(
+    linked: &LinkedSource,
+    row: SourceStatement,
+    kind: RootKind,
+    mapped: Option<&[OriginLine]>,
+    budget: &WorkBudget,
+) -> Result<(ScopedStatement, OriginLine)> {
+    let first = linked
+        .origin(row.first_line)
+        .context("missing logical source origin")?;
+    let last = linked
+        .origin(row.last_line)
+        .context("missing continuation source origin")?;
+    ensure!(
+        first.visit == last.visit,
+        "logical statement crosses source visits"
+    );
+    let visit = linked
+        .visits
+        .get(first.visit)
+        .context("missing source visit")?;
+    let text = if row.text.trim_ascii_start().starts_with(b"*") {
+        String::from_utf8_lossy(&row.text).into_owned()
+    } else {
+        String::from_utf8(row.text).with_context(|| {
+            format!(
+                "{}:{}: invalid source encoding",
+                first.path.display(),
+                first.line
+            )
+        })?
+    };
+    if kind != RootKind::Deck || row.first_line != 1 {
+        ensure!(
+            !matches!(
+                analysis_plan::command(&text).as_str(),
+                ".CONTROL" | ".ENDC" | ".FILE" | ".ENDF"
+            ),
+            "unsupported standalone SPICE command at {}:{}: {text}",
+            first.path.display(),
+            first.line
+        );
+    }
+    let (path, first_line, last_line) = if let Some(mapped) = mapped {
+        let start = mapped
+            .get(row.first_line - 1)
+            .context("missing mapped source origin")?;
+        let end = mapped
+            .get(row.last_line - 1)
+            .context("missing mapped continuation origin")?;
+        ensure!(
+            start.source == end.source && end.last_line >= start.last_line,
+            "logical source span crosses schematic resources"
+        );
+        (&start.source, start.line, end.last_line)
+    } else {
+        (&first.path, first.line, last.line)
+    };
+    let source = display_path(path);
+    budget.charge(Resource::GeneratedNodes, 2)?;
+    budget.charge(
+        Resource::EmittedBytes,
+        path.as_os_str()
+            .len()
+            .saturating_add(source.len())
+            .saturating_add(text.len()),
+    )?;
+    let statement = ScopedStatement {
+        source,
+        context: DialectContext {
+            language: visit.dialect,
+            separator: visit.separator,
+        },
+        first_line,
+        last_line,
+        text,
+    };
+    let origin = OriginLine {
+        source: path.clone(),
+        line: first_line,
+        last_line,
+        linked: Some(LinkedLocation {
+            visit: first.visit,
+            scope: first.scope,
+        }),
+    };
+    Ok((statement, origin))
+}
+
 #[derive(Default)]
 struct DeckOptions {
+    root_language: SourceDialect,
+    temperature_sweep: bool,
+    swept_root_parameters: BTreeSet<String>,
     nominal_temperature: bool,
     temperature: bool,
     depth: usize,
@@ -41,6 +247,36 @@ struct DeckOptions {
     xmult_in_exp: Option<bool>,
     mos: mos::Options,
     model_target: ModelTarget,
+}
+
+impl DeckOptions {
+    const fn default_temperature(&self) -> f64 {
+        if matches!(self.root_language, SourceDialect::Hspice) {
+            25.
+        } else {
+            27.
+        }
+    }
+
+    fn observe_root_policy(&mut self, statement: &ScopedStatement) -> Result<()> {
+        if statement.context.language != self.root_language {
+            return Ok(());
+        }
+        let command = analysis_plan::command(&statement.text);
+        if matches!(command.as_str(), ".OPTION" | ".OPTIONS" | ".OPT") {
+            let tail = statement
+                .text
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, tail)| tail);
+            for field in parse_parameter_fields(tail, &[])? {
+                self.nominal_temperature |= field.name.eq_ignore_ascii_case("TNOM");
+                self.temperature |= field.name.eq_ignore_ascii_case("TEMP");
+            }
+        } else if command == ".TEMP" {
+            self.temperature = true;
+        }
+        Ok(())
+    }
 }
 
 fn normalize_options(text: &str, state: &mut DeckOptions, budget: &WorkBudget) -> Result<String> {
@@ -191,6 +427,7 @@ fn controlled_value_start(
     text: &str,
     ranges: &[std::ops::Range<usize>],
     kind: u8,
+    language: SourceDialect,
 ) -> Result<usize> {
     let token = |index: usize| ranges.get(index).map_or("", |range| &text[range.clone()]);
     let mode = token(3).to_ascii_uppercase();
@@ -224,6 +461,23 @@ fn controlled_value_start(
             .context("missing HSPICE controlled expression")?
             .start);
     }
+    if mode == "LAPLACE" && language == SourceDialect::Hspice && matches!(kind, b'E' | b'G') {
+        return Ok(ranges
+            .get(6)
+            .context("missing HSPICE Laplace coefficients")?
+            .start);
+    }
+    if language == SourceDialect::Hspice {
+        // Vendor DELTA is an absolute input-domain width and SMOOTH=2
+        // preserves the supplied knots. Native TABLE has a different law.
+        // Do not let unqualified PWL forms reach native interpretation.
+        ensure!(
+            !["PWL", "NPWL", "PPWL", "AND", "NAND", "OR", "NOR"]
+                .iter()
+                .any(|name| mode == *name || mode.starts_with(&format!("{name}("))),
+            "HSPICE controlled PWL requires qualified DELTA/SMOOTH semantics"
+        );
+    }
     ensure!(
         ![
             "TABLE", "LAPLACE", "FREQ", "VCR", "VCCAP", "CCCR", "CCCAP", "DELAY"
@@ -245,6 +499,7 @@ fn controlled_value_start(
 /// named 1x is legal and is not a one-mega engineering literal.
 fn map_values(
     text: &str,
+    language: SourceDialect,
     limit: usize,
     budget: &WorkBudget,
     mut map: impl FnMut(&str, usize) -> Result<String>,
@@ -301,13 +556,25 @@ fn map_values(
         _ if command.starts_with('.') => return Ok(text.to_owned()),
         _ => match command.as_bytes().first() {
             Some(b'X') => assignment_start(),
-            Some(b'M') => start(6),
+            Some(b'M' | b'S') => start(6),
             Some(b'R' | b'C' | b'L' | b'V' | b'I' | b'B') => start(3),
-            Some(kind @ (b'E'..=b'H')) => controlled_value_start(text, &ranges, *kind)?,
+            Some(kind @ (b'E'..=b'H')) => controlled_value_start(text, &ranges, *kind, language)?,
             Some(b'D') => start(4),
+            Some(b'W' | b'J') => start(5),
+            Some(b'K') => ranges.last().map_or(text.len(), |range| range.start),
             _ => text.len(),
         },
     };
+    map_value_tail(text, offset, limit, budget, map)
+}
+
+fn map_value_tail(
+    text: &str,
+    offset: usize,
+    limit: usize,
+    budget: &WorkBudget,
+    mut map: impl FnMut(&str, usize) -> Result<String>,
+) -> Result<String> {
     let mut output = text[..offset].to_owned();
     let mapped = map(&text[offset..], limit.saturating_sub(offset))?;
     budget.charge(
@@ -404,42 +671,25 @@ fn lower_parameter_functions(
     Ok(Some(output))
 }
 
-fn lower_card(
+fn validate_diode_geometry(text: &str, fields: &[std::ops::Range<usize>]) -> Result<()> {
+    for field in fields.iter().skip(4) {
+        let token = &text[field.clone()];
+        ensure!(
+            !["W", "L", "LM", "LP", "WM", "WP", "THERMAL"]
+                .iter()
+                .any(|name| token.eq_ignore_ascii_case(name)),
+            "geometric or thermal HSPICE diode instance is not qualified"
+        );
+    }
+    Ok(())
+}
+
+fn validate_device(
+    command: &str,
     text: &str,
-    context: DialectContext,
-    state: &mut DeckOptions,
-    limit: usize,
-    budget: &WorkBudget,
-) -> Result<String> {
-    let text = text.trim();
-    if text.is_empty() || text.starts_with('*') {
-        return Ok(text.to_owned());
-    }
-    let command = analysis_plan::command(text);
-    let hspice = context.language == SourceDialect::Hspice;
-    let fields = statement_token_spans(text)?;
-    if command == ".SUBCKT" {
-        state.depth += 1;
-        budget.check_depth(state.depth)?;
-    } else if command == ".ENDS" {
-        state.depth = state.depth.checked_sub(1).context("unmatched .ENDS")?;
-    }
-    if state.depth > 0
-        && (matches!(command.as_str(), ".OPTION" | ".OPTIONS" | ".OPT")
-            || matches!(command.as_str(), ".OP" | ".DC" | ".AC" | ".TRAN" | ".TEMP"))
-    {
-        bail!("HSPICE scoped parameters/options require hierarchy lowering");
-    }
-    if command == ".FUNC" {
-        let tail = text
-            .split_once(char::is_whitespace)
-            .context("empty function declaration")?
-            .1;
-        budget.charge(Resource::ScannedBytes, tail.len())?;
-        let (signature, body) = parse_function_signature(tail)?;
-        budget.charge(Resource::GeneratedNodes, signature.formals.len())?;
-        return lower_function(&signature, body, context, limit, budget);
-    }
+    fields: &[std::ops::Range<usize>],
+    language: SourceDialect,
+) -> Result<()> {
     if !command.starts_with('.') {
         let kind = command.as_bytes()[0];
         ensure!(
@@ -457,21 +707,95 @@ fn lower_card(
                     | b'X'
                     | b'D'
                     | b'M'
-            ),
+            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q')
+                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
+                || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
         );
-        if kind == b'D' {
-            for field in fields.iter().skip(4) {
-                let token = &text[field.clone()];
-                ensure!(
-                    !["W", "L", "LM", "LP", "WM", "WP", "THERMAL"]
-                        .iter()
-                        .any(|name| token.eq_ignore_ascii_case(name)),
-                    "geometric or thermal HSPICE diode instance is not qualified"
-                );
-            }
+        if language == SourceDialect::Hspice && kind == b'D' {
+            validate_diode_geometry(text, fields)?;
         }
     }
+    Ok(())
+}
+
+fn lower_card(
+    text: &str,
+    context: DialectContext,
+    state: &mut DeckOptions,
+    limit: usize,
+    budget: &WorkBudget,
+) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('*') {
+        return Ok(text.to_owned());
+    }
+    let command = analysis_plan::command(text);
+    let hspice = context.language == SourceDialect::Hspice;
+    ensure!(
+        matches!(
+            context.language,
+            SourceDialect::Hspice
+                | SourceDialect::Pspice
+                | SourceDialect::Simetrix
+                | SourceDialect::Ltspice
+        ),
+        "foreign source dialect {:?} requires physical occurrence lowering",
+        context.language
+    );
+    let fields = statement_token_spans(text)?;
+    if command == ".SUBCKT" {
+        state.depth += 1;
+        budget.check_depth(state.depth)?;
+    } else if command == ".ENDS" {
+        state.depth = state.depth.checked_sub(1).context("unmatched .ENDS")?;
+    }
+    if state.depth > 0
+        && (matches!(command.as_str(), ".OPTION" | ".OPTIONS" | ".OPT")
+            || matches!(command.as_str(), ".OP" | ".DC" | ".AC" | ".TRAN" | ".TEMP"))
+    {
+        bail!("HSPICE scoped parameters/options require hierarchy lowering");
+    }
+    if matches!(
+        context.language,
+        SourceDialect::Pspice | SourceDialect::Ltspice
+    ) {
+        validate_device(&command, text, &fields, context.language)?;
+        ensure!(
+            !command.starts_with('.')
+                || matches!(
+                    command.as_str(),
+                    ".PARAM"
+                        | ".FUNC"
+                        | ".SUBCKT"
+                        | ".ENDS"
+                        | ".GLOBAL"
+                        | ".END"
+                        | ".IC"
+                        | ".NODESET"
+                )
+                || context.language == SourceDialect::Ltspice && command == ".BACKANNO"
+                || context.language == state.root_language
+                    && matches!(
+                        command.as_str(),
+                        ".OPTIONS" | ".OPTION" | ".OPT" | ".TEMP" | ".OP" | ".DC" | ".AC" | ".TRAN"
+                    ),
+            "unqualified {:?} directive in occurrence-bound deck {command}",
+            context.language,
+        );
+        return Ok(text.to_owned());
+    }
+    if command == ".FUNC" {
+        let tail = text
+            .split_once(char::is_whitespace)
+            .context("empty function declaration")?
+            .1;
+        budget.charge(Resource::ScannedBytes, tail.len())?;
+        let (signature, body) = parse_function_signature(tail)?;
+        budget.charge(Resource::GeneratedNodes, signature.formals.len())?;
+        return lower_function(&signature, body, context, limit, budget);
+    }
+    validate_device(&command, text, &fields, context.language)?;
     let mut source = match command.as_str() {
         ".OPTION" | ".OPTIONS" | ".OPT" if hspice => normalize_options(text, state, budget)?,
         ".TEMP" => {
@@ -486,11 +810,16 @@ fn lower_card(
         | ".TRAN" | ".IC" | ".NODESET" => text.to_owned(),
         ".MODEL" => bail!("model selection requires a qualified native mapping"),
         _ if command.starts_with('.') => bail!("unqualified HSPICE directive {command}"),
-        _ => lower_source(text)?,
+        _ if hspice => lower_source(text)?,
+        _ => text.to_owned(),
     };
-    source = map_values(&source, limit, budget, |value, remaining| {
-        lower_spice_expression(value, context, remaining, budget)
-    })?;
+    source = map_values(
+        &source,
+        context.language,
+        limit,
+        budget,
+        |value, remaining| lower_spice_expression(value, context, remaining, budget),
+    )?;
     if matches!(command.as_str(), ".OP" | ".DC" | ".AC" | ".TRAN") {
         source = analysis::lower(&source)?;
     }
@@ -505,10 +834,12 @@ fn depletion_mode(
     for statement in statements {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        if !matches!(
-            analysis_plan::command(&statement.text).as_str(),
-            ".OPTION" | ".OPTIONS" | ".OPT"
-        ) {
+        if statement.context.language != SourceDialect::Hspice
+            || !matches!(
+                analysis_plan::command(&statement.text).as_str(),
+                ".OPTION" | ".OPTIONS" | ".OPT"
+            )
+        {
             continue;
         }
         let tail = statement
@@ -533,12 +864,21 @@ fn depletion_mode(
     Ok(mode.unwrap_or(2))
 }
 
-type LoweredExpansion = (
-    Vec<u8>,
-    Vec<crate::OriginLine>,
-    Vec<model_preprocess_simplis::source_dialect::model_mapping::ModelSelection>,
-    DeckOptions,
-);
+type SelectedModels = BTreeMap<usize, ModelSelection>;
+
+struct LoweredExpansion {
+    bytes: Vec<u8>,
+    origins: Vec<crate::OriginLine>,
+    contexts: Vec<DialectContext>,
+    /// Keys index the emitted logical source rows before occurrence binding.
+    selections: SelectedModels,
+    transfers: BTreeMap<usize, ControlledTransfer>,
+    waveforms: BTreeMap<usize, PreparedWaveform>,
+    native_functions: BTreeSet<String>,
+    device_identities: Vec<DeviceIdentity>,
+    passes: Vec<NormalizationPass>,
+    state: DeckOptions,
+}
 
 fn append_lowered_line(
     bytes: &mut Vec<u8>,
@@ -560,79 +900,139 @@ fn append_lowered_line(
     Ok(())
 }
 
-fn lower_expansion(
-    statements: &[model_preprocess_simplis::source_dialect::ScopedStatement],
-    input_origins: Vec<crate::OriginLine>,
+// These commands select circuit-wide policies, not electrical declarations
+// local to a resource. A foreign language override or an independent catalog
+// cannot silently acquire authority over the receiving deck's analysis.
+fn root_policy(text: &str) -> bool {
+    let command = analysis_plan::command(text);
+    analysis_plan::tracked(&command) && !matches!(command.as_str(), ".IC" | ".NODESET")
+}
+
+fn validate_policy(
+    statement: &ScopedStatement,
+    root_language: SourceDialect,
+    independent_catalog: bool,
+) -> Result<()> {
+    ensure!(
+        !root_policy(&statement.text)
+            || (!independent_catalog && statement.context.language == root_language),
+        "{}:{}: circuit-wide policy belongs to the {root_language:?} root deck, not {:?} {}",
+        statement.source,
+        statement.first_line,
+        statement.context.language,
+        if independent_catalog {
+            "catalog resource"
+        } else {
+            "resource"
+        }
+    );
+    Ok(())
+}
+
+fn validate_root_policies(
+    statements: &[ScopedStatement],
+    root_language: SourceDialect,
+    budget: &WorkBudget,
+) -> Result<()> {
+    for statement in statements.iter().skip(1) {
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        validate_policy(statement, root_language, false)?;
+    }
+    Ok(())
+}
+
+fn lower_model_declaration(
+    statement: &ScopedStatement,
+    scope: &[String],
+    dcap: u8,
     target: ModelTarget,
     limit: usize,
     budget: &WorkBudget,
-) -> Result<LoweredExpansion> {
-    let dcap = depletion_mode(
-        statements.get(1..).context("missing HSPICE deck title")?,
-        budget,
-    )?;
-    ensure!(
-        statements.len() == input_origins.len(),
-        "HSPICE statement origin mismatch"
-    );
-    let mut selections = Vec::new();
-    let mut scope = Vec::new();
-    let mut bytes = Vec::new();
-    let mut origins = Vec::new();
-    let mut state = DeckOptions {
-        model_target: target,
-        ..DeckOptions::default()
-    };
-    for (index, (statement, origin)) in statements.iter().zip(input_origins).enumerate() {
-        budget.charge(Resource::Statements, 1)?;
-        budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        if index != 0
-            && statement.context.language == SourceDialect::Hspice
-            && analysis_plan::command(&statement.text) == ".PARAM"
+) -> Result<(String, Option<ModelSelection>)> {
+    match statement.context.language {
+        SourceDialect::Pspice => Ok((statement.text.clone(), None)),
+        SourceDialect::Ltspice => Ok((
+            statement.text.clone(),
+            Some(ModelSelection::from_ltspice(statement, scope, budget)?),
+        )),
+        SourceDialect::Simetrix => {
+            let (text, selection) = simetrix::lower_model(statement, scope, limit, budget)?;
+            Ok((text, Some(selection)))
+        }
+        _ => {
+            let (text, selection) = models::lower(statement, scope, dcap, target, limit, budget)?;
+            Ok((text, Some(selection)))
+        }
+    }
+}
+
+struct ExpansionBuilder<'a> {
+    output: LoweredExpansion,
+    scope: Vec<String>,
+    dcap: u8,
+    limit: usize,
+    budget: &'a WorkBudget,
+}
+
+impl ExpansionBuilder<'_> {
+    fn append(&mut self, text: &str, context: DialectContext, origin: OriginLine) -> Result<()> {
+        append_lowered_line(
+            &mut self.output.bytes,
+            &mut self.output.origins,
+            text,
+            origin,
+            self.limit,
+            self.budget,
+        )?;
+        self.output.contexts.push(context);
+        Ok(())
+    }
+
+    fn lower_statement(&mut self, statement: &ScopedStatement, origin: OriginLine) -> Result<()> {
+        let remaining = self.limit.saturating_sub(self.output.bytes.len());
+        let command = analysis_plan::command(&statement.text);
+        if statement.context.language == SourceDialect::Hspice
+            && command == ".PARAM"
             && let Some(lines) = lower_parameter_functions(
                 &statement.text,
                 statement.context,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| format!("{}:{}", statement.source, statement.first_line))?
+                remaining,
+                self.budget,
+            )?
         {
             for line in lines {
-                budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
-                append_lowered_line(
-                    &mut bytes,
-                    &mut origins,
-                    &line,
-                    origin.clone(),
-                    limit,
-                    budget,
-                )?;
+                self.budget
+                    .charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
+                self.append(&line, statement.context, origin.clone())?;
             }
-            continue;
+            return Ok(());
         }
-        let text = if index == 0 {
-            // Native ngspice may expand resource directives before discarding
-            // the title. Protect the title without changing its source span.
-            if statement.text.trim_start().starts_with('.') {
-                format!("* {}", statement.text)
-            } else {
-                statement.text.clone()
-            }
-        } else if analysis_plan::command(&statement.text) == ".MODEL" {
-            let (text, selection) = models::lower(
+        let text = if command == ".MODEL" {
+            let (mut text, selection) = lower_model_declaration(
                 statement,
-                &scope,
-                dcap,
-                target,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| format!("{}:{}", statement.source, statement.first_line))?;
-            selections.push(selection);
+                &self.scope,
+                self.dcap,
+                self.output.state.model_target,
+                remaining,
+                self.budget,
+            )?;
+            if let Some(mut selection) = selection {
+                if selection.context.language == SourceDialect::Hspice
+                    && self.output.state.root_language != SourceDialect::Hspice
+                    && !self.output.state.nominal_temperature
+                {
+                    text =
+                        projection::nominal_temperature(&text, SourceDialect::Hspice, self.budget)?;
+                }
+                selection.linked = origin.linked;
+                self.output
+                    .selections
+                    .insert(self.output.origins.len(), selection);
+            }
             text
         } else {
-            match analysis_plan::command(&statement.text).as_str() {
-                ".SUBCKT" => scope.push(
+            match command.as_str() {
+                ".SUBCKT" => self.scope.push(
                     statement
                         .text
                         .split_whitespace()
@@ -641,33 +1041,114 @@ fn lower_expansion(
                         .to_owned(),
                 ),
                 ".ENDS" => {
-                    scope.pop().context("unmatched .ends")?;
+                    self.scope.pop().context("unmatched .ends")?;
                 }
                 _ => (),
             }
             lower_card(
                 &statement.text,
                 statement.context,
-                &mut state,
-                limit.saturating_sub(bytes.len()),
-                budget,
-            )
-            .with_context(|| {
-                format!(
-                    "{}:{}-{}",
-                    statement.source, statement.first_line, statement.last_line
-                )
-            })?
+                &mut self.output.state,
+                remaining,
+                self.budget,
+            )?
         };
-        append_lowered_line(&mut bytes, &mut origins, &text, origin, limit, budget)?;
+        self.append(&text, statement.context, origin)
     }
-    ensure!(state.depth == 0, "unclosed HSPICE subcircuit");
-    Ok((bytes, origins, selections, state))
+}
+
+fn lower_expansion(
+    statements: &[ScopedStatement],
+    input_origins: Vec<OriginLine>,
+    target: ModelTarget,
+    sweep_targets: Vec<model_analysis_plan::sweep::SweepTarget>,
+    limit: usize,
+    budget: &WorkBudget,
+) -> Result<LoweredExpansion> {
+    let root_language = statements
+        .first()
+        .context("missing deck title")?
+        .context
+        .language;
+    validate_root_policies(statements, root_language, budget)?;
+    let dcap = depletion_mode(
+        statements.get(1..).context("missing HSPICE deck title")?,
+        budget,
+    )?;
+    ensure!(
+        statements.len() == input_origins.len(),
+        "HSPICE statement origin mismatch"
+    );
+    let mut builder = ExpansionBuilder {
+        output: LoweredExpansion {
+            bytes: Vec::new(),
+            origins: Vec::new(),
+            contexts: Vec::new(),
+            selections: SelectedModels::new(),
+            transfers: BTreeMap::new(),
+            waveforms: BTreeMap::new(),
+            native_functions: BTreeSet::new(),
+            device_identities: Vec::new(),
+            passes: Vec::new(),
+            state: DeckOptions {
+                model_target: target,
+                root_language,
+                temperature_sweep: sweep_targets
+                    .contains(&model_analysis_plan::sweep::SweepTarget::Temperature),
+                swept_root_parameters: sweep_targets
+                    .into_iter()
+                    .filter_map(|target| match target {
+                        model_analysis_plan::sweep::SweepTarget::Parameter { name } => {
+                            Some(name.to_ascii_lowercase())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                ..DeckOptions::default()
+            },
+        },
+        scope: Vec::new(),
+        dcap,
+        limit,
+        budget,
+    };
+    for statement in statements.iter().skip(1) {
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        builder.output.state.observe_root_policy(statement)?;
+    }
+    for (index, (statement, origin)) in statements.iter().zip(input_origins).enumerate() {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        if index == 0 {
+            // Native ngspice can process directives before discarding the title.
+            let text = if statement.text.trim_start().starts_with('.') {
+                format!("* {}", statement.text)
+            } else {
+                statement.text.clone()
+            };
+            builder.append(&text, statement.context, origin)?;
+        } else {
+            builder
+                .lower_statement(statement, origin)
+                .with_context(|| {
+                    format!(
+                        "{}:{}-{}",
+                        statement.source, statement.first_line, statement.last_line
+                    )
+                })?;
+        }
+    }
+    ensure!(
+        builder.output.state.depth == 0,
+        "unclosed HSPICE subcircuit"
+    );
+    Ok(builder.output)
 }
 
 fn add_catalog(
     statements: &mut Vec<model_preprocess_simplis::source_dialect::ScopedStatement>,
     origins: &mut Vec<crate::OriginLine>,
+    graph: &mut SourceGraph,
     members: Vec<(std::borrow::Cow<'_, crate::ParsedLibrary>, String)>,
     limit: usize,
     budget: &WorkBudget,
@@ -685,8 +1166,13 @@ fn add_catalog(
         if !seen.insert(member.source_id().to_owned()) {
             continue;
         }
-        for statement in member.scoped_statements() {
+        let admitted = member.source_graph();
+        let remap = admitted
+            .map(|source| graph.append_root(&source.graph, budget))
+            .transpose()?;
+        for (index, statement) in member.scoped_statements().iter().enumerate() {
             budget.charge(Resource::Statements, 1)?;
+            validate_policy(statement, SourceDialect::Hspice, true)?;
             budget.charge(Resource::ScannedBytes, statement.text.len())?;
             size = size.saturating_add(statement.text.len()).saturating_add(1);
             ensure!(
@@ -695,11 +1181,23 @@ fn add_catalog(
             );
             budget.charge(Resource::GeneratedNodes, 1)?;
             budget.charge(Resource::EmittedBytes, statement.source.len())?;
+            let location = if let (Some(source), Some(remap)) = (admitted, &remap) {
+                Some(
+                    remap.location(
+                        *source
+                            .locations
+                            .get(index)
+                            .context("missing catalog statement location")?,
+                    )?,
+                )
+            } else {
+                None
+            };
             linked_origins.push(crate::OriginLine {
                 source: std::path::PathBuf::from(&statement.source),
                 line: statement.first_line,
                 last_line: statement.last_line,
-                linked: None,
+                linked: location,
             });
             linked.push(statement.clone_with_budget(budget)?);
         }
@@ -715,6 +1213,108 @@ fn add_catalog(
     Ok(())
 }
 
+fn insert_root_defaults(
+    bytes: &mut Vec<u8>,
+    origins: &mut Vec<OriginLine>,
+    dialects: &mut Vec<SourceDialect>,
+    state: &DeckOptions,
+    path: &std::path::Path,
+    limit: usize,
+    budget: &WorkBudget,
+) -> Result<()> {
+    if state.root_language != SourceDialect::Hspice {
+        return Ok(());
+    }
+    // HSPICE defaults to 25 C for both device nominal and analysis
+    // temperatures. Native ngspice defaults to 27 C.
+    let mut defaults = Vec::new();
+    if !state.nominal_temperature {
+        defaults.push(".options TNOM=25\n");
+    }
+    if !state.temperature {
+        defaults.push(".temp 25\n");
+    }
+    let insertion = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .context("missing HSPICE deck title")?
+        + 1;
+    let synthetic = crate::OriginLine {
+        source: path.to_owned(),
+        line: 0,
+        last_line: 0,
+        linked: None,
+    };
+    let default_text = defaults.concat();
+    ensure!(
+        bytes.len().saturating_add(default_text.len()) <= limit,
+        "standalone SPICE output byte budget exceeded"
+    );
+    budget.charge(Resource::EmittedBytes, default_text.len())?;
+    budget.charge(Resource::GeneratedNodes, defaults.len())?;
+    budget.charge(
+        Resource::EmittedBytes,
+        path.as_os_str().len().saturating_mul(defaults.len()),
+    )?;
+    bytes.splice(insertion..insertion, default_text.bytes());
+    origins.splice(1..1, std::iter::repeat_n(synthetic, defaults.len()));
+    dialects.splice(
+        1..1,
+        std::iter::repeat_n(SourceDialect::Native, defaults.len()),
+    );
+    Ok(())
+}
+
+// Resolve data against the receiving simulation root, after catalog graphs
+// have been composed. Replay stores these numeric clauses, never a pathname
+// that could reopen a mutable resource.
+fn admit_waveform_data(expansion: &mut LinkedExpansion, session: &mut SourceSession) -> Result<()> {
+    use model_normalize_ngspice::linked_source::SourceOrigin;
+    let root = expansion
+        .graph
+        .visits
+        .first()
+        .context("missing simulation root")?
+        .path
+        .clone();
+    for (statement, origin) in expansion
+        .statements
+        .iter_mut()
+        .zip(&expansion.origins)
+        .skip(1)
+    {
+        session.budget().charge(Resource::EvaluationSteps, 1)?;
+        if statement.context.language != SourceDialect::Ltspice {
+            continue;
+        }
+        let Some(location) = origin.linked else {
+            // Generated catalog source has no admitted filesystem identity.
+            continue;
+        };
+        let visit = expansion
+            .graph
+            .visits
+            .get(location.visit)
+            .context("missing waveform source visit")?;
+        let reference = SourceOrigin {
+            path: visit.path.clone(),
+            line: origin.line,
+            visit: location.visit,
+            scope: location.scope,
+        };
+        if let Some(text) = model_normalize_ngspice::ltspice::admit_waveform_data(
+            &statement.text,
+            &root,
+            &reference,
+            session,
+            &mut expansion.graph.data_sources,
+        )? {
+            statement.text = text;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     root: &AdmittedSource,
     request: &Request,
@@ -722,103 +1322,221 @@ pub(super) fn prepare(
     cancellation: &Cancellation,
     session: &mut SourceSession,
 ) -> Result<PreparedBundle> {
-    let mut expansion = SourceExpansion::new(session, request, options);
-    let context = expansion.expand(root, HSPICE, RootKind::Deck, None)?;
-    let SourceExpansion {
+    let LinkedExpansion {
+        context,
         mut statements,
         mut origins,
+        mut graph,
         ..
-    } = expansion;
+    } = linked_resource(root, HSPICE, RootKind::Deck, request, options, session)?;
+    ensure!(
+        context.language == SourceDialect::Hspice,
+        "HSPICE deck requires HSPICE root analysis policy, got {:?}",
+        context.language
+    );
     let members = super::catalog_members(request, options, cancellation, session, context)?;
     let budget = session.budget();
     add_catalog(
         &mut statements,
         &mut origins,
+        &mut graph,
         members,
         options.output_bytes,
         budget,
     )?;
-    let original = analysis::original_statements(&statements, &origins, budget)?;
-    let targets = analysis::RootTargets::collect(
-        statements.iter().map(|statement| statement.text.as_str()),
+    let mut expansion = LinkedExpansion {
+        context,
+        statements,
+        origins,
+        graph,
+        sources: BTreeSet::new(),
+    };
+    admit_waveform_data(&mut expansion, session)?;
+    prepare_expansion(
+        &root.path,
+        request.format,
+        expansion,
+        options,
+        None,
+        session.budget(),
+    )
+}
+
+/// Route a native-admitted foreign-root deck through the same occurrence
+/// compiler without replacing its source-specific analysis capture.
+pub fn prepare_foreign_root(
+    root: &std::path::Path,
+    format: crate::InputFormat,
+    mut linked: LinkedSource,
+    origins: &[OriginLine],
+    options: &Options,
+    session: &mut SourceSession,
+) -> Result<PreparedBundle> {
+    let budget = session.budget();
+    let root_language = linked
+        .visits
+        .first()
+        .context("missing root source visit")?
+        .dialect;
+    ensure!(
+        matches!(
+            root_language,
+            SourceDialect::Pspice | SourceDialect::Ltspice
+        ),
+        "unqualified mixed occurrence root {root_language:?}"
+    );
+    // Check foreign global directives before the root analysis pass can
+    // neutralize their electrical spelling.
+    for row in linked
+        .logical_statements(RootKind::Deck, budget)?
+        .into_iter()
+        .skip(1)
+    {
+        let (statement, _) =
+            project_linked_row(&linked, row, RootKind::Deck, Some(origins), budget)?;
+        validate_policy(&statement, root_language, false)?;
+    }
+    let captured = analysis_plan::source_capture::capture_linked(
+        &mut linked,
+        RootKind::Deck,
+        origins,
         budget,
     )?;
-    let (mut bytes, mut origins, selections, state) = lower_expansion(
+    let mut expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
+    admit_waveform_data(&mut expansion, session)?;
+    let budget = session.budget();
+    let recipe = model_sweep::RecipeInput::capture(
+        root,
+        format,
+        &expansion,
+        captured.as_ref(),
+        options.model_target,
+        budget,
+    )?;
+    let mut bundle = prepare_expansion(root, format, expansion, options, captured, budget)?;
+    if let Some(recipe) = recipe {
+        bundle.model_sweep_recipe = Some(Box::new(recipe.bind(&bundle, budget)?));
+    }
+    Ok(bundle)
+}
+
+fn captured_sweep_targets(
+    plan: Option<&analysis_plan::AnalysisPlan>,
+) -> impl Iterator<Item = &model_analysis_plan::sweep::SweepTarget> {
+    use model_analysis_plan::Directive;
+    plan.into_iter()
+        .flat_map(|plan| plan.entries.iter())
+        .flat_map(|entry| {
+            let axes = match &entry.directive {
+                Directive::Sweep { axis } => std::slice::from_ref(axis),
+                Directive::DcSweep { axes } => axes.as_slice(),
+                _ => &[],
+            };
+            entry
+                .independent_axes
+                .iter()
+                .chain(axes)
+                .map(|axis| &axis.target)
+        })
+}
+
+fn prepare_expansion(
+    root: &std::path::Path,
+    format: crate::InputFormat,
+    expansion: LinkedExpansion,
+    options: &Options,
+    captured: Option<analysis_plan::AnalysisPlan>,
+    budget: &WorkBudget,
+) -> Result<PreparedBundle> {
+    let LinkedExpansion {
+        context,
+        statements,
+        origins,
+        graph,
+        ..
+    } = expansion;
+    let hspice = context.language == SourceDialect::Hspice;
+    let original = hspice
+        .then(|| analysis::original_statements(&statements, &origins, budget))
+        .transpose()?;
+    let targets = hspice
+        .then(|| {
+            analysis::RootTargets::collect(
+                statements.iter().map(|statement| statement.text.as_str()),
+                budget,
+            )
+        })
+        .transpose()?;
+    let sweep_targets = if let Some(targets) = &targets {
+        analysis::root_sweep_targets(&statements, targets, budget)?
+    } else {
+        captured_sweep_targets(captured.as_ref()).cloned().collect()
+    };
+    let lowered = lower_expansion(
         &statements,
         origins,
         options.model_target,
+        sweep_targets,
         options.output_bytes,
         budget,
     )?;
-    let bsim3;
-    {
-        (bytes, origins, bsim3) = hierarchy::bind(
+    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
+    let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = pspice::project(lowered, options.output_bytes, budget)?;
+    let hierarchy::BoundExpansion {
+        mut bytes,
+        mut origins,
+        mut dialects,
+        waveforms,
+        bsim3,
+        model_bindings,
+    } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
+    let LoweredExpansion {
+        selections,
+        state,
+        device_identities,
+        mut passes,
+        ..
+    } = lowered;
+    insert_root_defaults(
+        &mut bytes,
+        &mut origins,
+        &mut dialects,
+        &state,
+        root,
+        options.output_bytes,
+        budget,
+    )?;
+    let analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
+        let (electrical, plan) = analysis::extract(
             &bytes,
             &origins,
-            state.parhier.unwrap_or_default(),
-            state.xmult_in_exp.unwrap_or_default(),
-            &state.mos,
+            &original,
+            &targets,
+            &statements.first().context("missing deck title")?.text,
             options.output_bytes,
             budget,
         )?;
-
-        // HSPICE defaults to 25 C for both device nominal and analysis
-        // temperatures. Native ngspice defaults to 27 C.
-        let mut defaults = Vec::new();
-        if !state.nominal_temperature {
-            defaults.push(".options TNOM=25\n");
-        }
-        if !state.temperature {
-            defaults.push(".temp 25\n");
-        }
-        let insertion = bytes
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .context("missing HSPICE deck title")?
-            + 1;
-        let synthetic = crate::OriginLine {
-            source: root.path.clone(),
-            line: 0,
-            last_line: 0,
-            linked: None,
-        };
-        let default_text = defaults.concat();
-        ensure!(
-            bytes.len().saturating_add(default_text.len()) <= options.output_bytes,
-            "standalone SPICE output byte budget exceeded"
-        );
-        budget.charge(Resource::EmittedBytes, default_text.len())?;
-        budget.charge(Resource::GeneratedNodes, defaults.len())?;
-        budget.charge(
-            Resource::EmittedBytes,
-            root.path.as_os_str().len().saturating_mul(defaults.len()),
-        )?;
-        bytes.splice(insertion..insertion, default_text.bytes());
-        origins.splice(1..1, std::iter::repeat_n(synthetic, defaults.len()));
-    }
-    let (electrical, analysis_plan) = analysis::extract(
-        &bytes,
-        &origins,
-        &original,
-        &targets,
-        &statements
-            .first()
-            .context("missing HSPICE deck title")?
-            .text,
-        options.output_bytes,
-        budget,
-    )?;
-    bytes = models::resolve_breakdown(&electrical, RootKind::Deck, options.output_bytes, budget)?;
+        bytes = electrical;
+        plan
+    } else {
+        captured
+    };
     let mut bundle = native_bundle(
-        root.path.clone(),
-        request.format,
+        root.to_owned(),
+        format,
         RootKind::Deck,
-        NativeProjection::plain(&bytes, RootKind::Deck, budget)?,
+        NativeProjection::bound(&bytes, RootKind::Deck, &dialects, budget)?,
         &origins,
-        None,
+        Some(graph),
         budget,
     )?;
-    bundle.model_selections = selections;
+    bundle.model_selections = selections.into_values().collect();
+    bundle.model_bindings = model_bindings;
+    bundle.device_identities = device_identities;
+    bundle.waveforms.extend(waveforms);
+    passes.append(&mut bundle.normalization);
+    bundle.normalization = passes;
     bundle.bsim3 = bsim3;
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)

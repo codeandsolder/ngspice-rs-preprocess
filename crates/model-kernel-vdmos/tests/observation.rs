@@ -7,7 +7,6 @@ use model_normalize_ngspice::{model_card::parse_model_cards, vdmos_card::vdmos_l
 use std::{
     error::Error,
     io::Write,
-    path::Path,
     process::{Command, Stdio},
     sync::Arc,
 };
@@ -171,7 +170,7 @@ fn omission_and_native_power_default_are_not_conflated_with_zero() -> Result<()>
 }
 
 fn oracle(fixture: &str) -> Result<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let path = std::env::current_dir()?.join("tests/fixtures");
     let mut child = Command::new("ngspice")
         .args(["-b", "-n"])
         .current_dir(path)
@@ -292,7 +291,7 @@ fn independent_native_diagnostic_warning_oracle() -> Result<()> {
     ];
     for (fixture, polarity, vgs, vds, temperature) in fixtures {
         let output = oracle(fixture)?;
-        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let file = std::env::current_dir()?
             .join("tests/fixtures")
             .join(fixture);
         let cards = parse_model_cards(&std::fs::read(file)?)?;

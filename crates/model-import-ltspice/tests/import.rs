@@ -119,9 +119,7 @@ fn public_rc_schematic_matches_supplied_ltspice_netlist() -> Result<()> {
 
 #[test]
 fn synthetic_schematics_match_vendor_exports() -> Result<()> {
-    // Cargo runs integration tests in the package root; compile-time paths
-    // can refer to a different machine when using distributed compilation.
-    let fixtures = Path::new("tests/fixtures/vendor");
+    let fixtures = std::env::current_dir()?.join("tests/fixtures/vendor");
     let normalize = |text: &str| {
         let mut lines = text
             .lines()

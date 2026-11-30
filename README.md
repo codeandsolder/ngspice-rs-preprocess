@@ -115,7 +115,7 @@ origin. Local variables remain local, while promoted globals are visible to
 subsequently specialized subcircuits. Active model cards and aliases are emitted
 once at the declaration scope; occurrence-specific declarations are specialized
 with their caller's bindings. Merely adding a catalog member does not execute
-its root control program. The parsed-library v8 format preserves the selected
+its root control program. The parsed-library v9 format preserves the selected
 source program separately from its indexed declarations and retains physical
 source positions. Regenerate older parsed artifacts before using them.
 
@@ -177,7 +177,8 @@ Select `hspice-deck` explicitly; no ngspice compatibility flag is required.
 Raw linked includes and named library sections inherit the including
 resource's lexical dialect, unless a local source header overrides it.
 The compiler preserves the admitted logical statement's physical source
-span, including continuation lines. A compiled HSPICE library is neutral
+span, including continuation lines, and the shared source occurrence graph.
+A compiled HSPICE library is neutral
 source, not a prematurely lowered native include:
 
 ```sh
@@ -186,12 +187,20 @@ ngspice-rs-preprocess hspice-deck circuit.sp native --parsed-library catalog/lib
 ```
 
 Raw catalog members and compiled members use the same occurrence binding.
+The serialized catalog preserves resource visits, lexical scopes and logical
+statement locations; independent catalog admission roots are retained and
+scope indices remapped into the consuming deck. Graph topology participates
+in the catalog digest, while resource relocation does not.
 The root deck owns `PARHIER`, `XMULT_IN_EXP`, temperature defaults and
-model-selection policies. Source parameter and model aliases preserve
-electrical terminal names, nested multiplier products, and source spans.
-Mixed scalar/function `.PARAM` declarations and `.FUNC` macros use the same
-occurrence binding: `PARHIER` selects visible declarations, free symbols
-resolve in the calling occurrence and formals shadow parameters. Native
+model-selection policies. HSPICE definitions use its parameter precedence
+policy; PSpice definitions instead inherit root globals and bind private
+local declarations. SIMetrix definitions likewise see root declarations,
+with actual arguments evaluated in source order; LTspice definitions use
+local precedence. Actual expressions are evaluated in the calling occurrence. HSPICE X-call multipliers are distinct from PSpice X-call
+parameters named M. Source parameter and model aliases preserve electrical
+terminal names, nested multiplier products, and source spans. Mixed
+scalar/function `.PARAM` declarations and `.FUNC` macros use the same
+occurrence binding, with definition-specific visibility and formal shadowing. Native
 function aliases retain nested calls and electrical probes without expanding
 expression trees in the producer. Cyclic and out-of-scope calls are diagnosed.
 Native output retains qualified OP, source DC, AC and single-interval
@@ -202,23 +211,60 @@ ACM=12 junction mode. Geometry bins use source-order, lexical model-family
 resolution and half-open length/width intervals, with XLREF/XWREF and
 WNFLAG, rather than native fuzzy bin matching. Version-specific parameter
 inventories reject unknown fields instead of allowing a native parser to
-ignore them.
+ignore them. Differential E/G LAPLACE coefficient lists are lowered to the
+shared rational-transfer implementation in descending coefficient order,
+preserving lexical coefficient parameters, SCALE and G-source M. Foreign
+resource overrides and independently admitted catalogs cannot set the root
+deck's global analysis, temperature or option policies.
+
+PSpice and LTspice resource overrides use their existing qualified physical
+lowerers before occurrence specialization. PSpice junction/MOS, passive and
+switch identities and typed TABLE/FREQ/LAPLACE declarations are preserved
+through binding. LTspice series parasitics, intrinsic functions and symbolic
+source waveforms are projected once; waveform coordinates and passive-network
+coefficients are bound to each specialized occurrence. The emitted `pn_*`
+network contract defers topology to the solver, and electrical current reads
+retain the LTspice branch-or-sampled policy without changing other dialects. LTspice diode declarations retain ordered LEVEL
+setters for deferred consumer dispatch, rather than selecting a model from
+the final card spelling. Generated intrinsic bodies refer to native
+functions independently of source macro shadowing. Foreign implicit nominal
+temperatures remain distinct from HSPICE's root default. SIMetrix runtime
+intrinsics use the same source-specific lowering as standalone preparation,
+with helper names and temperature evaluation bound to the root analysis policy.
+Ordinary level-1/2/3 SIMetrix MOS models project absolute RG/RB resistance
+in the declaring model occurrence's parameter scope. The discrete level-17
+and qualified legacy level-7 signature use the same physical network
+emitter as standalone SIMetrix preparation, including nonlinear terminal
+charge and temperature-dependent drain resistance. Generated resistors
+retain instance multiplicity. Qualified PSpice and LTspice root decks can
+also consume these resources with their own analysis policies.
+
+Static physical decisions must not depend transitively on swept root
+parameters. This includes auxiliary MOS topology coefficients, HSPICE
+native geometry-bin selection and diode breakdown omission. A symbolic
+coefficient that remains in the emitted native equations is not rejected
+merely because it varies. Candidate-dependent topology or model selection
+requires candidate re-preparation; the producer diagnoses unsupported
+static decisions rather than freezing their nominal value.
+
 
 For a consumer implementing prepared-model ABI v6, explicitly select
 `--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
 CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
 mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
-v16). The default `native-ngspice` target continues to reject these cards.
+v18). The default `native-ngspice` target continues to reject these cards.
 Recipes retain the source expressions, lexical model alternatives, and
 elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
 against the current simulation parameter snapshot and produces the physical
 artifacts. A native ngspice executable cannot consume the prepared anchors.
 See [MOS junction preparation](docs/mos-junctions.md) for qualification limits.
 
-This is not blanket HSPICE equivalence. Other physical variants,
-non-HSPICE model cards inside an overridden resource,
-controlled transfer extensions, statistical or multi-interval analyses
-and unqualified output directives are diagnosed rather than guessed.
+This is not blanket HSPICE equivalence. Unqualified physical variants,
+other unqualified SIMetrix model families, HSPICE controlled PWL smoothing
+and FREQ response, and unqualified analysis/output policies are diagnosed
+rather than guessed. The remaining consumer contracts include
+[LTspice diode dispatch #258](https://github.com/codeandsolder/ngspice-rs-fast/issues/258)
+and [HSPICE FREQ #307](https://github.com/codeandsolder/ngspice-rs-fast/issues/307).
 See issues [#68](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/68),
 [#69](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/69),
 [#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70)
@@ -241,7 +287,7 @@ are qualified. The source-language header controls expression and
 lexical semantics independently of model selection. The mapping table is
 shared across the deck's admitted includes; indexed catalog libraries
 cannot independently introduce global selection directives. Include such
-resources explicitly instead. Parsed-library format v8 retains projected
+resources explicitly instead. Parsed-library format v9 retains projected
 source statements so that a catalog can be selected again under a new
 request's mapping rather than baking in a previous request's defaults.
 
@@ -250,7 +296,30 @@ level-3 diode implementation for cards declared `D LEVEL=1`. The
 manifest's `model_selections` list records original projected card text,
 source identity, lexical scope, dialect, declared and effective version,
 and selection origin. Model selections retain the admitted physical line
-span, including continuations. A new alias requires an explicit `LETTER`.
+span, including continuations. The mixed-deck occurrence binder additionally
+publishes `model_bindings` in manifest v18. Each binding indexes
+`model_selections`, records the enclosing electrical instance path and
+identifies the unique specialized model alias. Its kind distinguishes a
+native model, a projected MOS network, and a prepared BSIM3 recipe candidate.
+These identities do not authorize a consumer to change an arbitrary source
+field directly on the native alias: a physical projection may require
+candidate re-preparation. Unreferenced prepared declarations retain their
+source selection but have no model binding. A new source model mapping alias
+requires an explicit `LETTER`.
+Mixed PSpice and LTspice root decks with foreign model resources can also
+carry `model_sweep_recipe`, an immutable admitted-source recipe in manifest
+v18. Explicit `.STEP` model-parameter targets are bound by source family,
+name, lexical root declaration and physical location, not by the generated
+native alias. `ModelSweepRecipe::binding_index` resolves an analysis target;
+`prepare_candidate` applies the supplied coordinates to a fresh copy of the
+original source snapshot and repeats physical selection, lowering and
+occurrence binding. The recipe is self-contained after admission and does
+not reread include files. The consumer must schedule the source analysis
+plan and use the returned candidate bundle, rather than modifying the
+nominal electrical deck. Multiple axes can be applied together. Root
+parameter and temperature sweeps affecting static physical decisions still
+require additional candidate preparation support. This producer contract
+is not an implementation of the solver's sweep scheduler.
 The analysis plan records consumed model options with the
 `model_selection` disposition; native option emission skips them.
 Selected SIMetrix level-1 diodes are emitted as
@@ -320,8 +389,10 @@ their display spellings. Directly linked artifacts also retain an admitted
 source graph: each mapped output line identifies its source occurrence and
 electrical lexical scope, including generated lines. The graph records the
 parent include, selected library section, effective dialect and declaration
-line. Specialized HSPICE output currently retains physical spans without a
-linked graph; full cross-dialect occurrence-model binding is tracked in #70.
+line. Specialized HSPICE output retains the original graph and physical spans,
+including independently admitted catalog graphs. Synthetic dialect defaults
+have no source occurrence. Cross-dialect physical model and hierarchy policy
+composition is tracked in #70.
 
 See [original analysis intent](#original-analysis-intent) for the binding contract.
 
@@ -423,8 +494,12 @@ Unrelated later comments do not change the language. The parent context
 is restored after each include. Lowering uses the original statement's
 language while sharing lexical declarations across the linked graph. For
 example, an LTspice library does not make an unrelated native inductor
-acquire LTspice's default series resistance. Mixed physical-model and
-hierarchy policies for HSPICE/SIMetrix remain separate work ([#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70)); the native pipeline rejects these declarations rather than selecting a global mode.
+acquire LTspice's default series resistance. HSPICE-root preparation also composes qualified PSpice and LTspice
+resource projections with its occurrence binder. Other mixed root policies
+and SIMetrix physical occurrence composition remain tracked in
+[#70](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/70);
+the native pipeline rejects unsupported declarations rather than selecting
+a global mode.
 
 Identity is the canonical source pathname, not a hash of its bytes: equal
 contents in different directories can have different relative dependencies.

@@ -5,15 +5,18 @@ pub mod analysis_plan;
 mod dialect;
 
 use anyhow::{Context, Result, ensure};
+pub use dialect::hspice::model_sweep::{ModelSweepBinding, ModelSweepCoordinate, ModelSweepRecipe};
 use model_normalize_ngspice::{
     MappedNormalization, NormalizationPass,
     linked_source::{
-        LinkLimits, LinkedSource, RootKind, SourceDialect, SourceLinker, SourceOrigin, SourceScope,
-        SourceVisit,
+        LinkLimits, LinkedSource, RootKind, SourceDialect, SourceLinker, SourceOrigin,
     },
-    normalize_mapped,
+    normalize_bound_mapped,
 };
-pub use model_normalize_ngspice::{passive_ic, passive_storage, pwl_resistor, waveform};
+pub use model_normalize_ngspice::{
+    linked_source::{LinkedLocation, SourceGraph},
+    passive_ic, passive_storage, pwl_resistor, waveform,
+};
 use model_prepare_mos::HspiceBsim3Deck;
 pub use model_preprocess_command::{
     AdmissionConfig, AdmittedSource, Cancellation, CommandConfig, ProcessLimits, Resource,
@@ -24,14 +27,14 @@ pub use model_preprocess_simplis::{
     source_dialect::{PowerTarget, model_mapping::ModelTarget},
 };
 pub use model_translate_simplis::CodeModelRuntime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 /// Input dialect and desired artifact, chosen explicitly by the caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InputFormat {
     /// Complete native-compatible deck; preserve title and analysis commands.
@@ -208,7 +211,7 @@ impl Default for Options {
 }
 
 /// Source path and admitted physical line.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OriginLine {
     /// Exact original source path. JSON uses its display spelling.
     #[serde(serialize_with = "serialize_path")]
@@ -219,26 +222,6 @@ pub struct OriginLine {
     pub last_line: usize,
     /// Admitted source occurrence and lexical scope, when linked directly.
     pub linked: Option<LinkedLocation>,
-}
-
-/// Stable indices into the artifact's admitted source graph.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct LinkedLocation {
-    /// Zero-based index of the resource occurrence.
-    pub visit: usize,
-    /// Zero-based index of the lexical subcircuit scope.
-    pub scope: usize,
-}
-
-/// Admitted source occurrences and electrical lexical scopes.
-#[derive(Clone, Debug, Serialize)]
-pub struct SourceGraph {
-    /// Include occurrences in traversal order, including repeated resources.
-    pub visits: Vec<SourceVisit>,
-    /// Lexical scopes in declaration order, starting with the root scope.
-    pub scopes: Vec<SourceScope>,
-    /// Non-circuit resources and the exact source statements referring to them.
-    pub data_sources: Vec<model_normalize_ngspice::linked_source::DataSourceVisit>,
 }
 
 /// Provenance of an artifact. Generated dialect output is not falsely given
@@ -281,6 +264,37 @@ pub struct Artifact {
     pub current_scalings: Vec<model_normalize_ngspice::conditioning::CurrentScaling>,
 }
 
+/// How an occurrence-bound source model is represented in the prepared deck.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelBindingKind {
+    /// A native model declaration, after source-specific normalization.
+    Native,
+    /// A native model plus occurrence-specific electrical projection. Source
+    /// coefficient changes may require regenerating that topology.
+    ProjectedMos,
+    /// A candidate model in the mandatory prepared BSIM3 recipe table.
+    PreparedBsim3,
+}
+
+/// Identity of a specialized model declaration, not just its native spelling.
+///
+/// A source declaration may be bound in multiple subcircuit occurrences.
+/// The index refers to the same bundle's source model selection table. The
+/// alias identifies the native model or prepared recipe candidate; it is not
+/// a guarantee that every source parameter can be changed on that alias.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ModelBinding {
+    /// Index into the source model selection table.
+    pub selection: usize,
+    /// Electrical instance path enclosing the bound declaration.
+    pub instance_path: Vec<String>,
+    /// Unique deck-wide model alias or prepared model key.
+    pub alias: String,
+    /// Physical representation selected by the occurrence binder.
+    pub kind: ModelBindingKind,
+}
+
 /// Deterministic primary artifact and any generated companion libraries.
 #[derive(Clone, Debug)]
 pub struct PreparedBundle {
@@ -305,6 +319,11 @@ pub struct PreparedBundle {
     /// specialization. Unused catalog declarations may be present.
     pub model_selections:
         Vec<model_preprocess_simplis::source_dialect::model_mapping::ModelSelection>,
+    /// Specialized model identities retained by the mixed-deck occurrence binder.
+    pub model_bindings: Vec<ModelBinding>,
+    /// Source-side preparation recipe for mixed-deck model-parameter sweeps.
+    /// The consumer must prepare each candidate from this snapshot before solving.
+    pub model_sweep_recipe: Option<Box<ModelSweepRecipe>>,
     /// Source-specific initialization policy; absent for native decks.
     /// Consumers must bind it per instance and enclosing analysis.
     pub initial_conditions: Option<passive_ic::InitialConditions>,
@@ -360,12 +379,25 @@ struct NativeProjection {
 }
 
 impl NativeProjection {
-    fn plain(bytes: &[u8], kind: RootKind, budget: &WorkBudget) -> Result<Self> {
+    fn bound(
+        bytes: &[u8],
+        kind: RootKind,
+        dialects: &[SourceDialect],
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        let mut normalized = normalize_bound_mapped(bytes, kind, dialects, budget)?;
+        let initial_conditions = model_normalize_ngspice::pspice::capture_bound_initialization(
+            &mut normalized,
+            dialects,
+            kind,
+            budget,
+        )?;
+        let waveforms = std::mem::take(&mut normalized.waveforms);
         Ok(Self {
-            normalized: normalize_mapped(bytes, kind, SourceDialect::Native, budget)?,
+            normalized,
             device_identities: Vec::new(),
-            waveforms: Vec::new(),
-            initial_conditions: None,
+            waveforms,
+            initial_conditions,
         })
     }
 }
@@ -478,7 +510,7 @@ fn native(
         InputFormat::QspiceDeck | InputFormat::QspiceLibrary => SourceDialect::Qspice,
         _ => SourceDialect::Native,
     };
-    let mut linked = SourceLinker {
+    let linked = SourceLinker {
         search_paths: request.search_paths.clone(),
         dialect: syntax,
     }
@@ -502,25 +534,61 @@ fn native(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    let analysis_plan = analysis_plan::source_capture::capture_linked(
-        &mut linked,
+    prepare_native_linked(
+        linked,
         kind,
         &origins,
-        session.budget(),
-    )?;
-    let (projected, data_sources) = project_native(&linked, kind, session)?;
-    let mut bundle = native_bundle(
         origin,
         request.format,
+        options,
+        session,
+    )
+}
+
+fn prepare_native_linked(
+    mut linked: LinkedSource,
+    kind: RootKind,
+    origins: &[OriginLine],
+    origin: PathBuf,
+    format: InputFormat,
+    options: &Options,
+    session: &mut SourceSession,
+) -> Result<PreparedBundle> {
+    let budget = session.budget();
+    if kind == RootKind::Deck
+        && linked.visits.first().is_some_and(|visit| {
+            matches!(
+                visit.dialect,
+                SourceDialect::Pspice | SourceDialect::Ltspice
+            )
+        })
+        && linked.visits.iter().any(|visit| {
+            matches!(
+                visit.dialect,
+                SourceDialect::Hspice | SourceDialect::Simetrix
+            )
+        })
+    {
+        return dialect::hspice::prepare_foreign_root(
+            &origin, format, linked, origins, options, session,
+        );
+    }
+    let analysis_plan =
+        analysis_plan::source_capture::capture_linked(&mut linked, kind, origins, budget)?;
+    let (projected, data_sources) = project_native(&linked, kind, session)?;
+    let budget = session.budget();
+    let mut bundle = native_bundle(
+        origin,
+        format,
         kind,
         projected,
-        &origins,
+        origins,
         Some(SourceGraph {
             visits: linked.visits,
             scopes: linked.scopes,
             data_sources,
         }),
-        session.budget(),
+        budget,
     )?;
     bundle.analysis_plan = analysis_plan;
     Ok(bundle)
@@ -612,6 +680,8 @@ fn native_bundle(
         normalization: normalized.model.passes,
         device_identities,
         model_selections: Vec::new(),
+        model_bindings: Vec::new(),
+        model_sweep_recipe: None,
         initial_conditions,
         analysis_plan: None,
         waveforms,
@@ -710,6 +780,16 @@ pub fn prepare(
     {
         condition_generated_bundle(&mut result, &budget)?;
     }
+    validate_bundle(&result, options, cancellation, &budget)?;
+    Ok(result)
+}
+
+fn validate_bundle(
+    result: &PreparedBundle,
+    options: &Options,
+    cancellation: &Cancellation,
+    budget: &WorkBudget,
+) -> Result<()> {
     ensure!(!cancellation.is_cancelled(), "source processing cancelled");
     let artifact_names = result
         .artifacts()
@@ -739,19 +819,19 @@ pub fn prepare(
             &result.pwl_resistors,
             &artifact.filename,
             &artifact.bytes,
-            &budget,
+            budget,
         )?;
         waveform::validate_artifact(
             &result.waveforms,
             &artifact.filename,
             &artifact.bytes,
-            &budget,
+            budget,
         )?;
         remaining = remaining
             .checked_sub(artifact.bytes.len())
             .context("combined artifact output byte budget exceeded")?;
     }
-    Ok(result)
+    Ok(())
 }
 
 fn condition_generated_bundle(bundle: &mut PreparedBundle, budget: &WorkBudget) -> Result<()> {

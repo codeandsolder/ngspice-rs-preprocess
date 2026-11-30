@@ -1,3 +1,6 @@
+mod classic_bjt_reference;
+mod prepared_diode;
+
 use anyhow::{Context, Result, ensure};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, LibraryInput, LibrarySimulator, Options, ParsedLibrary,
@@ -112,13 +115,29 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
     fs::write(&child, "*#PSPICE\n.param other={PWR(-2,2)}\n")?;
     fs::write(
         &root,
-        "Catalog consumption\n.option parhier=local\nV1 in 0 1\nX1 in out test scale=2\nR1 out 0 1k\n.end\n",
+        "Catalog consumption\n.option parhier=local\nV1 in 0 1\nX1 in out test scale=2\nR1 out 0 1k\n.subckt root_unused p n\nR2 p n 2k\n.ends root_unused\n.end\n",
     )?;
     let bundle = compile(&lib, InputFormat::HspiceLibrary)?;
     let parsed = ParsedLibrary::from_json(&bundle.primary.bytes)?;
     assert_eq!(parsed.simulator(), LibrarySimulator::Hspice);
     assert_eq!(parsed.definitions(), 1);
     assert_eq!(parsed.scoped_statements()[0].text, ".param gain='LOG(100)'");
+    let admitted = parsed
+        .source_graph()
+        .context("missing serialized catalog graph")?;
+    assert_eq!(admitted.graph.visits.len(), 2);
+    assert_eq!(admitted.graph.scopes.len(), 2);
+    assert_eq!(admitted.locations.len(), parsed.scoped_statements().len());
+    let mut invalid: serde_json::Value = serde_json::from_slice(&bundle.primary.bytes)?;
+    invalid["source_graph"]["locations"][0]["scope"] = serde_json::json!(1000);
+    assert!(ParsedLibrary::from_json(&serde_json::to_vec(&invalid)?).is_err());
+    let relocated = dir.path().join("relocated");
+    fs::create_dir(&relocated)?;
+    fs::copy(&lib, relocated.join("lib.sp"))?;
+    fs::copy(&child, relocated.join("child.sp"))?;
+    let relocated_bundle = compile(&relocated.join("lib.sp"), InputFormat::HspiceLibrary)?;
+    let relocated_parsed = ParsedLibrary::from_json(&relocated_bundle.primary.bytes)?;
+    assert_eq!(parsed.source_id(), relocated_parsed.source_id());
     let raw_request = Request {
         format: InputFormat::HspiceDeck,
         input: SourceInput::File(root),
@@ -145,13 +164,46 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
         2.0_f64.mul_add(-100_f64.ln(), actual).abs() < 1e-10,
         "{actual} {text}"
     );
-    let Provenance::Native { lines, .. } = &cached.primary.provenance else {
-        anyhow::bail!("missing native spans");
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &cached.primary.provenance
+    else {
+        anyhow::bail!("missing native spans and catalog graph");
     };
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.source.ends_with("child.sp") && line.line == 2)
+    let Provenance::Native {
+        lines: raw_lines,
+        source_graph: Some(raw_graph),
+    } = &raw.primary.provenance
+    else {
+        anyhow::bail!("missing raw catalog graph");
+    };
+    assert_eq!(lines, raw_lines);
+    assert_eq!(graph, raw_graph);
+    assert_eq!(graph.visits.len(), 3);
+    assert_eq!(graph.scopes.len(), 3);
+    let child_origin = lines
+        .iter()
+        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
+        .context("missing child physical origin")?;
+    let child_location = child_origin.linked.context("missing child location")?;
+    let child_visit = &graph.visits[child_location.visit];
+    assert_eq!(child_visit.parent, Some(1));
+    assert_eq!(child_location.scope, 0);
+    let model_scope = graph
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("test"))
+        .context("missing catalog lexical scope")?;
+    assert_eq!(model_scope, 2);
+    assert_eq!(graph.scopes[model_scope].parent, Some(0));
+    assert_eq!(
+        graph.scopes[model_scope]
+            .declaration
+            .as_ref()
+            .context("missing catalog scope declaration")?
+            .visit,
+        1
     );
     Ok(())
 }
@@ -193,6 +245,13 @@ fn unqualified_hspice_semantics_are_errors() -> Result<()> {
             "unsupported HSPICE SWEEP coordinate syntax",
         ),
         (".option post=2", "unqualified HSPICE option"),
+        ("E1 a 0 PWL(1) b 0 0,0 1,2 2,3", "qualified DELTA/SMOOTH"),
+        (
+            "G1 a 0 VCCS PWL(1) b 0 DELTA=0.1 0,0 1,1",
+            "qualified DELTA/SMOOTH",
+        ),
+        ("F1 a 0 PWL(1) V1 0,0 1,1", "qualified DELTA/SMOOTH"),
+        ("H1 a 0 CCVS PWL(1) V1 0,0 1,1", "qualified DELTA/SMOOTH"),
     ] {
         fs::write(&root, format!("test\n{card}\n.end\n"))?;
         let error = compile(&root, InputFormat::HspiceDeck)
@@ -1440,5 +1499,2241 @@ fn hspice_timing_options_are_bound_as_distinct_source_policies() -> Result<()> {
             "{tran} {options}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn occurrence_model_binding_retains_typed_declarations_across_scopes() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("typed.sp");
+    fs::write(
+        &root,
+        r#"Typed model declaration identity
+.option parhier=local
+.param scale=1 f(x)='scale*x'
+Vd diode_node 0 0.6
+Vm mos_node 0 0.8
+Vg gate 0 1
+Xd diode_node dcell
+Xm mos_node gate mcell
+.subckt dcell p
+.param bv=0 isat=1e-14
+D1 p 0 shared
+.model shared D (IS='f(isat)' BV='bv')
+.ends dcell
+.subckt mcell d g
+M1 d g 0 0 shared L=1u W=2u
+.model shared NMOS LEVEL=54 VERSION=4.7 VTH0=0.4
+.ends mcell
+.op
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let [diode, mos] = bundle.model_selections.as_slice() else {
+        anyhow::bail!("expected exactly two typed model selections");
+    };
+    assert_eq!(diode.card.name.to_ascii_lowercase(), "shared");
+    assert_eq!(mos.card.name.to_ascii_lowercase(), "shared");
+    assert_eq!(diode.mapping.device, Device::Diode3);
+    assert_eq!(mos.mapping.device, Device::Bsim4);
+    assert_eq!(mos.effective_version.as_deref(), Some("4.70"));
+    assert_ne!(diode.scope, mos.scope);
+    let diode_location = diode.linked.context("missing diode declaration identity")?;
+    let mos_location = mos.linked.context("missing MOS declaration identity")?;
+    assert_eq!(diode_location.visit, mos_location.visit);
+    assert_ne!(diode_location.scope, mos_location.scope);
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing combined source graph");
+    };
+    assert_eq!(
+        graph.scopes[diode_location.scope].name.as_deref(),
+        Some("dcell")
+    );
+    assert_eq!(
+        graph.scopes[mos_location.scope].name.as_deref(),
+        Some("mcell")
+    );
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    measure_native(dir.path(), native, "op\nwrdata actual.dat i(vd) i(vm)")?;
+    let reference = tempfile::tempdir()?;
+    measure_native(
+        reference.path(),
+        r#"Independent native model cards
+.options TNOM=25
+.temp 25
+Vd diode_node 0 0.6
+Vm mos_node 0 0.8
+Vg gate 0 1
+D1 diode_node 0 dmodel
+.model dmodel D (LEVEL=3 IS=1e-14 FC=0 FCS=0)
+M1 mos_node gate 0 0 mmodel L=1u W=2u
+.model mmodel NMOS LEVEL=14 VERSION=4.70 VTH0=0.4
+.op
+.end
+"#,
+        "op\nwrdata expected.dat i(vd) i(vm)",
+    )?;
+    let actual = values(dir.path(), "actual.dat")?;
+    let expected = values(reference.path(), "expected.dat")?;
+    assert_eq!(actual.len(), expected.len());
+    for (&a, &e) in actual[0][1..].iter().zip(&expected[0][1..]) {
+        ensure!(
+            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+            "{a:e} != {e:e}\n{native}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_model_binding_rejects_cross_family_instance_references() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("mismatch.sp");
+    for (card, instance, diagnostic) in [
+        (
+            ".model wrong D(IS=1e-14)",
+            "M1 a b 0 0 wrong L=1u W=2u",
+            "non-MOS model",
+        ),
+        (
+            ".model wrong NMOS LEVEL=54 VERSION=4.7",
+            "D1 a 0 wrong",
+            "non-diode model",
+        ),
+    ] {
+        fs::write(
+            &root,
+            format!("Wrong model family\n{card}\n{instance}\n.end\n"),
+        )?;
+        let error = compile(&root, InputFormat::HspiceDeck).expect_err("wrong model family");
+        ensure!(format!("{error:#}").contains(diagnostic), "{error:#}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_linker_retains_repeated_resource_visits_and_restores_language() -> Result<()> {
+    use model_normalize_ngspice::linked_source::SourceDialect;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child_dir = dir.path().join("models");
+    fs::create_dir(&child_dir)?;
+    let shared = child_dir.join("shared.lib");
+    fs::write(&shared, ".param value={PWR(-2,\n+ 2)}\n")?;
+    fs::write(child_dir.join("ps.lib"), "*#PSPICE\n.inc shared.lib\n")?;
+    fs::write(
+        &root,
+        "Repeated physical declaration under distinct lexical contexts\n.option parhier=local\n.subckt hs p\n.inc 'models\\shared.lib'$attached comment\nV1 p 0 'value'\n.ends hs\n.subckt ps p\n.inc 'models\\ps.lib'\nV1 p 0 'value'\n.ends ps\nX1 hp hs\nX2 pp ps\n.param restored='PWR(-3,2)'\nV2 r 0 'restored'\n.op\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing common linked source graph");
+    };
+    let path = shared.canonicalize()?;
+    let mut occurrences = std::collections::BTreeMap::new();
+    for origin in lines
+        .iter()
+        .filter(|origin| origin.source == path && origin.line == 1)
+    {
+        assert_eq!(origin.last_line, 2);
+        let location = origin.linked.context("missing linked occurrence")?;
+        if let Some(previous) = occurrences.insert(location.visit, location) {
+            assert_eq!(previous, location);
+        }
+    }
+    let locations = occurrences.into_values().collect::<Vec<_>>();
+    let [first, second] = locations.as_slice() else {
+        anyhow::bail!("expected two resource visits, got {locations:?}");
+    };
+    assert_ne!(first.visit, second.visit);
+    assert_ne!(first.scope, second.scope);
+    assert_eq!(graph.visits[first.visit].dialect, SourceDialect::Hspice);
+    assert_eq!(graph.visits[second.visit].dialect, SourceDialect::Pspice);
+    assert_eq!(graph.scopes[first.scope].name.as_deref(), Some("hs"));
+    assert_eq!(graph.scopes[second.scope].name.as_deref(), Some("ps"));
+    assert_eq!(graph.visits[first.visit].parent, Some(0));
+    assert_ne!(graph.visits[second.visit].parent, Some(0));
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    measure_native(dir.path(), text, "op\nwrdata actual.dat v(hp) v(pp) v(r)")?;
+    let observed = values(dir.path(), "actual.dat")?;
+    for (a, e) in observed[0][1..].iter().zip([-4., 4., -9.]) {
+        ensure!((*a - e).abs() < 1e-12, "{a} != {e}\n{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_linker_rejects_resource_cycles_and_opaque_hspice_payloads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("child.lib");
+    fs::write(&root, "Resource cycle\n.inc child.lib\n.end\n")?;
+    fs::write(&child, ".inc root.sp\n")?;
+    let error = compile(&root, InputFormat::HspiceDeck).expect_err("include cycle");
+    ensure!(
+        format!("{error:#}").contains("recursive ngspice source include"),
+        "{error:#}"
+    );
+    for start in [".control", ".file hidden"] {
+        fs::write(&child, format!("{start}\n.inc missing.lib\n"))?;
+        let error = compile(&root, InputFormat::HspiceDeck).expect_err("opaque payload");
+        let text = format!("{error:#}");
+        ensure!(
+            text.contains("unsupported standalone SPICE command") && text.contains("child.lib:1"),
+            "{text}"
+        );
+        ensure!(!text.contains("cannot resolve source file"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pspice_definitions_keep_local_scope_and_ordinary_m_actuals() -> Result<()> {
+    for (policy, hs_current) in [("GLOBAL", -0.0001), ("LOCAL", -0.0005)] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root.sp");
+        fs::write(
+            dir.path().join("ps.lib"),
+            r#"*#PSPICE
+.subckt outer p n params: gain=2
+.param rbase=100 local=4
+X1 p n inner params: factor={gain} m={local}
+.ends outer
+.subckt inner p n params: factor=1 m=1
+R1 p n {rbase*factor*m}
+.ends inner
+"#,
+        )?;
+        fs::write(
+            &root,
+            format!(
+                r#"Mixed hierarchy
+.option parhier={policy} xmult_in_exp=no
+.param gain=10 rbase=1000
+.inc ps.lib
+Vps p 0 1
+Vhs h 0 1
+Xps p 0 outer gain=3
+Xhs h 0 hcell
+.subckt hcell p n gain=2
+R1 p n 'gain*1k'
+.ends hcell
+.end
+"#
+            ),
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(dir.path(), text, "op\nwrdata actual.dat i(vps) i(vhs)")?;
+        let observed = values(dir.path(), "actual.dat")?;
+        // PSpice inner sees the main-circuit RBASE=1000, not its caller's
+        // RBASE=100; FACTOR and M actuals evaluate in OUTER. M is an
+        // ordinary argument, not an additional physical scaling factor.
+        for (a, e) in observed[0][1..].iter().zip([-1. / 12000., hs_current]) {
+            ensure!((*a - e).abs() < 1e-12, "{policy}: {a} != {e}\n{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> {
+    // HSPICE's positional coefficients ascend in powers of s, whereas
+    // native s_xfer vectors descend. "s" here is also a legal scalar
+    // parameter, not the physical transform variable.
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("root.sp");
+    fs::write(
+        &root,
+        "Scoped differential filters\n.option parhier=local reltol=1e-7\n.subckt filter p n out gout s=2 tau=1m\nE1 out 0 LAPLACE p n s,0 / 1,'tau' SCALE=2\nG1 gout 0 LAPLACE p n s/1,tau SCALE=2 M=3\n.ends filter\nV1 in ref DC 0 AC 1 PWL(0 0 1u 1 5m 1)\nVref ref 0 2\nX1 in ref out1 gout1 filter s=2 tau=1m\nX2 in ref out2 gout2 filter s=3 tau=2m\nR1 out1 0 1k\nR2 out2 0 1k\nRg1 gout1 0 1\nRg2 gout2 0 1\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
+        anyhow::bail!("missing native source provenance");
+    };
+    assert_eq!(text.lines().count(), lines.len());
+    assert_eq!(text.matches("s_xfer").count(), 4);
+    for line in [4, 5] {
+        assert!(lines.iter().filter(|origin| origin.line == line).count() >= 6);
+    }
+    measure_native(
+        directory.path(),
+        text,
+        "ac lin 5 100 500\nwrdata ac.dat v(out1) v(gout1) v(out2) v(gout2)\ntran 0.1u 5m 0 0.1u\nwrdata tran.dat v(out1) v(gout1) v(out2) v(gout2)",
+    )?;
+    let ac = values(directory.path(), "ac.dat")?;
+    assert_eq!(ac.len(), 5);
+    for row in ac {
+        let [frequency, re1, im1, gre1, gim1, re2, im2, gre2, gim2] = row.as_slice() else {
+            anyhow::bail!("unexpected AC row {row:?}");
+        };
+        for (tau, gain, re, im, gre, gim) in [
+            (0.001, 4., *re1, *im1, *gre1, *gim1),
+            (0.002, 6., *re2, *im2, *gre2, *gim2),
+        ] {
+            let omega = std::f64::consts::TAU * frequency * tau;
+            let expected = gain / omega.mul_add(omega, 1.);
+            assert!((re - expected).abs() < 1e-8, "{row:?}");
+            assert!((im + expected * omega).abs() < 1e-8, "{row:?}");
+            assert!((gre + 3. * re).abs() < 1e-8, "{row:?}");
+            assert!((gim + 3. * im).abs() < 1e-8, "{row:?}");
+        }
+    }
+    let transient = values(directory.path(), "tran.dat")?;
+    for row in &transient {
+        let [time, out1, gout1, out2, gout2] = row.as_slice() else {
+            anyhow::bail!("unexpected transient row {row:?}");
+        };
+        if *time >= 1e-6 {
+            for (tau, gain, voltage, current) in [
+                (0.001_f64, 4., *out1, *gout1),
+                (0.002_f64, 6., *out2, *gout2),
+            ] {
+                let ramp = 1e-6;
+                let fraction = -(-ramp / tau).exp_m1() * tau / ramp;
+                let expected = gain * (fraction.mul_add(-(-(time - ramp) / tau).exp(), 1.));
+                assert!((voltage - expected).abs() < 2e-4, "{row:?}");
+                assert!((current + 3. * voltage).abs() < 1e-6, "{row:?}");
+            }
+        }
+    }
+    assert!(transient.last().context("missing transient samples")?[0] >= 0.004999);
+    Ok(())
+}
+
+#[test]
+fn foreign_resources_cannot_override_root_analysis_policy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("child.lib");
+    fs::write(
+        &root,
+        "Root policy\n.include child.lib\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n",
+    )?;
+    for directive in [".temp 100", ".op", ".tran 1n 10n", ".option reltol=1e-3"] {
+        fs::write(&child, format!("*#PSPICE\n{directive}\n"))?;
+        let err = compile(&root, InputFormat::HspiceDeck).expect_err("foreign global policy");
+        let text = format!("{err:#}");
+        assert!(text.contains("circuit-wide policy belongs"), "{text}");
+        assert!(text.contains("child.lib:2"), "{text}");
+    }
+
+    // Ordinary same-language include files remain part of the root deck.
+    fs::write(&child, ".temp 50\n.option reltol=1e-5\n")?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(native.contains(".temp 50"), "{native}");
+    assert!(!native.contains(".temp 25"), "{native}");
+
+    // Independent catalogs have no authority over the receiving analysis,
+    // whether admitted directly or deserialized.
+    fs::write(&root, "Catalog policy\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n")?;
+    let library = compile(&child, InputFormat::HspiceLibrary)?;
+    let cached = ParsedLibrary::from_json(&library.primary.bytes)?;
+    for library in [
+        LibraryInput::Source(SourceInput::File(child.clone())),
+        LibraryInput::Parsed(cached),
+    ] {
+        let request = Request {
+            format: InputFormat::HspiceDeck,
+            input: SourceInput::File(root.clone()),
+            libraries: vec![library],
+            search_paths: Vec::new(),
+        };
+        let err = prepare(&request, &Options::default(), &Cancellation::default())
+            .expect_err("catalog global policy");
+        assert!(format!("{err:#}").contains("catalog resource"), "{err:#}");
+    }
+    Ok(())
+}
+
+#[test]
+fn same_named_pspice_and_hspice_junctions_use_independent_physical_variants() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::{Device, SelectionOrigin};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("ps.lib");
+    fs::write(
+        &child,
+        r#"*#PSPICE
+.subckt ps d m g params: sat=2p
+.model diode_base D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n)
+.model junction AKO:diode_base D(RS=2)
+.model channel NMOS(LEVEL=1 VTO=0.4 KP=100u LAMBDA=0.02)
+D1 d 0 junction 2
+M1 m g 0 0 channel L=1u W=2u
+.ends ps
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed physical junction declarations
+.option parhier=local
+.inc ps.lib
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vm1 hm 0 0.8
+Vm2 pm 0 0.8
+Vg g 0 1
+Xh hd hm g hs
+Xp pd pm g ps sat=2p
+.subckt hs d m g sat=1p
+.model junction D(IS='sat' N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+.model channel NMOS(LEVEL=54 VERSION=4.7 VTH0=0.4)
+D1 d 0 junction AREA=2
+M1 m g 0 0 channel L=1u W=2u
+.ends hs
+.op
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let selections = &bundle.model_selections;
+    assert_eq!(selections.len(), 5);
+    for (name, devices) in [
+        ("junction", [Device::NativeDiode, Device::Diode3]),
+        ("channel", [Device::Mos1, Device::Bsim4]),
+    ] {
+        let matches = selections
+            .iter()
+            .filter(|selection| selection.card.name.eq_ignore_ascii_case(name))
+            .collect::<Vec<_>>();
+        let [ps, hs] = matches.as_slice() else {
+            anyhow::bail!("missing mixed typed model {name}");
+        };
+        assert_eq!([ps.mapping.device, hs.mapping.device], devices);
+        assert_eq!(ps.mapping.origin, SelectionOrigin::StandalonePspice);
+        assert_eq!(hs.mapping.origin, SelectionOrigin::StandaloneHspice);
+        assert_ne!(
+            ps.linked.context("missing PSpice location")?.scope,
+            hs.linked.context("missing HSPICE location")?.scope
+        );
+    }
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let script = "op\nwrdata actual.dat i(vd1) i(vd2) i(vm1) i(vm2)\ndc Vg 0 1.2 0.2\nwrdata dc.dat i(vm1) i(vm2)\nac lin 3 1k 3k\nwrdata ac.dat i(vd1) i(vd2)";
+    measure_native(dir.path(), native, script)?;
+    let reference = tempfile::tempdir()?;
+    measure_native(
+        reference.path(),
+        r#"Independent physical reference
+.options TNOM=25
+.temp 25
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vm1 hm 0 0.8
+Vm2 pm 0 0.8
+Vg g 0 1
+D1 hd 0 hdiode AREA=2
+D2 pd 0 pdiode AREA=2
+M1 hm g 0 0 hmos L=1u W=2u
+M2 pm g 0 0 pmos L=1u W=2u
+.model hdiode D(LEVEL=3 IS=1p N=1.2 BV=5 IBV=1m CJ=2p TT=2n RS=2 FC=0 FCS=0 VJ=0.8 PHP=0.8)
+.model pdiode D(IS=2p N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2 TNOM=27)
+.model hmos NMOS(LEVEL=14 VERSION=4.70 VTH0=0.4)
+.model pmos NMOS(LEVEL=1 VTO=0.4 KP=100u LAMBDA=0.02 TNOM=27)
+.end
+"#,
+        script,
+    )?;
+    for file in ["actual.dat", "dc.dat", "ac.dat"] {
+        let actual = values(dir.path(), file)?;
+        let expected = values(reference.path(), file)?;
+        assert_eq!(actual.len(), expected.len());
+        for (row, reference) in actual.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&a, e) in row.iter().zip(reference) {
+                ensure!(
+                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    "{file}: {a:e} != {e:e}\n{native}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pspice_transfers_bind_coefficients_without_rebinding_laplace_or_electrical_names() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("filters.lib");
+    fs::write(
+        &child,
+        r#"*#PSPICE
+.subckt filter s gnd out gout tab freq params: gain=2 tau=1m
+.param s=99
+E1 out gnd LAPLACE {V(s,gnd)} = {gain/(1+s*tau)}
+G1 gout gnd LAPLACE {V(s,gnd)} = {gain/(1+s*tau)}
+E2 tab gnd TABLE {V(s,gnd)} = (0,0) (2,{2*gain})
+E3 freq gnd FREQ {V(s,gnd)} R_I (100,{gain},0) (500,0,{gain})
+.ends filter
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed scoped transfer functions
+.option parhier=local
+.inc filters.lib
+V1 input ref DC 1 AC 1
+Vref ref 0 2
+X1 input ref o1 g1 t1 f1 filter gain=2 tau=1m
+X2 input ref o2 g2 t2 f2 filter gain=3 tau=2m
+R1 o1 ref 1k
+R2 o2 ref 1k
+Rg1 g1 ref 1
+Rg2 g2 ref 1
+Rt1 t1 ref 1k
+Rt2 t2 ref 1k
+Rf1 f1 ref 1k
+Rf2 f2 ref 1k
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
+        anyhow::bail!("missing transfer provenance");
+    };
+    assert_eq!(native.lines().count(), lines.len());
+    assert_eq!(native.matches("s_xfer").count(), 4);
+    let path = child.canonicalize()?;
+    for (line, origin) in native.lines().zip(lines) {
+        if line.contains("s_xfer") || line.contains(" xfer ") {
+            assert_eq!(origin.source, path);
+            assert!((4..=7).contains(&origin.line));
+        }
+    }
+    measure_native(
+        dir.path(),
+        native,
+        "op\nwrdata op.dat v(t1,ref) v(t2,ref)\nac lin 3 100 500\nwrdata ac.dat v(o1,ref) v(g1,ref) v(f1,ref) v(o2,ref) v(g2,ref) v(f2,ref)",
+    )?;
+    // The C XSPICE s_xfer reference initializes its output to zero in
+    // OP even for a nonzero constant input; qualify TABLE in OP and the
+    // dynamic kernels in AC instead of mistaking that behavior for the
+    // rational function's steady-state gain.
+    let op = values(dir.path(), "op.dat")?;
+    for (&actual, expected) in op[0][1..].iter().zip([2., 3.]) {
+        ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
+    }
+    let ac = values(dir.path(), "ac.dat")?;
+    assert_eq!(ac.len(), 3);
+    for row in ac {
+        let frequency = row[0];
+        for (index, gain, tau) in [(1, 2., 0.001), (7, 3., 0.002)] {
+            let omega = std::f64::consts::TAU * frequency * tau;
+            let re = gain / omega.mul_add(omega, 1.);
+            let im = -re * omega;
+            let fraction = (frequency - 100.) / 400.;
+            let (freq_re, freq_im) = (gain * (1. - fraction), gain * fraction);
+            for (&actual, expected) in row[index..index + 6]
+                .iter()
+                .zip([re, im, -re, -im, freq_re, freq_im])
+            {
+                ensure!((actual - expected).abs() <= 1e-8, "{row:?}\n{native}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pspice_passive_models_bind_declared_values_and_initialization_per_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("passives.lib"),
+        r#"*#PSPICE
+.subckt cell r c l n params: factor=1
+.param RM=99
+.model RM RES(R={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
+.model CM CAP(C={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
+.model LM IND(L={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
+R1 r n RM 1k
+C1 c n CM 1n IC={factor*0.1}
+L1 l n LM 1m IC={factor*0.2}
+.ends cell
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed passive declarations
+.option parhier=global
+.param RM=9
+.inc passives.lib
+Vr1 r1 0 DC 1 AC 1
+Vr2 r2 0 DC 1 AC 1
+Vc1 c1 0 AC 1
+Vc2 c2 0 AC 1
+Il1 0 l1 AC 1
+Il2 0 l2 AC 1
+X1 r1 c1 l1 0 cell factor=2
+X2 r2 c2 l2 0 cell factor=3
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let kinds = bundle
+        .model_selections
+        .iter()
+        .map(|selection| selection.mapping.device)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            Device::Resistor,
+            Device::NativeCapacitor,
+            Device::NativeInductor
+        ]
+    );
+    measure_native(
+        dir.path(),
+        native,
+        "op\nwrdata op.dat i(vr1) i(vr2)\nac lin 2 1k 3k\nwrdata ac.dat i(vr1) i(vc1) v(l1) i(vr2) i(vc2) v(l2)",
+    )?;
+    let op = values(dir.path(), "op.dat")?;
+    for (&actual, factor) in op[0][1..].iter().zip([2., 3.]) {
+        ensure!(
+            (actual + 1. / (1000. * factor * 1.025)).abs() < 1e-12,
+            "{op:?}\n{native}"
+        );
+    }
+    for row in values(dir.path(), "ac.dat")? {
+        let omega = row[0] * std::f64::consts::TAU;
+        for (index, factor) in [(1, 2. * 1.025), (7, 3. * 1.025)] {
+            let expected = [
+                -1. / (1000. * factor),
+                0.,
+                0.,
+                -omega * 1e-9 * factor,
+                0.,
+                omega * 1e-3 * factor,
+            ];
+            for (&actual, expected) in row[index..index + 6].iter().zip(expected) {
+                ensure!(
+                    (actual - expected).abs() <= 1e-12 + expected.abs() * 1e-8,
+                    "{row:?}\n{native}"
+                );
+            }
+        }
+    }
+    let policy = bundle
+        .initial_conditions
+        .context("missing PSpice initialization")?;
+    assert_eq!(policy.devices.len(), 4);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for device in &policy.devices {
+        assert_eq!(device.scope.len(), 1);
+        assert_eq!(device.mode.as_deref(), Some("2"));
+        let target = device.target.as_deref().context("missing explicit IC")?;
+        coordinates
+            .entry(device.scope[0].clone())
+            .or_default()
+            .push(library.evaluate_scalar(0, target, &[])?);
+    }
+    assert_eq!(coordinates.len(), 2);
+    let mut groups = coordinates.into_values().collect::<Vec<_>>();
+    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
+    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
+        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pspice_continuous_switch_model_and_source_identity_bind_together() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("switch.lib");
+    fs::write(
+        &child,
+        r#"*#PSPICE
+.subckt cell supply out ctrl n params: r=10
+.model SM VSWITCH(VON=1 VOFF=0 RON={r} ROFF=1k)
+S1 supply out ctrl n SM
+.ends cell
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed switch occurrence
+.option parhier=local
+.inc switch.lib
+V1 supply 0 1
+Vc ctrl 0 0.5
+X1 supply a ctrl 0 cell r=10
+X2 supply b ctrl 0 cell r=40
+R1 a 0 100
+R2 b 0 100
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(
+        bundle.model_selections[0].mapping.device,
+        Device::PspiceContinuousVoltageSwitch
+    );
+    let [identity] = bundle.device_identities.as_slice() else {
+        anyhow::bail!("expected one original switch declaration");
+    };
+    assert_eq!(identity.source, child.canonicalize()?.to_string_lossy());
+    assert_eq!(identity.scope, ["cell"]);
+    assert_eq!(identity.declared, "S1");
+    assert_eq!(
+        native
+            .lines()
+            .filter(|line| line.starts_with(&identity.linked))
+            .count(),
+        2
+    );
+    measure_native(dir.path(), native, "op\nwrdata op.dat v(a) v(b)")?;
+    let op = values(dir.path(), "op.dat")?;
+    for (&actual, expected) in op[0][1..].iter().zip([0.5, 1. / 3.]) {
+        ensure!((actual - expected).abs() < 1e-8, "{op:?}\n{native}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("lt.lib");
+    fs::write(
+        &child,
+        r#"*#LTSPICE
+.subckt cell p n w o params: factor=1
+.param local={limit(factor,10,1)}
+R1 p n {1k*local} noiseless
+L1 p o {local*1m} Rser={local*10}
+Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
+.ends cell
+"#,
+    )?;
+    fs::write(
+        dir.path().join("ps.lib"),
+        "*#PSPICE\n.param ps_gain={PWR(-2,2)}\nEps table_out 0 TABLE {V(p1)} = (0,0) (2,{ps_gain+2}) (3,9)\nRps table_out 0 1k\nEstep step_out 0 VALUE={STP(V(p1))}\nRstep step_out 0 1k\n",
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed LTspice waveform and series topology
+.option parhier=global
+.param factor=9
+.func u(x) {42}
+.func lt_intrinsic_limit(x,a,b) {99}
+Vroot rootval 0 'u(1)+lt_intrinsic_limit(1,2,3)'
+Rroot rootval 0 1k
+.inc lt.lib
+.inc ps.lib
+V1 p1 0 DC 1 AC 1
+V2 p2 0 DC 1 AC 1
+X1 p1 0 w1 o1 cell factor=2
+X2 p2 0 w2 o2 cell factor=4
+Rload1 o1 0 100
+Rload2 o2 0 100
+Rw1 w1 0 1k
+Rw2 w2 0 1k
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    use model_normalize_ngspice::NormalizationPass;
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::LtspiceSourceWaveforms)
+    );
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::LtspiceSeriesParasitics)
+    );
+    assert!(
+        bundle
+            .normalization
+            .contains(&NormalizationPass::PspiceSource)
+    );
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing source graph");
+    };
+    assert_eq!(native.lines().count(), lines.len());
+    let path = child.canonicalize()?;
+    // The occurrence-dependent LTspice passive contract now preserves the
+    // original device instead of generating a series resistor in the producer.
+    // Check every bound coefficient, including phase-specific leakage and
+    // port-current policy, before constructing independent C-ngspice witnesses.
+    assert!(!native.contains("R__L1_RSER"));
+    let parasitics = native
+        .lines()
+        .zip(lines)
+        .filter(|(line, _)| line.starts_with("L1 p o "))
+        .collect::<Vec<_>>();
+    assert_eq!(parasitics.len(), 2, "{native}");
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut op_deck = native.to_owned();
+    let mut ac_deck = native.to_owned();
+    let mut physical = Vec::new();
+    for (line, origin) in parasitics {
+        assert_eq!(origin.source, path);
+        assert_eq!(origin.line, 5);
+        let location = origin.linked.context("missing parasitic source location")?;
+        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
+        let spans = model_normalize_ngspice::statement_token_spans(line)?;
+        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
+        let fields =
+            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
+        let coefficients = fields
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        0,
+                        field
+                            .expression
+                            .as_deref()
+                            .context("missing passive coefficient")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let resistance = coefficients["pn_rseries"];
+        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
+        assert_eq!(
+            coefficients,
+            std::collections::BTreeMap::from([
+                ("pn_rseries", resistance),
+                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
+                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
+                ("pn_report_dc", 1.),
+                ("pn_report_ac_rparallel_factor", 0.),
+                ("pn_control", 0.),
+            ])
+        );
+        physical.push((inductance, resistance));
+        // Test-only realization of this fixture's explicit series RL and
+        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
+        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
+        ac_deck = ac_deck.replace(line, &series);
+        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
+    }
+    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
+    let mut resolved = Vec::new();
+    for waveform in &bundle.waveforms {
+        assert_eq!(waveform.scope.len(), 1);
+        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
+        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
+        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        resolved.push((value.startup()?, value.dc));
+    }
+    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    measure_native(
+        dir.path(),
+        &op_deck,
+        "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval) v(step_out)",
+    )?;
+    measure_native(
+        dir.path(),
+        &ac_deck,
+        "ac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
+    )?;
+    let op = values(dir.path(), "op.dat")?;
+    for (&actual, expected) in
+        op[0][1..]
+            .iter()
+            .zip([100. / 120., 100. / 140., 12., 14., 3., 141., 1.])
+    {
+        ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
+    }
+    for row in values(dir.path(), "ac.dat")? {
+        let omega = row[0] * std::f64::consts::TAU;
+        for (index, factor) in [(1, 2.), (3, 4.)] {
+            let re = 10.0_f64.mul_add(factor, 100.);
+            let im = omega * factor * 1e-3;
+            let scale = 100. / re.mul_add(re, im * im);
+            for (&actual, expected) in row[index..index + 2].iter().zip([scale * re, -scale * im]) {
+                ensure!((actual - expected).abs() <= 1e-8, "{row:?}\n{native}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ltspice_current_read_policy_remains_local_to_resource() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("lt.lib"),
+        "*#LTSPICE\n.subckt cell p n o\nL1 p n 1m Rser=2\nB1 o n V=I(L1)\n.ends cell\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed current policy\n.inc lt.lib\nV1 p 0 1\nX1 p 0 out cell\nBroot r 0 V=I(V1)\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let folded = native.to_ascii_lowercase();
+    assert_eq!(
+        folded.matches("branch_or_sampled_current(i(l1))").count(),
+        1,
+        "{native}"
+    );
+    assert!(folded.contains("broot r 0 v=i(v1)"), "{native}");
+    assert!(folded.contains("pn_rseries=2"), "{native}");
+    Ok(())
+}
+
+#[test]
+fn ltspice_deferred_diode_identity_survives_nested_resource_overrides() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, linked_source::SourceDialect, parameter_scope::ModelLibrary,
+    };
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("lt.lib");
+    fs::write(
+        &child,
+        r#"*#LTSPICE
+.subckt foreign p n params: sel=1
+.model same D(Ron=2 Roff=100 Vfwd=1 LEVEL=2 LEVEL={sel})
+D1 p n same
+.ends foreign
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Three diode occurrences
+.option parhier=global
+.param sel=99
+.inc lt.lib
+X1 a 0 foreign sel=1
+X2 b 0 foreign sel=2
+.model same D(IS=1p)
+D3 c 0 same
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(bundle.model_selections.len(), 2);
+    let lt = bundle
+        .model_selections
+        .iter()
+        .find(|selection| selection.context.language == SourceDialect::Ltspice)
+        .context("missing LTspice selection")?;
+    assert_eq!(lt.mapping.device, Device::LtspiceDiode);
+    assert_eq!(lt.scope, ["foreign"]);
+    assert_eq!(lt.declared_level, None);
+    assert_eq!(
+        lt.card
+            .parameters
+            .iter()
+            .filter(|field| field.name.eq_ignore_ascii_case("level"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        lt.linked
+            .context("missing model declaration location")?
+            .scope,
+        1
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut levels = Vec::new();
+    for model in &library.models {
+        if model.card.family.eq_ignore_ascii_case("ltspice_diode") {
+            let setters = model
+                .card
+                .parameters
+                .iter()
+                .filter(|field| field.name.eq_ignore_ascii_case("level"))
+                .collect::<Vec<_>>();
+            assert_eq!(setters.len(), 2);
+            let expression = setters[1]
+                .expression
+                .as_deref()
+                .context("missing bound LEVEL setter")?;
+            levels.push(library.evaluate_scalar(0, expression, &[])?);
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    assert_eq!(levels, [1., 2.], "{native}");
+    assert_eq!(native.matches("ltspice_diode").count(), 2);
+    assert!(
+        native
+            .lines()
+            .any(|line| line.starts_with(".model ") && line.contains("LEVEL=3")),
+        "{native}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pspice_ekv_model_is_bound_by_source_identity_in_each_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("ekv.lib"),
+        r#"*#PSPICE
+.subckt cell d g s b params: gain=1
+.model same NMOS(LEVEL=5 KP={gain*50u} VTO=0.6)
+M1 d g s b same L=2u W=10u
+.ends cell
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed EKV model identity
+.option parhier=global
+.param gain=90
+.inc ekv.lib
+.model same D(IS=1p)
+D1 a 0 same
+X1 d1 g 0 0 cell gain=2
+X2 d2 g 0 0 cell gain=4
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let selection = bundle
+        .model_selections
+        .iter()
+        .find(|selection| selection.context.language == SourceDialect::Pspice)
+        .context("missing PSpice model selection")?;
+    assert_eq!(selection.mapping.device, Device::PspiceEkv26);
+    assert_eq!(selection.effective_version.as_deref(), Some("2.6"));
+    assert_eq!(selection.declared_level, Some(5));
+    assert_eq!(selection.scope, ["cell"]);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut gains = Vec::new();
+    for index in 0..library.models.len() {
+        if let Some(model) = library.resolve_ekv(index, &[], Default::default())? {
+            let bound = model.bind([])?;
+            gains.push(bound.device.channel.kp);
+            assert!((bound.device.channel.nominal_temperature - 300.15).abs() < 1e-12);
+        }
+    }
+    gains.sort_by(f64::total_cmp);
+    assert_eq!(gains.len(), 2);
+    for (actual, expected) in gains.into_iter().zip([100e-6, 200e-6]) {
+        assert!((actual - expected).abs() < 1e-18);
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_occurrence_actuals_keep_source_order_and_root_visibility() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    // These are the measured SIMetrix runtime-parameter cases, admitted
+    // under an HSPICE root with the opposite (global) parameter policy.
+    for (name, fixture, expected) in [
+        (
+            "duplicate",
+            include_str!("fixtures/runtime-parameters/duplicate-actual.net"),
+            2.5,
+        ),
+        (
+            "forward",
+            include_str!("fixtures/runtime-parameters/forward-actual.net"),
+            10. / 11.,
+        ),
+        (
+            "self",
+            include_str!("fixtures/runtime-parameters/actual-self.net"),
+            10. / 11.,
+        ),
+        (
+            "nested",
+            include_str!("fixtures/runtime-parameters/nested-global-shadow.net"),
+            10. / 6.,
+        ),
+    ] {
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix hierarchy\n.option parhier=global\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(dir.path(), text, "op\nwrdata actual.dat v(x)")?;
+        let observed = values(dir.path(), "actual.dat")?;
+        ensure!(
+            (observed[0][1] - expected).abs() < 1e-8,
+            "{name}: {observed:?} != {expected}\n{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() -> Result<()> {
+    use model_normalize_ngspice::NormalizationPass;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    for (name, fixture, reference) in [
+        (
+            "constants",
+            include_str!("fixtures/runtime-builtins/constant-parameter.net"),
+            include_str!("fixtures/runtime-builtins/constant-parameter.csv"),
+        ),
+        (
+            "statistics",
+            include_str!("fixtures/runtime-builtins/gauss-nominal.net"),
+            include_str!("fixtures/runtime-builtins/gauss-nominal.csv"),
+        ),
+        (
+            "unevaluated",
+            include_str!("fixtures/runtime-builtins/gauss-undefined.net"),
+            include_str!("fixtures/runtime-builtins/gauss-undefined.csv"),
+        ),
+        (
+            "limit",
+            include_str!("fixtures/runtime-builtins/limit-order.net"),
+            include_str!("fixtures/runtime-builtins/limit-order.csv"),
+        ),
+        (
+            "lncosh",
+            include_str!("fixtures/runtime-builtins/lncosh-range.net"),
+            include_str!("fixtures/runtime-builtins/lncosh-range.csv"),
+        ),
+        (
+            "temperature",
+            include_str!("fixtures/runtime-builtins/temp-expression.net"),
+            include_str!("fixtures/runtime-builtins/temp-expression.csv"),
+        ),
+        (
+            "formal",
+            include_str!("fixtures/runtime-builtins/formal-shadow.net"),
+            include_str!("fixtures/runtime-builtins/formal-shadow.csv"),
+        ),
+        (
+            "reserved function",
+            include_str!("fixtures/runtime-builtins/function-reservation.net"),
+            include_str!("fixtures/runtime-builtins/function-reservation.csv"),
+        ),
+    ] {
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end") && !line.starts_with(".temp "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix runtime\n.temp 85\n.param sr_simetrix_analysis_temp=12\n.func sr_simetrix_lncosh(x) {x+1}\nVroot root_probe 0 'sr_simetrix_lncosh(sr_simetrix_analysis_temp)'\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert!(
+            bundle
+                .normalization
+                .contains(&NormalizationPass::SimetrixIntrinsics),
+            "{name}"
+        );
+        let mut reference = reference.lines();
+        let probes = reference
+            .next()
+            .context("missing reference header")?
+            .split(',')
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = reference
+            .next()
+            .context("missing reference values")?
+            .split(',')
+            .skip(1)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(
+            dir.path(),
+            text,
+            &format!("op\nwrdata actual.dat {probes} v(root_probe)"),
+        )?;
+        let observed = values(dir.path(), "actual.dat")?;
+        ensure!(observed[0].len() == expected.len() + 2, "{name}");
+        for (&actual, expected) in observed[0][1..]
+            .iter()
+            .zip(expected.into_iter().chain([13.]))
+        {
+            ensure!(
+                (actual - expected).abs() <= 1e-10 + expected.abs() * 1e-9,
+                "{name}: {actual} != {expected}\n{text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> Result<()> {
+    use model_kernel_diode::{Instance, MODEL_FAMILY, compile_simetrix};
+    use model_normalize_ngspice::linked_source::SourceDialect;
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.subckt cell p n params: tt=27\n.model same D(IS=1e-15 T_ABS={tt})\nD1 p n same\n.ends\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed diode physics\n.temp 85\n.param tt=100\n.inc sim.lib\n.model same D(IS=1e-15)\nD1 a 0 same\nX1 p 0 cell tt=27\nX2 q 0 cell tt=50\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    assert!(bundle.model_selections.iter().any(
+        |s| s.context.language == SourceDialect::Simetrix && s.mapping.device == Device::Diode1
+    ));
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|s| s.context.language == SourceDialect::Hspice
+                && s.mapping.device == Device::Diode3)
+    );
+    let library = prepared_diode::linked_library(&bundle)?;
+    let mut temperatures_and_currents = Vec::new();
+    for model in library
+        .models
+        .iter()
+        .filter(|model| model.card.family.eq_ignore_ascii_case(MODEL_FAMILY))
+    {
+        let fields = model
+            .card
+            .parameters
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        model.scope,
+                        field.expression.as_deref().context("missing model value")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let bound = compile_simetrix(fields)?.bind(Instance {
+            analysis_temperature: 358.15,
+            ..Instance::default()
+        })?;
+        temperatures_and_currents.push((bound.temperature(), bound.evaluate(0.65)?.current));
+    }
+    temperatures_and_currents.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(temperatures_and_currents.len(), 2);
+    for ((temperature, current), (expected_temperature, expected_current)) in
+        temperatures_and_currents
+            .into_iter()
+            .zip([(300.15, 8.210590332e-5), (323.15, 0.000363349064)])
+    {
+        ensure!(
+            (temperature - expected_temperature).abs() < 1e-10,
+            "temperature {temperature}"
+        );
+        ensure!(
+            (current - expected_current).abs() < expected_current * 1e-5,
+            "current {current} != {expected_current}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_native_model_temperature_is_bound_at_declaration_not_use() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt cell p q n params: tt=27
+.model same RES(TC1=0.01 T_ABS={tt})
+R1 p n same 1k
+R2 q n same 1k TEMP=37
+.ends
+"#,
+    )?;
+    fs::write(
+        &root,
+        r#"Mixed model absolute temperature
+.option parhier=global
+.temp 85
+.param tt=100
+.inc sim.lib
+V1 p1 0 1
+V2 q1 0 1
+V3 p2 0 1
+V4 q2 0 1
+X1 p1 q1 0 cell tt=27
+X2 p2 q2 0 cell tt=47
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    measure_native(
+        dir.path(),
+        text,
+        "op\nwrdata actual.dat i(v1) i(v2) i(v3) i(v4)",
+    )?;
+    let observed = values(dir.path(), "actual.dat")?;
+    for (&actual, resistance) in observed[0][1..].iter().zip([1000., 1100., 1200., 1100.]) {
+        ensure!(
+            (actual + 1. / resistance).abs() < 1e-12,
+            "{observed:?}\n{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_legacy_bjt_reference_survives_mixed_resource_binding() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let fixtures = Path::new("tests/fixtures/runtime-builtins");
+    for name in ["global-model", "instance-model", "instance-precedence"] {
+        let fixture = fs::read_to_string(fixtures.join(format!("{name}.net")))?;
+        let foreign = fixture
+            .lines()
+            .filter(|line| !matches!(line.trim(), ".op" | ".end") && !line.starts_with(".temp "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            "Mixed SIMetrix BJT temperature\n.temp 85\n.inc sim.lib\n.end\n",
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert!(
+            bundle
+                .model_selections
+                .iter()
+                .all(|selection| selection.mapping.device == Device::GummelPoonLegacy)
+        );
+        classic_bjt_reference::measured_classic_bjt_temperatures(
+            &bundle, fixtures, name, 1e-10, 1e-7,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let fixtures = Path::new("tests/fixtures/jfet-temperature");
+    for temperature in [27, 65, 85] {
+        let fixture = fs::read_to_string(fixtures.join(format!("temp-{temperature}.net")))?;
+        let foreign = fixture
+            .lines()
+            .filter(|line| {
+                let command = line.trim().to_ascii_lowercase();
+                !matches!(command.as_str(), ".op" | ".end") && !command.starts_with(".temp ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!("*#SIMETRIX\n{foreign}\n"),
+        )?;
+        fs::write(
+            &root,
+            format!("Mixed SIMetrix JFET\n.temp {temperature}\n.inc sim.lib\n.end\n"),
+        )?;
+        let bundle = compile(&root, InputFormat::HspiceDeck)?;
+        assert_eq!(bundle.model_selections.len(), 8);
+        assert!(
+            bundle
+                .model_selections
+                .iter()
+                .all(|selection| selection.mapping.device == Device::Jfet1)
+        );
+        let reference = fs::read_to_string(fixtures.join(format!("temp-{temperature}.csv")))?;
+        let mut rows = reference.lines();
+        let probes = rows
+            .next()
+            .context("missing reference header")?
+            .split(',')
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = rows
+            .next()
+            .context("missing reference values")?
+            .split(',')
+            .skip(1)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        measure_native(dir.path(), text, &format!("op\nwrdata actual.dat {probes}"))?;
+        let observed = values(dir.path(), "actual.dat")?;
+        assert_eq!(observed[0].len(), expected.len() + 1);
+        for (&actual, expected) in observed[0][1..].iter().zip(expected) {
+            ensure!(
+                (actual - expected).abs() <= 1e-13 + expected.abs() * 1e-3,
+                "{temperature} C: {actual} != {expected}\n{text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_composition_preserves_temperature_and_analysis_policy() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    use ngspice_rs_preprocess::analysis_plan::AnalysisDialect;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("hs.lib"),
+        r#"*#HSPICE
+.subckt hs d sat=1p
+.model junction D(IS='sat' N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+D1 d 0 junction AREA=2
+.ends hs
+"#,
+    )?;
+    fs::write(
+        dir.path().join("ps.lib"),
+        r#"*#PSPICE
+.subckt ps d params: sat=2p
+.model junction D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+D1 d 0 junction 2
+.ends ps
+"#,
+    )?;
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.param ambient=TEMP\n",
+    )?;
+    for (format, dialect) in [
+        (InputFormat::PspiceDeck, AnalysisDialect::Pspice),
+        (InputFormat::LtspiceDeck, AnalysisDialect::Ltspice),
+    ] {
+        for (root_policy, temperature, hs_nom, ps_nom) in [
+            ("", 27, 25, 27),
+            (".temp 85\n", 85, 25, 27),
+            (".temp 85\n.option TNOM=40\n", 85, 40, 40),
+        ] {
+            fs::write(
+                &root,
+                format!(
+                    r#"Mixed foreign root
+{root_policy}.inc hs.lib
+.inc ps.lib
+.inc sim.lib
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vt ambient_probe 0 {{ambient}}
+Xh hd hs
+Xp pd ps sat=2p
+.op
+.ac lin 3 1k 3k
+.end
+"#
+                ),
+            )?;
+            let bundle = compile(&root, format)?;
+            let plan = bundle
+                .analysis_plan
+                .as_ref()
+                .context("missing root analysis plan")?;
+            assert_eq!(plan.dialect, dialect);
+            assert!(
+                plan.entries
+                    .iter()
+                    .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
+            );
+            assert_eq!(bundle.model_selections.len(), 2);
+            assert!(
+                bundle
+                    .model_selections
+                    .iter()
+                    .any(|selection| selection.mapping.device == Device::Diode3)
+            );
+            assert!(
+                bundle
+                    .model_selections
+                    .iter()
+                    .any(|selection| selection.mapping.device == Device::NativeDiode)
+            );
+            let native = std::str::from_utf8(&bundle.primary.bytes)?;
+            let script = "op\nwrdata actual.dat i(vd1) i(vd2) v(ambient_probe)\ndc Vd1 0.1 0.7 0.1\nwrdata dc.dat i(vd1) i(vd2)\nac lin 3 1k 3k\nwrdata ac.dat i(vd1) i(vd2)";
+            measure_native(dir.path(), native, script)?;
+            let reference = tempfile::tempdir()?;
+            measure_native(
+                reference.path(),
+                &format!(
+                    r#"Independent root and model temperatures
+.temp {temperature}
+Vd1 hd 0 DC 0.6 AC 1
+Vd2 pd 0 DC 0.6 AC 1
+Vt ambient_probe 0 {temperature}
+D1 hd 0 hdiode AREA=2
+D2 pd 0 pdiode AREA=2
+.model hdiode D(LEVEL=3 IS=1p N=1.2 BV=5 IBV=1m CJ=2p TT=2n RS=2 FC=0 FCS=0 VJ=0.8 PHP=0.8 TNOM={hs_nom})
+.model pdiode D(IS=2p N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2 TNOM={ps_nom})
+.end
+"#
+                ),
+                script,
+            )?;
+            for file in ["actual.dat", "dc.dat", "ac.dat"] {
+                let actual = values(dir.path(), file)?;
+                let expected = values(reference.path(), file)?;
+                assert_eq!(actual.len(), expected.len());
+                for (row, reference) in actual.iter().zip(expected) {
+                    assert_eq!(row.len(), reference.len());
+                    for (&a, e) in row.iter().zip(reference) {
+                        ensure!(
+                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            "{format:?} {file}: {a:e} != {e:e}\n{native}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_rejects_foreign_global_policy_before_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("hs.lib");
+    fs::write(
+        &root,
+        "Foreign global policy\n.inc hs.lib\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n",
+    )?;
+    for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
+        for directive in [
+            ".temp 100",
+            ".op",
+            ".tran 1n 10n",
+            ".option reltol=1e-3",
+            ".step param p list 1 2",
+        ] {
+            fs::write(&child, format!("*#HSPICE\n{directive}\n"))?;
+            let err = compile(&root, format).expect_err("foreign global policy");
+            let text = format!("{err:#}");
+            assert!(text.contains("circuit-wide policy belongs"), "{text}");
+            assert!(text.contains("hs.lib:2"), "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_sim_temperature_sweep_does_not_freeze_static_temperature() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        "*#SIMETRIX\n.param ambient=TEMP\n",
+    )?;
+    for (format, sweep) in [
+        (InputFormat::HspiceDeck, ".dc TEMP 25 85 60"),
+        (
+            InputFormat::HspiceDeck,
+            ".ac lin 2 1k 2k SWEEP TEMP 25 85 60",
+        ),
+        (InputFormat::PspiceDeck, ".temp 25 85"),
+        (InputFormat::LtspiceDeck, ".step temp list 25 85"),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Mixed temperature sweep\n.inc sim.lib\n{sweep}\nV1 a 0 {{ambient}}\nR1 a 0 1k\n.op\n.end\n"
+            ),
+        )?;
+        let err = compile(&root, format).expect_err("unbound temperature sweep");
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("static temperature requires binding"),
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_simetrix_mos_series_network_preserves_scope_and_multiplicity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt a d g b params: series=5
+.model local NMOS(VLEVEL=3 TO=0.75 KP=200u RD=1 RS=.5 RG={2*series} RB={3*series} CGSO=66p CGDO=66p)
+M1 d g 0 b local L=2u W=3u M=2
+.ends a
+.subckt b d g b
+.model local NMOS(LEVEL=1 VTO=0.6 KP=180u RG=40 RB=50 CGSO=100p CGDO=100p)
+M1 d g 0 b local L=2u W=3u
+.ends b
+"#,
+    )?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        &root,
+        r#"Mixed gate and bulk network
+.inc sim.lib
+Vd1 d1 0 DC 2
+Vd2 d2 0 DC 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+Vb1 b1 0 DC -0.5 AC 1
+Vb2 b2 0 DC -0.5 AC 1
+X1 d1 g1 b1 a series=10
+X2 d2 g2 b2 b
+.end
+"#,
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let actual = std::str::from_utf8(&bundle.primary.bytes)?;
+    let reference = tempfile::tempdir()?;
+    let script = "op\nwrdata op.dat i(vd1) i(vd2)\nac dec 3 1k 100meg\nwrdata ac.dat i(vg1) i(vg2) i(vb1) i(vb2)";
+    measure_native(dir.path(), actual, script)?;
+    measure_native(
+        reference.path(),
+        r#"Explicit parallel equivalent
+.temp 25
+Vd1 d1 0 DC 2
+Vd2 d2 0 DC 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+Vb1 b1 0 DC -0.5 AC 1
+Vb2 b2 0 DC -0.5 AC 1
+Rg1 g1 ga 10
+Rb1 b1 ba 15
+Rg2 g2 gb 40
+Rb2 b2 bb 50
+.model ma NMOS(LEVEL=3 VTO=0.75 KP=200u RD=1 RS=.5 TNOM=27 CGSO=66p CGDO=66p)
+.model mb NMOS(LEVEL=1 VTO=0.6 KP=180u TNOM=27 CGSO=100p CGDO=100p)
+Ma d1 ga 0 ba ma L=2u W=3u M=2
+Mb d2 gb 0 bb mb L=2u W=3u
+.end
+"#,
+        script,
+    )?;
+    for file in ["op.dat", "ac.dat"] {
+        let observed = values(dir.path(), file)?;
+        let expected = values(reference.path(), file)?;
+        assert_eq!(observed.len(), expected.len());
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&a, e) in row.iter().zip(reference) {
+                ensure!(
+                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    "{file}: {a:e} != {e:e}\n{actual}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_model_sweeps_reprepare_immutable_source_declarations() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelSweepCoordinate, ModelSweepRecipe};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("sim.lib");
+    let source = r#"*#SIMETRIX
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
+.subckt cell d g
+M1 d g 0 0 global L=2u W=3u
+.ends cell
+.subckt local d g
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
+M1 d g 0 0 global L=2u W=3u
+.ends local
+"#;
+    let electrical = "Vd1 d1 0 2\nVd2 d2 0 2\nVg1 g1 0 DC 1.5 AC 1\nVg2 g2 0 DC 1.5 AC 1\nX1 d1 g1 cell\nX2 d2 g2 local\n";
+    for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
+        fs::write(&child, source)?;
+        fs::write(
+            &root,
+            format!(
+                "Mixed model sweep\n.inc sim.lib\n{electrical}.step NMOS global(RG) LIST 0 120\n.op\n.end\n"
+            ),
+        )?;
+        let nominal = compile(&root, format)?;
+        let recipe = nominal
+            .model_sweep_recipe
+            .as_ref()
+            .context("missing model sweep recipe")?;
+        assert_eq!(recipe.bindings().len(), 1);
+        let selection = &nominal.model_selections[recipe.bindings()[0].selection];
+        assert!(selection.scope.is_empty());
+        assert_eq!(selection.card.name, "global");
+        assert_eq!(nominal.model_bindings.len(), 2);
+        let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
+        // A candidate never reads the root or any admitted resource again.
+        fs::remove_file(&root)?;
+        fs::remove_file(&child)?;
+        let options = Options::default();
+        let cancellation = Cancellation::default();
+        let mut first = None;
+        let script =
+            "op\nwrdata op.dat i(vd1) i(vd2)\nac dec 3 1k 100meg\nwrdata ac.dat i(vg1) i(vg2)";
+        let reference = tempfile::tempdir()?;
+        for rg in [0., 120., 0.] {
+            let bundle = recipe.prepare_candidate(
+                &[ModelSweepCoordinate {
+                    binding: 0,
+                    value: rg,
+                }],
+                &options,
+                &cancellation,
+            )?;
+            let actual = std::str::from_utf8(&bundle.primary.bytes)?;
+            if rg == 0. {
+                if let Some(first) = &first {
+                    assert_eq!(&bundle.primary.bytes, first);
+                } else {
+                    first = Some(bundle.primary.bytes.clone());
+                }
+            }
+            // Independent, explicit native topology. The local model of the
+            // same name must retain its own resistance for every candidate.
+            let (gate, network) = if rg == 0. {
+                ("g1", String::new())
+            } else {
+                ("ga", format!("Rg1 g1 ga {rg}\n"))
+            };
+            measure_native(dir.path(), actual, script)?;
+            measure_native(
+                reference.path(),
+                &format!(
+                    r#"Independent model candidate
+.temp 27
+Vd1 d1 0 2
+Vd2 d2 0 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+{network}Rg2 g2 gb 40
+.model ma NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p TNOM=27)
+M1 d1 {gate} 0 0 ma L=2u W=3u
+M2 d2 gb 0 0 ma L=2u W=3u
+.end
+"#
+                ),
+                script,
+            )?;
+            for file in ["op.dat", "ac.dat"] {
+                let observed = values(dir.path(), file)?;
+                let expected = values(reference.path(), file)?;
+                assert_eq!(observed.len(), expected.len());
+                for (row, reference) in observed.iter().zip(expected) {
+                    assert_eq!(row.len(), reference.len());
+                    for (&a, e) in row.iter().zip(reference) {
+                        ensure!(
+                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
+                        );
+                    }
+                }
+            }
+        }
+        for coordinates in [
+            vec![ModelSweepCoordinate {
+                binding: 1,
+                value: 0.,
+            }],
+            vec![ModelSweepCoordinate {
+                binding: 0,
+                value: f64::NAN,
+            }],
+            vec![
+                ModelSweepCoordinate {
+                    binding: 0,
+                    value: 0.,
+                },
+                ModelSweepCoordinate {
+                    binding: 0,
+                    value: 1.,
+                },
+            ],
+        ] {
+            assert!(
+                recipe
+                    .prepare_candidate(&coordinates, &options, &cancellation)
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_model_sweeps_bind_declared_family_and_root_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("hs.lib"),
+        "*#HSPICE\n.subckt cell a b\n.model local D(IS=1p)\nD1 a b local\n.ends cell\n",
+    )?;
+    for (sweep, valid) in [
+        (".step RES RMOD(R) LIST 1 2", true),
+        (".step D RMOD(IS) LIST 1p 2p", false),
+        (".step RES missing(R) LIST 1 2", false),
+        (".step D local(IS) LIST 1p 2p", false),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Mixed model sweep\n.inc hs.lib\nV1 a 0 1\nX1 a 0 cell\n.model RMOD RES(R=1)\nR1 a 0 RMOD 1k\n{sweep}\n.op\n.end\n"
+            ),
+        )?;
+        let result = compile(&root, InputFormat::PspiceDeck);
+        if valid {
+            let nominal = result?;
+            let recipe = nominal
+                .model_sweep_recipe
+                .context("missing model sweep recipe")?;
+            let candidate = recipe.prepare_candidate(
+                &[ngspice_rs_preprocess::ModelSweepCoordinate {
+                    binding: 0,
+                    value: 2.,
+                }],
+                &Options::default(),
+                &Cancellation::default(),
+            )?;
+            assert!(candidate.model_selections.iter().any(|selection| {
+                selection.card.name.eq_ignore_ascii_case("RMOD")
+                    && selection.card.parameters.iter().any(|field| {
+                        field.name.eq_ignore_ascii_case("R")
+                            && field.expression.as_deref() == Some("2")
+                    })
+            }));
+        } else {
+            let error = result.expect_err("unknown or non-root source model");
+            assert!(
+                format!("{error:#}").contains("unknown root source model"),
+                "{error:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn level17_resource_models_bind_physical_occurrences_before_emission() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("sim.lib"),
+        r#"*#SIMETRIX
+.subckt cell d g params: gain=1 tempval=27 copies=1
+.model local NMOS(LEVEL=17 VTO=2 KP={gain*.1} RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
+M1 d g 0 0 local M={copies} TEMP={tempval}
+.ends cell
+.subckt other d g
+.model local PMOS(LEVEL=7 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
+M1 d g 0 0 local M=3
+.ends other
+"#,
+    )?;
+    let electrical = "Vsw x 0 1\nBdp xp 0 V=-V(x)\nVs1 x d1 0\nVs2 x d2 0\nVs3 xp d3 0\nVg1 g1 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg2 g2 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg3 g3 0 DC -4 AC 1 PWL(0 0 10u -5)\n";
+    fs::write(
+        &root,
+        format!(
+            "Discrete mixed deck\n.temp 25\n.inc sim.lib\n{electrical}X1 d1 g1 cell gain=1 tempval=27 copies=1\nX2 d2 g2 cell gain=2 tempval=75 copies=3\nX3 d3 g3 other\n.end\n"
+        ),
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    assert_eq!(bundle.model_selections.len(), 2);
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .all(|selection| selection.mapping.device == Device::Mos17)
+    );
+    assert_eq!(bundle.model_bindings.len(), 3);
+    let restored: Vec<ngspice_rs_preprocess::ModelBinding> =
+        serde_json::from_slice(&serde_json::to_vec(&bundle.model_bindings)?)?;
+    assert_eq!(bundle.model_bindings, restored);
+    for (binding, (instance, definition)) in
+        bundle
+            .model_bindings
+            .iter()
+            .zip([("X1", "cell"), ("X2", "cell"), ("X3", "other")])
+    {
+        assert_eq!(
+            binding.kind,
+            ngspice_rs_preprocess::ModelBindingKind::ProjectedMos
+        );
+        assert_eq!(binding.instance_path, [instance]);
+        assert_eq!(
+            bundle.model_selections[binding.selection].scope,
+            [definition]
+        );
+    }
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    for binding in &bundle.model_bindings {
+        assert!(native.contains(&format!(".model {} ", binding.alias)));
+        assert!(native.contains(&format!(".model {}_RD ", binding.alias)));
+    }
+    let reference = tempfile::tempdir()?;
+    let explicit = format!(
+        r#"* Standalone source with independently resolved coefficients
+.temp 25
+{electrical}M1 d1 g1 0 0 n1 M=1 TEMP=27
+M2 d2 g2 0 0 n2 M=3 TEMP=75
+M3 d3 g3 0 0 p3 M=3
+.model n1 NMOS(LEVEL=17 VTO=2 KP=.1 RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.model n2 NMOS(LEVEL=17 VTO=2 KP=.2 RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.model p3 PMOS(LEVEL=17 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
+.end
+"#
+    );
+    let translated = model_translate_simplis::translate_simplis_deck(explicit.as_bytes())?;
+    let script = "dc Vsw 0 5 .25\nwrdata dc.dat i(vs1) i(vs2) i(vs3)\nac dec 3 1k 1meg\nwrdata ac.dat i(vg1) i(vg2) i(vg3)\ntran 100n 10u 0 20n\nlinearize i(vg1) i(vg2) i(vg3)\nwrdata tran.dat i(vg1) i(vg2) i(vg3)";
+    measure_native(dir.path(), native, script)?;
+    measure_native(
+        reference.path(),
+        std::str::from_utf8(&translated.bytes)?,
+        script,
+    )?;
+    for file in ["dc.dat", "ac.dat", "tran.dat"] {
+        let observed = values(dir.path(), file)?;
+        let expected = values(reference.path(), file)?;
+        assert_eq!(observed.len(), expected.len(), "{file}");
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len(), "{file}");
+            for (&a, e) in row.iter().zip(reference) {
+                let tolerance = if file == "tran.dat" {
+                    2e-8 + e.abs() * 2e-3
+                } else {
+                    1e-11 + e.abs() * 1e-7
+                };
+                ensure!(
+                    (a - e).abs() <= tolerance,
+                    "{file}: {a:e} != {e:e}\n{native}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn static_mos_projection_detects_transitive_sweep_dependencies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    for (model, geometry) in [
+        ("LEVEL=17 KP={local} VTO=2", ""),
+        ("LEVEL=3 KP=.1 RG={local} VTO=2", "L=1u W=2u"),
+    ] {
+        fs::write(
+            dir.path().join("sim.lib"),
+            format!(
+                "*#SIMETRIX
+.subckt cell d g params: gain=1 vary=5
+.param local={{gain*.1}}
+.model mod NMOS({model})
+M1 d g 0 0 mod {geometry}
+.ends cell
+"
+            ),
+        )?;
+        for (format, sweep) in [
+            (InputFormat::HspiceDeck, ".dc vary 1 3 1"),
+            (InputFormat::PspiceDeck, ".step param vary list 1 2 3"),
+            (InputFormat::LtspiceDeck, ".step param vary list 1 2 3"),
+        ] {
+            for (gain, should_fail) in [("{vary}", true), ("2", false)] {
+                fs::write(
+                    &root,
+                    format!(
+                        "Mixed fixed model
+.param vary=1
+.inc sim.lib
+Vd d 0 1
+Vg g 0 4
+X1 d g cell gain={gain}
+{sweep}
+.end
+"
+                    ),
+                )?;
+                let result = compile(&root, format);
+                if should_fail {
+                    let error = result.expect_err("swept parameter changes static physical model");
+                    assert!(
+                        format!("{error:#}").contains(
+                            "static physical projection depends on swept root parameter vary"
+                        ),
+                        "{error:#}"
+                    );
+                } else {
+                    result?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hspice_static_model_decisions_do_not_freeze_swept_root_parameters() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    for (model, instance, swept, reject) in [
+        ("D(IS=1p BV={vary})", "D1 a 0 mod", "vary", true),
+        ("D(IS={vary} BV=3)", "D1 a 0 mod", "vary", false),
+        (
+            "NMOS LEVEL=54 VERSION=4.7",
+            "M1 a g 0 0 mod L={vary*1u} W=2u",
+            "vary",
+            false,
+        ),
+        (
+            "NMOS LEVEL=54 VERSION=4.7 LMIN=.1u LMAX=10u WMIN=.1u WMAX=10u",
+            "M1 a g 0 0 mod L={vary*1u} W=2u",
+            "vary",
+            true,
+        ),
+    ] {
+        let name = if model.contains("LMIN") {
+            "mod.1"
+        } else {
+            "mod"
+        };
+        fs::write(
+            &root,
+            format!(
+                "Static model selection\n.param vary=1\n.model {name} {model}\nVd a 0 1\nVg g 0 1\n{instance}\n.dc {swept} 1 3 1\n.end\n"
+            ),
+        )?;
+        let result = compile(&root, InputFormat::HspiceDeck);
+        if reject {
+            let error = result.expect_err("sweep would freeze a static model decision");
+            assert!(
+                format!("{error:#}")
+                    .contains("static physical projection depends on swept root parameter vary"),
+                "{error:#}"
+            );
+        } else {
+            result?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pspice_mextram_preserves_typed_source_identity_in_mixed_deck() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    fs::write(
+        dir.path().join("bjt.lib"),
+        "*#PSPICE\n.subckt cell c b e\n.model same NPN(LEVEL=2 TREF=27)\nQ1 c b e same\n.ends cell\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed MEXTRAM model identity\n.inc bjt.lib\nX1 c1 b 0 cell\nX2 c2 b 0 cell\n.end\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let selection = bundle
+        .model_selections
+        .iter()
+        .find(|selection| selection.mapping.device == Device::PspiceMextram50412p1)
+        .context("missing typed MEXTRAM selection")?;
+    assert_eq!(selection.declared_level, Some(2));
+    assert_eq!(selection.effective_version.as_deref(), Some("504.12.1"));
+    assert_eq!(selection.scope, ["cell"]);
+    assert!(std::str::from_utf8(&bundle.primary.bytes)?.contains("pspice_mextram50412p1_npn"));
+    Ok(())
+}
+
+#[test]
+fn mixed_file_waveforms_are_admitted_once_and_replayed_without_files() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelSweepCoordinate, ModelSweepRecipe};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    let child = dir.path().join("child");
+    fs::create_dir(&child)?;
+    let waveform = child.join("wave.lib");
+    let data = dir.path().join("wave data.txt");
+    let sim = dir.path().join("sim.lib");
+    fs::write(&data, "(0,100%)\n(+1u,3)\n(+0,9)\n(+1u,2)\n* end\n")?;
+    fs::write(child.join("wave data.txt"), "0 7 1u 9")?;
+    fs::write(
+        &sim,
+        "*#SIMETRIX\n.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40)\n.subckt mcell d g\nM1 d g 0 0 global L=2u W=3u\n.ends mcell\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed file replay\n.inc sim.lib\n.inc child/wave.lib\nVd d 0 2\nXm d a mcell\nX1 a cell gain=2\nX2 b cell gain=4\n.step NMOS global(RG) LIST 0 120\n.op\n.end\n",
+    )?;
+    let prefix = "*#LTSPICE\n.subckt cell p params: gain=1\nVdrive p 0 DC {gain*3} PWL VALUE_SCALE_FACTOR={gain} REPEAT FOR 2 ";
+    let suffix = " ENDREPEAT (+1u {gain}) AC 1\n.ends cell\n";
+    fs::write(&waveform, format!("{prefix}FILE=\"wave data.txt\"{suffix}"))?;
+    let nominal = compile(&root, InputFormat::LtspiceDeck)?;
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &nominal.primary.provenance
+    else {
+        anyhow::bail!("missing graph");
+    };
+    graph.validate()?;
+    let [visit] = graph.data_sources.as_slice() else {
+        anyhow::bail!("missing single data admission");
+    };
+    assert_eq!(visit.path, data.canonicalize()?);
+    assert_eq!(visit.reference.path, waveform.canonicalize()?);
+    assert_eq!(visit.reference.line, 3);
+    assert_eq!(nominal.waveforms.len(), 2);
+    let recipe = nominal
+        .model_sweep_recipe
+        .as_ref()
+        .context("missing model sweep recipe")?;
+    let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
+    fs::write(&waveform, format!("{prefix}(0 1 +1u 3 +0 9 +1u 2){suffix}"))?;
+    let inline = compile(&root, InputFormat::LtspiceDeck)?;
+    assert_eq!(inline.waveforms, nominal.waveforms);
+    assert_eq!(inline.primary.bytes, nominal.primary.bytes);
+    fs::remove_file(&data)?;
+    fs::remove_file(&waveform)?;
+    fs::remove_file(&sim)?;
+    fs::remove_file(&root)?;
+    let replay = recipe.prepare_candidate(
+        &[ModelSweepCoordinate {
+            binding: 0,
+            value: 120.,
+        }],
+        &Options::default(),
+        &Cancellation::default(),
+    )?;
+    assert_eq!(replay.waveforms, nominal.waveforms);
+    let Provenance::Native {
+        source_graph: Some(replayed),
+        ..
+    } = &replay.primary.provenance
+    else {
+        anyhow::bail!("missing replay graph");
+    };
+    assert_eq!(replayed.data_sources, graph.data_sources);
+    Ok(())
+}
+
+#[test]
+fn catalog_file_waveform_uses_receiving_simulation_root_and_remapped_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    let child = dir.path().join("child");
+    fs::create_dir(&child)?;
+    let catalog = child.join("waves.lib");
+    let data = dir.path().join("wave.txt");
+    fs::write(&data, "0 1 1u 3\n")?;
+    fs::write(child.join("wave.txt"), "0 7 1u 9\n")?;
+    fs::write(
+        &catalog,
+        "*#LTSPICE\n.subckt wave p params: gain=2\nV1 p 0 PWL VALUE_SCALE_FACTOR={gain} FILE=wave.txt\n.ends wave\n",
+    )?;
+    fs::write(
+        &root,
+        "Catalog data waveform\nX1 a wave\nX2 b wave gain=4\n.end\n",
+    )?;
+    let library = compile(&catalog, InputFormat::HspiceLibrary)?;
+    let parsed = ParsedLibrary::from_json(&library.primary.bytes)?;
+    let request = Request {
+        format: InputFormat::HspiceDeck,
+        input: SourceInput::File(root),
+        libraries: vec![LibraryInput::Source(SourceInput::File(catalog.clone()))],
+        search_paths: Vec::new(),
+    };
+    let options = Options::default();
+    let cancellation = Cancellation::default();
+    let direct = prepare(&request, &options, &cancellation)?;
+    let catalog_path = catalog.canonicalize()?;
+    fs::remove_file(catalog)?;
+    let cached = prepare(
+        &Request {
+            libraries: vec![LibraryInput::Parsed(parsed)],
+            ..request
+        },
+        &options,
+        &cancellation,
+    )?;
+    assert_eq!(direct.primary.bytes, cached.primary.bytes);
+    assert_eq!(direct.waveforms, cached.waveforms);
+    assert_eq!(cached.waveforms.len(), 2);
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &cached.primary.provenance
+    else {
+        anyhow::bail!("missing graph");
+    };
+    graph.validate()?;
+    let [visit] = graph.data_sources.as_slice() else {
+        anyhow::bail!("missing single catalog data reference");
+    };
+    assert_eq!(visit.path, data.canonicalize()?);
+    assert_eq!(visit.reference.path, catalog_path);
+    assert_eq!(visit.reference.line, 3);
+    assert_eq!(
+        graph.scopes[visit.reference.scope].name.as_deref(),
+        Some("wave")
+    );
+    assert!(visit.reference.visit > 0);
     Ok(())
 }

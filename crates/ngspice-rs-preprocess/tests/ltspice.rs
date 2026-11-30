@@ -62,7 +62,7 @@ fn links_whole_files_and_named_sections_with_original_line_mapping() -> Result<(
 fn source_specific_edits_preserve_names_control_and_native_admission() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    fs::write(&root, b"limit(x,y,z) noiseless title\nR1 noiseless 0 1k\nR2 p 0 {noiseless}\nR3 p 0 1k noisy=1\n.param noiseless=10\n.func __lt_intrinsic_if(c,a,b) {c+a+b}\nB1 n 0 V=if(0.4,1,limit(5,3,-1))\n* limit(x,y,z)\n.control\necho limit(x,y,z)\n.endc\n.backanno\n.end\n")?;
+    fs::write(&root, b"limit(x,y,z) noiseless title\nR1 noiseless 0 1k\nR2 p 0 {noiseless}\nR3 p 0 1k noisy=1\n.param noiseless=10\n.func lt_intrinsic_if(c,a,b) {c+a+b}\nB1 n 0 V=if(0.4,1,limit(5,3,-1))\n* limit(x,y,z)\n.control\necho limit(x,y,z)\n.endc\n.backanno\n.end\n")?;
     let native = prepared(&root, InputFormat::NativeDeck)?;
     assert_eq!(native.primary.bytes, fs::read(&root)?);
     let translated = prepared(&root, InputFormat::LtspiceDeck)?;
@@ -71,7 +71,7 @@ fn source_specific_edits_preserve_names_control_and_native_admission() -> Result
     assert!(text.contains("R1 noiseless 0 1k"));
     assert!(text.contains("R2 p 0 {noiseless}"));
     assert!(text.contains("R3 p 0 1k noisy=1"));
-    assert!(text.contains("__lt_intrinsic_if_1(0.4,1,__lt_intrinsic_limit("));
+    assert!(text.contains("lt_intrinsic_if_1(0.4,1,lt_intrinsic_limit("));
     assert!(text.contains("echo limit(x,y,z)"));
     assert!(text.contains("* limit(x,y,z)"));
     let Provenance::Native { lines, .. } = &translated.primary.provenance else {
@@ -115,7 +115,7 @@ fn explicit_library_format_preserves_first_model_and_include_safety() -> Result<
     let bundle = prepared(&path, InputFormat::LtspiceLibrary)?;
     assert_eq!(bundle.primary.filename, "model.lib");
     let output = std::str::from_utf8(&bundle.primary.bytes)?;
-    assert!(output.contains(".param x={__lt_intrinsic_limit(5,2,-1)}"));
+    assert!(output.contains(".param x={lt_intrinsic_limit(5,2,-1)}"));
     assert!(output.contains(".model dtest ltspice_diode(Is=1n)"));
     assert!(!output.lines().any(|line| line.eq_ignore_ascii_case(".end")));
     Ok(())
@@ -398,8 +398,8 @@ fn vendor_duplicate_table_knots_preserve_both_macro_evaluation_phases() -> Resul
     fs::write(&root, b"title\n.options reltol=1e-10 abstol=1e-14 vntol=1e-12\n.func inner(x) {table(x,0,1,0,2,1,3)}\n.func outer(x) {inner(x)}\n.param p=outer(0) q=table(1,1,1,1,2,1,3)\nVx x 0 DC 0 AC 1\nVp pp 0 {p}\nVq qq 0 {q}\nB1 a 0 V=outer(v(x))\nB2 b 0 V={outer(0)}\nB3 c 0 V=table(v(x),0,1,0,2,1,3)\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
-    assert!(text.contains(".func __lt_param_INNER"));
-    assert!(text.contains(".func __lt_param_OUTER"));
+    assert!(text.contains(".func lt_param_INNER"));
+    assert!(text.contains(".func lt_param_OUTER"));
     let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
         anyhow::bail!("missing source mapping");
     };
