@@ -157,3 +157,20 @@ Source grammar references:
 [AND pin-order example](https://forum.qorvo.com/t/how-to-see-the-implementation-of-a-symbol-if-we-do-not-have-any-schematic-description-on-how-that-symbol-was-implemented/17095),
 and [RRopAmp instance parameters](https://forum.qorvo.com/t/rail-to-rail-output-opamp-a-device-rropamp-instance-param/17030).
 The grammar-shaped regression cases are not vendor simulation traces.
+### Explicit passive-network reference checks
+
+Run the cross-solver example with the accepted prepared-solver executable
+and a native ngspice executable:
+
+```sh
+cargo run -p ngspice-rs-preprocess --example qspice_passive_reference -- /path/to/spice-rs /path/to/ngspice
+```
+
+The example prepares the actual source decks, compares DC and AC terminal
+solutions with independently written discrete circuits, verifies original
+capacitor reporting and controlling-current identities, includes coupled
+windings and exact zero-copy removal, and checks both transient solutions
+against an analytic RC law. Temporary decks and rawfiles are scoped to
+temporary directories. This is native electrical qualification only, not
+QSPICE binary parity. Source `.noise` admission and release-specific noise,
+damping, startup and inductor-current conventions remain unqualified.

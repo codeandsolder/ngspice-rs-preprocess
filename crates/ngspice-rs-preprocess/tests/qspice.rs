@@ -887,7 +887,7 @@ fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Resul
     let root = dir.path().join("source.cir");
     fs::write(
         &root,
-        "Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=2u Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
+        "Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=\n+ 2u\n+ Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
     )?;
     let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -1008,6 +1008,7 @@ fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<(
     let root = dir.path().join("source.cir");
     for card in [
         "C1 a 0 1u Rpar= Rser=10",
+        "C1 a 0 Capacitance=1u Capacitance=2u",
         "C1 a 0 1u Rpar=3 RPAR=4",
         "C1 a 0 1u TC= Rpar=2",
         "L1 a 0 1m Rpar=0 TC=1m noiseless",
