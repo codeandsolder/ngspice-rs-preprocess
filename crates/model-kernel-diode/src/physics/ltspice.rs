@@ -507,26 +507,7 @@ impl SourceModel {
             let mut branch =
                 PreparedBranch::sidewall(&self, instance, perimeter * instance.multiplier)?;
             if recovery.is_some() {
-                // Active sidewall conductance floor is in terminal volts,
-                // independent of M and n, and is not diffusion storage.
-                if self.sidewall.transport.saturation_current > 0. {
-                    branch.floor = instance.gmin * instance.series;
-                }
-                branch.diffusion_floor = 0.;
-                if branch.resistance != 0. {
-                    branch.resistance *= temperature_factor(
-                        self.bulk.series.linear_temperature,
-                        self.bulk.series.quadratic_temperature,
-                        instance.temperature - self.bulk.temperature.nominal,
-                    );
-                    finite("LTspice recovery sidewall resistance", &[branch.resistance])?;
-                    if branch.resistance <= 0. {
-                        return Err(ModelError::Unsupported(
-                            "LTspice recovery sidewall resistance boundary",
-                        ));
-                    }
-                }
-                finite("LTspice recovery sidewall floor", &[branch.floor])?;
+                self.configure_recovery_sidewall(instance, &mut branch)?;
             }
             Some(branch)
         } else {
@@ -542,6 +523,34 @@ impl SourceModel {
             series: instance.series,
             noise: self.bulk.noise,
         })
+    }
+
+    fn configure_recovery_sidewall(
+        &self,
+        instance: Instance,
+        branch: &mut PreparedBranch,
+    ) -> Result<(), ModelError> {
+        // Active sidewall conductance floor is in terminal volts,
+        // independent of M and n, and is not diffusion storage.
+        if self.sidewall.transport.saturation_current > 0. {
+            branch.floor = instance.gmin * instance.series;
+        }
+        branch.diffusion_floor = 0.;
+        if branch.resistance != 0. {
+            branch.resistance *= temperature_factor(
+                self.bulk.series.linear_temperature,
+                self.bulk.series.quadratic_temperature,
+                instance.temperature - self.bulk.temperature.nominal,
+            );
+            finite("LTspice recovery sidewall resistance", &[branch.resistance])?;
+            if branch.resistance <= 0. {
+                return Err(ModelError::Unsupported(
+                    "LTspice recovery sidewall resistance boundary",
+                ));
+            }
+        }
+        finite("LTspice recovery sidewall floor", &[branch.floor])?;
+        Ok(())
     }
 
     fn normalize(&mut self) -> Result<(), ModelError> {
