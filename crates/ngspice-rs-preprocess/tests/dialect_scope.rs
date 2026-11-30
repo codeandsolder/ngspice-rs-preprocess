@@ -348,7 +348,7 @@ fn native_and_ltspice_statements_keep_separate_laws_in_one_deck() -> Result<()> 
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(text.contains(".func limit(x,a,b) {x+a+b}"));
     assert!(text.contains(".param native_result={limit(5,2,1)}"));
-    assert!(text.contains(".param vendor_result={__lt_intrinsic_limit("));
+    assert!(text.contains(".param vendor_result={lt_intrinsic_limit("));
     assert!(text.contains("Lnative p n 1m"));
     assert!(!text.contains("R__Lnative_RSER"));
     assert!(text.contains("Lvendor p n 1m pn_rseries_uncoupled=1m"));
@@ -424,7 +424,7 @@ fn nested_pspice_qspice_and_tina_resources_keep_their_own_scalar_laws() -> Resul
     };
     assert_eq!(lines.len(), text.lines().count());
     let source = dir.path().join("ps.inc").canonicalize()?;
-    for (prefix, expected) in [(".func __ps_pwr", 2), (".param __ps_temperature", 4)] {
+    for (prefix, expected) in [(".func ps_pwr", 2), (".param ps_temperature", 4)] {
         let origin = text
             .lines()
             .zip(lines)

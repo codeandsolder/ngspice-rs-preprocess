@@ -162,3 +162,65 @@ fn shared_model_coefficients_are_resolved_once_per_candidate() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Result<()> {
+    use model_normalize_ngspice::linked_source::SourceDialect;
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    fs::write(dir.path().join("hs.lib"), b"* HSPICE resource\n.subckt hcell d g s params: width=3u vt=.5\n.model same nmos level=53 version=3.3 vth0={vt}\nM1 d g s s same L=1u W={width}\n.ends\n")?;
+    fs::write(dir.path().join("ps.lib"), b"*#PSPICE\n.subckt pcell d g s params: width=2u\n.model same NMOS(LEVEL=1 VTO=.6 KP=50u)\nM1 d g s s same L=1u W={width}\n.ends\n")?;
+    fs::write(&root, b"* Mixed source MOS\n.option parhier=local\n.inc hs.lib\n.inc ps.lib\nX1 a g 0 hcell width=3u vt=.5\nX2 b g 0 hcell width=6u vt=.8\nX3 c g 0 pcell width=2u\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 2);
+    assert_eq!(bundle.bsim3.models.len(), 2);
+    assert_eq!(bundle.model_bindings.len(), 3);
+    for (binding, instance) in bundle.model_bindings.iter().zip(["X1", "X2", "X3"]) {
+        use ngspice_rs_preprocess::ModelBindingKind;
+        assert_eq!(binding.instance_path, [instance]);
+        let selection = &bundle.model_selections[binding.selection];
+        if instance == "X3" {
+            assert_eq!(binding.kind, ModelBindingKind::Native);
+            assert_eq!(selection.context.language, SourceDialect::Pspice);
+            assert!(!bundle.bsim3.models.contains_key(&binding.alias));
+        } else {
+            assert_eq!(binding.kind, ModelBindingKind::PreparedBsim3);
+            assert_eq!(selection.context.language, SourceDialect::Hspice);
+            assert_eq!(selection.linked, bundle.bsim3.models[&binding.alias].linked);
+        }
+    }
+    for selection in bundle.bsim3.models.values() {
+        assert_eq!(selection.context.language, SourceDialect::Hspice);
+        assert_eq!(
+            selection.mapping.device,
+            Device::Bsim3HspiceBerkeleyJunction
+        );
+        assert_eq!(selection.scope, ["hcell"]);
+        assert!(selection.linked.is_some());
+        assert!(selection.source.ends_with("hs.lib"));
+        assert!(selection.original.contains("level=53"));
+    }
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(
+                |selection| selection.context.language == SourceDialect::Pspice
+                    && selection.mapping.device == Device::Mos1
+            )
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let compiled = bundle
+        .bsim3
+        .compile_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+    let mut widths = compiled
+        .values()
+        .map(|(_, artifact)| artifact.drawn_geometry_m[1])
+        .collect::<Vec<_>>();
+    widths.sort_by(f64::total_cmp);
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - 3e-6).abs() < 1e-18);
+    assert!((widths[1] - 6e-6).abs() < 1e-18);
+    Ok(())
+}

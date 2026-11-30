@@ -717,6 +717,7 @@ struct SourcePass<'a, 'r> {
     edits: Vec<lexical::Edit>,
     inserted: BTreeMap<usize, usize>,
     waveforms: Vec<PreparedWaveform>,
+    waveform_rows: Vec<usize>,
     scope: Vec<String>,
 }
 
@@ -811,6 +812,7 @@ impl SourcePass<'_, '_> {
             self.edits
                 .push((statement.start..statement.start, bind.declarations));
             self.waveforms.push(declaration);
+            self.waveform_rows.push(statement.line);
         }
         lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
         Ok(())
@@ -821,6 +823,7 @@ pub(super) struct SourceRewrite {
     pub bytes: Vec<u8>,
     pub origins: Vec<usize>,
     pub waveforms: Vec<PreparedWaveform>,
+    pub waveform_origins: Vec<usize>,
 }
 
 pub(super) fn rewrite(
@@ -841,6 +844,7 @@ pub(super) fn rewrite(
         edits: Vec::new(),
         inserted: BTreeMap::new(),
         waveforms: Vec::new(),
+        waveform_rows: Vec::new(),
         scope: Vec::new(),
     };
     let mut control = false;
@@ -914,5 +918,15 @@ pub(super) fn rewrite(
         bytes,
         origins: mapped,
         waveforms: pass.waveforms,
+        waveform_origins: pass
+            .waveform_rows
+            .into_iter()
+            .map(|line| {
+                origins
+                    .get(line - 1)
+                    .copied()
+                    .context("missing waveform declaration origin")
+            })
+            .collect::<Result<Vec<_>>>()?,
     }))
 }
