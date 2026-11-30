@@ -5,7 +5,10 @@
 //! `b3check.c` diagnostics. Keep this phase distinct from raw explicit inputs.
 use super::{Error, Result, TemperatureModel, defaults_data};
 use crate::{
-    BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
+    BoundParameters, Bsim3JunctionModel, Bsim3Revision, ModelError, ModelVariant, MosBottomDensity,
+    MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionDepletion,
+    MosJunctionSaturation, MosPolarity, MosSaturationFallback, ParameterScope, ParameterValue,
+    bsim3v32::{JunctionState, Revision},
 };
 
 const EPS_OXIDE: f64 = 3.453_133e-11;
@@ -60,7 +63,7 @@ macro_rules! define_model_values {
             pub(crate) fn from_bound(source: &BoundParameters) -> Result<Self> {
                 let mut values = Self::default();
                 $(
-                    if let Some(value) = bound_if_present(source, $real_name) {
+                    if let Some(value) = bound(source, $real_name)? {
                         let ParameterValue::Real(raw) = value else {
                             return Err(ModelError::WrongModelScope.into());
                         };
@@ -68,7 +71,7 @@ macro_rules! define_model_values {
                     }
                 )*
                 $(
-                    if let Some(value) = bound_if_present(source, $integer_name) {
+                    if let Some(value) = bound(source, $integer_name)? {
                         let ParameterValue::Integer(raw) = value else {
                             return Err(ModelError::WrongModelScope.into());
                         };
@@ -94,19 +97,16 @@ macro_rules! define_model_values {
 
 defaults_data::model_fields!(define_model_values);
 
-// The common storage is a superset; revision-specific schemas decide which
-// fields can be supplied and observed. A missing catalog entry is not a
-// numeric zero in that revision's public parameter contract.
-fn bound_if_present<'a>(source: &'a BoundParameters, name: &str) -> Option<&'a ParameterValue> {
-    let spec = source.variant().parameter(source.scope(), name)?;
-    source.get_slot(spec.slot)
-}
-
 fn bound<'a>(source: &'a BoundParameters, name: &str) -> Result<Option<&'a ParameterValue>> {
-    let spec = source
-        .variant()
-        .parameter(source.scope(), name)
-        .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?;
+    let Some(spec) = source.variant().parameter(source.scope(), name) else {
+        // These two fields were introduced in the v3.3 schema. Their zero
+        // defaults are never source-visible in v3.2 and their laws are disabled.
+        if source.variant() == ModelVariant::Bsim3V1
+            || (source.variant() == ModelVariant::Bsim3V32 && matches!(name, "acnqsmod" | "lintnoi")) {
+            return Ok(None);
+        }
+        return Err(ModelError::UnknownParameter(name.to_owned()).into());
+    };
     Ok(source.get_slot(spec.slot))
 }
 
@@ -154,11 +154,15 @@ impl SelectedVersion {
     /// # Errors
     /// The source selected a distinct, unqualified physical revision.
     pub fn select(first: Option<&str>) -> Result<Self> {
-        if let Some(version) = first
-            && !version.starts_with("3.3")
-        {
+        if !matches!(
+            ModelVariant::from_level_version(8, first),
+            Ok(ModelVariant::Bsim3V33)
+        ) {
             return Err(Error::unsupported(
-                format!("BSIM3 v3.3 kernel cannot evaluate selected VERSION={version}"),
+                format!(
+                    "BSIM3 v3.3 kernel cannot evaluate selected VERSION={}",
+                    first.unwrap_or("default")
+                ),
                 "src/spicelib/parser/inpfindv.c (model revision)",
             ));
         }
@@ -175,6 +179,8 @@ impl SelectedVersion {
 pub struct ModelDefaults {
     pub(super) values: ModelValues,
     version_given: bool,
+    revision: Bsim3Revision,
+    length_multiplier: Option<ModelField<f64>>,
     /// Effective NMOS (+1) or PMOS (-1), after ordered type flags.
     pub polarity: i8,
     /// VERSION's last string setter, or C's setup default `3.3.0`.
@@ -200,20 +206,110 @@ impl ModelDefaults {
     /// Flags and VERSION are exposed separately; aliases use the same C ID.
     #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
     pub fn get(&self, name: &str) -> Option<f64> {
+        if name.eq_ignore_ascii_case("lmlt") {
+            return self.length_multiplier.map(|field| field.value);
+        }
         self.values
-            .get(ModelValues::canonical(ModelVariant::Bsim3V33, name)?)
+            .get(ModelValues::canonical(self.revision.variant(), name)?)
     }
 
     /// C's given-bit state, not whether the final number differs from a
     /// default. Aliases (and the two type flags) share their actual C bit.
     #[must_use = "the result distinguishes explicitly supplied parameters from setup defaults even when their values coincide"]
     pub fn is_given(&self, name: &str) -> bool {
-        ModelValues::canonical(ModelVariant::Bsim3V33, name).is_some_and(
-            |canonical| match canonical {
+        if name.eq_ignore_ascii_case("lmlt") {
+            return self.length_multiplier.is_some_and(|field| field.given);
+        }
+        ModelValues::canonical(self.revision.variant(), name).is_some_and(|canonical| {
+            match canonical {
                 "nmos" | "pmos" => true,
                 "version" => self.version_given,
                 field => self.values.given(field),
+            }
+        })
+    }
+
+    /// Native physical revision retained from the source binding.
+    #[must_use = "the physical release selects constitutive equations"]
+    pub const fn revision(&self) -> Bsim3Revision {
+        self.revision
+    }
+
+    pub(crate) fn scale_length(&self, length: f64) -> f64 {
+        self.length_multiplier
+            .map_or(length, |field| length * field.value)
+    }
+
+    /// Initialize revision-specific native junction state from the already
+    /// resolved model defaults. Only v3.2 uses this temperature history.
+    #[must_use = "retain the returned state for accepted model temperature passes"]
+    pub fn junction_state(&self) -> Option<JunctionState> {
+        let Bsim3Revision::V32(revision) = self.revision else {
+            return None;
+        };
+        let v = &self.values;
+        let depletion = MosJunctionDepletion {
+            bottom: MosBottomDensity::PerSquareMetre(v.cj.value),
+            bottom_shape: MosDepletionShape {
+                potential_v: v.pb.value,
+                grading: v.mj.value,
             },
+            sidewall_f_per_m: v.cjsw.value,
+            sidewall_shape: MosDepletionShape {
+                potential_v: v.pbsw.value,
+                grading: v.mjsw.value,
+            },
+            gate_edge_f_per_m: v.cjswg.value,
+            gate_edge_shape: MosDepletionShape {
+                potential_v: v.pbswg.value,
+                grading: v.mjswg.value,
+            },
+            fallback_f: 0.,
+        };
+        let coefficients =
+            |capacitance_per_k, potential_v_per_k| MosDepletionTemperatureCoefficients {
+                capacitance_per_k,
+                potential_v_per_k,
+            };
+        Some(JunctionState::new(
+            revision,
+            Bsim3JunctionModel {
+                saturation: MosJunctionSaturation {
+                    bottom: MosBottomDensity::PerSquareMetre(v.js.value.max(0.)),
+                    sidewall_a_per_m: v.jsw.value.max(0.),
+                    fallback: MosSaturationFallback::ZeroGeometry(1e-14),
+                },
+                depletion,
+                depletion_temperature: [
+                    coefficients(v.tcj.value, v.tpb.value),
+                    coefficients(v.tcjsw.value, v.tpbsw.value),
+                    coefficients(v.tcjswg.value, v.tpbswg.value),
+                ],
+                nominal_temperature_k: v.tnom.value,
+                emission_coefficient: v.nj.value,
+                saturation_temperature_exponent: v.xti.value,
+                limiting_current_a: v.ijth.value,
+            },
+        ))
+    }
+
+    /// Prepare a model selected by the native v3.2 source schema. The final
+    /// ordered VERSION assignment resolves the exact supported physical mode.
+    ///
+    /// # Errors
+    /// Invalid binding, unsupported revision or invalid nominal temperature.
+    pub fn prepare_v32(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+        nominal_temperature_k: f64,
+    ) -> Result<Self> {
+        let revision = Bsim3Revision::V32(Revision::from_bound(source)?);
+        Self::prepare_revision(
+            source,
+            polarity,
+            nominal_temperature_k,
+            revision,
+            OverlapDefaults::Berkeley,
         )
     }
 
@@ -259,14 +355,47 @@ impl ModelDefaults {
         _selected: SelectedVersion,
         overlap_defaults: OverlapDefaults,
     ) -> Result<Self> {
-        if source.variant() != ModelVariant::Bsim3V33 || source.scope() != ParameterScope::Model {
+        Self::prepare_revision(
+            source,
+            polarity,
+            nominal_temperature_k,
+            Bsim3Revision::V33,
+            overlap_defaults,
+        )
+    }
+
+    fn prepare_revision(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+        nominal_temperature_k: f64,
+        revision: Bsim3Revision,
+        overlap_defaults: OverlapDefaults,
+    ) -> Result<Self> {
+        if source.variant() != revision.variant() || source.scope() != ParameterScope::Model {
             return Err(ModelError::WrongModelScope.into());
         }
         if !nominal_temperature_k.is_finite() || nominal_temperature_k <= 0. {
             return Err(ModelError::InvalidNominalTemperature.into());
         }
         let version = bound(source, "version")?;
+        let length_multiplier = if matches!(revision, Bsim3Revision::V32(_)) {
+            Some(match bound(source, "lmlt")? {
+                Some(ParameterValue::Real(value)) => ModelField {
+                    value: *value,
+                    given: true,
+                },
+                None => ModelField {
+                    value: 1.,
+                    given: false,
+                },
+                _ => return Err(ModelError::WrongModelScope.into()),
+            })
+        } else {
+            None
+        };
         let mut result = Self {
+            revision,
+            length_multiplier,
             values: ModelValues::from_bound(source)?,
             version_given: version.is_some(),
             polarity: match polarity {
@@ -275,7 +404,11 @@ impl ModelDefaults {
             },
             version: match version {
                 Some(ParameterValue::Text(value)) => value.clone(),
-                None => "3.3.0".into(),
+                None => match revision {
+                    Bsim3Revision::V32(_) => "3.2.4",
+                    Bsim3Revision::V33 => "3.3.0",
+                }
+                .into(),
                 _ => return Err(ModelError::WrongModelScope.into()),
             },
             oxide_capacitance: 0.,

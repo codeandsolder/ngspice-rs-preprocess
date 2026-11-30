@@ -179,24 +179,41 @@ both polarities and conduction modes). Terminal current comparisons use
 F + dQ/dV·dV/dt and the independently integrated deficit, not the measured
 native state as input. All 32 combinations of series topology, polarity and
 NQS selectors also pass full prepared Jacobian checks and complex AC state
-elimination checks in both directions. Noise and higher-order Taylor are
-not declared for NQS; no substitution of frequency-domain capacitance for
-history is permitted. Solver binding, exact Taylor state coefficients, and
-associated lifecycle/integration tests are separately tracked work.
+elimination checks in both directions. Noise is not declared for NQS; no substitution of frequency-domain
+capacitance for history is permitted. Solver binding and associated
+lifecycle/integration tests are separately tracked work.
 
 ### Exact physical time series
 
-The prepared ABI exposes degrees 0–64 for every supported quasi-static
-CAPMOD. DC electrostatics, geometry, transport, junctions and storage use the
+The prepared ABI exposes degrees 0–64 for every supported dynamic
+CAPMOD, including NQSMOD and ACNQSMOD. DC electrostatics, geometry, transport, junctions and storage use the
 same scalar abstraction as the ordinary point. The physical derivative path uses direct bulk and mobile charge slopes and conservative terminal redistribution, including the shared epsilon-regularized partition. The reference Newton DC conventions are retained in ordinary points. The smoothed
 drain-voltage difference and SCBE correction use cancellation-resistant
 expressions in the physical germ. The ABI checks conservation and finiteness
-at every degree and returns only executed physical guard sites. NQS and
-negative XPART remain unavailable for Taylor evaluation.
+at every degree and returns only executed physical guard sites. Static-only modes and negative XPART remain unavailable for Taylor
+evaluation.
+
+The augmented NQS residual and local Jacobians share the same generic
+relaxation and partition arithmetic for scalar and Taylor evaluation. The
+signed deficit is an independent coordinate, including its nonzero initial
+value and time derivatives. The drift sign uses executed guard 180; the
+mobile-charge sign and magnitude threshold use guards 181 and 182 for
+non-symmetric XPART. Symmetric partition has no threshold guard. The
+ACNQSMOD-only time germ is quasi-static; its AC evaluation remains separate.
+Independent mobile and bulk charge terms determine the dependent gate
+charge and intrinsic gate capacitance row, preserving exact conservation
+without erasing the small mobile terms in weak inversion.
 
 Qualification covers coefficient chains and independent finite differences
 at normal/reversed and zero drain bias, all four CAPMODs and XPART regimes,
 both polarities, all split series layouts and multiple candidate temperatures.
+The augmented and AC-only order-12 matrix includes 3,456 independent scalar
+trajectory comparisons with the coefficientwise chain rule and both XPART
+threshold branches. Additionally, 144 mixed-voltage and 48 independent
+fixed-bias deficit germs exercise degree 64. Five release runs pinned to one
+CPU evaluate 245,760 augmented scalar points each: median user CPU time
+463 ms before and 467 ms after (+0.86%), with identical output digests
+`2e245290c1f12b25`. This measures scalar work, not the Taylor path.
 See [prepared Taylor evaluation](prepared-taylor.md) for the coefficient and
 guard contracts.
 

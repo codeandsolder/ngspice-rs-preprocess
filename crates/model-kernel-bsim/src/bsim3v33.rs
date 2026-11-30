@@ -1,4 +1,4 @@
-//! Native BSIM3 v3.3 physical artifact.
+//! Shared native BSIM3 physical artifact with exact release identity.
 //!
 //! The physical model owns neither circuit node IDs nor Newton/history
 //! policy. Candidate slots preserve the explicitly given occurrence
@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use model_compact_intrinsic::{
-    BoundParameters, ModelVariant, ParameterScope, ParameterValue,
+    BoundParameters, Bsim3Revision, ParameterScope, ParameterValue,
+    bsim3v32::OccurrenceState,
     bsim3v33::{
         Bias, ChargeMode, ModelSetup, NoiseDensities, OccurrencePreparation, Point as NativePoint,
         PreparedInstance,
@@ -27,12 +28,56 @@ use model_kernel_api::{
 
 use super::{Layout, SeriesNodes, branch, noise::emit};
 
+/// Native occurrence source and accepted geometry setup. v3.3 has no
+/// mutable LMLT setup state; v3.2 uses an explicitly staged occurrence.
+#[derive(Clone, Debug)]
+enum OccurrenceTemplate {
+    V33(BoundParameters),
+    V32(OccurrenceState),
+}
+
+impl OccurrenceTemplate {
+    fn source(&self) -> &BoundParameters {
+        match self {
+            Self::V33(source) => source,
+            Self::V32(state) => state.source(),
+        }
+    }
+
+    fn with_candidate(&self, source: BoundParameters) -> Result<Self> {
+        match self {
+            Self::V33(_) => Ok(Self::V33(source)),
+            Self::V32(state) => state
+                .with_candidate_source(source)
+                .map(Self::V32)
+                .map_err(|error| Error::Domain(error.to_string())),
+        }
+    }
+
+    fn prepare(
+        &self,
+        context: &mut ModelSetup,
+        junctions: Option<&dyn OccurrencePreparation>,
+    ) -> model_compact_intrinsic::bsim3v33::Result<PreparedInstance> {
+        match self {
+            Self::V33(source) => {
+                if let Some(policy) = junctions {
+                    context.prepare_instance_with_policy(source, policy)
+                } else {
+                    context.prepare_instance(source)
+                }
+            }
+            Self::V32(state) => context.prepare_v32_instance(state),
+        }
+    }
+}
+
 /// An immutable occurrence artifact with a frozen series-node layout.
 #[derive(Debug)]
 pub struct Bsim3V33Kernel {
     context: ModelSetup,
     junctions: Option<Arc<dyn OccurrencePreparation>>,
-    template: BoundParameters,
+    template: OccurrenceTemplate,
     real_names: Vec<&'static str>,
     layout: Layout,
     charge_mode: ChargeMode,
@@ -50,6 +95,8 @@ pub struct Bsim3V33Prepared {
 /// Prepared physical values needed by native engine trial and history policy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bsim3V33Metadata {
+    /// Exact physical release; never inferred from the source family schema.
+    pub revision: Bsim3Revision,
     /// Intrinsic D/G/S/B coordinates in the artifact equation layout.
     pub intrinsic_rows: [usize; 4],
     /// Device polarity, +1 NMOS or -1 PMOS.
@@ -68,6 +115,48 @@ pub struct Bsim3V33Metadata {
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
     Error::Domain(error.to_string())
+}
+
+// Borrow the already evaluated germ rather than introduce another by-value
+// return frame around the large constitutive series in a debug build.
+fn stamp_taylor_output(
+    out: &mut TaylorPoint<'_>,
+    rows: &[usize],
+    width: usize,
+    order: usize,
+    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
+    series: &[(usize, usize, Series, f64); 2],
+) {
+    out.current.fill(0.);
+    out.conductance.fill(0.);
+    out.charge.fill(0.);
+    out.capacitance.fill(0.);
+    for degree in 0..=order {
+        let row_offset = degree * width;
+        let matrix_offset = row_offset * width;
+        let current = &mut out.current[row_offset..row_offset + width];
+        let charge = &mut out.charge[row_offset..row_offset + width];
+        let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
+        let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
+        for (i, &row) in rows.iter().enumerate() {
+            current[row] = physical.current[i].coefficient(degree);
+            charge[row] = physical.charge[i].coefficient(degree);
+            for (j, &column) in rows.iter().enumerate() {
+                conductance[row * width + column] = physical.conductance[i][j].coefficient(degree);
+                capacitance[row * width + column] = physical.capacitance[i][j].coefficient(degree);
+            }
+        }
+        for &(external, inner, ref value, g) in series {
+            branch(
+                current,
+                conductance,
+                external,
+                inner,
+                value.coefficient(degree),
+                if degree == 0 { g } else { 0. },
+            );
+        }
+    }
 }
 
 fn layout_for(physical: &PreparedInstance) -> Layout {
@@ -135,7 +224,40 @@ pub fn artifact(
     fingerprint: [u8; 16],
     requirement: ChargeRequirement,
 ) -> std::result::Result<Compiled, CompileError> {
-    compile(context, template, gmin, fingerprint, None, requirement)
+    compile(
+        context,
+        OccurrenceTemplate::V33(template.clone()),
+        gmin,
+        fingerprint,
+        None,
+        requirement,
+    )
+}
+
+/// Compile an exact native v3.2 occurrence after the caller has staged
+/// its accepted device-setup event.
+///
+/// Candidate re-preparation reuses that
+/// snapshot and does not apply LMLT or accumulate temperature corrections
+/// again at the accepted temperature.
+///
+/// # Errors
+/// Unstaged occurrence, wrong release, invalid physical parameters or ABI.
+pub fn artifact_v32(
+    context: &mut ModelSetup,
+    occurrence: &OccurrenceState,
+    gmin: f64,
+    fingerprint: [u8; 16],
+    requirement: ChargeRequirement,
+) -> std::result::Result<Compiled, CompileError> {
+    compile(
+        context,
+        OccurrenceTemplate::V32(occurrence.clone()),
+        gmin,
+        fingerprint,
+        None,
+        requirement,
+    )
 }
 
 /// Compile a v3.3 channel with an independently selected junction policy.
@@ -153,7 +275,7 @@ pub fn artifact_with_policy(
 ) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
-        template,
+        OccurrenceTemplate::V33(template.clone()),
         gmin,
         fingerprint,
         Some(junctions),
@@ -161,21 +283,9 @@ pub fn artifact_with_policy(
     )
 }
 
-fn prepare_physical(
-    context: &mut ModelSetup,
-    instance: &BoundParameters,
-    junctions: Option<&dyn OccurrencePreparation>,
-) -> model_compact_intrinsic::bsim3v33::Result<PreparedInstance> {
-    if let Some(policy) = junctions {
-        context.prepare_instance_with_policy(instance, policy)
-    } else {
-        context.prepare_instance(instance)
-    }
-}
-
 fn compile(
     context: &mut ModelSetup,
-    template: &BoundParameters,
+    template: OccurrenceTemplate,
     gmin: f64,
     fingerprint: [u8; 16],
     junctions: Option<Arc<dyn OccurrencePreparation>>,
@@ -185,7 +295,7 @@ fn compile(
         return Err(Error::Domain("BSIM3 gmin".into()).into());
     }
     let mut next = context.clone();
-    let reference = prepare_physical(&mut next, template, junctions.as_deref())?;
+    let reference = template.prepare(&mut next, junctions.as_deref())?;
     let charge_mode = reference.charge_mode();
     match requirement {
         ChargeRequirement::QuasiStatic => charge_mode.require()?,
@@ -196,8 +306,12 @@ fn compile(
     let layout = layout_for(&reference);
     let mut parameters = Vec::new();
     let mut real_names = Vec::new();
-    for spec in ModelVariant::Bsim3V33.parameters(ParameterScope::Instance) {
-        if let Some(ParameterValue::Real(value)) = template.get_slot(spec.slot) {
+    for spec in template
+        .source()
+        .variant()
+        .parameters(ParameterScope::Instance)
+    {
+        if let Some(ParameterValue::Real(value)) = template.source().get_slot(spec.slot) {
             real_names.push(spec.name);
             parameters.push(Parameter {
                 name: spec.name.into(),
@@ -220,10 +334,10 @@ fn compile(
         });
     }
     let descriptor = Descriptor {
-        family: "bsim3v33".into(),
+        family: reference.revision().artifact_family().into(),
         fingerprint,
         abi: ABI_VERSION,
-        taylor: if charge_mode.available() {
+        taylor: if charge_mode.available() || dynamic {
             TaylorCapability::Computed {
                 max_order: MAX_ORDER,
             }
@@ -237,7 +351,7 @@ fn compile(
         } else {
             Capability::Unavailable
         },
-        noise: if reference.noise_available() {
+        noise: if reference.noise_available() && (charge_mode.available() || dynamic) {
             Capability::Computed
         } else {
             Capability::Unavailable
@@ -250,7 +364,7 @@ fn compile(
         Bsim3V33Kernel {
             context: context.clone(),
             junctions,
-            template: template.clone(),
+            template,
             real_names,
             layout,
             charge_mode,
@@ -274,17 +388,19 @@ impl Bsim3V33Kernel {
             .copied()
             .zip(values.iter().copied())
             .map(|(name, value)| (name, ParameterValue::Real(value)));
-        let original = ModelVariant::Bsim3V33
+        let source = self.template.source();
+        let original = source
+            .variant()
             .parameters(ParameterScope::Instance)
             .iter()
             .filter_map(|spec| {
-                self.template
+                source
                     .get_slot(spec.slot)
                     .cloned()
                     .map(|value| (spec.name, value))
             });
         BoundParameters::bind(
-            ModelVariant::Bsim3V33,
+            source.variant(),
             ParameterScope::Instance,
             original.chain(replacements),
         )
@@ -319,14 +435,13 @@ impl Kernel for Bsim3V33Kernel {
         }
         let mut context = self
             .context
-            .at_temperature(ambient_kelvin)
+            .candidate_at_temperature(ambient_kelvin)
             .map_err(|error| physical_error(&error))?;
-        let physical = prepare_physical(
-            &mut context,
-            &self.candidate(values)?,
-            self.junctions.as_deref(),
-        )
-        .map_err(|error| physical_error(&error))?;
+        let physical = self
+            .template
+            .with_candidate(self.candidate(values)?)?
+            .prepare(&mut context, self.junctions.as_deref())
+            .map_err(|error| physical_error(&error))?;
         if physical.charge_mode() != self.charge_mode {
             return Err(Error::Unsupported(
                 "BSIM3 charge-mode edit requires a new artifact",
@@ -361,24 +476,51 @@ impl Kernel for Bsim3V33Kernel {
         input: TaylorInput<'_>,
         out: &mut TaylorPoint<'_>,
     ) -> Result<()> {
-        if !self.charge_mode.available() {
+        if !(self.charge_mode.available() || self.dynamic) {
             return Err(Error::Unsupported("BSIM3 physical Taylor storage"));
         }
-        let width = self.layout.width;
-        let rows = self.rows();
+        let deficit = self.deficit_row();
+        let width = self.layout.width + usize::from(deficit.is_some());
+        let [drain, gate, source, bulk] = self.rows();
+        let rows = [drain, gate, source, bulk, deficit.unwrap_or(0)];
+        let rows = &rows[..4 + usize::from(deficit.is_some())];
         let voltage = [
-            input.coordinate(width, rows[0])?,
-            input.coordinate(width, rows[1])?,
-            input.coordinate(width, rows[2])?,
-            input.coordinate(width, rows[3])?,
+            input.coordinate(width, drain)?,
+            input.coordinate(width, gate)?,
+            input.coordinate(width, source)?,
+            input.coordinate(width, bulk)?,
         ];
-        let physical = prepared
-            .physical
-            .terminal_taylor(&voltage, prepared.gmin, &mut GuardRecorder::new(out.guards))
-            .map_err(|error| physical_error(&error))?;
-        let storage = physical
-            .storage
-            .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+        let mut guards = GuardRecorder::new(out.guards);
+        let physical = if let Some(deficit) = deficit {
+            prepared
+                .physical
+                .nqs_taylor(
+                    &voltage,
+                    &input.coordinate(width, deficit)?,
+                    prepared.gmin,
+                    &mut guards,
+                )
+                .map_err(|error| physical_error(&error))?
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
+                .map_err(|error| physical_error(&error))?;
+            let storage = terminal
+                .storage
+                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+            let pad =
+                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
+            let pad_matrix = |v: [[Series; 4]; 4]| {
+                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
+            };
+            model_compact_intrinsic::bsim3v33::NqsPoint {
+                current: pad(terminal.current),
+                charge: pad(storage.charge),
+                conductance: pad_matrix(terminal.conductance),
+                capacitance: pad_matrix(storage.capacitance),
+            }
+        };
         let vectors = width * (input.order + 1);
         let matrices = vectors * width;
         if out.current.len() != vectors
@@ -402,38 +544,7 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        out.current.fill(0.);
-        out.conductance.fill(0.);
-        out.charge.fill(0.);
-        out.capacitance.fill(0.);
-        for degree in 0..=input.order {
-            let row_offset = degree * width;
-            let matrix_offset = row_offset * width;
-            let current = &mut out.current[row_offset..row_offset + width];
-            let charge = &mut out.charge[row_offset..row_offset + width];
-            let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
-            let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
-            for (i, row) in rows.into_iter().enumerate() {
-                current[row] = physical.current[i].coefficient(degree);
-                charge[row] = storage.charge[i].coefficient(degree);
-                for (j, column) in rows.into_iter().enumerate() {
-                    conductance[row * width + column] =
-                        physical.conductance[i][j].coefficient(degree);
-                    capacitance[row * width + column] =
-                        storage.capacitance[i][j].coefficient(degree);
-                }
-            }
-            for (external, inner, value, g) in series {
-                branch(
-                    current,
-                    conductance,
-                    external,
-                    inner,
-                    value.coefficient(degree),
-                    if degree == 0 { g } else { 0. },
-                );
-            }
-        }
+        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
         Ok(())
     }
 
@@ -510,6 +621,7 @@ impl ObservedKernel for Bsim3V33Kernel {
     fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
         let setup = prepared.physical.setup();
         Bsim3V33Metadata {
+            revision: prepared.physical.revision(),
             intrinsic_rows: self.rows(),
             polarity: setup.polarity,
             multiplier: setup.multiplier,

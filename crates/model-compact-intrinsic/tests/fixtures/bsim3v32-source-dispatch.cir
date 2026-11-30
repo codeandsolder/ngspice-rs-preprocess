@@ -1,0 +1,25 @@
+BSIM3 first-family last-revision source dispatch
+vd d 0 0.1
+vg g 0 1.5
+ma d g 0 0 a l=1u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0
+mb d g 0 0 b l=1u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0
+mc d g 0 0 c l=1u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0
+md d g 0 0 e l=1u w=5u ad=10p as=10p pd=12u ps=12u nrd=0 nrs=0
+.model a nmos level=8 version=3.2.4 version=3.2 lmlt=1.2 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=0.001 tcjsw=0.002 tcjswg=0.003
+.model b nmos level=8 version=3.2 version=3.2.4 lmlt=1.2 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=0.001 tcjsw=0.002 tcjswg=0.003
+.model c nmos level=8 version=3.24default version=3.2.4 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=0.001 tcjsw=0.002 tcjswg=0.003
+.model e nmos level=8 version=3.2.4.0 lmlt=1.2 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=0.001 tcjsw=0.002 tcjswg=0.003
+.options temp=27 tnom=27
+.control
+set numdgt=17
+op
+print @ma[l] @ma[capbd] @mb[l] @mb[capbd] @mc[l] @mc[capbd] @md[l] @md[capbd]
+set temp=77
+op
+print @ma[l] @ma[capbd] @mb[l] @mb[capbd] @mc[l] @mc[capbd] @md[l] @md[capbd]
+set temp=27
+op
+print @ma[l] @ma[capbd] @mb[l] @mb[capbd] @mc[l] @mc[capbd] @md[l] @md[capbd]
+quit
+.endc
+.end

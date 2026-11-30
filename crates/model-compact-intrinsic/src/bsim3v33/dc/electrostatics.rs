@@ -478,8 +478,10 @@ mod tests {
                                     Bias { vgs, vds, vbs },
                                     &mut GuardRecorder::new(&mut trace),
                                 );
-                                let g = model
-                                    .transport_geometry(&e, &mut GuardRecorder::new(&mut trace));
+                                let g = model.transport_geometry::<_, true>(
+                                    &e,
+                                    &mut GuardRecorder::new(&mut trace),
+                                );
                                 for guard in trace.records() {
                                     branches[usize::from(guard.site)]
                                         [usize::from(guard.selected)] = true;
@@ -552,8 +554,10 @@ mod tests {
                                     },
                                     &mut GuardRecorder::disabled(),
                                 );
-                                let gp = model
-                                    .transport_geometry(&point, &mut GuardRecorder::disabled());
+                                let gp = model.transport_geometry::<_, true>(
+                                    &point,
+                                    &mut GuardRecorder::disabled(),
+                                );
                                 for (series, scalar) in [
                                     (g.weff, gp.weff),
                                     (g.dweff_dvg, gp.dweff_dvg),

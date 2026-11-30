@@ -499,7 +499,10 @@ fn prepared_junction_diagnostics_are_the_actual_current_law() -> TestResult {
             ("pd", Real(2e-6)),
         ])?)?;
         let [drain, source] = prepared.setup().junctions();
-        for (junction, expected) in [(drain, 1e-12 * 1e-4 + 2e-6 * 1e-10), (source, 1e-14)] {
+        for (junction, expected) in [
+            (drain, 2e-6_f64.mul_add(1e-10, 1e-12 * 1e-4)),
+            (source, 1e-14),
+        ] {
             let model_compact_intrinsic::PreparedMosJunction::BerkeleyBsim3(junction) = junction
             else {
                 return Err("expected native Berkeley junction".into());
@@ -534,6 +537,78 @@ fn prepared_junction_diagnostics_are_the_actual_current_law() -> TestResult {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "opt-in BSIM3 NQS scalar throughput"]
+fn scalar_nqs_workload() -> TestResult {
+    use std::{hint::black_box, time::Instant};
+    let mut cases = Vec::new();
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for capmod in 0..=3 {
+            for xpart in [0., 0.5, 1.] {
+                let mut setup = ModelSetup::new(
+                    defaults(
+                        &[
+                            ("capmod", Integer(capmod)),
+                            ("nqsmod", Integer(1)),
+                            ("xpart", Real(xpart)),
+                        ],
+                        polarity,
+                    )?,
+                    330.,
+                )?;
+                let instance = setup.prepare_instance(&bind_instance([
+                    ("l", Real(0.5e-6)),
+                    ("w", Real(3e-6)),
+                    ("m", Real(3.)),
+                ])?)?;
+                cases.push((instance, sign));
+            }
+        }
+    }
+    let voltages: Vec<_> = [-1.4_f64, -0.02, 0.04, 0.8, 1.6]
+        .into_iter()
+        .flat_map(|d| {
+            [-0.5, 0.3, 0.9, 1.8]
+                .into_iter()
+                .flat_map(move |g| [-0.7, -0.03].map(|b| [d, g, 0., d.min(0.) + b]))
+        })
+        .collect();
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let start = Instant::now();
+    let repeats = 256;
+    for _ in 0..repeats {
+        for (instance, sign) in &cases {
+            for voltage in &voltages {
+                let point = instance.nqs_point(
+                    black_box(voltage.map(|v| sign * v)),
+                    black_box(-sign * 1.8e-6),
+                    1e-12,
+                )?;
+                for value in point
+                    .current
+                    .into_iter()
+                    .chain(point.conductance.into_iter().flatten())
+                    .chain(point.charge)
+                    .chain(point.capacitance.into_iter().flatten())
+                {
+                    digest = (digest ^ value.to_bits()).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+    }
+    println!(
+        "bsim3_nqs_scalar points={} elapsed_ns={} digest={digest:016x}",
+        cases.len() * voltages.len() * repeats,
+        start.elapsed().as_nanos()
+    );
     Ok(())
 }
 

@@ -23,10 +23,14 @@ use super::defaults::{ModelDefaults, ModelValues};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
 use crate::{
-    BoundParameters, Bsim3BerkeleyJunction, ModelError, ModelVariant, MosBottomDensity,
-    MosBottomMeasure, MosDepletionShape, MosDiffusionGeometry, MosJunctionDepletion,
-    MosJunctionSaturation, MosSaturationFallback, MosSidewallRule, ParameterScope, ParameterValue,
-    PreparedBsim3Junction, PreparedMosJunction,
+    BoundParameters, Bsim3BerkeleyJunction, Bsim3JunctionRules, Bsim3KneeReference, Bsim3Revision,
+    ModelError, MosBottomDensity, MosBottomMeasure, MosDepletionShape, MosDiffusionDimensions,
+    MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal, MosJunctionDepletion,
+    MosJunctionOccurrence, MosJunctionSaturation, MosSaturationFallback, MosSeriesResistance,
+    MosSeriesResistanceRule, MosSidewallRule, ParameterScope, ParameterValue,
+    PreparedBsim3Junction, PreparedBsim3JunctionModel, PreparedMosJunction,
+    bsim3v32::{JunctionPreparation, OccurrenceState},
+    mos_junction::NativeBsim3Acm,
 };
 use std::sync::Arc;
 
@@ -425,17 +429,24 @@ impl InstanceInputs {
         model: &ModelDefaults,
 
         warnings: &mut Vec<Diagnostic>,
+        effective_length: Option<f64>,
     ) -> Result<Self> {
         // `b3set.c` instance defaults, in C order.
         let given = |name: &str| instance_value(instance, name).is_some();
         let real = |name: &str| instance_real(instance, name);
-        let length = if given("l") { real("l")? } else { 5.0e-6 };
+        let length = if let Some(length) = effective_length {
+            length
+        } else if given("l") {
+            real("l")?
+        } else {
+            5e-6
+        };
         let width = if given("w") { real("w")? } else { 5.0e-6 };
         let drain_area = if given("ad") { real("ad")? } else { 0.0 };
         let source_area = if given("as") { real("as")? } else { 0.0 };
         let drain_perimeter = if given("pd") { real("pd")? } else { 0.0 };
         let source_perimeter = if given("ps") { real("ps")? } else { 0.0 };
-        let default_squares = 1.0; // ACM has already been rejected.
+        let default_squares = if model.values.acm.value == 0 { 1. } else { 0. };
         let drain_squares = if given("nrd") {
             real("nrd")?
         } else {
@@ -452,9 +463,27 @@ impl InstanceInputs {
             0.0
         };
         let mulu0 = if given("mulu0") { real("mulu0")? } else { 1.0 };
-        let ic_vbs = if given("icvbs") { real("icvbs")? } else { 0.0 };
-        let ic_vds = if given("icvds") { real("icvds")? } else { 0.0 };
-        let ic_vgs = if given("icvgs") { real("icvgs")? } else { 0.0 };
+        let [ic_vds, ic_vgs, ic_vbs] = if matches!(model.revision(), Bsim3Revision::V32(_)) {
+            let mut initial = [0.; 3];
+            if let Some(value) = instance_value(instance, "ic") {
+                let ParameterValue::RealVector(values) = value else {
+                    return Err(ModelError::WrongModelScope.into());
+                };
+                if !(1..=3).contains(&values.len()) {
+                    return Err(ModelError::InvalidInitialConditions(values.len()).into());
+                }
+                for (slot, value) in initial.iter_mut().zip(values) {
+                    *slot = *value;
+                }
+            }
+            initial
+        } else {
+            [
+                if given("icvds") { real("icvds")? } else { 0. },
+                if given("icvgs") { real("icvgs")? } else { 0. },
+                if given("icvbs") { real("icvbs")? } else { 0. },
+            ]
+        };
         let multiplier = if given("m") { real("m")? } else { 1.0 };
         if !(multiplier.is_finite() && multiplier > 0.0) {
             return Err(Error::Domain(
@@ -556,10 +585,7 @@ impl AdjustedSize {
                 ));
             };
             let version = model.version.as_str();
-            if !(version.starts_with("3.3.0")
-                || version.starts_with("3.30")
-                || version.starts_with("3.3"))
-            {
+            if model.revision() == Bsim3Revision::V33 && !version.starts_with("3.3") {
                 diagnostics.push(Diagnostic::warning(
                     "Warning: This model is BSIM3v3.3.0; you specified a wrong version number.",
                     "src/spicelib/devices/bsim3/b3check.c",
@@ -719,7 +745,9 @@ impl AdjustedSize {
                     "src/spicelib/devices/bsim3/b3check.c",
                 ));
             }
-            if native_junctions && (model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0)
+            if native_junctions
+                && model.values.acm.value == 0
+                && (model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0)
             {
                 if drain_perimeter < weff {
                     diagnostics.push(Diagnostic::warning(
@@ -1272,6 +1300,7 @@ pub struct ModelSetup {
     defaults: Arc<ModelDefaults>,
     temperature: Arc<TemperatureModel>,
     checks: ModelChecks,
+    v32_junction: Option<JunctionPreparation>,
 }
 
 /// Only these four model fields are mutated by the instance check pass.
@@ -1297,14 +1326,14 @@ impl ModelChecks {
 
     fn prepare(&mut self, model: &ModelDefaults, warnings: &mut Vec<Diagnostic>) -> Result<()> {
         let acm = model.values.acm.value;
-        if acm != 0 {
+        if acm != 0 && model.revision() == Bsim3Revision::V33 {
             return Err(Error::unsupported(
                 format!("model BSIM3 ACM={acm}: the ACM source/drain geometry model is not ported"),
                 "src/spicelib/devices/bsim3/b3set.c (ACM_SourceDrainResistances), b3temp.c",
             ));
         }
         let calcacm_value = self.calcacm;
-        if calcacm_value > 0 {
+        if calcacm_value > 0 && acm != 12 {
             warnings.push(Diagnostic::warning(
                 format!("Warning: CALCACM = {calcacm_value} is wrong. Set back to 0."),
                 "src/spicelib/devices/bsim3/b3check.c",
@@ -1321,8 +1350,16 @@ impl ModelSetup {
     /// # Errors
     /// Invalid operating temperature or nonfinite model quantities.
     pub fn new(defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
-        let temperature = defaults.at_temperature(temperature_k)?;
+        let v32_junction = defaults
+            .junction_state()
+            .map(|state| state.prepare(temperature_k))
+            .transpose()?;
+        let mut temperature = defaults.at_temperature(temperature_k)?;
+        if let Some(junction) = v32_junction {
+            temperature.set_v32_depletion(junction.operating.depletion())?;
+        }
         Ok(Self {
+            v32_junction,
             checks: ModelChecks::new(&defaults),
             defaults: Arc::new(defaults),
             temperature: Arc::new(temperature),
@@ -1337,14 +1374,38 @@ impl ModelSetup {
     /// # Errors
     /// Invalid operating temperature or nonfinite model quantities.
     pub fn at_temperature(&self, temperature_k: f64) -> Result<Self> {
-        if temperature_k.to_bits() == self.temperature.temp.to_bits() {
+        if temperature_k.to_bits() == self.temperature.temp.to_bits() && self.v32_junction.is_none()
+        {
             return Ok(self.clone());
+        }
+        let v32_junction = self
+            .v32_junction
+            .map(|state| state.next.prepare(temperature_k))
+            .transpose()?;
+        let mut temperature = self.defaults.at_temperature(temperature_k)?;
+        if let Some(junction) = v32_junction {
+            temperature.set_v32_depletion(junction.operating.depletion())?;
         }
         Ok(Self {
             defaults: Arc::clone(&self.defaults),
-            temperature: Arc::new(self.defaults.at_temperature(temperature_k)?),
+            temperature: Arc::new(temperature),
             checks: self.checks,
+            v32_junction,
         })
+    }
+
+    /// Prepare a numerical candidate from an accepted model-temperature
+    /// snapshot. At its existing temperature no new native pass occurs;
+    /// at a new temperature stage one independent pass on the clone.
+    ///
+    /// # Errors
+    /// Invalid candidate operating temperature or physical preparation.
+    pub fn candidate_at_temperature(&self, temperature_k: f64) -> Result<Self> {
+        if temperature_k.to_bits() == self.temperature.temp.to_bits() {
+            Ok(self.clone())
+        } else {
+            self.at_temperature(temperature_k)
+        }
     }
 
     /// The model fields this state was built from.
@@ -1376,7 +1437,7 @@ impl ModelSetup {
         &mut self,
         instance: &BoundParameters,
     ) -> Result<super::PreparedInstance> {
-        self.prepare_with(instance, None)
+        self.prepare_with(instance, None, None)
     }
 
     /// Compose a channel with independently prepared drain/source junction laws.
@@ -1390,23 +1451,64 @@ impl ModelSetup {
         instance: &BoundParameters,
         prepare: &dyn OccurrencePreparation,
     ) -> Result<super::PreparedInstance> {
-        self.prepare_with(instance, Some(prepare))
+        self.prepare_with(instance, Some(prepare), None)
+    }
+
+    /// Prepare a staged native v3.2 occurrence at this model temperature.
+    /// The caller stages setup via `OccurrenceState::next_setup`; repeated
+    /// preparation or a pure temperature pass never scales its length again.
+    ///
+    /// # Errors
+    /// Wrong model family, missing setup pass or invalid physical preparation.
+    pub fn prepare_v32_instance(
+        &mut self,
+        state: &OccurrenceState,
+    ) -> Result<super::PreparedInstance> {
+        let length = state.prepared_length().ok_or_else(|| {
+            Error::Domain(
+                "BSIM3 v3.2 occurrence must undergo native setup before physical preparation"
+                    .into(),
+            )
+        })?;
+        self.prepare_with(state.source(), None, Some(length))
     }
 
     fn prepare_with(
         &mut self,
         instance: &BoundParameters,
         prepare: Option<&dyn OccurrencePreparation>,
+        effective_length: Option<f64>,
     ) -> Result<super::PreparedInstance> {
-        if instance.variant() != ModelVariant::Bsim3V33
+        if instance.variant() != self.defaults.revision().variant()
             || instance.scope() != ParameterScope::Instance
         {
             return Err(ModelError::WrongModelScope.into());
         }
-        if instance_value(instance, "ic").is_some() {
+        if self.defaults.revision() == Bsim3Revision::V33
+            && instance_value(instance, "ic").is_some()
+        {
             return Err(
                 ModelError::UnsupportedInstanceParameter("unexpanded BSIM3 IC vector").into(),
             );
+        }
+        let v32 = match (self.v32_junction, effective_length) {
+            (Some(junction), Some(length)) => Some(NativeV32Occurrence {
+                junction: junction.operating,
+                length,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(Error::unsupported(
+                    "BSIM3 v3.2 requires explicit occurrence setup history",
+                    "src/spicelib/devices/bsim3v32/b3v32set.c (LMLT)",
+                ));
+            }
+        };
+        if self.v32_junction.is_some() && prepare.is_some() {
+            return Err(Error::unsupported(
+                "external occurrence policies for BSIM3 v3.2 are not qualified",
+                "BSIM3 v3.2 native occurrence preparation",
+            ));
         }
         let modifiers = prepare.map_or(
             OccurrenceModifiers::IDENTITY,
@@ -1427,6 +1529,7 @@ impl ModelSetup {
             instance,
             prepare,
             modifiers,
+            v32,
         )?;
         self.checks = checks;
         Ok(super::PreparedInstance {
@@ -1529,8 +1632,7 @@ fn native_junction(
             potential_v: temperature.phi_bsw,
             grading: model.values.mjsw.value,
         },
-        // Native v3.3 uses the unscaled gate-edge density in its load.
-        gate_edge_f_per_m: model.values.cjswg.value,
+        gate_edge_f_per_m: temperature.unit_length_gate_sidewall_temp_jct_cap,
         gate_edge_shape: MosDepletionShape {
             potential_v: temperature.phi_bswg,
             grading: model.values.mjswg.value,
@@ -1557,6 +1659,96 @@ fn native_junction(
 #[must_use = "the returned ordered keywords identify the reference size-dependent parameter set"]
 pub fn size_dependent_names() -> Vec<&'static str> {
     BINNED_NAMES.to_vec()
+}
+
+#[derive(Clone, Copy)]
+struct NativeV32Occurrence {
+    junction: PreparedBsim3JunctionModel,
+    length: f64,
+}
+
+impl NativeV32Occurrence {
+    fn junctions(
+        self,
+        model: &ModelDefaults,
+        temperature: &TemperatureModel,
+        instance: &BoundParameters,
+        inputs: &InstanceInputs,
+        effective_width: f64,
+        calcacm: i32,
+    ) -> Result<[PreparedMosJunction; 2]> {
+        let v = &model.values;
+        let mode = NativeBsim3Acm::select(v.acm.value, calcacm)?;
+        let [drain, source] = [
+            (inputs.drain_area, inputs.drain_perimeter, inputs.drain_squares, v.rd.value, v.rdc.value, ["ad", "pd", "nrd"], !matches!(inputs.geo, 0 | 2)),
+            (inputs.source_area, inputs.source_perimeter, inputs.source_squares, v.rs.value, v.rsc.value, ["as", "ps", "nrs"], !matches!(inputs.geo, 0 | 1)),
+        ].map(|(area, perimeter, squares, resistance, contact, names, shared)| -> Result<PreparedMosJunction> {
+            let present = |name, value| instance_value(instance, name).is_some().then_some(value);
+            let occurrence = if mode.is_some() {
+                MosJunctionOccurrence {
+                    dimensions: MosDiffusionDimensions {
+                        width_m: inputs.width,
+                        width_multiplier: v.wmlt.value,
+                        width_offset_m: v.xw.value,
+                        heavy_diffusion_m: v.hdif.value,
+                    },
+                    terminal: MosDiffusionTerminal {
+                        area_m2: present(names[0], area),
+                        perimeter_m: present(names[1], perimeter),
+                        shared,
+                    },
+                    gate_width_m: effective_width,
+                    series: MosSeriesResistance {
+                        terminal_resistance: resistance,
+                        sheet_resistance_ohm_per_square: v.rsh.value,
+                        contact_resistance_ohm: contact,
+                        squares: present(names[2], squares),
+                        default_squares: 0.,
+                        light_path_m: v.ld.value + v.ldif.value,
+                    },
+                    resistance_temperature_per_k: 0.,
+                    operating_temperature_k: temperature.temp,
+                }
+            } else {
+                MosJunctionOccurrence {
+                    dimensions: MosDiffusionDimensions {
+                        width_m: inputs.width,
+                        width_multiplier: 1.,
+                        width_offset_m: 0.,
+                        heavy_diffusion_m: 0.,
+                    },
+                    terminal: MosDiffusionTerminal {
+                        area_m2: Some(area),
+                        perimeter_m: Some(perimeter),
+                        shared: false,
+                    },
+                    gate_width_m: effective_width,
+                    series: MosSeriesResistance {
+                        terminal_resistance: 0.,
+                        sheet_resistance_ohm_per_square: (v.rsh.value * squares).max(0.),
+                        contact_resistance_ohm: 0.,
+                        squares: Some(1.),
+                        default_squares: 1.,
+                        light_path_m: 0.,
+                    },
+                    resistance_temperature_per_k: 0.,
+                    operating_temperature_k: temperature.temp,
+                }
+            };
+            let prepared = if let Some(mode) = mode {
+                self.junction.prepare_native_acm(mode, occurrence)?
+            } else {
+                self.junction.prepare(Bsim3JunctionRules {
+                    diffusion: MosDiffusionRule::ExplicitPhysical,
+                    sidewall: MosSidewallRule::SplitPerimeter,
+                    resistance: MosSeriesResistanceRule::SheetOnly,
+                    knee_reference: Bsim3KneeReference::Resolved,
+                }, occurrence)?
+            };
+            Ok(PreparedMosJunction::BerkeleyBsim3(prepared))
+        });
+        Ok([drain?, source?])
+    }
 }
 
 impl InstanceSetup {
@@ -1616,12 +1808,18 @@ impl InstanceSetup {
         instance: &BoundParameters,
         prepare: Option<&dyn OccurrencePreparation>,
         modifiers: OccurrenceModifiers,
+        v32: Option<NativeV32Occurrence>,
     ) -> Result<Self> {
         let mut warnings = Vec::new();
         if prepare.is_none() {
             checks.prepare(model, &mut warnings)?;
         }
-        let inputs = InstanceInputs::new(instance, model, &mut warnings)?;
+        let inputs = InstanceInputs::new(
+            instance,
+            model,
+            &mut warnings,
+            v32.map(|context| context.length),
+        )?;
         let geometry = Geometry::new(
             &model.values,
             inputs.length,
@@ -1657,6 +1855,11 @@ impl InstanceSetup {
             leff_cv,
             weff_cv,
         } = geometry;
+        let v32_junctions = v32
+            .map(|context| {
+                context.junctions(model, temperature, instance, &inputs, weff, checks.calcacm)
+            })
+            .transpose()?;
         let InstanceInputs {
             length,
             width,
@@ -1696,6 +1899,8 @@ impl InstanceSetup {
                     temperature_k: temperature.temp,
                 },
             )?
+        } else if let Some(junctions) = v32_junctions {
+            junctions
         } else {
             [
                 native_junction(
@@ -1771,7 +1976,8 @@ impl InstanceSetup {
 }
 
 fn instance_value<'a>(inputs: &'a BoundParameters, name: &str) -> Option<&'a ParameterValue> {
-    let slot = ModelVariant::Bsim3V33
+    let slot = inputs
+        .variant()
         .parameter(ParameterScope::Instance, name)?
         .slot;
     inputs.get_slot(slot)
