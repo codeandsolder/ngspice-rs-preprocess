@@ -332,6 +332,100 @@ fn all_series_layouts_both_polarities_and_modes() -> TestResult {
     Ok(())
 }
 
+fn check_taylor_abi_case(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    prepared: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    context: &str,
+) -> TestResult {
+    let meta = artifact.metadata(prepared)?;
+    let width = voltage.len();
+    let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
+    coefficients[..width].copy_from_slice(voltage);
+    for (i, k) in (1_u32..).take(width).enumerate() {
+        coefficients[width + i] = 0.002 * f64::from(k);
+        coefficients[2 * width + i] = -0.0001 * f64::from(k);
+    }
+    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+    let mut out = buffer.point();
+    artifact
+        .evaluate_taylor(
+            prepared,
+            TaylorInput {
+                order: MAX_ORDER,
+                coefficients: &coefficients,
+            },
+            &mut out,
+        )
+        .map_err(|error| format!("{context}: {error}"))?;
+    assert!(out.guards.records().iter().any(|g| g.site == 18));
+    let scalar = sample(artifact, prepared, voltage)?;
+    for (actual, expected, abs) in [
+        (&out.current[..width], scalar.current.as_slice(), 1e-17),
+        (&out.charge[..width], scalar.charge.as_slice(), 1e-27),
+        (
+            &out.conductance[..width * width],
+            scalar.conductance.as_slice(),
+            1e-14,
+        ),
+        (
+            &out.capacitance[..width * width],
+            scalar.capacitance.as_slice(),
+            1e-25,
+        ),
+    ] {
+        for (&a, &b) in actual.iter().zip(expected) {
+            close(context, a, b, 2e-8, abs);
+        }
+    }
+    let t = 0.01_f64;
+    let reconstruct = |array: &[f64], stride: usize, i: usize| {
+        (0..=MAX_ORDER).rev().fold(0., |acc: f64, degree| {
+            acc.mul_add(t, array[degree * stride + i])
+        })
+    };
+    let point = (0..width)
+        .map(|i| reconstruct(&coefficients, width, i))
+        .collect::<Vec<_>>();
+    let scalar = sample(artifact, prepared, &point)?;
+    for (array, expected, stride, abs) in [
+        (&*out.current, scalar.current.as_slice(), width, 1e-17),
+        (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
+        (
+            &*out.conductance,
+            scalar.conductance.as_slice(),
+            width * width,
+            1e-14,
+        ),
+        (
+            &*out.capacitance,
+            scalar.capacitance.as_slice(),
+            width * width,
+            1e-25,
+        ),
+    ] {
+        for (i, &expected) in expected.iter().enumerate() {
+            close(context, reconstruct(array, stride, i), expected, 2e-8, abs);
+        }
+    }
+    // Storage belongs exclusively to intrinsic rows,
+    // while split external rows carry the linear R law.
+    for row in [0, 2] {
+        if !meta.intrinsic_rows.contains(&row) {
+            for degree in 0..=MAX_ORDER {
+                assert_eq!(out.charge[degree * width + row], 0.);
+                let offset = degree * width * width;
+                assert!(
+                    out.capacitance[offset + row * width..offset + (row + 1) * width]
+                        .iter()
+                        .all(|v| *v == 0.)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatures() -> TestResult
 {
@@ -372,7 +466,6 @@ fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatu
                     edit(&artifact, &mut slots, "gmin", 2e-12)?;
                     for temperature in [300.15, 350.] {
                         let prepared = artifact.prepare(&slots, temperature)?;
-                        let meta = artifact.metadata(&prepared)?;
                         for drain in [0.8_f64, -0.8] {
                             let mut voltage = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
                             if squares[0] > 0. {
@@ -384,100 +477,10 @@ fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatu
                             for v in &mut voltage {
                                 *v *= sign;
                             }
-                            let width = voltage.len();
-                            let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
-                            coefficients[..width].copy_from_slice(&voltage);
-                            for (i, k) in (1_u32..).take(width).enumerate() {
-                                coefficients[width + i] = 0.002 * f64::from(k);
-                                coefficients[2 * width + i] = -0.0001 * f64::from(k);
-                            }
-                            let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
-                            let mut out = buffer.point();
                             let context = format!(
                                 "CAPMOD={capmod} XPART={partition} {polarity:?} squares={squares:?} temperature={temperature} drain={drain}"
                             );
-                            artifact
-                                .evaluate_taylor(
-                                    &prepared,
-                                    TaylorInput {
-                                        order: MAX_ORDER,
-                                        coefficients: &coefficients,
-                                    },
-                                    &mut out,
-                                )
-                                .map_err(|error| format!("{context}: {error}"))?;
-                            assert!(out.guards.records().iter().any(|g| g.site == 18));
-                            let scalar = sample(&artifact, &prepared, &voltage)?;
-                            for (actual, expected, abs) in [
-                                (&out.current[..width], scalar.current.as_slice(), 1e-17),
-                                (&out.charge[..width], scalar.charge.as_slice(), 1e-27),
-                                (
-                                    &out.conductance[..width * width],
-                                    scalar.conductance.as_slice(),
-                                    1e-14,
-                                ),
-                                (
-                                    &out.capacitance[..width * width],
-                                    scalar.capacitance.as_slice(),
-                                    1e-25,
-                                ),
-                            ] {
-                                for (&a, &b) in actual.iter().zip(expected) {
-                                    close(&context, a, b, 2e-8, abs);
-                                }
-                            }
-                            let t = 0.01_f64;
-                            let reconstruct = |array: &[f64], stride: usize, i: usize| {
-                                (0..=MAX_ORDER).rev().fold(0., |acc: f64, degree| {
-                                    acc.mul_add(t, array[degree * stride + i])
-                                })
-                            };
-                            let point = (0..width)
-                                .map(|i| reconstruct(&coefficients, width, i))
-                                .collect::<Vec<_>>();
-                            let scalar = sample(&artifact, &prepared, &point)?;
-                            for (array, expected, stride, abs) in [
-                                (&*out.current, scalar.current.as_slice(), width, 1e-17),
-                                (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
-                                (
-                                    &*out.conductance,
-                                    scalar.conductance.as_slice(),
-                                    width * width,
-                                    1e-14,
-                                ),
-                                (
-                                    &*out.capacitance,
-                                    scalar.capacitance.as_slice(),
-                                    width * width,
-                                    1e-25,
-                                ),
-                            ] {
-                                for (i, &expected) in expected.iter().enumerate() {
-                                    close(
-                                        &context,
-                                        reconstruct(array, stride, i),
-                                        expected,
-                                        2e-8,
-                                        abs,
-                                    );
-                                }
-                            }
-                            // Storage belongs exclusively to intrinsic rows,
-                            // while split external rows carry the linear R law.
-                            for row in [0, 2] {
-                                if !meta.intrinsic_rows.contains(&row) {
-                                    for degree in 0..=MAX_ORDER {
-                                        assert_eq!(out.charge[degree * width + row], 0.);
-                                        let offset = degree * width * width;
-                                        assert!(
-                                            out.capacitance
-                                                [offset + row * width..offset + (row + 1) * width]
-                                                .iter()
-                                                .all(|v| *v == 0.)
-                                        );
-                                    }
-                                }
-                            }
+                            check_taylor_abi_case(&artifact, &prepared, &voltage, &context)?;
                             witnesses += 1;
                         }
                     }
@@ -500,6 +503,27 @@ impl Sink for Sources {
         ));
         Ok(())
     }
+}
+
+fn guard_bounded_time(
+    guards: &model_kernel_api::taylor::GuardTrace,
+    order: usize,
+) -> TestResult<f64> {
+    let mut time = 0.01_f64;
+    for guard in guards.records() {
+        let surface = &guard.surface;
+        if let Some(first) = (0..=order).find(|&k| surface.coefficient(k) != 0.) {
+            for k in first + 1..=order {
+                let coefficient = surface.coefficient(k).abs();
+                if coefficient != 0. {
+                    let ratio = surface.coefficient(first).abs() / coefficient;
+                    let power = u32::try_from(k - first)?;
+                    time = time.min((ratio / 32.).powf(1. / f64::from(power)));
+                }
+            }
+        }
+    }
+    Ok(time)
 }
 
 #[test]
@@ -568,20 +592,7 @@ fn taylor_abi_selects_the_right_hand_channel_orientation_at_zero_drain_bias() ->
                 // Do not reconstruct through the nearby CLM cutoff (or any
                 // other physical surface). Bound each nonconstant term by a
                 // fraction of the leading term at the expansion point.
-                let mut time = 0.01_f64;
-                for guard in out.guards.records() {
-                    let surface = &guard.surface;
-                    if let Some(first) = (0..=ORDER).find(|&k| surface.coefficient(k) != 0.) {
-                        for k in first + 1..=ORDER {
-                            let coefficient = surface.coefficient(k).abs();
-                            if coefficient != 0. {
-                                let ratio = surface.coefficient(first).abs() / coefficient;
-                                let power = u32::try_from(k - first)?;
-                                time = time.min((ratio / 32.).powf(1. / f64::from(power)));
-                            }
-                        }
-                    }
-                }
+                let time = guard_bounded_time(out.guards, ORDER)?;
                 assert!(time > 0.);
                 let mut next = point;
                 next[0] = coefficients[4] * time;
@@ -936,6 +947,13 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
     Ok(())
 }
 
+fn fixture_integer(value: f64, allowed: std::ops::RangeInclusive<i32>) -> TestResult<i32> {
+    allowed
+        .into_iter()
+        .find(|&candidate| f64::from(candidate).to_bits() == value.to_bits())
+        .ok_or_else(|| format!("invalid discrete witness value {value}").into())
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ChargeCase {
     capmod: i32,
@@ -970,7 +988,7 @@ impl ChargeCase {
         noise: i32,
         squares: [f64; 2],
     ) -> TestResult<std::sync::Arc<Artifact<Bsim3V33Kernel>>> {
-        let [cgdl, cgsl, ngate] = self.overlap_doping;
+        let [drain_overlap, source_overlap, gate_doping] = self.overlap_doping;
         artifact(
             &mut model_with_parameters(
                 polarity,
@@ -978,9 +996,9 @@ impl ChargeCase {
                 self.capmod,
                 [
                     ("xpart", Real(self.xpart)),
-                    ("cgdl", Real(cgdl)),
-                    ("cgsl", Real(cgsl)),
-                    ("ngate", Real(ngate)),
+                    ("cgdl", Real(drain_overlap)),
+                    ("cgsl", Real(source_overlap)),
+                    ("ngate", Real(gate_doping)),
                 ],
             )?,
             &instance_geometry(squares, 2., self.geometry)?,
@@ -1179,6 +1197,63 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
     Ok(())
 }
 
+fn check_static_bias(
+    static_model: &std::sync::Arc<Artifact<Bsim3V33Kernel>>,
+    prepared: &Prepared<Bsim3V33Kernel>,
+    initial: &[f64],
+    qs: &Artifact<Bsim3V33Kernel>,
+    qs_candidate: &Prepared<Bsim3V33Kernel>,
+    x: [f64; 6],
+) -> TestResult {
+    let mut buffer = PointBuffer::new(x.len())?;
+    let point = static_model.evaluate_observed(prepared, &x, &mut buffer.point())?;
+    assert!(point.charge.is_none());
+    let mut reference = PointBuffer::new(x.len())?;
+    let expected = qs.evaluate_observed(qs_candidate, &x, &mut reference.point())?;
+    assert_eq!(point.dc, expected.dc);
+    let out = buffer.point();
+    let expected = reference.point();
+    assert_eq!(out.current, expected.current);
+    assert_eq!(out.conductance, expected.conductance);
+    assert!(
+        out.charge
+            .iter()
+            .chain(out.capacitance.iter())
+            .all(|value| value.is_nan())
+    );
+    assert!(matches!(
+        static_model.evaluate_noise(prepared, &x, 1e3, &mut Sources::default()),
+        Err(Error::Unsupported(_))
+    ));
+    // Independent voltage perturbations verify the DC Jacobian.
+    let h = 1e-5;
+    for column in 0..x.len() {
+        let mut plus = x;
+        let mut minus = x;
+        plus[column] += h;
+        minus[column] -= h;
+        let p = sample(static_model, prepared, &plus)?;
+        let m = sample(static_model, prepared, &minus)?;
+        for row in 0..x.len() {
+            close(
+                "static Jacobian",
+                out.conductance[row * x.len() + column],
+                (p.current[row] - m.current[row]) / (2. * h),
+                2e-5,
+                1e-13,
+            );
+        }
+    }
+    let hot = static_model.prepare(initial, 360.)?;
+    let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
+    assert_ne!(changed.dc, point.dc);
+    assert_eq!(
+        static_model.evaluate_observed(prepared, &x, &mut reference.point())?,
+        point
+    );
+    Ok(())
+}
+
 #[test]
 fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResult {
     for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
@@ -1249,52 +1324,7 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
             assert!(metadata.charge_mode.require().is_err());
             for vds in [-0.8_f64, 0.8] {
                 let x = [vds, 1.6, 0., -0.3 + vds.min(0.), vds - 0.01, 0.01].map(|v| sign * v);
-                let mut buffer = PointBuffer::new(x.len())?;
-                let point = static_model.evaluate_observed(&prepared, &x, &mut buffer.point())?;
-                assert!(point.charge.is_none());
-                let mut reference = PointBuffer::new(x.len())?;
-                let expected = qs.evaluate_observed(&qs_candidate, &x, &mut reference.point())?;
-                assert_eq!(point.dc, expected.dc);
-                let out = buffer.point();
-                let expected = reference.point();
-                assert_eq!(out.current, expected.current);
-                assert_eq!(out.conductance, expected.conductance);
-                assert!(
-                    out.charge
-                        .iter()
-                        .chain(out.capacitance.iter())
-                        .all(|value| value.is_nan())
-                );
-                assert!(matches!(
-                    static_model.evaluate_noise(&prepared, &x, 1e3, &mut Sources::default()),
-                    Err(Error::Unsupported(_))
-                ));
-                // Independent voltage perturbations verify the DC Jacobian.
-                let h = 1e-5;
-                for column in 0..x.len() {
-                    let mut plus = x;
-                    let mut minus = x;
-                    plus[column] += h;
-                    minus[column] -= h;
-                    let p = sample(&static_model, &prepared, &plus)?;
-                    let m = sample(&static_model, &prepared, &minus)?;
-                    for row in 0..x.len() {
-                        close(
-                            "static Jacobian",
-                            out.conductance[row * x.len() + column],
-                            (p.current[row] - m.current[row]) / (2. * h),
-                            2e-5,
-                            1e-13,
-                        );
-                    }
-                }
-                let hot = static_model.prepare(&initial, 360.)?;
-                let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
-                assert_ne!(changed.dc, point.dc);
-                assert_eq!(
-                    static_model.evaluate_observed(&prepared, &x, &mut reference.point())?,
-                    point
-                );
+                check_static_bias(&static_model, &prepared, &initial, &qs, &qs_candidate, x)?;
             }
         }
     }
@@ -1603,29 +1633,29 @@ impl NqsCorrection {
 
     fn ac_delta(&self, nqs: bool, acnqs: bool, omega: f64) -> [[f64; 2]; 4] {
         let x = omega / self.rate;
-        let h_real = 1. / (1. + x * x);
+        let h_real = 1. / x.mul_add(x, 1.);
         let h_imag = -x * h_real;
-        let [d, g, s, b] = self.delta;
+        let [drain, gate, source, bulk] = self.delta;
         if acnqs {
             let filtered = |delta| [-omega * h_imag * delta, omega * h_real * delta];
-            let [dr, di] = filtered(d);
-            let [sr, si] = filtered(s);
+            let [dr, di] = filtered(drain);
+            let [sr, si] = filtered(source);
             // Native b3acld.c reverses the imaginary body transconductance
             // sign in both drain/source stamps. Restore the gauge-invariant
             // channel gradient using the independent native gmbs observation.
-            let body = if self.key[6] == 3. {
+            let body = if self.key[6].to_bits() == 3_f64.to_bits() {
                 2. * self.gmbs * h_imag * (self.key[0] * (self.key[2] - self.key[4])).signum()
             } else {
                 0.
             };
             [
                 [dr, di + body],
-                [-dr - sr, -di - si - omega * b],
+                [-dr - sr, omega.mul_add(-bulk, -di - si)],
                 [sr, si - body],
-                [0., omega * b],
+                [0., omega * bulk],
             ]
         } else if nqs {
-            let equilibrium_delta = -(g + b);
+            let equilibrium_delta = -(gate + bulk);
             [self.drain_fraction, -1., 1. - self.drain_fraction, 0.].map(|p| {
                 let gain = p * self.rate * equilibrium_delta;
                 [gain * x * x * h_real, -gain * h_imag]
@@ -1669,6 +1699,9 @@ fn native_nqs_ac_witnesses() -> TestResult {
         else {
             return Err("invalid NQS AC witness".into());
         };
+        let nqs = fixture_integer(*nqs, 0..=1)?;
+        let acnqs = fixture_integer(*acnqs, 0..=1)?;
+        let column = usize::try_from(fixture_integer(*excitation, 0..=3)?)?;
         let polarity = if *sign > 0. {
             MosPolarity::Nmos
         } else {
@@ -1678,10 +1711,7 @@ fn native_nqs_ac_witnesses() -> TestResult {
             polarity,
             1,
             3,
-            [
-                ("nqsmod", Integer(*nqs as i32)),
-                ("acnqsmod", Integer(*acnqs as i32)),
-            ],
+            [("nqsmod", Integer(nqs)), ("acnqsmod", Integer(acnqs))],
         )?
         .at_temperature(*temp + 273.15)?;
         let physical = context.prepare_instance(&instance([0., 0.], 2.)?)?;
@@ -1689,9 +1719,12 @@ fn native_nqs_ac_witnesses() -> TestResult {
         let omega = std::f64::consts::TAU * frequency;
         let correction = corrections
             .iter()
-            .find(|c| c.key == [*sign, *temp, *drain, *gate, *source, *bulk, *excitation])
+            .find(|c| {
+                c.key.map(f64::to_bits)
+                    == [*sign, *temp, *drain, *gate, *source, *bulk, *excitation].map(f64::to_bits)
+            })
             .ok_or("missing independent charge correction")?;
-        if *nqs == 1. {
+        if nqs == 1 {
             let augmented = physical.nqs_point(voltage, 0., 1e-12)?;
             close(
                 "native relaxation pole",
@@ -1709,14 +1742,11 @@ fn native_nqs_ac_witnesses() -> TestResult {
             );
         }
         let response = physical.ac_admittance(voltage, omega, 1e-12)?;
-        let delta = correction.ac_delta(*nqs == 1., *acnqs == 1., omega);
-        for (row, expected) in rest.chunks_exact(2).enumerate() {
-            for (part, actual) in [
-                response.real[row][*excitation as usize],
-                response.imaginary[row][*excitation as usize],
-            ]
-            .into_iter()
-            .enumerate()
+        let delta = correction.ac_delta(nqs == 1, acnqs == 1, omega);
+        for (row, expected) in rest.as_chunks::<2>().0.iter().enumerate() {
+            for (part, actual) in [response.real[row][column], response.imaginary[row][column]]
+                .into_iter()
+                .enumerate()
             {
                 close(
                     &format!(
@@ -1770,12 +1800,24 @@ fn augmented_nqs_derivatives_conserve_and_match_finite_differences() -> TestResu
                         for col in 0..5 {
                             let sum: f64 = derivatives[..4].iter().map(|row| row[col]).sum();
                             let norm: f64 = derivatives[..4].iter().map(|row| row[col].abs()).sum();
-                            close("Jacobian conservation", sum, 0., 0., 1e-12 * norm + abs);
+                            close(
+                                "Jacobian conservation",
+                                sum,
+                                0.,
+                                0.,
+                                1e-12_f64.mul_add(norm, abs),
+                            );
                         }
                         for row in derivatives {
                             let sum: f64 = row[..4].iter().sum();
                             let norm: f64 = row[..4].iter().map(|v| v.abs()).sum();
-                            close("reference invariance", sum, 0., 0., 1e-12 * norm + abs);
+                            close(
+                                "reference invariance",
+                                sum,
+                                0.,
+                                0.,
+                                1e-12_f64.mul_add(norm, abs),
+                            );
                         }
                     }
                     for col in 0..5 {
@@ -1856,9 +1898,9 @@ impl NqsTransient {
             return Err("invalid NQS transient fixture".into());
         };
         Ok(Self {
-            capmod: capmod as i32,
+            capmod: fixture_integer(capmod, 0..=3)?,
             xpart,
-            acnqs: acnqs as i32,
+            acnqs: fixture_integer(acnqs, 0..=1)?,
             sign,
             temperature,
             time,
@@ -1933,7 +1975,7 @@ fn native_nqs_transient_state_trajectories() -> TestResult {
     .map(|fields| NqsTransient::parse(&fields?))
     .collect::<TestResult<Vec<_>>>()?;
     assert_eq!(rows.len(), 672);
-    for ramp in rows.chunks_exact(7) {
+    for ramp in rows.as_chunks::<7>().0 {
         let initial = &ramp[0];
         let physical = initial.prepare()?;
         let mut time = 0.;
@@ -1942,16 +1984,22 @@ fn native_nqs_transient_state_trajectories() -> TestResult {
         let mut previous_q = first.charge[4];
         let mut previous_f = first.current[4];
         for witness in ramp {
-            while time < witness.time {
+            loop {
+                if time >= witness.time {
+                    break;
+                }
                 let next = (time + 0.25e-12_f64).min(witness.time);
+                if next <= time {
+                    return Err("unrepresentable transient reference step".into());
+                }
                 let half_step = (next - time) * 0.5;
                 let point = physical.nqs_point(initial.voltage_at(next), 0., 1e-12)?;
                 let g = point.conductance[4][4];
                 let c = point.capacitance[4][4];
                 // F/Q are affine in the deficit coordinate. Integrate the
                 // constitutive state independently using a trapezoid step.
-                state =
-                    (previous_q - point.charge[4] - half_step * previous_f) / (c + half_step * g);
+                state = half_step.mul_add(-previous_f, previous_q - point.charge[4])
+                    / half_step.mul_add(g, c);
                 previous_q = c.mul_add(state, point.charge[4]);
                 previous_f = g * state;
                 time = next;
@@ -2002,21 +2050,21 @@ fn compare_nqs_abi_ac(
         for (j, col) in rows.into_iter().enumerate() {
             let [mut re, mut im] = entry(row, col);
             if let Some(state) = metadata.deficit_row {
-                let [a, b] = entry(row, state);
-                let [c, d] = entry(state, col);
-                let [e, f] = entry(state, state);
-                let den = e.mul_add(e, f * f);
-                let p = a.mul_add(c, -b * d);
-                let q = a.mul_add(d, b * c);
-                re -= p.mul_add(e, q * f) / den;
-                im -= q.mul_add(e, -p * f) / den;
+                let [left_real, left_imag] = entry(row, state);
+                let [right_real, right_imag] = entry(state, col);
+                let [pole_real, pole_imag] = entry(state, state);
+                let den = pole_real.mul_add(pole_real, pole_imag * pole_imag);
+                let product_real = left_real.mul_add(right_real, -left_imag * right_imag);
+                let product_imag = left_real.mul_add(right_imag, left_imag * right_real);
+                re -= product_real.mul_add(pole_real, product_imag * pole_imag) / den;
+                im -= product_imag.mul_add(pole_real, -product_real * pole_imag) / den;
             }
             // The two series branches are separate physical contributions.
             if i == j && row == drain && drain != 0 {
-                re -= series.multiplier * series.drain_conductance;
+                re = series.multiplier.mul_add(-series.drain_conductance, re);
             }
             if i == j && row == source && source != 2 {
-                re -= series.multiplier * series.source_conductance;
+                re = series.multiplier.mul_add(-series.source_conductance, re);
             }
             close("prepared AC real", re, expected.real[i][j], 1e-10, 1e-12);
             close(
@@ -2263,6 +2311,54 @@ fn v32_instance(
     )?)
 }
 
+fn check_v32_noise_sources(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    physical: &model_compact_intrinsic::bsim3v33::PreparedInstance,
+) -> TestResult {
+    use model_compact_intrinsic::bsim3v33::Bias;
+    assert_eq!(artifact.descriptor().noise, Capability::Computed);
+    let [drain, gate, source, bulk] = artifact.metadata(candidate)?.intrinsic_rows;
+    let sign = f64::from(physical.setup().polarity);
+    let expected = physical.noise(
+        Bias {
+            vds: sign * (voltage[drain] - voltage[source]),
+            vgs: sign * (voltage[gate] - voltage[source]),
+            vbs: sign * (voltage[bulk] - voltage[source]),
+        },
+        1e-12,
+    )?;
+    let observed = artifact.noise_observations(candidate, voltage)?;
+    assert_eq!(observed, expected);
+    let mut sources = Sources::default();
+    artifact.evaluate_noise(candidate, voltage, 1000., &mut sources)?;
+    let thermal = 4. * 1.380_648_52e-23 * physical.temperature_k();
+    let [a, b, c] = expected.flicker_factors;
+    let flicker =
+        expected.flicker_numerator / (1000_f64.powf(expected.flicker_exponent) * a * b * c);
+    let densities = [
+        thermal * expected.drain_conductance,
+        thermal * expected.source_conductance,
+        thermal * expected.channel,
+        flicker,
+    ];
+    for ((name, density, rows), (expected_name, expected_density, expected_rows)) in
+        sources.0.iter().zip([
+            ("rd", densities[0], [0, drain]),
+            ("rs", densities[1], [2, source]),
+            ("id", densities[2], [drain, source]),
+            ("1overf", densities[3], [drain, source]),
+        ])
+    {
+        assert_eq!(name, expected_name);
+        assert_eq!(rows, &expected_rows);
+        close(name, *density, expected_density, 1e-14, 1e-40);
+    }
+    assert_eq!(sources.0.len(), 4);
+    Ok(())
+}
+
 #[test]
 fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
     use model_compact_intrinsic::{
@@ -2336,6 +2432,7 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
                 assert_eq!(original_sample, sample(&compiled, &repeated, &voltage)?);
                 let physical = before.clone().prepare_v32_instance(&accepted)?;
                 compare_nqs_abi_ac(&compiled, &candidate, &voltage, &physical, 1e10)?;
+                check_v32_noise_sources(&compiled, &candidate, &voltage, &physical)?;
 
                 let mut edited = original_values.clone();
                 edit(&compiled, &mut edited, "l", 1.5e-6)?;
