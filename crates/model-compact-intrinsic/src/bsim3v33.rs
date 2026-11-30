@@ -269,7 +269,12 @@ impl PreparedInstance {
                     model: &self.model,
                     setup: &self.setup,
                 }
-                .evaluate(&dc, bias, junctions)?,
+                .evaluate_law::<f64, false>(
+                    &dc,
+                    bias,
+                    junctions,
+                    &mut GuardRecorder::disabled(),
+                )?,
             )
         } else {
             None

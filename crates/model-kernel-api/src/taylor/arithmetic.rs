@@ -119,6 +119,10 @@ impl Scalar for f64 {
     fn compare(self, boundary: f64) -> Option<Ordering> {
         self.partial_cmp(&boundary)
     }
+    fn compare_to(self, rhs: Self) -> Option<Ordering> {
+        // A scalar has no higher coefficients to inspect at equality.
+        self.partial_cmp(&rhs)
+    }
     fn is_zero(self) -> bool {
         self == 0.
     }

@@ -10,17 +10,17 @@ use std::cmp::Ordering;
 use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DELTA_4, DcEvaluation};
 
 /// Physical gate, drain and body derivatives in the mode-selected coordinates.
-const fn gate(dc: &DcEvaluation) -> Jet {
+fn gate<S: Scalar>(dc: &DcEvaluation<S>) -> Jet<S> {
     Jet {
         value: dc.cv.vgs_eff,
-        gradient: [dc.cv.d_vgs_eff_dvg, 0., 0.],
+        gradient: [dc.cv.d_vgs_eff_dvg, S::constant(0.), S::constant(0.)],
     }
 }
 
-fn body_dependent(dc: &DcEvaluation, value: f64, slope: f64) -> Jet {
+fn body_dependent<S: Scalar>(dc: &DcEvaluation<S>, value: S, slope: S) -> Jet<S> {
     Jet {
         value,
-        gradient: [0., 0., slope * dc.cv.d_vbseff_dvb],
+        gradient: [S::constant(0.), S::constant(0.), slope * dc.cv.d_vbseff_dvb],
     }
 }
 
@@ -126,15 +126,24 @@ impl ChargeModel<'_> {
         self.model.oxide_capacitance * self.setup.weff_cv * self.setup.leff_cv
     }
 
-    fn bulk_factor(&self, dc: &DcEvaluation) -> Jet {
+    fn bulk_factor<S: Scalar>(&self, dc: &DcEvaluation<S>) -> Jet<S> {
         let factor = self.setup.thermal.abulkcvfactor;
-        body_dependent(dc, dc.cv.abulk0 * factor, dc.cv.d_abulk0_dvb * factor)
+        body_dependent(
+            dc,
+            dc.cv.abulk0.scale(factor),
+            dc.cv.d_abulk0_dvb.scale(factor),
+        )
     }
 
-    pub(super) fn capmod_zero(&self, dc: &DcEvaluation, bias: Bias) -> ChannelCharge {
+    pub(super) fn capmod_zero<S: Scalar>(
+        &self,
+        dc: &DcEvaluation<S>,
+        bias: Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> ChannelCharge<S> {
         let cv = &dc.cv;
         let g = gate(dc);
-        let body = if cv.vbseff < 0. {
+        let body = if guards.select(107, GuardPredicate::Less, cv.vbseff, S::constant(0.), true) {
             Jet::coordinate(
                 if dc.mode >= 0 {
                     bias.vbs
@@ -144,7 +153,7 @@ impl ChargeModel<'_> {
                 2,
             )
         } else {
-            body_dependent(dc, cv.phi - cv.phis, -cv.d_phis_dvb)
+            body_dependent(dc, S::constant(cv.phi) - cv.phis, -cv.d_phis_dvb)
         };
         let values = EarlierBias {
             gate: g,
@@ -154,16 +163,16 @@ impl ChargeModel<'_> {
             drain: Jet::coordinate(dc.vds, 1),
             overdrive: Jet::constant(0.),
         };
-        self.earlier_law(values, 0, &mut GuardRecorder::disabled())
-            .point()
+        self.earlier_law(values, 0, guards).point()
     }
 
-    pub(super) fn capmod_one_two(
+    pub(super) fn capmod_one_two<S: Scalar>(
         &self,
-        dc: &DcEvaluation,
-        cv: CvPreamble,
+        dc: &DcEvaluation<S>,
+        cv: CvPreamble<S>,
         capmod: i32,
-    ) -> ChannelCharge {
+        guards: &mut GuardRecorder<'_>,
+    ) -> ChannelCharge<S> {
         let values = EarlierBias {
             gate: gate(dc),
             body: body_dependent(dc, cv.body, cv.body_slope),
@@ -179,8 +188,7 @@ impl ChargeModel<'_> {
                 ],
             },
         };
-        self.earlier_law(values, capmod, &mut GuardRecorder::disabled())
-            .point()
+        self.earlier_law(values, capmod, guards).point()
     }
 
     fn earlier_law<S: Scalar>(
@@ -340,8 +348,8 @@ struct EarlierCharge<S> {
     inversion: S,
 }
 
-impl EarlierCharge<f64> {
-    fn point(self) -> ChannelCharge {
+impl<S: Scalar> EarlierCharge<S> {
+    fn point(self) -> ChannelCharge<S> {
         ChannelCharge::differentiated(
             self.gate,
             self.bulk,

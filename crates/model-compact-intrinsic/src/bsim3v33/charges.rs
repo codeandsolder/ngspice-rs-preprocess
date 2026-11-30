@@ -50,64 +50,67 @@ const DELTA_4: f64 = 0.02;
 ///
 /// Charges are the mode-selected intrinsic instance values before the
 /// multiplicity multiplier and the overlap-charge adjustment. `qbs`/`qbd` are C's `CKTstate0` junction charges.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChargeEvaluation {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChargeEvaluation<S = f64> {
     /// Intrinsic gate charge (C `qgate` after the selected charge block).
-    pub qgate: f64,
+    pub qgate: S,
     /// Intrinsic bulk charge (C `qbulk`).
-    pub qbulk: f64,
+    pub qbulk: S,
     /// Intrinsic drain charge (C `qdrn`).
-    pub qdrn: f64,
+    pub qdrn: S,
     /// Intrinsic source charge (C `qsrc`, from the XPART partition).
-    pub qsrc: f64,
+    pub qsrc: S,
     /// C `here->BSIM3cggb`.
-    pub cggb: f64,
+    pub cggb: S,
     /// C `here->BSIM3cgdb`.
-    pub cgdb: f64,
+    pub cgdb: S,
     /// C `here->BSIM3cgsb`.
-    pub cgsb: f64,
+    pub cgsb: S,
     /// C `here->BSIM3cdgb`.
-    pub cdgb: f64,
+    pub cdgb: S,
     /// C `here->BSIM3cddb`.
-    pub cddb: f64,
+    pub cddb: S,
     /// C `here->BSIM3cdsb`.
-    pub cdsb: f64,
+    pub cdsb: S,
     /// C `here->BSIM3cbgb`.
-    pub cbgb: f64,
+    pub cbgb: S,
     /// C `here->BSIM3cbdb`.
-    pub cbdb: f64,
+    pub cbdb: S,
     /// C `here->BSIM3cbsb`.
-    pub cbsb: f64,
+    pub cbsb: S,
     /// Bias-dependent gate-drain overlap capacitance (C `here->BSIM3cgdo`).
-    pub cgdo: f64,
+    pub cgdo: S,
     /// Bias-dependent gate-source overlap capacitance (C `here->BSIM3cgso`).
-    pub cgso: f64,
+    pub cgso: S,
     /// Gate-bulk overlap capacitance (C `pParam->BSIM3cgbo`).
-    pub cgbo: f64,
+    pub cgbo: S,
     /// Gate-drain overlap charge (C `qgdo`), for the gate/drain adjustment.
-    pub qgdo: f64,
+    pub qgdo: S,
     /// Gate-source overlap charge (C `qgso`).
-    pub qgso: f64,
+    pub qgso: S,
     /// Source junction capacitance (C `here->BSIM3capbs`).
-    pub capbs: f64,
+    pub capbs: S,
     /// Drain junction capacitance (C `here->BSIM3capbd`).
-    pub capbd: f64,
+    pub capbd: S,
     /// Source junction charge (C `CKTstate0[here->BSIM3qbs]`).
-    pub qbs: f64,
+    pub qbs: S,
     /// Drain junction charge (C `CKTstate0[here->BSIM3qbd]`).
-    pub qbd: f64,
+    pub qbd: S,
+    /// Direct gate/drain/bulk charge partials in the effective body coordinate.
+    /// Retain the physical derivatives before translating to C source columns.
+    pub(super) body_partials: [S; 3],
     /// Inversion charge for the noise model (C `here->BSIM3qinv`).
-    pub qinv: f64,
+    pub qinv: S,
 }
 
-impl ChargeEvaluation {
+impl<S: Scalar> ChargeEvaluation<S> {
     /// C's overlap-charge adjustment and `qd`/`qb` derivation, in C's order.
     ///
     /// `mode` is the DC mode (>= 0 normal, < 0 inverse). Returns
     /// `CKTstate0`'s `qg`, `qd` and `qb` (C's `qgate`/`qdrn` are updated in
     /// place because the terminal currents read them).
     #[must_use = "the returned charges include the overlap contributions and terminal-mode redistribution"]
-    pub fn with_overlap(&self, mode: i8, vgb: f64) -> OverlapCharges {
+    pub fn with_overlap(&self, mode: i8, vgb: S) -> OverlapCharges<S> {
         let qgd = self.qgdo;
         let qgs = self.qgso;
         let qgb = self.cgbo * vgb;
@@ -136,22 +139,22 @@ impl ChargeEvaluation {
 
 /// C's `qgate`/`qbulk`/`qdrn`/`qsrc` after the overlap-charge adjustment and
 /// the `CKTstate0` charge values `b3ask.c` reports.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OverlapCharges {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlapCharges<S = f64> {
     /// Gate charge including overlaps and gate-bulk.
-    pub qgate: f64,
+    pub qgate: S,
     /// Bulk charge including gate-bulk.
-    pub qbulk: f64,
+    pub qbulk: S,
     /// Drain charge including the gate-drain overlap.
-    pub qdrn: f64,
+    pub qdrn: S,
     /// Source charge (C solves it from the node-charge sum).
-    pub qsrc: f64,
+    pub qsrc: S,
     /// C `CKTstate0[here->BSIM3qg]`.
-    pub qg: f64,
+    pub qg: S,
     /// C `CKTstate0[here->BSIM3qd]`.
-    pub qd: f64,
+    pub qd: S,
     /// C `CKTstate0[here->BSIM3qb]`.
-    pub qb: f64,
+    pub qb: S,
 }
 
 /// The BSIM3 charge core for one defaulted model and one set-up instance.
@@ -164,25 +167,26 @@ pub struct ChargeModel<'a> {
 }
 
 /// Intrinsic charges and their source-referenced derivatives before overlap.
-struct ChannelCharge {
-    qgate: f64,
-    qbulk: f64,
-    qdrn: f64,
-    qsrc: f64,
-    cggb: f64,
-    cgdb: f64,
-    cgsb: f64,
-    cdgb: f64,
-    cddb: f64,
-    cdsb: f64,
-    cbgb: f64,
-    cbdb: f64,
-    cbsb: f64,
-    qinv: f64,
+struct ChannelCharge<S = f64> {
+    qgate: S,
+    qbulk: S,
+    qdrn: S,
+    qsrc: S,
+    cggb: S,
+    cgdb: S,
+    cgsb: S,
+    cdgb: S,
+    cddb: S,
+    cdsb: S,
+    cbgb: S,
+    cbdb: S,
+    cbsb: S,
+    qinv: S,
+    body_partials: [S; 3],
 }
 
-impl ChannelCharge {
-    fn differentiated(gate: Jet, bulk: Jet, drain: Jet, source: Jet, qinv: f64) -> Self {
+impl<S: Scalar> ChannelCharge<S> {
+    fn differentiated(gate: Jet<S>, bulk: Jet<S>, drain: Jet<S>, source: Jet<S>, qinv: S) -> Self {
         let [cggb, cgdb, cgb] = gate.gradient;
         let [cdgb, cddb, cdb] = drain.gradient;
         let [cbgb, cbdb, cbb] = bulk.gradient;
@@ -200,6 +204,7 @@ impl ChannelCharge {
             cbgb,
             cbdb,
             cbsb: -(cbgb + cbdb + cbb),
+            body_partials: [cgb, cdb, cbb],
             qinv,
         }
     }
@@ -221,24 +226,21 @@ impl ChargeModel<'_> {
     ///
     /// # Errors
     /// An unsupported charge selector or a nonfinite result.
-    pub fn evaluate(
+    pub(super) fn evaluate_law<S: Scalar, const PHYSICAL: bool>(
         &self,
-        dc: &DcEvaluation,
-        bias: Bias,
-        [drain, source]: [crate::MosJunctionPoint; 2],
-    ) -> Result<ChargeEvaluation> {
+        dc: &DcEvaluation<S>,
+        bias: Bias<S>,
+        [drain, source]: [crate::MosJunctionPoint<S>; 2],
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<ChargeEvaluation<S>> {
         let p = self.setup;
         let capmod = self.model.values.capmod.value;
         let vgs = bias.vgs;
         let vds = bias.vds;
         let channel = match capmod {
-            0 => self.capmod_zero(dc, bias),
-            1 | 2 => self.capmod_one_two(
-                dc,
-                self.cv_preamble(&dc.cv, &mut GuardRecorder::disabled()),
-                capmod,
-            ),
-            3 => self.ctm(dc, self.cv_preamble(&dc.cv, &mut GuardRecorder::disabled())),
+            0 => self.capmod_zero(dc, bias, guards),
+            1 | 2 => self.capmod_one_two(dc, self.cv_preamble(&dc.cv, guards), capmod, guards),
+            3 => self.ctm::<S, PHYSICAL>(dc, self.cv_preamble(&dc.cv, guards), guards),
             _ => {
                 return Err(Error::unsupported(
                     "unqualified BSIM3 charge selector",
@@ -252,22 +254,15 @@ impl ChargeModel<'_> {
         let ck = p.binned.ckappa;
         let vgd = vgs - vds;
 
-        let overlap = |voltage, base, extra, site| match capmod {
-            0 => (base, base * voltage),
-            1 => earlier::abrupt_overlap(
-                voltage,
-                base,
-                extra,
-                ck,
-                site,
-                &mut GuardRecorder::disabled(),
-            ),
+        let mut overlap = |voltage: S, base, extra, site| match capmod {
+            0 => (S::constant(base), voltage.scale(base)),
+            1 => earlier::abrupt_overlap(voltage, base, extra, ck, site, guards),
             _ => overlap_cv(voltage, base, extra, ck),
         };
         let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl, 150);
         let (cgso, qgso) = overlap(vgs, cgso_param, p.weff_cv * p.binned.cgsl, 151);
 
-        let cgbo = p.derived.cgbo;
+        let cgbo = S::constant(p.derived.cgbo);
 
         let (qbs, capbs) = (source.charge_c, source.capacitance_f);
         let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
@@ -296,6 +291,7 @@ impl ChargeModel<'_> {
             qbs,
             qbd,
             qinv: channel.qinv,
+            body_partials: channel.body_partials,
         };
         for (name, value) in [
             ("qgate", result.qgate),
@@ -394,13 +390,19 @@ impl ChargeModel<'_> {
         }
     }
 
-    fn ctm(&self, dc: &DcEvaluation, preamble: CvPreamble) -> ChannelCharge {
+    fn ctm<S: Scalar, const PHYSICAL: bool>(
+        &self,
+        dc: &DcEvaluation<S>,
+        preamble: CvPreamble<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> ChannelCharge<S> {
+        let c = S::constant;
         let p = self.setup;
         let m = self.model;
         let cv = &dc.cv;
         let vds_mode = dc.vds;
-        let cox = m.oxide_capacitance;
-        let cox_wl = cox * p.weff_cv * p.leff_cv;
+        let cox = c(m.oxide_capacitance);
+        let cox_wl = cox * c(p.weff_cv) * c(p.leff_cv);
         let CvPreamble {
             body: vbseff_cv,
             body_slope: dvbseff_cv_dvb,
@@ -408,63 +410,85 @@ impl ChargeModel<'_> {
             gradient: [dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb],
         } = preamble;
         // ---- capMod == 3, the charge-thickness model (CTM).
-        let vfbzb = p.vfbzb;
-        let v3 = vfbzb - cv.vgs_eff + vbseff_cv - DELTA_3;
-        let discriminant_addend = 4.0 * DELTA_3 * vfbzb.abs();
-        let t0 = v3.mul_add(v3, discriminant_addend).sqrt();
-        let (flatband_drop, t1) = if v3 < 0.0 {
+        let vfbzb = c(p.vfbzb);
+        let v3 = vfbzb - cv.vgs_eff + vbseff_cv - c(DELTA_3);
+        let discriminant_addend = c(4.0) * c(DELTA_3) * vfbzb.abs();
+        let t0 = if PHYSICAL && p.vfbzb == 0. {
+            c(0.)
+        } else {
+            v3.mul_add(v3, discriminant_addend).sqrt()
+        };
+        let (flatband_drop, t1) = if PHYSICAL && p.vfbzb == 0. {
+            if guards.select(120, GuardPredicate::Less, v3, c(0.), true) {
+                (c(0.), c(0.))
+            } else {
+                (v3, c(1.))
+            }
+        } else if v3.value() < 0. {
             let conjugate = t0 - v3;
-            let drop = 0.5 * discriminant_addend / conjugate;
+            let drop = c(0.5) * discriminant_addend / conjugate;
             (drop, drop / t0)
         } else {
-            (f64::midpoint(v3, t0), f64::midpoint(1.0, v3 / t0))
+            (Scalar::midpoint(v3, t0), Scalar::midpoint(c(1.0), v3 / t0))
         };
         let vfbeff = vfbzb - flatband_drop;
         let dvfbeff_dvg = t1 * cv.d_vgs_eff_dvg;
         let dvfbeff_dvb = -t1 * dvbseff_cv_dvb;
 
-        let tox = m.values.tox.value;
+        let tox = c(m.values.tox.value);
         // C `Tox = 1.0e8 * model->BSIM3tox` (centimetres for the ACDE exponent).
-        let mut tox_cm = 1.0e8 * tox;
+        let mut tox_cm = c(1.0e8) * tox;
         let t0 = (cv.vgs_eff - vbseff_cv - vfbzb) / tox_cm;
         let dt0_dvg = cv.d_vgs_eff_dvg / tox_cm;
         let dt0_dvb = -dvbseff_cv_dvb / tox_cm;
 
-        let acde = p.binned.acde;
-        let ldeb = p.derived.ldeb;
+        let acde = c(p.binned.acde);
+        let ldeb = c(p.derived.ldeb);
         let tmp = t0 * acde;
-        let (tcen, mut dtcen_dvg, mut dtcen_dvb) = if tmp > -EXP_THRESHOLD && tmp < EXP_THRESHOLD {
+        let (tcen, mut dtcen_dvg, mut dtcen_dvb) = if guards.select(
+            121,
+            GuardPredicate::Greater,
+            tmp,
+            c(-EXP_THRESHOLD),
+            p.binned.acde != 0.,
+        ) && guards.select(
+            122,
+            GuardPredicate::Less,
+            tmp,
+            c(EXP_THRESHOLD),
+            p.binned.acde != 0.,
+        ) {
             let tcen = ldeb * tmp.exp();
             let mut dvg = acde * tcen;
             let dvb = dvg * dt0_dvb;
-            dvg *= dt0_dvg;
+            dvg = dvg * dt0_dvg;
             (tcen, dvg, dvb)
-        } else if tmp <= -EXP_THRESHOLD {
-            (ldeb * MIN_EXP, 0.0, 0.0)
+        } else if tmp.compare(-EXP_THRESHOLD) != Some(Ordering::Greater) {
+            (ldeb * c(MIN_EXP), c(0.0), c(0.0))
         } else {
-            (ldeb * MAX_EXP, 0.0, 0.0)
+            (ldeb * c(MAX_EXP), c(0.0), c(0.0))
         };
 
-        let link = 1.0e-3 * tox;
+        let link = c(1.0e-3) * tox;
         // C reuses V3/V4/T1 here, after the Vfb-eff computation.
         let v3 = ldeb - tcen - link;
-        let v4 = (4.0 * link).mul_add(ldeb, v3 * v3).sqrt();
-        let tcen = if ldeb > 0.0 && tcen >= 0.0 {
-            tcen * (2.0 * (ldeb / (ldeb + tcen + link + v4)))
+        let v4 = (c(4.0) * link).mul_add(ldeb, v3 * v3).sqrt();
+        let tcen = if p.derived.ldeb > 0. && tcen.value() >= 0. {
+            tcen * (c(2.0) * (ldeb / (ldeb + tcen + link + v4)))
         } else {
-            ldeb - f64::midpoint(v3, v4)
+            ldeb - Scalar::midpoint(v3, v4)
         };
-        let t1 = f64::midpoint(1.0, v3 / v4);
-        dtcen_dvg *= t1;
-        dtcen_dvb *= t1;
+        let t1 = Scalar::midpoint(c(1.0), v3 / v4);
+        dtcen_dvg = dtcen_dvg * t1;
+        dtcen_dvb = dtcen_dvb * t1;
 
-        let ccen = EPS_SI / tcen;
+        let ccen = c(EPS_SI) / tcen;
         let t2 = cox / (cox + ccen);
         let coxeff = t2 * ccen;
         let t3 = -ccen / tcen;
         let mut dcoxeff_dvg = t2 * t2 * t3;
         let dcoxeff_dvb = dcoxeff_dvg * dtcen_dvb;
-        dcoxeff_dvg *= dtcen_dvg;
+        dcoxeff_dvg = dcoxeff_dvg * dtcen_dvg;
         let cox_wl_cen = cox_wl * coxeff / cox;
 
         let qac0 = -cox_wl_cen * flatband_drop;
@@ -473,23 +497,25 @@ impl ChargeModel<'_> {
         let dqac0_dvb = qov_cox.mul_add(dcoxeff_dvb, cox_wl_cen * dvfbeff_dvb);
 
         // Poly-gate depletion share of the bulk charge.
-        let k1ox = p.derived.k1ox;
-        let t0 = 0.5 * k1ox;
+        let k1ox = c(p.derived.k1ox);
+        let t0 = c(0.5) * k1ox;
         let t3 = cv.vgs_eff - vfbeff - vbseff_cv - vgsteff;
-        let (t1, t2) = if k1ox == 0.0 {
-            (0.0, 0.0)
-        } else if t3 < 0.0 {
+        let negative_depletion =
+            guards.select(123, GuardPredicate::Less, t3, c(0.), p.derived.k1ox != 0.);
+        let (t1, t2) = if p.derived.k1ox == 0. {
+            (c(0.0), c(0.0))
+        } else if negative_depletion {
             (t0 + t3 / k1ox, cox_wl_cen)
         } else {
             let t1 = t0.mul_add(t0, t3).sqrt();
             (t1, cox_wl_cen * t0 / t1)
         };
 
-        let potential_drop = if k1ox == 0.0 {
-            0.0
-        } else if t3 < 0.0 {
+        let potential_drop = if p.derived.k1ox == 0. {
+            c(0.0)
+        } else if negative_depletion {
             t3 / k1ox
-        } else if t0 >= 0.0 {
+        } else if t0.value() >= 0. {
             t3 / (t1 + t0)
         } else {
             t1 - t0
@@ -507,120 +533,126 @@ impl ChargeModel<'_> {
         );
 
         // Gate-bias-dependent surface potential (C's "Delta Phis").
-        let (denomi, t0) = if k1ox <= 0.0 {
-            (0.25 * p.binned.moin * cv.vtm, 0.5 * p.derived.sqrtphi)
+        let (denomi, t0) = if p.derived.k1ox <= 0. {
+            (
+                c(0.25) * c(p.binned.moin) * c(cv.vtm),
+                c(0.5) * c(p.derived.sqrtphi),
+            )
         } else {
             (
-                p.binned.moin * cv.vtm * k1ox * k1ox,
-                k1ox * p.derived.sqrtphi,
+                c(p.binned.moin) * c(cv.vtm) * k1ox * k1ox,
+                k1ox * c(p.derived.sqrtphi),
             )
         };
-        let t1 = 2.0f64.mul_add(t0, vgsteff);
-        let delta_phi = cv.vtm * (t1 * vgsteff / denomi).ln_1p();
-        let ddelta_phi_dvg = 2.0 * cv.vtm * (t1 - t0) / f64::mul_add(t1, vgsteff, denomi);
+        let t1 = c(2.0).mul_add(t0, vgsteff);
+        let delta_phi = c(cv.vtm) * (t1 * vgsteff / denomi).ln_1p();
+        let ddelta_phi_dvg = c(2.0) * c(cv.vtm) * (t1 - t0) / Scalar::mul_add(t1, vgsteff, denomi);
 
         // Effective gate overdrive, `VgDP`.
-        let t0 = vgsteff - delta_phi - 0.001;
-        let dt0_dvg = 1.0 - ddelta_phi_dvg;
-        let t1 = f64::mul_add(vgsteff, 0.004, t0 * t0).sqrt();
-        let vgdp = if t0 < 0.0 {
-            0.002 * vgsteff / (t1 - t0)
+        let t0 = vgsteff - delta_phi - c(0.001);
+        let dt0_dvg = c(1.0) - ddelta_phi_dvg;
+        let t1 = Scalar::mul_add(vgsteff, c(0.004), t0 * t0).sqrt();
+        let vgdp = if t0.value() < 0. {
+            c(0.002) * vgsteff / (t1 - t0)
         } else {
-            f64::midpoint(t0, t1)
+            Scalar::midpoint(t0, t1)
         };
-        let dvgdp_dvg = f64::midpoint(dt0_dvg, t0.mul_add(dt0_dvg, 0.002) / t1);
+        let dvgdp_dvg = Scalar::midpoint(dt0_dvg, t0.mul_add(dt0_dvg, c(0.002)) / t1);
 
         // Bias-dependent channel thickness for the inversion charge.
-        let t3 = 4.0 * (cv.vth - vfbzb - cv.phi);
-        tox_cm += tox_cm;
-        let (t0, dt0_dvd, dt0_dvb) = if t3 >= 0.0 {
+        let t3 = c(4.0) * (cv.vth - vfbzb - c(cv.phi));
+        tox_cm = tox_cm + tox_cm;
+        let (t0, dt0_dvd, dt0_dvb) = if guards.select(124, GuardPredicate::Less, t3, c(0.), true) {
             (
-                (vgsteff + t3) / tox_cm,
-                4.0f64.mul_add(cv.d_vth_dvd, dvgsteff_dvd) / tox_cm,
-                4.0f64.mul_add(cv.d_vth_dvb, dvgsteff_dvb) / tox_cm,
-            )
-        } else {
-            (
-                (vgsteff + 1.0e-20) / tox_cm,
+                (vgsteff + c(1.0e-20)) / tox_cm,
                 dvgsteff_dvd / tox_cm,
                 dvgsteff_dvb / tox_cm,
             )
+        } else {
+            (
+                (vgsteff + t3) / tox_cm,
+                c(4.0).mul_add(cv.d_vth_dvd, dvgsteff_dvd) / tox_cm,
+                c(4.0).mul_add(cv.d_vth_dvb, dvgsteff_dvb) / tox_cm,
+            )
         };
-        let tmp = (0.7 * t0.ln()).exp();
-        let t1 = 1.0 + tmp;
-        let t2 = 0.7 * tmp / (t0 * tox_cm);
-        let tcen = 1.9e-9 / t1;
-        let mut dtcen_dvg2 = -1.9e-9 * t2 / t1 / t1;
+        let tmp = (c(0.7) * t0.ln()).exp();
+        let t1 = c(1.0) + tmp;
+        let t2 = c(0.7) * tmp / (t0 * tox_cm);
+        let tcen = c(1.9e-9) / t1;
+        let mut dtcen_dvg2 = -c(1.9e-9) * t2 / t1 / t1;
         let mut dtcen_dvd = tox_cm * dtcen_dvg2;
         let dtcen_dvb2 = dtcen_dvd * dt0_dvb;
-        dtcen_dvd *= dt0_dvd;
-        dtcen_dvg2 *= dvgsteff_dvg;
+        dtcen_dvd = dtcen_dvd * dt0_dvd;
+        dtcen_dvg2 = dtcen_dvg2 * dvgsteff_dvg;
 
-        let ccen = EPS_SI / tcen;
+        let ccen = c(EPS_SI) / tcen;
         let t0 = cox / (cox + ccen);
         let coxeff = t0 * ccen;
         let t1 = -ccen / tcen;
         let mut dcoxeff_dvg = t0 * t0 * t1;
         let dcoxeff_dvd = dcoxeff_dvg * dtcen_dvd;
         let dcoxeff_dvb = dcoxeff_dvg * dtcen_dvb2;
-        dcoxeff_dvg *= dtcen_dvg2;
+        dcoxeff_dvg = dcoxeff_dvg * dtcen_dvg2;
         let cox_wl_cen = cox_wl * coxeff / cox;
 
         // Effective drain voltage for C-V.
-        let abulk_cv = cv.abulk0 * p.thermal.abulkcvfactor;
-        let dabulk_cv_dvb = p.thermal.abulkcvfactor * cv.d_abulk0_dvb;
+        let abulk_cv = cv.abulk0 * c(p.thermal.abulkcvfactor);
+        let dabulk_cv_dvb = c(p.thermal.abulkcvfactor) * cv.d_abulk0_dvb;
         let vdsat_cv = vgdp / abulk_cv;
-        let t0 = vdsat_cv - vds_mode - DELTA_4;
+        let t0 = vdsat_cv - vds_mode - c(DELTA_4);
         let dt0_dvg = dvgdp_dvg / abulk_cv;
         let dt0_dvb = -vdsat_cv * dabulk_cv_dvb / abulk_cv;
-        let t1 = (4.0 * DELTA_4).mul_add(vdsat_cv, t0 * t0).sqrt();
-        let dt1_dvg0 = (t0 + DELTA_4 + DELTA_4) / t1;
+        let t1 = (c(4.0) * c(DELTA_4)).mul_add(vdsat_cv, t0 * t0).sqrt();
+        let dt1_dvg0 = (t0 + c(DELTA_4) + c(DELTA_4)) / t1;
         let dt1_dvd = -t0 / t1;
         let dt1_dvb0 = dt1_dvg0 * dt0_dvb;
         let dt1_dvg = dt1_dvg0 * dt0_dvg;
-        let (mut vdseff_cv, mut dvdseff_cv_dvg, dvdseff_cv_dvd, mut dvdseff_cv_dvb) = if t0 >= 0.0 {
-            (
-                if vdsat_cv > 0.0 {
-                    vds_mode * (2.0 * (vdsat_cv / (vdsat_cv + vds_mode + DELTA_4 + t1)))
-                } else {
-                    vdsat_cv - f64::midpoint(t0, t1)
-                },
-                0.5 * (dt0_dvg - dt1_dvg),
-                0.5 * (1.0 - dt1_dvd),
-                0.5 * (dt0_dvb - dt1_dvb0),
-            )
-        } else {
-            let twice_delta = DELTA_4 + DELTA_4;
-            let t3 = twice_delta / (t1 - t0);
-            let t4 = 1.0 - t3;
-            let t5 = vdsat_cv * t3 / (t1 - t0);
-            (
-                vdsat_cv * t4,
-                t5.mul_add(dt1_dvg - dt0_dvg, dt0_dvg * t4),
-                t5 * (dt1_dvd + 1.0),
-                // Differentiate VdsatCV * T4. Upstream b3ld.c uses
-                // (1 - T5) here, omitting T4 in the product rule.
-                t5.mul_add(dt1_dvb0, dt0_dvb * (t4 - t5)),
-            )
-        };
+        let (mut vdseff_cv, mut dvdseff_cv_dvg, dvdseff_cv_dvd, mut dvdseff_cv_dvb) =
+            if t0.value() >= 0. {
+                (
+                    if vdsat_cv.value() > 0. {
+                        vds_mode * (c(2.0) * (vdsat_cv / (vdsat_cv + vds_mode + c(DELTA_4) + t1)))
+                    } else {
+                        vdsat_cv - Scalar::midpoint(t0, t1)
+                    },
+                    c(0.5) * (dt0_dvg - dt1_dvg),
+                    c(0.5) * (c(1.0) - dt1_dvd),
+                    c(0.5) * (dt0_dvb - dt1_dvb0),
+                )
+            } else {
+                let twice_delta = c(DELTA_4) + c(DELTA_4);
+                let t3 = twice_delta / (t1 - t0);
+                let t4 = c(1.0) - t3;
+                let t5 = vdsat_cv * t3 / (t1 - t0);
+                (
+                    vdsat_cv * t4,
+                    t5.mul_add(dt1_dvg - dt0_dvg, dt0_dvg * t4),
+                    t5 * (dt1_dvd + c(1.0)),
+                    // Differentiate VdsatCV * T4. Upstream b3ld.c uses
+                    // (1 - T5) here, omitting T4 in the product rule.
+                    t5.mul_add(dt1_dvb0, dt0_dvb * (t4 - t5)),
+                )
+            };
         // C zeroes VdseffCV's gate/body derivatives at Vds = 0 (not the drain
         // one, which the published code leaves alone).
-        if vds_mode == 0.0 {
-            vdseff_cv = 0.0;
-            dvdseff_cv_dvg = 0.0;
-            dvdseff_cv_dvb = 0.0;
+        if vds_mode.is_zero() {
+            vdseff_cv = c(0.0);
+            dvdseff_cv_dvg = c(0.0);
+            dvdseff_cv_dvb = c(0.0);
         }
 
         // Gate charge and its derivatives.
         let t0 = abulk_cv * vdseff_cv;
         let t1 = vgdp;
-        let t2 = 12.0 * (0.5f64.mul_add(-t0, t1) + 1.0e-20);
+        let t2 = c(12.0) * (c(0.5).mul_add(-t0, t1) + c(1.0e-20));
         let t3 = t0 / t2;
-        let t4 = (12.0 * t3).mul_add(-t3, 1.0);
-        let t5 = abulk_cv * (6.0 * t0 * 4.0f64.mul_add(t1, -t0) / (t2 * t2) - 0.5);
+        let t4 = (c(12.0) * t3).mul_add(-t3, c(1.0));
+        let partition_overdrive = if PHYSICAL { t1 + c(1e-20) } else { t1 };
+        let t5 = abulk_cv
+            * (c(6.0) * t0 * c(4.0).mul_add(partition_overdrive, -t0) / (t2 * t2) - c(0.5));
         let t6 = t5 * vdseff_cv / abulk_cv;
 
-        let qgate = cox_wl_cen * t0.mul_add(-(0.5 - t3), t1);
+        let qgate = cox_wl_cen * t0.mul_add(-(c(0.5) - t3), t1);
         let qinoi = qgate;
         let qov_cox = qgate / coxeff;
         let mut cgg1 = cox_wl_cen * t5.mul_add(dvdseff_cv_dvg, t4 * dvgdp_dvg);
@@ -638,14 +670,18 @@ impl ChargeModel<'_> {
         cgg1 = qov_cox.mul_add(dcoxeff_dvg, cgg1 * dvgsteff_dvg);
 
         // Bulk charge and its derivatives.
-        let t7 = 1.0 - abulk_cv;
+        let t7 = c(1.0) - abulk_cv;
         let t8 = t2 * t2;
-        let t9 = 12.0 * t7 * t0 * t0 / (t8 * abulk_cv);
+        let t9 = c(12.0) * t7 * t0 * t0 / (t8 * abulk_cv);
         let t10 = t9 * dvgdp_dvg;
         let t11 = -t7 * t5 / abulk_cv;
-        let t12 = -f64::mul_add(vdseff_cv, 0.5 - t0 / t2, t9 * t1 / abulk_cv);
+        let t12 = -Scalar::mul_add(
+            vdseff_cv,
+            c(0.5) - t0 / t2,
+            t9 * partition_overdrive / abulk_cv,
+        );
 
-        let qbulk = cox_wl_cen * t7 * 0.5f64.mul_add(vdseff_cv, -(t0 * vdseff_cv / t2));
+        let qbulk = cox_wl_cen * t7 * c(0.5).mul_add(vdseff_cv, -(t0 * vdseff_cv / t2));
         let qov_cox = qbulk / coxeff;
         let mut cbg1 = cox_wl_cen * t11.mul_add(dvdseff_cv_dvg, t10);
         let cbd1 = qov_cox.mul_add(
@@ -665,12 +701,12 @@ impl ChargeModel<'_> {
         let xpart = m.values.xpart.value;
         let (qsrc, csg, csd, mut csb);
         if xpart > 0.5 {
-            let qsrc0 = -cox_wl_cen * (t1 / 2.0 + t0 / 4.0 - 0.5 * t0 * t0 / t2);
+            let qsrc0 = -cox_wl_cen * (t1 / c(2.0) + t0 / c(4.0) - c(0.5) * t0 * t0 / t2);
             let qov_cox = qsrc0 / coxeff;
             let t2 = t2 + t2;
             let t3 = t2 * t2;
-            let t7p = -(0.25 - 12.0 * t0 * 4.0f64.mul_add(t1, -t0) / t3);
-            let t4p = -(0.5 + 24.0 * t0 * t0 / t3) * dvgdp_dvg;
+            let t7p = -(c(0.25) - c(12.0) * t0 * c(4.0).mul_add(partition_overdrive, -t0) / t3);
+            let t4p = -(c(0.5) + c(24.0) * t0 * t0 / t3) * dvgdp_dvg;
             let t5p = t7p * abulk_cv;
             let t6p = t7p * vdseff_cv;
             let csg0 = cox_wl_cen * t5p.mul_add(dvdseff_cv_dvg, t4p);
@@ -692,23 +728,23 @@ impl ChargeModel<'_> {
             csb = csb0;
         } else if xpart < 0.5 {
             // 40/60 partition, C's default (`b3set.c` xpart = 0).
-            let t2 = t2 / 12.0;
-            let t3 = 0.5 * cox_wl_cen / (t2 * t2);
-            let t4 = f64::mul_add(
+            let t2 = t2 / c(12.0);
+            let t3 = c(0.5) * cox_wl_cen / (t2 * t2);
+            let t4 = Scalar::mul_add(
                 t1,
-                f64::mul_add(t1, t1 - 4.0 * t0 / 3.0, 2.0 * t0 * t0 / 3.0),
-                -(2.0 * t0 * t0 * t0 / 15.0),
+                Scalar::mul_add(t1, t1 - c(4.0) * t0 / c(3.0), c(2.0) * t0 * t0 / c(3.0)),
+                -(c(2.0) * t0 * t0 * t0 / c(15.0)),
             );
             let qsrc0 = -t3 * t4;
             let qov_cox = qsrc0 / coxeff;
-            let t8 = (0.4 * t0).mul_add(t0, 4.0 / 3.0 * t1 * (t1 - t0));
+            let t8 = (c(0.4) * t0).mul_add(t0, c(4.0) / c(3.0) * t1 * (t1 - t0));
             let t5 = t3.mul_add(
-                -f64::mul_add(
+                -Scalar::mul_add(
                     t1,
-                    3.0f64.mul_add(t1, -(8.0 * t0 / 3.0)),
-                    2.0 * t0 * t0 / 3.0,
+                    c(3.0).mul_add(t1, -(c(8.0) * t0 / c(3.0))),
+                    c(2.0) * t0 * t0 / c(3.0),
                 ),
-                -2.0 * qsrc0 / t2,
+                -c(2.0) * qsrc0 / t2,
             );
             let t6 = abulk_cv * t3.mul_add(t8, qsrc0 / t2);
             let t7 = t6 * vdseff_cv / abulk_cv;
@@ -728,11 +764,11 @@ impl ChargeModel<'_> {
             csd = csd0;
             csb = csb0;
         } else {
-            let qsrc0 = -0.5 * qgate;
+            let qsrc0 = -c(0.5) * qgate;
             qsrc = qsrc0;
-            csg = -0.5 * cgg1;
-            csd = -0.5 * cgd1;
-            csb = -0.5 * cgb1;
+            csg = -c(0.5) * cgg1;
+            csd = -c(0.5) * cgd1;
+            csb = -c(0.5) * cgb1;
         }
 
         // Fold the accumulation/subthreshold charges into gate and bulk.
@@ -747,9 +783,9 @@ impl ChargeModel<'_> {
         let cgg = cgg1 - cbg;
         let cgd = cgd1 - cbd;
         let mut cgb = cgb1 - cbb;
-        cgb *= cv.d_vbseff_dvb;
-        cbb *= cv.d_vbseff_dvb;
-        csb *= cv.d_vbseff_dvb;
+        cgb = cgb * cv.d_vbseff_dvb;
+        cbb = cbb * cv.d_vbseff_dvb;
+        csb = csb * cv.d_vbseff_dvb;
 
         let cggb = cgg;
         let cgsb = -(cgg + cgd + cgb);
@@ -776,6 +812,7 @@ impl ChargeModel<'_> {
             cbdb,
             cbsb,
             qinv: -qinoi,
+            body_partials: [cgb, -(cgb + cbb + csb), cbb],
         }
     }
 }

@@ -15,7 +15,12 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{
     ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel,
-    ObservedNoiseKernel, Parameter, Point, Prepared, Result, noise::Sink, taylor::TaylorCapability,
+    ObservedNoiseKernel, Parameter, Point, Prepared, Result,
+    noise::Sink,
+    taylor::{
+        GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
+        arithmetic::{Scalar, Series},
+    },
     trial::TrialCapabilities,
 };
 
@@ -201,7 +206,13 @@ fn compile(
         family: "bsim3v33".into(),
         fingerprint,
         abi: ABI_VERSION,
-        taylor: TaylorCapability::Unavailable,
+        taylor: if charge_mode.available() {
+            TaylorCapability::Computed {
+                max_order: MAX_ORDER,
+            }
+        } else {
+            TaylorCapability::Unavailable
+        },
         equations: layout.equations(),
         parameters,
         charge: if charge_mode.available() {
@@ -316,6 +327,88 @@ impl Kernel for Bsim3V33Kernel {
     ) -> Result<()> {
         self.evaluate_observed(prepared, coordinates, out)
             .map(|_| ())
+    }
+
+    fn evaluate_taylor(
+        &self,
+        prepared: &Self::Prepared,
+        input: TaylorInput<'_>,
+        out: &mut TaylorPoint<'_>,
+    ) -> Result<()> {
+        if !self.charge_mode.available() {
+            return Err(Error::Unsupported("BSIM3 physical Taylor storage"));
+        }
+        let width = self.layout.width;
+        let rows = self.rows();
+        let voltage = [
+            input.coordinate(width, rows[0])?,
+            input.coordinate(width, rows[1])?,
+            input.coordinate(width, rows[2])?,
+            input.coordinate(width, rows[3])?,
+        ];
+        let physical = prepared
+            .physical
+            .terminal_taylor(&voltage, prepared.gmin, &mut GuardRecorder::new(out.guards))
+            .map_err(|error| physical_error(&error))?;
+        let storage = physical
+            .storage
+            .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+        let vectors = width * (input.order + 1);
+        let matrices = vectors * width;
+        if out.current.len() != vectors
+            || out.charge.len() != vectors
+            || out.conductance.len() != matrices
+            || out.capacitance.len() != matrices
+        {
+            return Err(Error::Shape("BSIM3 Taylor point"));
+        }
+        let setup = prepared.physical.setup();
+        let series_branch = |external, inner, conductance| -> Result<(usize, usize, Series, f64)> {
+            let g = setup.multiplier * conductance;
+            Ok((
+                external,
+                inner,
+                (input.coordinate(width, external)? - input.coordinate(width, inner)?).scale(g),
+                g,
+            ))
+        };
+        let series = [
+            series_branch(0, self.layout.drain, setup.drain_conductance)?,
+            series_branch(2, self.layout.source, setup.source_conductance)?,
+        ];
+        out.current.fill(0.);
+        out.conductance.fill(0.);
+        out.charge.fill(0.);
+        out.capacitance.fill(0.);
+        for degree in 0..=input.order {
+            let row_offset = degree * width;
+            let matrix_offset = row_offset * width;
+            let current = &mut out.current[row_offset..row_offset + width];
+            let charge = &mut out.charge[row_offset..row_offset + width];
+            let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
+            let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
+            for (i, row) in rows.into_iter().enumerate() {
+                current[row] = physical.current[i].coefficient(degree);
+                charge[row] = storage.charge[i].coefficient(degree);
+                for (j, column) in rows.into_iter().enumerate() {
+                    conductance[row * width + column] =
+                        physical.conductance[i][j].coefficient(degree);
+                    capacitance[row * width + column] =
+                        storage.capacitance[i][j].coefficient(degree);
+                }
+            }
+            for (external, inner, value, g) in series {
+                branch(
+                    current,
+                    conductance,
+                    external,
+                    inner,
+                    value.coefficient(degree),
+                    if degree == 0 { g } else { 0. },
+                );
+            }
+        }
+        Ok(())
     }
 
     fn evaluate_noise(

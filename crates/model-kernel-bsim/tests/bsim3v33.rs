@@ -5,6 +5,7 @@ use model_compact_intrinsic::{
 use model_kernel_api::{
     Artifact, Capability, Error, PointBuffer, Prepared,
     noise::{Sink, Source},
+    taylor::{MAX_ORDER, TaylorBuffer, TaylorCapability, TaylorInput},
 };
 use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, CompileError, artifact};
 
@@ -331,6 +332,163 @@ fn all_series_layouts_both_polarities_and_modes() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatures() -> TestResult
+{
+    let mut witnesses = 0;
+    for capmod in 0..=3 {
+        for partition in [0., 0.5, 1.] {
+            for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+                let sign = if polarity == MosPolarity::Nmos {
+                    1.
+                } else {
+                    -1.
+                };
+                for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
+                    let (artifact, _) = artifact(
+                        &mut model_with_parameters(
+                            polarity,
+                            1,
+                            capmod,
+                            [
+                                ("xpart", Real(partition)),
+                                ("cgdl", Real(3e-10)),
+                                ("cgsl", Real(4e-10)),
+                            ],
+                        )?,
+                        &instance(squares, 2.)?,
+                        1e-12,
+                        [56; 16],
+                        ChargeRequirement::QuasiStatic,
+                    )?;
+                    assert_eq!(
+                        artifact.descriptor().taylor,
+                        TaylorCapability::Computed {
+                            max_order: MAX_ORDER
+                        }
+                    );
+                    let mut slots = values(&artifact);
+                    edit(&artifact, &mut slots, "m", 3.)?;
+                    edit(&artifact, &mut slots, "gmin", 2e-12)?;
+                    for temperature in [300.15, 350.] {
+                        let prepared = artifact.prepare(&slots, temperature)?;
+                        let meta = artifact.metadata(&prepared)?;
+                        for drain in [0.8_f64, -0.8] {
+                            let mut voltage = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
+                            if squares[0] > 0. {
+                                voltage.push(drain - 0.01);
+                            }
+                            if squares[1] > 0. {
+                                voltage.push(0.01);
+                            }
+                            for v in &mut voltage {
+                                *v *= sign;
+                            }
+                            let width = voltage.len();
+                            let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
+                            coefficients[..width].copy_from_slice(&voltage);
+                            for (i, k) in (1_u32..).take(width).enumerate() {
+                                coefficients[width + i] = 0.002 * f64::from(k);
+                                coefficients[2 * width + i] = -0.0001 * f64::from(k);
+                            }
+                            let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+                            let mut out = buffer.point();
+                            let context = format!(
+                                "CAPMOD={capmod} XPART={partition} {polarity:?} squares={squares:?} temperature={temperature} drain={drain}"
+                            );
+                            artifact
+                                .evaluate_taylor(
+                                    &prepared,
+                                    TaylorInput {
+                                        order: MAX_ORDER,
+                                        coefficients: &coefficients,
+                                    },
+                                    &mut out,
+                                )
+                                .map_err(|error| format!("{context}: {error}"))?;
+                            assert!(out.guards.records().iter().any(|g| g.site == 18));
+                            let scalar = sample(&artifact, &prepared, &voltage)?;
+                            for (actual, expected, abs) in [
+                                (&out.current[..width], scalar.current.as_slice(), 1e-17),
+                                (&out.charge[..width], scalar.charge.as_slice(), 1e-27),
+                                (
+                                    &out.conductance[..width * width],
+                                    scalar.conductance.as_slice(),
+                                    1e-14,
+                                ),
+                                (
+                                    &out.capacitance[..width * width],
+                                    scalar.capacitance.as_slice(),
+                                    1e-25,
+                                ),
+                            ] {
+                                for (&a, &b) in actual.iter().zip(expected) {
+                                    close(&context, a, b, 2e-8, abs);
+                                }
+                            }
+                            let t = 0.01_f64;
+                            let reconstruct = |array: &[f64], stride: usize, i: usize| {
+                                (0..=MAX_ORDER).rev().fold(0., |acc: f64, degree| {
+                                    acc.mul_add(t, array[degree * stride + i])
+                                })
+                            };
+                            let point = (0..width)
+                                .map(|i| reconstruct(&coefficients, width, i))
+                                .collect::<Vec<_>>();
+                            let scalar = sample(&artifact, &prepared, &point)?;
+                            for (array, expected, stride, abs) in [
+                                (&*out.current, scalar.current.as_slice(), width, 1e-17),
+                                (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
+                                (
+                                    &*out.conductance,
+                                    scalar.conductance.as_slice(),
+                                    width * width,
+                                    1e-14,
+                                ),
+                                (
+                                    &*out.capacitance,
+                                    scalar.capacitance.as_slice(),
+                                    width * width,
+                                    1e-25,
+                                ),
+                            ] {
+                                for (i, &expected) in expected.iter().enumerate() {
+                                    close(
+                                        &context,
+                                        reconstruct(array, stride, i),
+                                        expected,
+                                        2e-8,
+                                        abs,
+                                    );
+                                }
+                            }
+                            // Storage belongs exclusively to intrinsic rows,
+                            // while split external rows carry the linear R law.
+                            for row in [0, 2] {
+                                if !meta.intrinsic_rows.contains(&row) {
+                                    for degree in 0..=MAX_ORDER {
+                                        assert_eq!(out.charge[degree * width + row], 0.);
+                                        let offset = degree * width * width;
+                                        assert!(
+                                            out.capacitance
+                                                [offset + row * width..offset + (row + 1) * width]
+                                                .iter()
+                                                .all(|v| *v == 0.)
+                                        );
+                                    }
+                                }
+                            }
+                            witnesses += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("qualified {witnesses} order-64 prepared ABI witnesses");
+    Ok(())
+}
+
 #[derive(Default)]
 struct Sources(Vec<(String, f64, Vec<usize>)>);
 impl Sink for Sources {
@@ -342,6 +500,115 @@ impl Sink for Sources {
         ));
         Ok(())
     }
+}
+
+#[test]
+fn taylor_abi_selects_the_right_hand_channel_orientation_at_zero_drain_bias() -> TestResult {
+    const ORDER: usize = 12;
+    for capmod in 0..=3 {
+        for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+            let sign = if polarity == MosPolarity::Nmos {
+                1.
+            } else {
+                -1.
+            };
+            let (artifact, _) = artifact(
+                &mut model_with_parameters(polarity, 1, capmod, [])?,
+                &instance([0., 0.], 2.)?,
+                1e-12,
+                [57; 16],
+                ChargeRequirement::QuasiStatic,
+            )?;
+            let prepared = artifact.prepare(&values(&artifact), 325.)?;
+            let point = [0., sign * 1.6, 0., -sign * 0.3];
+            for direction in [-1., 1.] {
+                let mut coefficients = [0.; 4 * (ORDER + 1)];
+                coefficients[..4].copy_from_slice(&point);
+                coefficients[4] = sign * direction * 0.001;
+                let mut buffer = TaylorBuffer::new(4, ORDER)?;
+                let mut out = buffer.point();
+                artifact.evaluate_taylor(
+                    &prepared,
+                    TaylorInput {
+                        order: ORDER,
+                        coefficients: &coefficients,
+                    },
+                    &mut out,
+                )?;
+                let orientation = out
+                    .guards
+                    .records()
+                    .iter()
+                    .find(|g| g.site == 18)
+                    .ok_or("missing channel orientation guard")?;
+                assert_eq!(orientation.selected, direction < 0.);
+                close(
+                    "orientation surface",
+                    orientation.surface.coefficient(0),
+                    0.,
+                    0.,
+                    0.,
+                );
+                close(
+                    "orientation direction",
+                    orientation.surface.coefficient(1),
+                    direction * 0.001,
+                    0.,
+                    0.,
+                );
+                let native = sample(&artifact, &prepared, &point)?;
+                for (actual, expected, abs) in [
+                    (&out.current[..4], native.current.as_slice(), 1e-17),
+                    (&out.charge[..4], native.charge.as_slice(), 1e-27),
+                ] {
+                    for (&a, &b) in actual.iter().zip(expected) {
+                        close("join value", a, b, 2e-8, abs);
+                    }
+                }
+                // Do not reconstruct through the nearby CLM cutoff (or any
+                // other physical surface). Bound each nonconstant term by a
+                // fraction of the leading term at the expansion point.
+                let mut time = 0.01_f64;
+                for guard in out.guards.records() {
+                    let surface = &guard.surface;
+                    if let Some(first) = (0..=ORDER).find(|&k| surface.coefficient(k) != 0.) {
+                        for k in first + 1..=ORDER {
+                            let coefficient = surface.coefficient(k).abs();
+                            if coefficient != 0. {
+                                let ratio = surface.coefficient(first).abs() / coefficient;
+                                let power = u32::try_from(k - first)?;
+                                time = time.min((ratio / 32.).powf(1. / f64::from(power)));
+                            }
+                        }
+                    }
+                }
+                assert!(time > 0.);
+                let mut next = point;
+                next[0] = coefficients[4] * time;
+                let native = sample(&artifact, &prepared, &next)?;
+                for (actual, expected, abs) in [
+                    (&*out.current, native.current.as_slice(), 1e-17),
+                    (&*out.charge, native.charge.as_slice(), 1e-27),
+                ] {
+                    for (i, &value) in expected.iter().enumerate() {
+                        let reconstructed = (0..=ORDER).rev().fold(0., |acc: f64, degree| {
+                            acc.mul_add(time, actual[degree * 4 + i])
+                        });
+                        close(
+                            &format!(
+                                "one-sided reconstruction CAPMOD={capmod} {polarity:?} direction={direction} time={time:e} row={i}"
+                            ),
+                            reconstructed,
+                            value,
+                            2e-8,
+                            abs,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -971,6 +1238,10 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
             )?;
             assert_eq!(static_model.descriptor().charge, Capability::Unavailable);
             assert_eq!(static_model.descriptor().noise, Capability::Unavailable);
+            assert_eq!(
+                static_model.descriptor().taylor,
+                TaylorCapability::Unavailable
+            );
             let initial = values(&static_model);
             let prepared = static_model.prepare(&initial, 330.)?;
             let metadata = static_model.metadata(&prepared)?;
@@ -1131,6 +1402,20 @@ fn negative_partition_disables_storage_and_noise() -> TestResult {
     )?;
     assert_eq!(artifact.descriptor().charge, Capability::Unavailable);
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
+    assert_eq!(artifact.descriptor().taylor, TaylorCapability::Unavailable);
+    let prepared = artifact.prepare(&values(&artifact), 300.15)?;
+    let mut buffer = TaylorBuffer::new(4, 0)?;
+    assert!(matches!(
+        artifact.evaluate_taylor(
+            &prepared,
+            TaylorInput {
+                order: 0,
+                coefficients: &[0.; 4]
+            },
+            &mut buffer.point()
+        ),
+        Err(Error::Unsupported(_))
+    ));
     Ok(())
 }
 

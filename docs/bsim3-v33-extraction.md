@@ -2,7 +2,7 @@
 
 The native Berkeley v3.3 constitutive equations and setup stages are being moved from the qualified solver implementation at revision `439ea0903380e7f5e2a651653f595150bad61e9e` to `model-compact-intrinsic::bsim3v33`. The port uses the existing generated model parameter catalog, native typed given bits, and absolute Kelvin operating temperature. Raw native TNOM retains its Celsius input convention. The caller supplies resolved ordered model polarity and SI instance geometry. Ordered IC vectors are expanded before instance preparation.
 
-`ModelSetup` owns the model check state and prepares immutable occurrences that share the defaulted model and temperature tables. The combined physical point evaluates DC and charge at the same normalized intrinsic bias. No numerical history, node numbering, limiting or load matrix is part of this producer module. Native quasi-static CAPMOD 0–3 and native ACM 0 use this physical producer; the separately selected HSPICE junction policy composes the same channel. The existing in-tree solver remains authoritative until its migration is accepted; do not run both implementations in production.
+`ModelSetup` owns the model check state and prepares immutable occurrences that share the defaulted model and temperature tables. The combined physical point evaluates DC and charge at the same normalized intrinsic bias. No numerical history, node numbering, limiting or load matrix is part of this producer module. Native quasi-static CAPMOD 0–3 and native ACM 0 use this physical producer; the separately selected HSPICE junction policy composes the same channel. The prepared producer is the sole BSIM3 constitutive implementation; the consumer owns solver state and integration.
 
 The common model-kernel ABI assembles the physical residual and charge, source/drain exchange and explicit series branches. Native consumer migration, NQS and older revision implementations remain distinct work; source families retain their exact qualified identities.
 
@@ -93,3 +93,32 @@ three CAPMOD values, three XPART regimes, two temperatures, both polarities,
 four signed drain biases and two frequencies) pass. All four series layouts
 are covered for each native quasi-static CAPMOD. The complete BSIM3 artifact
 suite passes 14 tests.
+
+### Exact physical time series
+
+The prepared ABI exposes degrees 0–64 for every supported quasi-static
+CAPMOD. DC electrostatics, geometry, transport, junctions and storage use the
+same scalar abstraction as the ordinary point. The physical derivative path
+uses direct bulk charge slopes and conservative terminal redistribution,
+including the epsilon-regularized CAPMOD 3 partition; the reference Newton
+and AC derivative conventions are retained in ordinary points. The smoothed
+drain-voltage difference and SCBE correction use cancellation-resistant
+expressions in the physical germ. The ABI checks conservation and finiteness
+at every degree and returns only executed physical guard sites. NQS and
+negative XPART remain unavailable for Taylor evaluation.
+
+Qualification covers coefficient chains and independent finite differences
+at normal/reversed and zero drain bias, all four CAPMODs and XPART regimes,
+both polarities, all split series layouts and multiple candidate temperatures.
+See [prepared Taylor evaluation](prepared-taylor.md) for the coefficient and
+guard contracts.
+
+Scalar release throughput was measured against the pre-refactor producer
+on 663,552 terminal evaluations (five interleaved pairs pinned to one CPU).
+Median instructions were 6.436 billion before and 6.704 billion after
+(+4.15%); median task-clock was 1230.32 ms and 1327.65 ms (+7.91%). The
+scalar comparison specialization removes unnecessary equality-series work.
+Across 5,184 distinct points (207,360 output components), current and
+conductance are bit-identical; maximum absolute charge and capacitance
+changes are 1.26e-29 C and 4.34e-30 F, respectively. The scalar overhead
+remains a performance optimization opportunity, not a change of physical law.
