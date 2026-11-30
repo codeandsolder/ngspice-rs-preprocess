@@ -1190,7 +1190,10 @@ of channel impact, drift impact, bulk potential and feedback current. The couple
 `evaluate_with_parasitics` path also evaluates the five terminal gate and
 junction leakage branches from the same solved channel state, including
 shared symmetric source potential and classical oxide capacitance. All 2,880
-native operating points and independent four-coordinate derivatives pass. The
+native operating points and independent four-coordinate derivatives pass. HV2
+CODEP=1 now shares these five leakage branches with its actual solved depletion
+state; 1,920 additional native operating points and independent four-coordinate
+Jacobian comparisons pass without changing the existing tolerances. The
 overlap, fringing, NQS, channel noise and HV2 CORDRIFT evaluators are
 qualified separately above. HV2 depletion-mode transport, full device topology and electrothermal
 assembly remain work.

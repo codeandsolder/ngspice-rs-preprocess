@@ -29,6 +29,7 @@ pub struct PreparedHiSimHvDepletionChannel {
     correction: ChannelCorrection,
     access: PreparedHiSimHvAccessCorrection,
     noise: super::noise::Noise,
+    leakage: super::leakage::Leakage,
     layer_thickness_m: f64,
     drift_gate_offset: f64,
     drift_scale: f64,
@@ -125,6 +126,7 @@ pub fn prepare_hisim_hv_depletion_channel(
         correction: ChannelCorrection::prepare(model, instance, multiplicity)?,
         access: prepare_hisim_hv_access_correction(model, instance)?,
         noise: super::noise::Noise::prepare(model, instance)?,
+        leakage: super::leakage::Leakage::prepare(model, instance)?,
         layer_thickness_m: model_real(model, "tndep")?,
         drift_gate_offset: model_real(model, "depvdsef1")?,
         drift_scale: model_real(model, "depvdsef2")?,
@@ -323,5 +325,19 @@ impl PreparedHiSimHvDepletionChannel {
         let state = self.evaluate_with_access(bias, external, transport)?;
         self.noise
             .evaluate_depletion(&state, &transport.temperature, frequency)
+    }
+
+    /// Evaluate the depletion channel's five native gate and junction leakage branches.
+    ///
+    /// # Errors
+    /// Invalid physical trial state or mismatched prepared context.
+    pub fn evaluate_leakage(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<super::HiSimHvLeakagePoint, ModelError> {
+        let channel = self.evaluate(bias, transport)?;
+        self.leakage
+            .evaluate_depletion(bias, &channel, &transport.temperature)
     }
 }

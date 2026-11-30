@@ -1,9 +1,9 @@
 //! Coupled gate and junction leakage using the solved channel state.
 use super::{
-    HiSimHvChannelRegion, HiSimHvEdgeTunnelingCurrent, HiSimHvGateChannelState,
-    HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet, HiSimHvNormalChannelPoint,
-    PreparedHiSimHvEdgeTunneling, PreparedHiSimHvGateTunneling, PreparedHiSimHvGidl,
-    PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvTemperature,
+    HiSimHvChannelRegion, HiSimHvDepletionChannelEvaluation, HiSimHvEdgeTunnelingCurrent,
+    HiSimHvGateChannelState, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet,
+    HiSimHvNormalChannelPoint, PreparedHiSimHvEdgeTunneling, PreparedHiSimHvGateTunneling,
+    PreparedHiSimHvGidl, PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvTemperature,
     instance::model_real, prepare_hisim_hv_edge_tunneling, prepare_hisim_hv_gate_tunneling,
     prepare_hisim_hv_gidl,
 };
@@ -84,9 +84,44 @@ impl Leakage {
                 HiSimHvChannelRegion::Transition | HiSimHvChannelRegion::StrongInversion
             ),
         };
-        let gate = self.gate.evaluate(bias, &state, temperature)?;
+        self.evaluate_state(bias, &state, temperature)
+    }
+
+    pub(super) fn evaluate_depletion(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        channel: &HiSimHvDepletionChannelEvaluation,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvLeakagePoint, ModelError> {
+        let front = &channel.frontend;
+        let state = HiSimHvGateChannelState {
+            modified_gate: front.conditioned.modified_gate,
+            modified_drain: front.conditioned.modified_drain,
+            modified_body: front.conditioned.modified_body,
+            source_surface: channel.modified_source_surface,
+            threshold_shift: front.threshold.total_shift,
+            poly_depletion: front.poly.depletion,
+            short_long_shift: front.threshold.short_channel_shift + front.threshold.pocket_shift,
+            lateral_field: channel.channel.surface_longitudinal_field,
+            inversion_density: channel.channel.channel_density,
+            poisson_coefficient: front.material.poisson_coefficient,
+            zero_field_oxide_capacitance: channel.classical_oxide_capacitance,
+            has_inversion: -channel.source.accumulation_charge.value >= 1e-25,
+        };
+        self.evaluate_state(bias, &state, temperature)
+    }
+
+    fn evaluate_state(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        state: &HiSimHvGateChannelState,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvLeakagePoint, ModelError> {
+        let gate = self.gate.evaluate(bias, state, temperature)?;
         let edge = self.edge.evaluate(bias.vgs, bias.vds)?;
-        let gidl = self.gidl.evaluate(bias, short_long_shift, temperature)?;
+        let gidl = self
+            .gidl
+            .evaluate(bias, state.short_long_shift, temperature)?;
         Ok(HiSimHvLeakagePoint {
             gate_to_drain: (self.partition * gate.inversion - edge_current(edge.gate_drain))
                 .checked("HiSIM-HV gate-drain current")?,

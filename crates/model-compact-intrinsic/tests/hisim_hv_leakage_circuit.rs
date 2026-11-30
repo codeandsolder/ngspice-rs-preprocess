@@ -2,12 +2,15 @@
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvLeakagePoint, ModelError,
     ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvInstance, PreparedHiSimHvModel,
-    prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
-    prepare_hisim_hv_transport,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_instance, prepare_hisim_hv_model,
+    prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
+fn prepare(
+    row: &[f64],
+    depletion: bool,
+) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = match row[0] {
         1. => ModelVariant::HiSimHv1,
         2. => ModelVariant::HiSimHv2,
@@ -32,6 +35,9 @@ fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance
     }
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
     }
     fields.extend(
         [
@@ -122,7 +128,7 @@ fn native_terminal_leakage() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native leakage fixture width")?;
-        let (model, instance) = prepare(&row)?;
+        let (model, instance) = prepare(&row, false)?;
         let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let bias = HiSimHvIntrinsicBias {
@@ -154,7 +160,7 @@ fn local_terminal_leakage_derivatives() -> TestResult {
         for polarity in [-1., 1.] {
             for config in [0., 1., 2.] {
                 let (model, instance) =
-                    prepare(&[family, polarity, 27., 4e-6, 30e-6, 3., 3., config])?;
+                    prepare(&[family, polarity, 27., 4e-6, 30e-6, 3., 3., config], false)?;
                 let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
                 let evaluate = |x: [f64; 4]| -> Result<_, ModelError> {
                     let temp = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
@@ -200,6 +206,85 @@ fn local_terminal_leakage_derivatives() -> TestResult {
                                     (family, polarity, config, x, axis, i),
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_depletion_terminal_leakage() -> TestResult {
+    let mut count = 0;
+    for (index, line) in include_str!("fixtures/hisim-hv-depletion-leakage-ngspice47.txt")
+        .lines()
+        .enumerate()
+    {
+        if line.starts_with('#') {
+            continue;
+        }
+        let row: [f64; 16] = line
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| "native depletion leakage fixture width")?;
+        let (model, instance) = prepare(&row, true)?;
+        let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+        let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
+        let bias = HiSimHvIntrinsicBias {
+            vgs: row[8],
+            vds: row[9],
+            vbs: row[10],
+        };
+        let result = channel.evaluate_leakage(bias, &temp)?;
+        for (i, p) in currents(result).iter().enumerate() {
+            close(p.value, row[11 + i], 5e-7, 1e-19, (index, i, &row[..11]));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 1920);
+    Ok(())
+}
+
+#[test]
+fn local_depletion_leakage_derivatives() -> TestResult {
+    for polarity in [-1., 1.] {
+        for config in [0., 1., 2.] {
+            let (model, instance) =
+                prepare(&[2., polarity, 27., 4e-6, 30e-6, 3., 3., config], true)?;
+            let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+            let evaluate = |x: [f64; 4]| -> Result<_, ModelError> {
+                let temp = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
+                let bias = HiSimHvIntrinsicBias {
+                    vgs: x[0],
+                    vds: x[1],
+                    vbs: x[2],
+                };
+                Ok(currents(channel.evaluate_leakage(bias, &temp)?))
+            };
+            for g in [-6., -3., -2., 2., 5., 8.] {
+                for d in [0.1, 1., 5., 15.] {
+                    let x = [g, d, -0.5, 340.];
+                    let p = evaluate(x)?;
+                    for axis in 0..4 {
+                        let h = if axis == 3 { 0.01 } else { 1e-5 };
+                        let mut a = x;
+                        let mut b = x;
+                        a[axis] += h;
+                        b[axis] -= h;
+                        let plus = evaluate(a)?;
+                        let minus = evaluate(b)?;
+                        for i in 0..5 {
+                            close(
+                                p[i].gradient[axis],
+                                (plus[i].value - minus[i].value) / (2. * h),
+                                3e-5,
+                                1e-17,
+                                (polarity, config, x, axis, i),
+                            );
                         }
                     }
                 }
