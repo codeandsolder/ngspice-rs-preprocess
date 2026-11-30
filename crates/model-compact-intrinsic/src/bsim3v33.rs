@@ -292,6 +292,12 @@ impl PreparedInstance {
         self.temperature.temp
     }
 
+    /// Absolute nominal model temperature in kelvin.
+    #[must_use]
+    pub fn nominal_temperature_k(&self) -> f64 {
+        self.temperature.tnom
+    }
+
     /// The selected model supplies a known channel/flicker noise law.
     #[must_use = "noise capability is determined by the selected model"]
     pub fn noise_available(&self) -> bool {

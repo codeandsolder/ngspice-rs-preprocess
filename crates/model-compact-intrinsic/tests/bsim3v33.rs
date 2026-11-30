@@ -306,16 +306,18 @@ fn compare_native(
     }
     let result = prepared.evaluate(actual_bias, 1e-12)?;
     let dc = &result.dc;
-    for name in [
-        "vth", "id", "gm", "gds", "vdsat", "ibs", "ibd", "gbs", "gbd",
+    for (name, value) in [
+        ("vth", dc.von),
+        ("id", dc.ids),
+        ("gm", dc.gm),
+        ("gds", dc.gds),
+        ("vdsat", dc.vdsat),
+        ("ibs", dc.cbs),
+        ("ibd", dc.cbd),
+        ("gbs", dc.gbs),
+        ("gbd", dc.gbd),
     ] {
-        close(
-            &format!("{name} {bias:?}"),
-            dc.ask(name).ok_or("missing DC ask")?,
-            asks[name],
-            1e-9,
-            1e-16,
-        );
+        close(&format!("{name} {bias:?}"), value, asks[name], 1e-9, 1e-16);
     }
     // C differentiates the discarded smoothing law even when the
     // body-potential clamp is active. The correct branch derivative is
