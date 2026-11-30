@@ -502,3 +502,146 @@ fn active_recovery_noise_components() -> Result<()> {
     assert_eq!(samples, 17 * 25 * 3);
     Ok(())
 }
+
+// Integrate only the public F/Q/J ABI, with a trapezoidal companion derived
+// independently of the production simulator. Source corners are exact stops.
+const WAVE: [(f64, f64); 8] = [
+    (0., 0.3),
+    (20e-9, 0.3),
+    (60e-9, 0.9),
+    (100e-9, 0.9),
+    (120e-9, -0.2),
+    (180e-9, -0.2),
+    (220e-9, 0.6),
+    (300e-9, 0.6),
+];
+
+fn drive(t: f64) -> f64 {
+    for pair in WAVE.windows(2) {
+        let [(t0, v0), (t1, v1)] = pair else { continue };
+        if t <= *t1 {
+            return ((t - t0) / (t1 - t0)).mul_add(v1 - v0, *v0);
+        }
+    }
+    0.6
+}
+
+impl Circuit {
+    fn transient_step(&mut self, time: f64, dt: f64) -> Result<()> {
+        let p = self.point.point();
+        let alpha = 2. / dt;
+        let old_f = [p.current[2], p.current[3]];
+        let old_q = [p.charge[2], p.charge[3]];
+        self.coordinates[0] = drive(time);
+        for _ in 0..32 {
+            self.eval()?;
+            let p = self.point.point();
+            let residual = [0, 1]
+                .map(|i| alpha.mul_add(p.charge[i + 2] - old_q[i], p.current[i + 2] + old_f[i]));
+            let a = alpha.mul_add(p.capacitance[10], p.conductance[10]);
+            let b = alpha.mul_add(p.capacitance[11], p.conductance[11]);
+            let c = alpha.mul_add(p.capacitance[14], p.conductance[14]);
+            let d = alpha.mul_add(p.capacitance[15], p.conductance[15]);
+            let det = a.mul_add(d, -b * c);
+            let dr = (-residual[0]).mul_add(d, b * residual[1]) / det;
+            let dz = c.mul_add(residual[0], -a * residual[1]) / det;
+            self.coordinates[2] += dr;
+            self.coordinates[3] += dz;
+            if dr.abs().max(dz.abs()) <= 2e-13 {
+                self.eval()?;
+                return Ok(());
+            }
+        }
+        Err(format!("transient Newton failed at {time:e}").into())
+    }
+}
+
+#[test]
+fn active_recovery_transient_storage() -> Result<()> {
+    let mut groups = BTreeMap::<(bool, bool, bool), Vec<[f64; 3]>>::new();
+    for line in include_str!("fixtures/ltspice/vp-transient.tsv")
+        .lines()
+        .skip(1)
+    {
+        let row = line
+            .split('\t')
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let &[uic, area, side, t, v, current] = row.as_slice() else {
+            return Err("transient witness shape".into());
+        };
+        groups
+            .entry((uic != 0., area > 1., side != 0.))
+            .or_default()
+            .push([t, v, current]);
+    }
+    assert_eq!(groups.len(), 8);
+    let mut count = 0;
+    for ((uic, large, side), rows) in groups {
+        let area = if large { 2. } else { 0.5 };
+        let model = compile_ltspice([
+            ("is", 1e-12),
+            ("n", 1.5),
+            ("tt", 5e-9),
+            ("vp", 0.5),
+            ("rs", 0.1),
+            ("cjo", 1e-9),
+            ("vj", 0.8),
+            ("m", 0.4),
+            ("isw", 1e-10),
+            ("ns", 2.),
+            ("perim", if side { 2. } else { 0. }),
+            ("cjsw", 0.4e-9),
+            ("vjsw", 0.7),
+            ("mjsw", 0.4),
+        ])?;
+        let mut circuit = Circuit::new(
+            &model,
+            Instance {
+                area,
+                ..Instance::default()
+            },
+        )?;
+        assert_eq!(circuit.coordinates.len(), 4);
+        if uic {
+            // Right limit of the ideal drive step: intrinsic voltage and
+            // filtered current remain zero; the algebraic core current jumps.
+            circuit.coordinates[0] = drive(0.);
+            circuit.coordinates[2] = drive(0.) * area / 0.1;
+            circuit.eval()?;
+        } else {
+            circuit.bias(drive(0.))?;
+        }
+        let mut time = 0.;
+        let mut max_error = 0_f64;
+        for [target, voltage, expected] in rows {
+            if uic && target == 0. {
+                continue;
+            }
+            while time < target {
+                let corner = WAVE
+                    .iter()
+                    .map(|(t, _)| *t)
+                    .find(|t| *t > time)
+                    .unwrap_or(target);
+                let next = (time + 1e-12).min(corner).min(target);
+                circuit.transient_step(next, next - time)?;
+                time = next;
+            }
+            near(drive(target), voltage, 1e-12, 0., "reference drive")?;
+            let actual = circuit.point.point().current[0];
+            max_error = max_error.max((actual - expected).abs());
+            near(
+                actual,
+                expected,
+                1e-7,
+                1e-5,
+                &format!("UIC={uic} area={area} side={side} t={target:e}"),
+            )?;
+            count += 1;
+        }
+        eprintln!("UIC={uic} area={area} side={side} max current error {max_error:e}");
+    }
+    assert_eq!(count, 1204);
+    Ok(())
+}
