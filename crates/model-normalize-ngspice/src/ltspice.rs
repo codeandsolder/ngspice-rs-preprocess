@@ -6,7 +6,7 @@
 mod constants;
 mod functions;
 mod numeric;
-pub(crate) use numeric::percent_value as numeric_percent_value;
+pub(crate) use numeric::{parse_field_literal, percent_value as numeric_percent_value};
 pub use numeric::{parse_numeric_literal, parse_parameter_literal, substitute_parameter};
 mod operators;
 pub mod output_options;

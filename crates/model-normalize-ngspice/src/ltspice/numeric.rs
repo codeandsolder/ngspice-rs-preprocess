@@ -19,6 +19,9 @@ const SMALL_POWERS: [f64; 129] = [
 ];
 
 fn scale_decimal(mut value: f64, exponent: i64) -> f64 {
+    if value == 0.0 {
+        return value;
+    }
     if let Some(power) = exponent
         .checked_add(64)
         .and_then(|index| usize::try_from(index).ok())
@@ -57,7 +60,7 @@ fn digits(text: &mut &[u8], mut consume: impl FnMut(u8)) -> bool {
     seen
 }
 
-fn sign(text: &mut &[u8]) -> bool {
+const fn sign(text: &mut &[u8]) -> bool {
     match text.split_first() {
         Some((b'-', rest)) => {
             *text = rest;
@@ -75,18 +78,19 @@ fn significand(text: &mut &[u8]) -> Result<(f64, i64)> {
     let mut value = 0.0;
     let mut fraction = 0_i64;
     let integer_seen = digits(text, |digit| {
-        value = value * 10.0 + f64::from(digit);
+        value *= 10.0;
+        value += f64::from(digit);
     });
-    let mut fraction_seen = false;
-    if let Some(rest) = text.strip_prefix(b".") {
+    let fraction_seen = text.strip_prefix(b".").is_some_and(|rest| {
         *text = rest;
-        fraction_seen = digits(text, |digit| {
+        digits(text, |digit| {
             if value < 1e21 {
-                value = value * 10.0 + f64::from(digit);
+                value *= 10.0;
+                value += f64::from(digit);
                 fraction = fraction.saturating_add(1);
             }
-        });
-    }
+        })
+    });
     ensure!(
         integer_seen || fraction_seen,
         "expected numeric significand"
@@ -94,15 +98,31 @@ fn significand(text: &mut &[u8]) -> Result<(f64, i64)> {
     Ok((value, -fraction))
 }
 
-fn explicit_exponent(text: &mut &[u8]) -> Result<i64> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grammar {
+    Field,
+    Behavioral,
+    Parameter,
+}
+
+fn explicit_exponent(text: &mut &[u8], grammar: Grammar) -> Result<i64> {
     let Some((&marker, rest)) = text.split_first() else {
         return Ok(0);
     };
-    if !matches!(marker, b'e' | b'E' | b'd' | b'D')
-        || !rest
+    let scientific = matches!(marker, b'e' | b'E')
+        && rest
             .first()
-            .is_some_and(|byte| matches!(byte, b'+' | b'-' | b'0'..=b'9'))
-    {
+            .is_some_and(|byte| matches!(byte, b'+' | b'-' | b'0'..=b'9'));
+    // Physical numeric fields additionally accept an unsigned D exponent.
+    // In expressions D is a unit suffix, so D-2 means subtraction.
+    let unsigned_d = grammar == Grammar::Field
+        && matches!(marker, b'd' | b'D')
+        && rest.first().is_some_and(u8::is_ascii_digit);
+    if !scientific && !unsigned_d {
+        ensure!(
+            grammar != Grammar::Parameter || !matches!(marker, b'e' | b'E'),
+            "expected parameter exponent digits"
+        );
         return Ok(0);
     }
     *text = rest;
@@ -111,7 +131,7 @@ fn explicit_exponent(text: &mut &[u8]) -> Result<i64> {
     ensure!(
         digits(text, |digit| {
             exponent = exponent.saturating_mul(10).saturating_add(i64::from(digit));
-        }),
+        }) || grammar != Grammar::Parameter,
         "expected exponent digits"
     );
     Ok(if negative { -exponent } else { exponent })
@@ -153,14 +173,22 @@ fn suffix(text: &[u8]) -> Result<(i64, bool)> {
 /// # Errors
 /// Returns an error for malformed or nonfinite numeric literals.
 pub fn parse_numeric_literal(raw: &str) -> Result<f64> {
-    decode(raw, 0)
+    decode(raw, 0, Grammar::Behavioral)
 }
 
-fn decode(raw: &str, extra_exponent: i64) -> Result<f64> {
+/// Decode an ordinary physical numeric field, including unsigned D exponents.
+///
+/// # Errors
+/// Malformed or nonfinite numeric literals.
+pub fn parse_field_literal(raw: &str) -> Result<f64> {
+    decode(raw, 0, Grammar::Field)
+}
+
+fn decode(raw: &str, extra_exponent: i64, grammar: Grammar) -> Result<f64> {
     let mut text = raw.trim().as_bytes();
     let negative = sign(&mut text);
     let (mut value, fraction) = significand(&mut text)?;
-    let exponent = explicit_exponent(&mut text)?;
+    let exponent = explicit_exponent(&mut text, grammar)?;
     let (engineering, mil) = suffix(text)?;
     if mil {
         value *= 25.4;
@@ -179,9 +207,17 @@ fn decode(raw: &str, extra_exponent: i64) -> Result<f64> {
 /// Decode a percent literal in the runtime grammar. An embedded percent
 /// separator (`3%25`) first converts the fractional mantissa, then scales it;
 /// a trailing percent suffix instead adds -2 to the engineering exponent.
-pub(crate) fn percent_value(whole: &str, fraction: &str) -> Result<f64> {
+pub fn percent_value(whole: &str, fraction: &str, physical_field: bool) -> Result<f64> {
     if fraction.is_empty() {
-        return decode(whole, -2);
+        return decode(
+            whole,
+            -2,
+            if physical_field {
+                Grammar::Field
+            } else {
+                Grammar::Behavioral
+            },
+        );
     }
     ensure!(
         whole.bytes().all(|byte| byte.is_ascii_digit()),
@@ -201,11 +237,9 @@ pub fn parse_parameter_literal(raw: &str) -> Result<f64> {
     let mut tail = raw.as_bytes();
     sign(&mut tail);
     significand(&mut tail)?;
-    explicit_exponent(&mut tail)?;
+    explicit_exponent(&mut tail, Grammar::Parameter)?;
     let (exponent, mil) = suffix(tail)?;
-    let mantissa = raw[..raw.len() - tail.len()]
-        .replace(['d', 'D'], "e")
-        .parse::<f64>()?;
+    let mantissa = raw[..raw.len() - tail.len()].parse::<f64>()?;
     let scale = if mil {
         25.4e-6
     } else {
@@ -217,6 +251,7 @@ pub fn parse_parameter_literal(raw: &str) -> Result<f64> {
 }
 
 /// Convert the static value consumed by a runtime parameter substitution.
+///
 /// The simulator emits 15 significant decimal digits (general format) before
 /// the direct runtime parser consumes the generated literal.
 ///

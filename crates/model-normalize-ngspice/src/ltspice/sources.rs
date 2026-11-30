@@ -840,7 +840,7 @@ impl SourcePass<'_, '_> {
             .into_iter()
             .collect::<Vec<_>>();
         let budget = self.budget;
-        let Some(mut parsed) = parse_waveform(
+        let Some(parsed) = parse_waveform(
             text,
             &fields,
             &mut |path, _| {
@@ -858,7 +858,19 @@ impl SourcePass<'_, '_> {
             lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
             return Ok(());
         };
-        let dc = dc_field(text, &fields, &parsed)?;
+        self.lower_waveform(statement, text, &fields, parsed, replacements)
+    }
+
+    fn lower_waveform(
+        &mut self,
+        statement: &lexical::Statement,
+        text: &[u8],
+        fields: &[Span],
+        mut parsed: ParsedWaveform,
+        mut replacements: Vec<lexical::Edit>,
+    ) -> Result<()> {
+        let budget = self.budget;
+        let dc = dc_field(text, fields, &parsed)?;
         let mut bind = Bind {
             used: &mut self.used,
             budget: self.budget,
@@ -877,7 +889,7 @@ impl SourcePass<'_, '_> {
         }));
         source_scalar_edits(
             text,
-            &fields,
+            fields,
             |field| {
                 parsed.span.contains(&field.start)
                     || parsed

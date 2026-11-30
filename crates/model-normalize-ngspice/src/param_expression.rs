@@ -109,7 +109,7 @@ fn source_probe(raw: &str, name_end: usize) -> Result<Option<usize>> {
     Ok(Some(raw.len() - tail.len() + end + 1))
 }
 
-fn number_end(bytes: &[u8], mut cursor: usize) -> usize {
+fn number_end(bytes: &[u8], mut cursor: usize, dialect: Dialect, runtime: bool) -> usize {
     if bytes[cursor] == b'.' {
         cursor += 1;
     }
@@ -122,7 +122,9 @@ fn number_end(bytes: &[u8], mut cursor: usize) -> usize {
             cursor += 1;
         }
     }
-    if matches!(bytes.get(cursor), Some(b'e' | b'E' | b'd' | b'D')) {
+    if matches!(bytes.get(cursor), Some(b'e' | b'E'))
+        || dialect == Dialect::Native && matches!(bytes.get(cursor), Some(b'd' | b'D'))
+    {
         let exponent = cursor + 1;
         let offset = exponent + usize::from(matches!(bytes.get(exponent), Some(b'+' | b'-')));
         if bytes.get(offset).is_some_and(u8::is_ascii_digit) {
@@ -130,6 +132,10 @@ fn number_end(bytes: &[u8], mut cursor: usize) -> usize {
             while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
                 cursor += 1;
             }
+        } else if dialect == Dialect::Ltspice && runtime && offset > exponent {
+            // The runtime scanner consumes an exponent sign even if no
+            // exponent digits follow. The static grammar diagnoses it.
+            cursor = offset;
         }
     }
     while bytes.get(cursor).is_some_and(u8::is_ascii_alphabetic) {
@@ -167,7 +173,12 @@ fn name_token(raw: &str, start: usize, dialect: Dialect) -> Result<(Token, usize
 
 /// Runtime SPICE numeric literals use percent as an engineering suffix;
 /// the parameter language instead recognizes a remainder operator.
-fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(f64, usize)> {
+fn percent_literal(
+    raw: &str,
+    start: usize,
+    percent: usize,
+    physical_field: bool,
+) -> Result<(f64, usize)> {
     let bytes = raw.as_bytes();
     let whole = &raw[start..percent];
     let mut end = percent + 1;
@@ -180,7 +191,7 @@ fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(f64, usiz
             end += 1;
         }
     }
-    let value = crate::ltspice::numeric_percent_value(whole, fraction)?;
+    let value = crate::ltspice::numeric_percent_value(whole, fraction, physical_field)?;
     Ok((value, end))
 }
 
@@ -192,9 +203,9 @@ pub(crate) fn parse_ltspice_numeric_field(raw: &str) -> Result<f64> {
         |number| (-1., number),
     );
     let Some(percent) = number.find('%') else {
-        return crate::ltspice::parse_numeric_literal(raw);
+        return crate::ltspice::parse_field_literal(raw);
     };
-    let (value, end) = percent_literal(number, 0, percent)?;
+    let (value, end) = percent_literal(number, 0, percent, true)?;
     ensure!(end == number.len(), "invalid numeric percent field {raw}");
     Ok(sign * value)
 }
@@ -265,13 +276,13 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
         if byte.is_ascii_digit()
             || (byte == b'.' && bytes.get(cursor + 1).is_some_and(u8::is_ascii_digit))
         {
-            cursor = number_end(bytes, cursor);
+            cursor = number_end(bytes, cursor, dialect, runtime && brace_depth == 0);
             if dialect == Dialect::Ltspice
                 && runtime
                 && brace_depth == 0
                 && bytes.get(cursor) == Some(&b'%')
             {
-                let (number, end) = percent_literal(raw, start, cursor)?;
+                let (number, end) = percent_literal(raw, start, cursor, false)?;
                 tokens.push(Token::Value(number));
                 cursor = end;
                 continue;
@@ -707,7 +718,14 @@ impl Expr {
             },
         )?;
         match self {
-            Self::Number(value) => write!(out, "{value}")?,
+            Self::Number(value) => {
+                let plain = value.to_string();
+                if plain.len() > 32 {
+                    write!(out, "{value:e}")?;
+                } else {
+                    out.push_str(&plain);
+                }
+            }
             Self::SourceAtom(value) | Self::Symbol(value) => out.push_str(value),
             Self::ParameterGroup(value) => {
                 if phase == LtspicePhase::BoundScalar {
@@ -1017,6 +1035,47 @@ mod tests {
         ensure!(evaluate("2^3^2")?.to_bits() == 64_f64.to_bits());
         ensure!(evaluate("1?0?3:4:5")?.to_bits() == 3_f64.to_bits());
         ensure!(evaluate("1||0&&0")?.to_bits() == 1_f64.to_bits());
+        Ok(())
+    }
+
+    #[test]
+    fn ltspice_literal_grammar_matches_numeric_phases() -> Result<()> {
+        let budget = WorkBudget::default();
+        for (input, expected) in [
+            ("3D-2", 1.0_f64),
+            ("3D+2", 5.),
+            ("3e-", 3.),
+            ("3e+", 3.),
+            ("(0.3-3/10)*1e16", 0.555_111_512_312_578_3),
+            ("(0.1+0.2-3/10)*1e16", 0.555_111_512_312_578_3),
+        ] {
+            let lowered = lower_ltspice(input, LtspicePhase::Runtime, &budget)?;
+            assert_eq!(evaluate(&lowered)?.to_bits(), expected.to_bits(), "{input}");
+        }
+        for (input, expected) in [("3D-2", 1.0_f64), ("3D+2", 5.)] {
+            let lowered = lower_ltspice(input, LtspicePhase::Static, &budget)?;
+            assert_eq!(evaluate(&lowered)?.to_bits(), expected.to_bits(), "{input}");
+        }
+        for input in ["3d2", "3D2m"] {
+            assert!(lower_ltspice(input, LtspicePhase::Runtime, &budget).is_err());
+            assert!(lower_ltspice(input, LtspicePhase::Static, &budget).is_err());
+        }
+        assert!(lower_ltspice("3e-", LtspicePhase::Static, &budget).is_err());
+        for (input, expected) in [
+            ("3d2", 300.0_f64),
+            ("3e-", 3.),
+            ("3e+", 3.),
+            ("0e400", 0.),
+            ("1e-400", 0.),
+        ] {
+            assert_eq!(
+                parse_ltspice_numeric_field(input)?.to_bits(),
+                expected.to_bits(),
+                "{input}"
+            );
+        }
+        assert!(parse_ltspice_numeric_field("1e309").is_err());
+        assert!(parse_ltspice_numeric_field("3D-2").is_err());
         Ok(())
     }
 
