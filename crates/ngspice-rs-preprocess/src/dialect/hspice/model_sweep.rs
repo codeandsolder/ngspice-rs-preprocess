@@ -118,8 +118,7 @@ fn model_name(target: &SweepTarget) -> Result<(&str, &str, &str)> {
 type TargetKey = [String; 3];
 
 fn target_key(target: &SweepTarget) -> Result<TargetKey> {
-    let (family, model, parameter) = model_name(target)?;
-    Ok([family, model, parameter].map(str::to_ascii_uppercase))
+    Ok(<[&str; 3]>::from(model_name(target)?).map(str::to_ascii_uppercase))
 }
 
 fn targets(plan: Option<&AnalysisPlan>, budget: &WorkBudget) -> Result<Vec<SweepTarget>> {
@@ -205,7 +204,7 @@ fn root_model_rows(
             ".ENDS" => {
                 depth = depth
                     .checked_sub(1)
-                    .context("unmatched source subcircuit")?
+                    .context("unmatched source subcircuit")?;
             }
             ".MODEL" if depth == 0 => {
                 let key = location_key(origin)?;
