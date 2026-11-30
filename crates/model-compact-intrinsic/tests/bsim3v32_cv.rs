@@ -143,6 +143,11 @@ fn native_quasi_static_charge_and_ac() -> TestResult {
 
 #[test]
 fn native_device_noise() -> TestResult {
+    check_native_noise(0)?;
+    check_native_noise(1)
+}
+
+fn check_native_noise(nqs: i32) -> TestResult {
     let mut count = 0;
     for row in include_str!("fixtures/bsim3v32-device-noise.tsv")
         .lines()
@@ -160,7 +165,7 @@ fn native_device_noise() -> TestResult {
         let [frequency, vds, vgs, vbs, channel, flicker] = numbers.as_slice() else {
             return Err("invalid noise witness".into());
         };
-        let prepared = prepare(version, sign, temp, capmod, 0., noimod, 0)?;
+        let prepared = prepare(version, sign, temp, capmod, 0., noimod, nqs)?;
         let densities = prepared.noise(
             model_compact_intrinsic::bsim3v33::Bias {
                 vds: *vds,

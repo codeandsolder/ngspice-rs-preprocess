@@ -46,6 +46,12 @@ The native oracle `.github/scripts/generate_bsim3v32_acm_oracle.py` produces 16,
 
 The first source version token still selects the native family. Inside v3.2, final VERSION uses native ordered matching: dotted 3.2.2/3.2.3/3.2.4 spellings match exactly, compact 3.22/3.23/3.24 spellings are prefixes, and any remaining 3.2 prefix selects original 3.2. The native pre-3.2 placeholder is not admitted.
 
-## Remaining qualification
+## Prepared physical artifacts
 
-Complete prepared artifact and circuit source dispatch remain. The artifact boundary must keep accepted model thermal history and accepted occurrence setup history separate from speculative numeric preparation; repeating a candidate must neither accumulate junction densities nor apply LMLT again. The current kernel noise capability remains restricted to quasi-static mode; NQS-specific noise injection and complete source dispatch need separate qualification.
+The shared artifact constructor `artifact_v32` requires an explicitly staged native occurrence. Its descriptor identifies the exact physical release (`bsim3v320`, `bsim3v322`, `bsim3v323` or `bsim3v324`), independent of the family used for source parameter binding. The accepted occurrence retains the ordered LMLT multipliers; a candidate edit to explicitly supplied L replays this sequence rather than applying a new setup pass. A candidate at the accepted temperature reuses the already prepared model snapshot; another temperature stages one independent pass on its clone. Repeated preparation and rejected topology edits cannot mutate an earlier artifact or its accepted history. The kernel test covers 16 release/polarity/QS-NQS combinations, A/B/A candidate evaluation, two accepted LMLT passes, repeated accepted temperature passes, topology-changing edits and the augmented AC matrix.
+
+Native device-noise spectra are independent of NQS partition at a DC equilibrium. Independently regenerating all 2,048 noise rows with `generate_bsim3v32_noise_oracle.py /usr/bin/ngspice --nqs` yields byte-for-byte identical output to the checked-in QS fixture. Both QS and NQS use the same equilibrium inversion-charge noise law and independently tested native spectral generators. The dynamic artifact exposes the series, channel and flicker sources with their physical injection rows. Static-only NQS artifacts do not advertise noise analysis.
+
+## Remaining integration
+
+The circuit consumer must select the exact source schema and lifecycle, compile the corresponding prepared artifact and execute independent native circuit references. This is tracked in [ngspice-rs-fast #353](https://github.com/codeandsolder/ngspice-rs-fast/issues/353), gated on acceptance of this producer issue.

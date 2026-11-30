@@ -1346,6 +1346,20 @@ impl ModelSetup {
         })
     }
 
+    /// Prepare a numerical candidate from an accepted model-temperature
+    /// snapshot. At its existing temperature no new native pass occurs;
+    /// at a new temperature stage one independent pass on the clone.
+    ///
+    /// # Errors
+    /// Invalid candidate operating temperature or physical preparation.
+    pub fn candidate_at_temperature(&self, temperature_k: f64) -> Result<Self> {
+        if temperature_k.to_bits() == self.temperature.temp.to_bits() {
+            Ok(self.clone())
+        } else {
+            self.at_temperature(temperature_k)
+        }
+    }
+
     /// The model fields this state was built from.
     #[must_use = "the returned defaults identify the model fields underlying this instance setup context"]
     pub fn defaults(&self) -> &ModelDefaults {

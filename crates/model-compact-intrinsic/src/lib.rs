@@ -12,6 +12,19 @@ pub enum Bsim3Revision {
 }
 
 impl Bsim3Revision {
+    /// Exact physical artifact family identity; source schema identity is
+    /// broader than the selected constitutive release.
+    #[must_use = "physical revision is part of the artifact identity"]
+    pub const fn artifact_family(self) -> &'static str {
+        match self {
+            Self::V32(bsim3v32::Revision::V320) => "bsim3v320",
+            Self::V32(bsim3v32::Revision::V322) => "bsim3v322",
+            Self::V32(bsim3v32::Revision::V323) => "bsim3v323",
+            Self::V32(bsim3v32::Revision::V324) => "bsim3v324",
+            Self::V33 => "bsim3v33",
+        }
+    }
+
     /// Source parameter schema corresponding to this physical release.
     #[must_use = "the schema is required for native parameter binding"]
     pub const fn variant(self) -> ModelVariant {

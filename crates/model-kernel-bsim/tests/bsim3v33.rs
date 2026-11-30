@@ -2210,3 +2210,158 @@ fn nqs_weak_inversion_preserves_mobile_charge_and_gauge() -> TestResult {
     }
     Ok(())
 }
+
+fn v32_defaults(
+    schema: ModelVariant,
+    version: &str,
+    polarity: MosPolarity,
+    sign: f64,
+    nqs: i32,
+) -> TestResult<ModelDefaults> {
+    let model = BoundParameters::bind(
+        schema,
+        ParameterScope::Model,
+        [
+            ("version", Text(version.into())),
+            ("vth0", Real(sign * 0.6)),
+            ("tox", Real(8e-9)),
+            ("lmlt", Real(1.2)),
+            ("rsh", Real(25.)),
+            ("cj", Real(1e-3)),
+            ("cjsw", Real(2e-10)),
+            ("cjswg", Real(3e-10)),
+            ("tcj", Real(0.001)),
+            ("tcjsw", Real(0.002)),
+            ("tcjswg", Real(0.003)),
+            ("capmod", Integer(3)),
+            ("nqsmod", Integer(nqs)),
+            ("noimod", Integer(1)),
+        ],
+    )?;
+    Ok(ModelDefaults::prepare_v32(&model, polarity, 300.15)?)
+}
+
+fn v32_instance(
+    schema: ModelVariant,
+    length: f64,
+    drain_squares: f64,
+) -> TestResult<BoundParameters> {
+    Ok(BoundParameters::bind(
+        schema,
+        ParameterScope::Instance,
+        [
+            ("l", Real(length)),
+            ("w", Real(5e-6)),
+            ("m", Real(2.)),
+            ("ad", Real(2e-12)),
+            ("as", Real(3e-12)),
+            ("pd", Real(7e-6)),
+            ("ps", Real(9e-6)),
+            ("nrd", Real(drain_squares)),
+            ("nrs", Real(3.)),
+        ],
+    )?)
+}
+
+#[test]
+fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
+    use model_compact_intrinsic::{
+        Bsim3Revision,
+        bsim3v32::{OccurrenceState, Revision},
+    };
+    use model_kernel_bsim::bsim3v33::artifact_v32;
+
+    for (version, revision) in [
+        ("3.2", Revision::V320),
+        ("3.2.2", Revision::V322),
+        ("3.2.3", Revision::V323),
+        ("3.2.4", Revision::V324),
+    ] {
+        for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+            let sign = if polarity == MosPolarity::Nmos {
+                1.
+            } else {
+                -1.
+            };
+            for nqs in [0, 1] {
+                let schema = ModelVariant::from_level_version(49, Some(version))?;
+                let defaults = v32_defaults(schema, version, polarity, sign, nqs)?;
+                let source = |length, squares| v32_instance(schema, length, squares);
+                let original = OccurrenceState::from_bound(source(1e-6, 2.)?)?;
+                let accepted = original.next_setup(&defaults)?.next_setup(&defaults)?;
+                let mut context = ModelSetup::new(defaults, 300.15)?
+                    .at_temperature(350.15)?
+                    .at_temperature(350.15)?;
+                let before = context.clone();
+                assert!(
+                    artifact_v32(
+                        &mut context,
+                        &original,
+                        1e-12,
+                        [61; 16],
+                        ChargeRequirement::Dynamic
+                    )
+                    .is_err()
+                );
+                assert_eq!(context, before);
+                let (compiled, candidate) = artifact_v32(
+                    &mut context,
+                    &accepted,
+                    1e-12,
+                    [62; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                let metadata = compiled.metadata(&candidate)?;
+                assert_eq!(metadata.revision, Bsim3Revision::V32(revision));
+                assert_eq!(
+                    compiled.descriptor().family,
+                    metadata.revision.artifact_family()
+                );
+                assert_eq!(metadata.deficit_row, (nqs == 1).then_some(6));
+                assert!(!metadata.charge_mode.ac_nqs());
+                let mut voltage = vec![
+                    sign * 0.8,
+                    sign * 1.8,
+                    0.,
+                    -sign * 0.35,
+                    sign * 0.79,
+                    sign * 0.01,
+                ];
+                if nqs == 1 {
+                    voltage.push(0.);
+                }
+                let original_values = values(&compiled);
+                let original_sample = sample(&compiled, &candidate, &voltage)?;
+                let repeated = compiled.prepare(&original_values, 350.15)?;
+                assert_eq!(original_sample, sample(&compiled, &repeated, &voltage)?);
+                let physical = before.clone().prepare_v32_instance(&accepted)?;
+                compare_nqs_abi_ac(&compiled, &candidate, &voltage, &physical, 1e10)?;
+
+                let mut edited = original_values.clone();
+                edit(&compiled, &mut edited, "l", 1.5e-6)?;
+                let modified = compiled.prepare(&edited, 375.15)?;
+                let edited_state = accepted.with_candidate_source(source(1.5e-6, 2.)?)?;
+                close(
+                    "candidate geometry",
+                    edited_state.length(),
+                    1.5e-6 * 1.2 * 1.2,
+                    1e-15,
+                    0.,
+                );
+                let edited_physical = before
+                    .candidate_at_temperature(375.15)?
+                    .prepare_v32_instance(&edited_state)?;
+                compare_nqs_abi_ac(&compiled, &modified, &voltage, &edited_physical, 1e10)?;
+                assert_ne!(original_sample, sample(&compiled, &modified, &voltage)?);
+                let repeated = compiled.prepare(&original_values, 350.15)?;
+                assert_eq!(original_sample, sample(&compiled, &repeated, &voltage)?);
+                edit(&compiled, &mut edited, "nrd", 0.)?;
+                assert!(matches!(
+                    compiled.prepare(&edited, 350.15),
+                    Err(Error::Unsupported(_))
+                ));
+            }
+        }
+    }
+    Ok(())
+}

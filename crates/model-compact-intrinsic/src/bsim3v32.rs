@@ -77,7 +77,7 @@ pub struct OccurrenceState {
     source: std::sync::Arc<BoundParameters>,
     length: f64,
     length_given: bool,
-    setup_done: bool,
+    setup_multipliers: std::sync::Arc<[f64]>,
 }
 
 impl OccurrenceState {
@@ -103,7 +103,7 @@ impl OccurrenceState {
             source: std::sync::Arc::new(source),
             length,
             length_given,
-            setup_done: false,
+            setup_multipliers: std::sync::Arc::from([]),
         })
     }
 
@@ -119,12 +119,37 @@ impl OccurrenceState {
         self.length
     }
 
-    pub(crate) const fn prepared_length(&self) -> Option<f64> {
-        if self.setup_done {
-            Some(self.length)
-        } else {
-            None
+    pub(crate) fn prepared_length(&self) -> Option<f64> {
+        (!self.setup_multipliers.is_empty()).then_some(self.length)
+    }
+
+    /// Rebind numerical source coefficients to the already accepted setup
+    /// history. Explicit L is replayed through the original multiplier
+    /// sequence; omitted L uses only the last pass. This is a candidate
+    /// projection, not a new native setup event.
+    ///
+    /// # Errors
+    /// Wrong schema/scope, changed structural L presence, or invalid length.
+    pub fn with_candidate_source(&self, source: BoundParameters) -> Result<Self, ModelError> {
+        let mut candidate = Self::from_bound(source)?;
+        if candidate.length_given != self.length_given {
+            return Err(ModelError::MismatchedPreparedContext);
         }
+        let length = if candidate.length_given {
+            self.setup_multipliers
+                .iter()
+                .fold(candidate.length, |length, factor| length * factor)
+        } else {
+            candidate.length * self.setup_multipliers.last().copied().unwrap_or(1.)
+        };
+        if !length.is_finite() || length <= 0. {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM3 v3.2 drawn length",
+            ));
+        }
+        candidate.length = length;
+        candidate.setup_multipliers = std::sync::Arc::clone(&self.setup_multipliers);
+        Ok(candidate)
     }
 
     /// Stage one native setup pass, without advancing this occurrence.
@@ -142,11 +167,13 @@ impl OccurrenceState {
                 "BSIM3 v3.2 drawn length",
             ));
         }
+        let mut setup_multipliers = self.setup_multipliers.to_vec();
+        setup_multipliers.push(model.scale_length(1.));
         Ok(Self {
             source: std::sync::Arc::clone(&self.source),
             length,
             length_given: self.length_given,
-            setup_done: true,
+            setup_multipliers: setup_multipliers.into(),
         })
     }
 }

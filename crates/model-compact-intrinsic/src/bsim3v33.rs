@@ -295,7 +295,9 @@ impl PreparedInstance {
     /// The selected model supplies a known channel/flicker noise law.
     #[must_use = "noise capability is determined by the selected model"]
     pub fn noise_available(&self) -> bool {
-        self.charge_mode().available()
+        let mode = self.charge_mode();
+        (mode.available()
+            || (matches!(self.revision(), Bsim3Revision::V32(_)) && mode.dynamic_available()))
             && self.junction_noise_compatible
             && (1..=if self.model.revision() == Bsim3Revision::V33 {
                 6
@@ -374,14 +376,15 @@ impl PreparedInstance {
     /// # Errors
     /// Unsupported noise law or nonfinite physical result.
     pub fn noise(&self, bias: Bias, gmin: f64) -> Result<NoiseDensities> {
-        self.charge_mode().require()?;
         if !self.noise_available() {
             return Err(Error::unsupported(
                 "BSIM3 noise is not qualified for this physical policy",
                 "BSIM3 noise preparation",
             ));
         }
-        let point = self.evaluate(bias, gmin)?;
+        // The native noise law consumes the equilibrium inversion charge,
+        // before any NQS terminal partition or relaxation-state correction.
+        let point = self.evaluate_with_charge(bias, gmin, true)?;
         let charge = point
             .charge
             .ok_or_else(|| Error::Domain("missing qualified BSIM3 charge sample".into()))?;
