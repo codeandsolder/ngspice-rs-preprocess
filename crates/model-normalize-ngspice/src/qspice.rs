@@ -302,6 +302,7 @@ fn lower_passive(
     fields: &[Range<usize>],
     edits: &mut Vec<Edit>,
     input: &[u8],
+    inductor_damping_disabled: bool,
 ) -> Result<()> {
     let text = &statement.text;
     let designator = text[0].to_ascii_lowercase();
@@ -326,6 +327,17 @@ fn lower_passive(
     let mut index = 4;
     while index < fields.len() {
         let key = &text[fields[index].clone()];
+        if designator == b'l'
+            && [b"q".as_slice(), b"qser", b"frequency"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+        {
+            return Err(reject(
+                origin,
+                Feature::PassiveParasitics,
+                "frequency-derived inductor losses require a qualified physical law",
+            ));
+        }
         if let Some(span) = assignment(text, fields, index) {
             let value = &text[fields[index + 2].clone()];
             let is_parallel = key.eq_ignore_ascii_case(b"rpar");
@@ -369,11 +381,11 @@ fn lower_passive(
             index += 1;
         }
     }
-    if designator == b'l' && !parallel {
+    if designator == b'l' && !parallel && !inductor_damping_disabled {
         return Err(reject(
             origin,
             Feature::PassiveParasitics,
-            "implicit inductor Rpar depends on analysis; specify Rpar=0 for an ideal inductor",
+            "implicit inductor Rpar depends on analysis; specify Rpar=0 or .option LFT=0 for an ideal inductor",
         ));
     }
     remove_spans(statement, input, &removed, edits);
@@ -514,6 +526,7 @@ fn lower_statement(
     fields: &[Range<usize>],
     edits: &mut Vec<Edit>,
     input: &[u8],
+    inductor_damping_disabled: bool,
 ) -> Result<()> {
     let text = &statement.text;
     let Some(first) = fields.first() else {
@@ -533,7 +546,14 @@ fn lower_statement(
             Feature::Directive,
             "analysis or output directive needs source-specific qualification",
         )),
-        [b'r' | b'l' | b'c', ..] => lower_passive(statement, origin, fields, edits, input),
+        [b'r' | b'l' | b'c', ..] => lower_passive(
+            statement,
+            origin,
+            fields,
+            edits,
+            input,
+            inductor_damping_disabled,
+        ),
         [b'b', ..]
             if fields.get(3..5).is_some_and(|pair| {
                 text[pair[0].clone()].eq_ignore_ascii_case(b"r") && text[pair[1].clone()] == *b"="
@@ -562,6 +582,31 @@ pub struct Lowered {
     pub waveforms: Vec<PreparedWaveform>,
 }
 
+fn lower_numeric(
+    linked: &LinkedSource,
+    title_len: usize,
+    source_statements: Vec<Statement>,
+    declarations: &Declarations,
+    budget: &WorkBudget,
+) -> Result<Option<Vec<u8>>> {
+    let mut numeric_edits = Vec::new();
+    for statement in source_statements {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        let line = statement.line + usize::from(title_len != 0);
+        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
+            continue;
+        }
+        let origin = linked
+            .origin(line)
+            .context("missing QSPICE source location")?;
+        external_module::reject_unqualified(&statement, origin, budget)?;
+        builtin_device::reject_unqualified(&statement, origin, budget)?;
+        numeric::rewrite(&statement, origin, declarations, &mut numeric_edits)?;
+    }
+    apply_budgeted_edits(&linked.bytes[title_len..], numeric_edits, budget)
+}
+
 /// Apply the source-specific pass to a linked graph. Rewrites preserve the
 /// physical line count, so every subsequent native pass retains provenance.
 /// # Errors
@@ -588,22 +633,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                 |origin| reject(origin, Feature::Binding, &format!("{:#}", failure.error)),
             )
     })?;
-    let mut numeric_edits = Vec::new();
-    for statement in source_statements {
-        budget.charge(Resource::Statements, 1)?;
-        budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        let line = statement.line + usize::from(title_len != 0);
-        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
-            continue;
-        }
-        let origin = linked
-            .origin(line)
-            .context("missing QSPICE source location")?;
-        external_module::reject_unqualified(&statement, origin, budget)?;
-        builtin_device::reject_unqualified(&statement, origin, budget)?;
-        numeric::rewrite(&statement, origin, &declarations, &mut numeric_edits)?;
-    }
-    let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
+    let lowered = lower_numeric(linked, title_len, source_statements, &declarations, budget)?;
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
     let mut waveforms = Vec::new();
@@ -650,8 +680,15 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             continue;
         }
         bindings::rewrite(&statement, origin, &declarations, &fields, &mut edits, body)?;
-        lower_statement(&statement, origin, &fields, &mut edits, body)
-            .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
+        lower_statement(
+            &statement,
+            origin,
+            &fields,
+            &mut edits,
+            body,
+            settings.inductor_damping_disabled(),
+        )
+        .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
     }
     let final_body = apply_budgeted_edits(body, edits, budget)?.or(lowered);
     if let Some(body) = &final_body {
