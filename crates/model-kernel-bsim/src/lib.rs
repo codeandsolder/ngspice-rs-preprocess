@@ -9,9 +9,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bsim3v0;
 pub mod bsim3v33;
 mod junction;
 mod noise;
+mod taylor;
 mod trial;
 
 use std::sync::Arc;

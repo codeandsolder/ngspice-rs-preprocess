@@ -381,6 +381,64 @@ mod tests {
     use model_preprocess_command::WorkBudget;
 
     #[test]
+    fn native_projection_does_not_decode_derived_coefficients_twice() -> Result<()> {
+        let source = b"title\nC1 p 0 .3 Lser=1 Rpar=0\nV1 q 0 .7 Rser=.3 Cpar=.7\n.end\n";
+        let normalized = normalize_mapped(
+            source,
+            RootKind::Deck,
+            SourceDialect::Ltspice,
+            &WorkBudget::default(),
+        )?;
+        let library = ModelLibrary::parse_source(&normalized.model.bytes, RootKind::Deck)?;
+        let text = std::str::from_utf8(&normalized.model.bytes)?;
+        let cap = text
+            .lines()
+            .find(|line| line.starts_with("C1 "))
+            .context("missing capacitor")?;
+        let source = text
+            .lines()
+            .find(|line| line.starts_with("V1 "))
+            .context("missing voltage source")?;
+        let evaluate = |raw: &str| library.evaluate_scalar(0, raw, &[]);
+        let main = 0.300_000_000_000_000_04_f64;
+        let partition = main * 1e-6;
+        let cap_value = cap
+            .split_whitespace()
+            .nth(3)
+            .context("missing main storage")?;
+        assert_eq!(
+            evaluate(cap_value)?.to_bits(),
+            (main - partition).to_bits(),
+            "{cap}"
+        );
+        for (card, fields) in [
+            (cap, [("pn_cparallel", partition), ("pn_lseries", 1.)]),
+            (
+                source,
+                [
+                    ("pn_rseries", main),
+                    ("pn_ccontrol", 0.700_000_000_000_000_1),
+                ],
+            ),
+        ] {
+            let at = card.find("pn_").context("missing prepared coefficients")?;
+            let actual = parse_assignments(&card[at..])?;
+            for (name, value) in fields {
+                let field = actual
+                    .iter()
+                    .find(|field| field.name == name)
+                    .context("missing prepared field")?;
+                let raw = field
+                    .expression
+                    .as_deref()
+                    .context("missing prepared scalar")?;
+                assert_eq!(evaluate(raw)?.to_bits(), value.to_bits(), "{card} {name}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn symbolic_coefficients_are_resolved_in_each_occurrence() -> Result<()> {
         let source = b"title\n.subckt cell p n params: copies=1 loss=2 inductance=3m shunt=20\nC1 p n 2u m={copies} Rser={loss}\n+ Lser={inductance} RLshunt={shunt}\nL1 p n 3m m={copies} Rpar=100 Rser=0 Cpar=1u\nV1 p n 1 Rser={loss} Cpar=1u\n.ends\n.end\n";
         let normalized = normalize_mapped(

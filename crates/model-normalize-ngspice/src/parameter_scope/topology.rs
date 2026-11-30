@@ -224,7 +224,7 @@ fn call<'a>(
         name: name.0,
         nodes: nodes.iter().map(|&(node, _)| node).collect(),
         target: target.0,
-        args: assignments(fields, card.line, budget)?,
+        args: assignments(fields, card.line, card.dialect, budget)?,
     })
 }
 

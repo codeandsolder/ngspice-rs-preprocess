@@ -579,17 +579,9 @@ impl DcModel<'_> {
             );
             let dt2_dvb = vgst2vtm * (c(2.0) * t6).mul_add(tmp3v, desatl_dvb);
             let dt2_dvd = vgst2vtm * desatl_dvd;
-            let t3 = (c(2.0) * t0).mul_add(-t2v, t1v * t1v).sqrt();
-            // Root of t0*x² - 2*t1v*x + 2*t2v = 0. For t1v > 0
-            // the conjugate avoids subtracting nearly equal roots and
-            // remains valid in the linear (t0 == 0) limit. Differentiate
-            // the quadratic implicitly: its derivative denominator is
-            // the same discriminant root, not the small coefficient t0.
-            vdsat = if t1v.compare(0.) == Some(Ordering::Greater) {
-                c(2.0) * (t2v / (t1v + t3))
-            } else {
-                (t1v - t3) / t0
-            };
+            // The common stable saturation root also covers the linear limit.
+            let (root, t3) = crate::bsim3_common::saturation_root(t0, t1v, t2v);
+            vdsat = root;
             let half_square = c(0.5) * vdsat * vdsat;
             dvdsat_dvg = dt0_dvg.mul_add(half_square, dt1_dvg.mul_add(-vdsat, dt2_dvg)) / t3;
             dvdsat_dvb = dt0_dvb.mul_add(half_square, dt1_dvb.mul_add(-vdsat, dt2_dvb)) / t3;

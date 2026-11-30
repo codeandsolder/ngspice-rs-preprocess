@@ -3,11 +3,14 @@
 //! Differentiate the actual conserved charge expressions, rather than copying
 //! separate native capacitance formulas (some omit chain-rule terms).
 
-use crate::differential::Jet;
+use crate::{
+    bsim3_common::charge::{channel, depletion, saturated, smooth_drain},
+    differential::Jet,
+};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 use std::cmp::Ordering;
 
-use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DELTA_4, DcEvaluation};
+use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DcEvaluation};
 
 /// Physical gate, drain and body derivatives in the mode-selected coordinates.
 fn gate<S: Scalar>(dc: &DcEvaluation<S>) -> Jet<S> {
@@ -21,17 +24,6 @@ fn body_dependent<S: Scalar>(dc: &DcEvaluation<S>, value: S, slope: S) -> Jet<S>
     Jet {
         value,
         gradient: [S::constant(0.), S::constant(0.), slope * dc.cv.d_vbseff_dvb],
-    }
-}
-
-/// Rationalized square-root depletion potential, retaining small increments.
-fn depletion<S: Scalar>(arg: Jet<S>, k1: f64) -> Jet<S> {
-    let half = 0.5 * k1;
-    let root = (arg + half * half).sqrt();
-    if half >= 0. {
-        arg / (root + half) * k1
-    } else {
-        (root - half) * k1
     }
 }
 
@@ -65,61 +57,6 @@ fn flatband_drop<S: Scalar>(
     } else {
         (offset + root) * 0.5
     }
-}
-
-/// Smooth saturation voltage from CAPMOD=2, in a cancellation-resistant form.
-fn smooth_drain<S: Scalar>(saturation: Jet<S>, drain: Jet<S>) -> Jet<S> {
-    let offset = saturation - drain - DELTA_4;
-    let root = (offset * offset + saturation * (4. * DELTA_4)).sqrt();
-    if offset.value.compare(0.) == Some(Ordering::Less) {
-        saturation * (Jet::constant(1.) - Jet::constant(2. * DELTA_4) / (root - offset))
-    } else {
-        drain * (saturation * 2. / (saturation + drain + DELTA_4 + root))
-    }
-}
-
-/// Channel charge per oxide capacitance in the linear region (and the
-/// smoothed CAPMOD=2 regime). The partition polynomials are evaluated in
-/// normalized coordinates, avoiding cubic powers of tiny overdrive voltages.
-pub(super) fn channel<S: Scalar>(
-    overdrive: Jet<S>,
-    abulk: Jet<S>,
-    drain: Jet<S>,
-    epsilon: f64,
-    xpart: f64,
-) -> [Jet<S>; 4] {
-    let drop = abulk * drain;
-    let mean = overdrive - drop * 0.5 + epsilon;
-    let ratio = drop / mean;
-    let correction = drain * ratio / 12.;
-    let gate = overdrive - drain * 0.5 + correction;
-    let bulk = (Jet::constant(1.) - abulk) * (drain * 0.5 - correction);
-    let mobile = -(overdrive - drop * 0.5 + drop * ratio / 12.);
-    let source = if xpart > 0.5 {
-        -(overdrive * 0.5 + drop * 0.25 - drop * ratio / 24.)
-    } else if xpart < 0.5 {
-        let u = overdrive / mean;
-        let polynomial = u * (u * (u - ratio * (4. / 3.)) + ratio * ratio * (2. / 3.))
-            - ratio * ratio * ratio * (2. / 15.);
-        -mean * polynomial * 0.5
-    } else {
-        mobile * 0.5
-    };
-    [gate, bulk, source, mobile]
-}
-
-fn saturated<S: Scalar>(overdrive: Jet<S>, saturation: Jet<S>, xpart: f64) -> [Jet<S>; 4] {
-    let gate = overdrive - saturation / 3.;
-    let bulk = (saturation - overdrive) / 3.;
-    let source = overdrive
-        * if xpart > 0.5 {
-            -2. / 3.
-        } else if xpart < 0.5 {
-            -0.4
-        } else {
-            -1. / 3.
-        };
-    [gate, bulk, source, overdrive * (-2. / 3.)]
 }
 
 impl ChargeModel<'_> {
@@ -362,25 +299,6 @@ impl<S: Scalar> EarlierCharge<S> {
 }
 
 /// CAPMOD=1 has an abrupt overlap branch, unlike the smoothed CAPMOD>=2 law.
-pub(super) fn abrupt_overlap<S: Scalar>(
-    v: S,
-    base: f64,
-    extra: f64,
-    kappa: f64,
-    site: u16,
-    guards: &mut GuardRecorder<'_>,
-) -> (S, S) {
-    if guards.select(site, GuardPredicate::Less, v, S::constant(0.), extra != 0.) {
-        let root = (S::constant(1.) - v.scale(4.) / S::constant(kappa)).sqrt();
-        (
-            S::constant(base) + S::constant(extra) / root,
-            (S::constant(base) + S::constant(2. * extra) / root.offset(1.)) * v,
-        )
-    } else {
-        (S::constant(base + extra), v.scale(base + extra))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

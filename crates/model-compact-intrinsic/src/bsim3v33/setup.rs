@@ -22,6 +22,7 @@
 use super::defaults::{ModelDefaults, ModelValues};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
+use crate::bsim3_common::BinningFactors;
 use crate::{
     BoundParameters, Bsim3BerkeleyJunction, Bsim3JunctionRules, Bsim3KneeReference, Bsim3Revision,
     ModelError, MosBottomDensity, MosBottomMeasure, MosDepletionShape, MosDiffusionDimensions,
@@ -177,13 +178,9 @@ macro_rules! define_binned_parameters {
         }
 
         impl BinnedParameters {
-            #[expect(clippy::suboptimal_flops, reason = "C binning uses separately rounded products and left-associated additions")]
-const fn new(model: &ModelValues, inv_l: f64, inv_w: f64, inv_lw: f64) -> Self {
+            const fn new(model: &ModelValues, factors: BinningFactors) -> Self {
                 Self {
-                    $($base: model.$base.value
-                        + model.$l.value * inv_l
-                        + model.$w.value * inv_w
-                        + model.$area.value * inv_lw,)*
+                    $($base: factors.apply(model.$base.value, model.$l.value, model.$w.value, model.$area.value),)*
                 }
             }
 
@@ -303,13 +300,8 @@ impl Geometry {
         })
     }
 
-    const fn binning_factors(self, bin_unit: i32) -> (f64, f64, f64) {
-        let (leff, weff) = (self.leff, self.weff);
-        if bin_unit == 1 {
-            (1.0e-6 / leff, 1.0e-6 / weff, 1.0e-12 / (leff * weff))
-        } else {
-            (1.0 / leff, 1.0 / weff, 1.0 / (leff * weff))
-        }
+    const fn binning_factors(self, bin_unit: i32) -> BinningFactors {
+        BinningFactors::new(self.leff, self.weff, bin_unit)
     }
 }
 
@@ -363,8 +355,8 @@ impl AdjustedSize {
         geometry: Geometry,
         revision: SizeRevision,
     ) -> Self {
-        let (inv_l, inv_w, inv_lw) = geometry.binning_factors(values.binunit.value);
-        let mut binned = BinnedParameters::new(values, inv_l, inv_w, inv_lw);
+        let factors = geometry.binning_factors(values.binunit.value);
+        let mut binned = BinnedParameters::new(values, factors);
         let charge_length = match revision {
             SizeRevision::V31 => geometry.leff,
             SizeRevision::V33 => geometry.leff_cv,

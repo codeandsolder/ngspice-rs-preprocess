@@ -406,15 +406,25 @@ impl NativeProjection {
     }
 }
 
+const fn numeric_target(target: ModelTarget) -> model_normalize_ngspice::ltspice::NumericTarget {
+    use model_normalize_ngspice::ltspice::NumericTarget;
+    match target {
+        ModelTarget::NativeNgspice => NumericTarget::Portable,
+        ModelTarget::PreparedSolverV1 => NumericTarget::Prepared,
+    }
+}
+
 fn project_native(
     linked: &LinkedSource,
     kind: RootKind,
     session: &mut SourceSession,
+    target: ModelTarget,
 ) -> Result<(
     NativeProjection,
     Vec<model_normalize_ngspice::linked_source::DataSourceVisit>,
 )> {
-    let normalized = model_normalize_ngspice::normalize_linked(linked, kind, session)?;
+    let normalized =
+        model_normalize_ngspice::normalize_linked(linked, kind, session, numeric_target(target))?;
     let budget = session.budget();
     let identities = normalized
         .renamed
@@ -579,7 +589,7 @@ fn prepare_native_linked(
     }
     let analysis_plan =
         analysis_plan::source_capture::capture_linked(&mut linked, kind, origins, budget)?;
-    let (projected, data_sources) = project_native(&linked, kind, session)?;
+    let (projected, data_sources) = project_native(&linked, kind, session, options.model_target)?;
     let budget = session.budget();
     let mut bundle = native_bundle(
         origin,

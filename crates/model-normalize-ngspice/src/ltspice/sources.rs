@@ -4,6 +4,7 @@ use crate::{
     IdentifierAllocator, lexical,
     linked_source::DataResources,
     model_card::parse_spice_constant,
+    param_expression::{LtspicePhase, lower_ltspice, parse_ltspice_numeric_field},
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
         LtspiceSine, LtspiceWaveform, PreparedWaveform, TriggerControl, WaveformSpec,
@@ -11,7 +12,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{AdmittedSource, Resource, WorkBudget};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 type Span = Range<usize>;
 
@@ -302,8 +306,8 @@ fn trigger_clause(
         .chain(std::iter::once(text.len()))
     {
         let raw = std::str::from_utf8(&text[start..end])?.trim_end();
-        match crate::param_expression::lower_ltspice(raw, true, budget) {
-            Ok(expression) => {
+        match lower_ltspice(raw, LtspicePhase::Runtime, budget) {
+            Ok(_) => {
                 let end = start + raw.len();
                 ensure!(
                     !fields.iter().any(|field| field.start >= end
@@ -312,7 +316,7 @@ fn trigger_clause(
                 );
                 return Ok(Some(TriggerClause {
                     span: keyword.start..end,
-                    expression,
+                    expression: raw.to_owned(),
                 }));
             }
             Err(error) => {
@@ -352,25 +356,23 @@ fn file_points(source: &AdmittedSource, budget: &WorkBudget) -> Result<Vec<Ltspi
             .filter(|token| !token.is_empty())
         {
             budget.charge(Resource::EvaluationSteps, token.len())?;
-            let number =
-                crate::param_expression::parse_ltspice_numeric_field(token).with_context(|| {
-                    format!(
-                        "{}:{}: invalid numeric PWL file field {token}",
-                        source.path.display(),
-                        index + 1
-                    )
-                })?;
-            let value = number.to_string();
+            parse_ltspice_numeric_field(token).with_context(|| {
+                format!(
+                    "{}:{}: invalid numeric PWL file field {token}",
+                    source.path.display(),
+                    index + 1
+                )
+            })?;
+            // Keep the admitted source spelling until the common waveform
+            // binder converts it. Formatting here would decode it twice
+            // when FILE is projected into the inline source grammar.
+            let value = token.to_owned();
             budget.charge(Resource::EmittedBytes, value.len().saturating_add(1))?;
             if let Some(time) = pending.take() {
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 points.push(point(time, value));
             } else {
-                pending = Some(if token.starts_with('+') {
-                    format!("+{value}")
-                } else {
-                    value
-                });
+                pending = Some(value);
             }
         }
         if stop {
@@ -709,6 +711,46 @@ fn dc_field(text: &[u8], fields: &[Span], wave: &ParsedWaveform) -> Result<Optio
     Ok(dc)
 }
 
+// The independent-source grammar identifies terminal names and waveform
+// spans before any scalar decoding. Numeric options outside the waveform
+// use the same direct decoder as ordinary source values.
+fn source_scalar_edits(
+    text: &[u8],
+    fields: &[Span],
+    excluded: impl Fn(&Span) -> bool,
+    target: super::NumericTarget,
+    budget: &WorkBudget,
+    edits: &mut Vec<lexical::Edit>,
+) -> Result<()> {
+    for (index, field) in fields.iter().enumerate().skip(3) {
+        if excluded(field)
+            || fields
+                .get(index + 1)
+                .is_some_and(|next| &text[next.clone()] == b"=")
+        {
+            continue;
+        }
+        let raw = std::str::from_utf8(&text[field.clone()])?;
+        match super::numeric::physical_field(raw, target, budget)? {
+            Some(std::borrow::Cow::Owned(replacement)) => {
+                budget.charge(Resource::EmittedBytes, replacement.len())?;
+                edits.push((field.clone(), replacement.into_bytes()));
+            }
+            Some(std::borrow::Cow::Borrowed(_)) => {}
+            None => {
+                let unsigned = raw.trim_start_matches(['+', '-']);
+                ensure!(
+                    !(unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        || unsigned.starts_with('.')
+                            && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)),
+                    "invalid complete LTspice numeric source field {raw}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Bind<'a> {
     used: &'a mut IdentifierAllocator,
     budget: &'a WorkBudget,
@@ -722,8 +764,16 @@ impl Bind<'_> {
         self.budget
             .charge(Resource::EvaluationSteps, raw.len().max(1))?;
         self.budget.charge(Resource::EmittedBytes, raw.len())?;
-        if let Ok(value) = parse_spice_constant(raw) {
-            return Ok(value.to_string());
+        let error = match parse_ltspice_numeric_field(raw) {
+            Ok(value) => return Ok(value.to_string()),
+            Err(error) => error,
+        };
+        // A waveform scalar is a direct physical literal or a substitution,
+        // never an unbraced arithmetic expression. Do not recover a malformed
+        // physical field by parsing it in the behavioral expression grammar.
+        let raw = raw.strip_prefix('+').unwrap_or(raw);
+        if !(raw.starts_with('{') && raw.ends_with('}')) {
+            return Err(error).with_context(|| format!("invalid LTspice waveform scalar {raw}"));
         }
         if let Some(value) = super::constants::try_evaluate(raw, true, self.budget)? {
             return Ok(value.to_string());
@@ -731,7 +781,7 @@ impl Bind<'_> {
         // Put the expression into its actual declaration scope. All later
         // dialect-specific operator/macro lowering applies to this .param,
         // and the mandatory metadata refers only to the native bound name.
-        let expression = crate::param_expression::lower_ltspice(raw, true, self.budget)?
+        let expression = lower_ltspice(raw, LtspicePhase::BoundScalar, self.budget)?
             .replace('{', "(")
             .replace('}', ")");
         if let Some(alias) = self.aliases.get(&expression) {
@@ -789,10 +839,12 @@ struct SourcePass<'a, 'r> {
     used: IdentifierAllocator,
     budget: &'a WorkBudget,
     resources: Option<&'a mut DataResources<'r>>,
+    target: super::NumericTarget,
     edits: Vec<lexical::Edit>,
     inserted: BTreeMap<usize, usize>,
     waveforms: Vec<PreparedWaveform>,
     waveform_rows: Vec<usize>,
+    lowered_parameters: BTreeSet<Vec<u8>>,
     scope: Vec<String>,
 }
 
@@ -810,7 +862,7 @@ impl SourcePass<'_, '_> {
             .into_iter()
             .collect::<Vec<_>>();
         let budget = self.budget;
-        let Some(mut parsed) = parse_waveform(
+        let Some(parsed) = parse_waveform(
             text,
             &fields,
             &mut |path, _| {
@@ -824,10 +876,30 @@ impl SourcePass<'_, '_> {
             budget,
         )?
         else {
+            source_scalar_edits(
+                text,
+                &fields,
+                |_| false,
+                self.target,
+                budget,
+                &mut replacements,
+            )?;
             lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
             return Ok(());
         };
-        let dc = dc_field(text, &fields, &parsed)?;
+        self.lower_waveform(statement, text, &fields, parsed, replacements)
+    }
+
+    fn lower_waveform(
+        &mut self,
+        statement: &lexical::Statement,
+        text: &[u8],
+        fields: &[Span],
+        mut parsed: ParsedWaveform,
+        mut replacements: Vec<lexical::Edit>,
+    ) -> Result<()> {
+        let budget = self.budget;
+        let dc = dc_field(text, fields, &parsed)?;
         let mut bind = Bind {
             used: &mut self.used,
             budget: self.budget,
@@ -844,6 +916,25 @@ impl SourcePass<'_, '_> {
             let start = text[..span.start].trim_ascii_end().len();
             (start..span.end, Vec::new())
         }));
+        source_scalar_edits(
+            text,
+            fields,
+            |field| {
+                parsed.span.contains(&field.start)
+                    || parsed
+                        .ignored
+                        .iter()
+                        .any(|span| span.contains(&field.start))
+                    || parsed
+                        .trigger
+                        .as_ref()
+                        .is_some_and(|trigger| trigger.span.contains(&field.start))
+                    || reference.is_none() && dc.as_ref() == Some(field)
+            },
+            self.target,
+            budget,
+            &mut replacements,
+        )?;
         if let Some(reference) = reference {
             replacements.push((parsed.span, reference.into_bytes()));
         } else {
@@ -885,6 +976,11 @@ impl SourcePass<'_, '_> {
             bind.declarations.extend_from_slice(
                 format!("* mandatory prepared waveform binding for {name}\n").as_bytes(),
             );
+            self.lowered_parameters.extend(
+                bind.aliases
+                    .values()
+                    .map(|name| name.as_bytes().to_ascii_uppercase()),
+            );
             let count = bind
                 .declarations
                 .split_inclusive(|byte| *byte == b'\n')
@@ -905,6 +1001,7 @@ pub(super) struct SourceRewrite {
     pub origins: Vec<usize>,
     pub waveforms: Vec<PreparedWaveform>,
     pub waveform_origins: Vec<usize>,
+    pub lowered_parameters: BTreeSet<Vec<u8>>,
 }
 
 pub(super) fn rewrite(
@@ -913,6 +1010,7 @@ pub(super) fn rewrite(
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<Option<SourceRewrite>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -922,10 +1020,12 @@ pub(super) fn rewrite(
         used: IdentifierAllocator::new(body, budget)?,
         budget,
         resources,
+        target,
         edits: Vec::new(),
         inserted: BTreeMap::new(),
         waveforms: Vec::new(),
         waveform_rows: Vec::new(),
+        lowered_parameters: BTreeSet::new(),
         scope: Vec::new(),
     };
     let mut control = false;
@@ -999,6 +1099,7 @@ pub(super) fn rewrite(
         bytes,
         origins: mapped,
         waveforms: pass.waveforms,
+        lowered_parameters: pass.lowered_parameters,
         waveform_origins: pass
             .waveform_rows
             .into_iter()
