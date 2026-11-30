@@ -1,0 +1,167 @@
+//! Decimal conversion observed in `LTspice` numeric expressions.
+//!
+//! The significand is accumulated in binary64, not rounded from an exact
+//! decimal. The fractional digit loop stops at a magnitude of `1e21`, and
+//! engineering suffixes participate in the decimal exponent before scaling.
+
+use anyhow::{Result, ensure};
+
+const SMALL_POWERS: [f64; 129] = [
+    1e-64, 1e-63, 1e-62, 1e-61, 1e-60, 1e-59, 1e-58, 1e-57, 1e-56, 1e-55, 1e-54, 1e-53, 1e-52,
+    1e-51, 1e-50, 1e-49, 1e-48, 1e-47, 1e-46, 1e-45, 1e-44, 1e-43, 1e-42, 1e-41, 1e-40, 1e-39,
+    1e-38, 1e-37, 1e-36, 1e-35, 1e-34, 1e-33, 1e-32, 1e-31, 1e-30, 1e-29, 1e-28, 1e-27, 1e-26,
+    1e-25, 1e-24, 1e-23, 1e-22, 1e-21, 1e-20, 1e-19, 1e-18, 1e-17, 1e-16, 1e-15, 1e-14, 1e-13,
+    1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2, 1e3,
+    1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
+    1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28, 1e29, 1e30, 1e31, 1e32, 1e33, 1e34, 1e35, 1e36,
+    1e37, 1e38, 1e39, 1e40, 1e41, 1e42, 1e43, 1e44, 1e45, 1e46, 1e47, 1e48, 1e49, 1e50, 1e51, 1e52,
+    1e53, 1e54, 1e55, 1e56, 1e57, 1e58, 1e59, 1e60, 1e61, 1e62, 1e63, 1e64,
+];
+
+fn scale_decimal(mut value: f64, exponent: i64) -> f64 {
+    if let Some(power) = exponent
+        .checked_add(64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| SMALL_POWERS.get(index))
+    {
+        return value * power;
+    }
+
+    // Beyond the table, accumulate a quarter exponent, square twice, then
+    // multiply the significand before applying the remainder. In particular,
+    // combining the scale factors first changes results near underflow.
+    let factor = if exponent < 0 { 0.1 } else { 10.0 };
+    let magnitude = exponent.unsigned_abs().min(400);
+    let mut quarter = 1.0;
+    for _ in 0..magnitude / 4 {
+        quarter *= factor;
+    }
+    let half = quarter * quarter;
+    value *= half * half;
+    for _ in 0..magnitude % 4 {
+        value *= factor;
+    }
+    value
+}
+
+fn digits(text: &mut &[u8], mut consume: impl FnMut(u8)) -> bool {
+    let mut seen = false;
+    while let Some((&digit, rest)) = text.split_first() {
+        if !digit.is_ascii_digit() {
+            break;
+        }
+        consume(digit - b'0');
+        *text = rest;
+        seen = true;
+    }
+    seen
+}
+
+fn sign(text: &mut &[u8]) -> bool {
+    match text.split_first() {
+        Some((b'-', rest)) => {
+            *text = rest;
+            true
+        }
+        Some((b'+', rest)) => {
+            *text = rest;
+            false
+        }
+        _ => false,
+    }
+}
+
+fn significand(text: &mut &[u8]) -> Result<(f64, i64)> {
+    let mut value = 0.0;
+    let mut fraction = 0_i64;
+    let integer_seen = digits(text, |digit| {
+        value = value * 10.0 + f64::from(digit);
+    });
+    let mut fraction_seen = false;
+    if let Some(rest) = text.strip_prefix(b".") {
+        *text = rest;
+        fraction_seen = digits(text, |digit| {
+            if value < 1e21 {
+                value = value * 10.0 + f64::from(digit);
+                fraction = fraction.saturating_add(1);
+            }
+        });
+    }
+    ensure!(
+        integer_seen || fraction_seen,
+        "expected numeric significand"
+    );
+    Ok((value, -fraction))
+}
+
+fn explicit_exponent(text: &mut &[u8]) -> Result<i64> {
+    let Some((&marker, rest)) = text.split_first() else {
+        return Ok(0);
+    };
+    if !matches!(marker, b'e' | b'E' | b'd' | b'D')
+        || !rest
+            .first()
+            .is_some_and(|byte| matches!(byte, b'+' | b'-' | b'0'..=b'9'))
+    {
+        return Ok(0);
+    }
+    *text = rest;
+    let negative = sign(text);
+    let mut exponent = 0_i64;
+    ensure!(
+        digits(text, |digit| {
+            exponent = exponent.saturating_mul(10).saturating_add(i64::from(digit));
+        }),
+        "expected exponent digits"
+    );
+    Ok(if negative { -exponent } else { exponent })
+}
+
+fn suffix(text: &[u8], value: &mut f64) -> Result<i64> {
+    ensure!(
+        text.iter().all(u8::is_ascii_alphabetic),
+        "invalid numeric suffix"
+    );
+    let prefix = text.get(..3);
+    if prefix.is_some_and(|word| word.eq_ignore_ascii_case(b"meg")) {
+        return Ok(6);
+    }
+    if prefix.is_some_and(|word| word.eq_ignore_ascii_case(b"mil")) {
+        *value *= 25.4;
+        return Ok(-6);
+    }
+    Ok(match text.first().map(u8::to_ascii_lowercase) {
+        Some(b't') => 12,
+        Some(b'g') => 9,
+        Some(b'k') => 3,
+        Some(b'm') => -3,
+        Some(b'u') => -6,
+        Some(b'n') => -9,
+        Some(b'p') => -12,
+        Some(b'f') => -15,
+        _ => 0,
+    })
+}
+
+/// Decode one ordinary numeric literal using the `LTspice` expression grammar.
+///
+/// This is the direct conversion, before any parameter-substitution formatting.
+/// Percent syntax belongs to the surrounding expression grammar.
+///
+/// # Errors
+/// Returns an error for malformed or nonfinite numeric literals.
+pub fn parse_numeric_literal(raw: &str) -> Result<f64> {
+    let mut text = raw.trim().as_bytes();
+    let negative = sign(&mut text);
+    let (mut value, fraction) = significand(&mut text)?;
+    let exponent = explicit_exponent(&mut text)?;
+    let engineering = suffix(text, &mut value)?;
+    let value = scale_decimal(
+        value,
+        exponent
+            .saturating_add(fraction)
+            .saturating_add(engineering),
+    );
+    ensure!(value.is_finite(), "nonfinite numeric literal {raw}");
+    Ok(if negative { -value } else { value })
+}

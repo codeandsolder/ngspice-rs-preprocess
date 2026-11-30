@@ -5,6 +5,8 @@
 
 mod constants;
 mod functions;
+mod numeric;
+pub use numeric::parse_numeric_literal;
 mod operators;
 pub mod output_options;
 mod sources;
