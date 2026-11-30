@@ -1,0 +1,17 @@
+LMLT default vs given
+vd d 0 0.9
+vg g 0 1.5
+m1 d g 0 0 mm w=2u
+m2 d g 0 0 mm l=5u w=2u
+.model mm nmos level=8 version=3.2.4 lmlt=1.2 vth0=0.6 k1=0.5 k2=-0.02 tox=8n
+.control
+set numdgt=17
+op
+print @m1[l] @m2[l]
+op
+print @m1[l] @m2[l]
+op
+print @m1[l] @m2[l]
+quit
+.endc
+.end

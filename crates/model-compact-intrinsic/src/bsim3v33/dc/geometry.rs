@@ -66,7 +66,7 @@ pub(super) fn inverse_body_factor<S: Scalar>(
 }
 
 impl DcModel<'_> {
-    pub(super) fn transport_geometry<S: Scalar>(
+    pub(super) fn transport_geometry<S: Scalar, const PHYSICAL: bool>(
         &self,
         e: &Electrostatics<S>,
         guards: &mut GuardRecorder<'_>,
@@ -155,7 +155,9 @@ impl DcModel<'_> {
         let (mut abulk, slope) = bulk_factor(raw_abulk, 15, active, guards);
         dabulk0_dvb = dabulk0_dvb * slope0;
         dabulk_dvb = dabulk_dvb * slope;
-        dabulk_dvg = dabulk_dvg * slope;
+        if PHYSICAL || m.revision() != crate::Bsim3Revision::V32(crate::bsim3v32::Revision::V320) {
+            dabulk_dvg = dabulk_dvg * slope;
+        }
         let noise_abulk = abulk;
         let (t0k, body_slope) =
             inverse_body_factor(vbseff.scale(p.binned.keta), 16, p.binned.keta != 0., guards);

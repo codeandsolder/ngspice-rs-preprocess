@@ -232,6 +232,24 @@ impl TemperatureModel {
         })
     }
 
+    pub(super) fn set_v32_depletion(
+        &mut self,
+        depletion: crate::MosJunctionDepletion,
+    ) -> Result<()> {
+        let crate::MosBottomDensity::PerSquareMetre(bottom) = depletion.bottom else {
+            return Err(Error::Domain(
+                "invalid BSIM3 v3.2 junction density units".into(),
+            ));
+        };
+        self.unit_area_temp_jct_cap = bottom;
+        self.unit_length_sidewall_temp_jct_cap = depletion.sidewall_f_per_m;
+        self.unit_length_gate_sidewall_temp_jct_cap = depletion.gate_edge_f_per_m;
+        self.phi_b = depletion.bottom_shape.potential_v;
+        self.phi_bsw = depletion.sidewall_shape.potential_v;
+        self.phi_bswg = depletion.gate_edge_shape.potential_v;
+        Ok(())
+    }
+
     /// A processed value by its stable name (a model keyword or an internal
     /// name such as `vcrit`, `phi_b`).
     #[must_use = "the returned option distinguishes a processed temperature-dependent quantity from an unknown name"]

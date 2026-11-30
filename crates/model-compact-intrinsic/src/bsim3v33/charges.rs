@@ -568,16 +568,25 @@ impl ChargeModel<'_> {
         let delta_phi = c(cv.vtm) * (t1 * vgsteff / denomi).ln_1p();
         let ddelta_phi_dvg = c(2.0) * c(cv.vtm) * (t1 - t0) / Scalar::mul_add(t1, vgsteff, denomi);
 
-        // Effective gate overdrive, `VgDP`.
-        let t0 = vgsteff - delta_phi - c(0.001);
+        // The v3.3 CTM adds the VgDP smoothing law; v3.2 uses the
+        // unmodified surface-potential-adjusted overdrive.
+        let adjusted = vgsteff - delta_phi;
         let dt0_dvg = c(1.0) - ddelta_phi_dvg;
-        let t1 = Scalar::mul_add(vgsteff, c(0.004), t0 * t0).sqrt();
-        let vgdp = if t0.value() < 0. {
-            c(0.002) * vgsteff / (t1 - t0)
+        let (vgdp, dvgdp_dvg) = if m.revision() == crate::Bsim3Revision::V33 {
+            let t0 = adjusted - c(0.001);
+            let t1 = Scalar::mul_add(vgsteff, c(0.004), t0 * t0).sqrt();
+            let vgdp = if t0.value() < 0. {
+                c(0.002) * vgsteff / (t1 - t0)
+            } else {
+                Scalar::midpoint(t0, t1)
+            };
+            (
+                vgdp,
+                Scalar::midpoint(dt0_dvg, t0.mul_add(dt0_dvg, c(0.002)) / t1),
+            )
         } else {
-            Scalar::midpoint(t0, t1)
+            (adjusted, dt0_dvg)
         };
-        let dvgdp_dvg = Scalar::midpoint(dt0_dvg, t0.mul_add(dt0_dvg, c(0.002)) / t1);
 
         // Bias-dependent channel thickness for the inversion charge.
         let t3 = c(4.0) * (cv.vth - vfbzb - c(cv.phi));

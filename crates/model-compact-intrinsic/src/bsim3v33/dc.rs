@@ -301,7 +301,7 @@ impl DcModel<'_> {
             dueff_dvg,
             dueff_dvd,
             dueff_dvb,
-        } = self.transport_geometry(&electrostatics, guards);
+        } = self.transport_geometry::<S, PHYSICAL>(&electrostatics, guards);
         let Electrostatics {
             vbseff,
             dvbseff_dvb,
@@ -445,71 +445,75 @@ impl DcModel<'_> {
         }
 
         // Effective drain voltage.
-        let (mut vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, physical_diff) =
-            if PHYSICAL && p.binned.delta == 0. {
-                if guards.select(19, GuardPredicate::Less, vds, vdsat, true) {
-                    (vds, c(0.), c(1.), c(0.), c(0.))
-                } else {
-                    (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, vds - vdsat)
-                }
-            } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta > 0. {
-                // The two positive roots describe complementary voltage drops.
-                // Rationalize the smaller drop, and differentiate the quadratic
-                // implicitly instead of subtracting nearly equal partials.
-                let delta = c(p.binned.delta);
-                let offset = vdsat - vds + delta;
-                let root = (c(4.) * delta).mul_add(vds, offset * offset).sqrt();
-                let diff = if offset.value() >= 0. {
-                    c(2.) * delta * vds / (root + offset)
-                } else {
-                    (root - offset) * c(0.5)
-                };
-                let effective = c(2.) * vdsat * vds / (vdsat + vds + delta + root);
-                let sat_offset = vdsat - vds - delta;
-                let sat_diff = if sat_offset.value() < 0. {
-                    c(2.) * delta * vdsat / (root - sat_offset)
-                } else {
-                    (root + sat_offset) * c(0.5)
-                };
-                (
-                    effective,
-                    diff * dvdsat_dvg / root,
-                    diff.mul_add(dvdsat_dvd, sat_diff) / root,
-                    diff * dvdsat_dvb / root,
-                    diff,
-                )
+        let (mut vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, physical_diff) = if PHYSICAL
+            && p.binned.delta == 0.
+        {
+            if guards.select(19, GuardPredicate::Less, vds, vdsat, true) {
+                (vds, c(0.), c(1.), c(0.), c(0.))
             } else {
-                let delta = c(p.binned.delta);
-                let t1d = vdsat - vds - delta;
-                let dt1_dvg = dvdsat_dvg;
-                let dt1_dvd = dvdsat_dvd - c(1.0);
-                let dt1_dvb = dvdsat_dvb;
-                let t2d = (c(4.0) * delta).mul_add(vdsat, t1d * t1d).sqrt();
-                let t0d = t1d / t2d;
-                let t3d = c(2.0) * delta / t2d;
-                let dt2_dvg = t3d.mul_add(dvdsat_dvg, t0d * dt1_dvg);
-                let dt2_dvd = t3d.mul_add(dvdsat_dvd, t0d * dt1_dvd);
-                let dt2_dvb = t3d.mul_add(dvdsat_dvb, t0d * dt1_dvb);
-                let (vdseff, dvdseff_dvg, dvdseff_dvb) = if vds.is_zero() {
-                    (c(0.0), c(0.0), c(0.0))
-                } else {
-                    (
-                        // Conjugate of vdsat - (t1d + t2d)/2. This retains
-                        // first-order dependence on vds even far below an ulp
-                        // of vdsat, in the physical positive-root region.
-                        if vdsat.compare(0.) == Some(Ordering::Greater) && p.binned.delta >= 0. {
-                            vds * (c(2.0) * (vdsat / (vdsat + vds + delta + t2d)))
-                        } else {
-                            vdsat - t1d.midpoint(t2d)
-                        },
-                        dvdsat_dvg - dt1_dvg.midpoint(dt2_dvg),
-                        dvdsat_dvb - dt1_dvb.midpoint(dt2_dvb),
-                    )
-                };
-                let dvdseff_dvd = dvdsat_dvd - dt1_dvd.midpoint(dt2_dvd);
-
-                (vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, vds - vdseff)
+                (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, vds - vdsat)
+            }
+        } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta > 0. {
+            // The two positive roots describe complementary voltage drops.
+            // Rationalize the smaller drop, and differentiate the quadratic
+            // implicitly instead of subtracting nearly equal partials.
+            let delta = c(p.binned.delta);
+            let offset = vdsat - vds + delta;
+            let root = (c(4.) * delta).mul_add(vds, offset * offset).sqrt();
+            let diff = if offset.value() >= 0. {
+                c(2.) * delta * vds / (root + offset)
+            } else {
+                (root - offset) * c(0.5)
             };
+            let effective = c(2.) * vdsat * vds / (vdsat + vds + delta + root);
+            let sat_offset = vdsat - vds - delta;
+            let sat_diff = if sat_offset.value() < 0. {
+                c(2.) * delta * vdsat / (root - sat_offset)
+            } else {
+                (root + sat_offset) * c(0.5)
+            };
+            (
+                effective,
+                diff * dvdsat_dvg / root,
+                diff.mul_add(dvdsat_dvd, sat_diff) / root,
+                diff * dvdsat_dvb / root,
+                diff,
+            )
+        } else {
+            let delta = c(p.binned.delta);
+            let t1d = vdsat - vds - delta;
+            let dt1_dvg = dvdsat_dvg;
+            let dt1_dvd = dvdsat_dvd - c(1.0);
+            let dt1_dvb = dvdsat_dvb;
+            let t2d = (c(4.0) * delta).mul_add(vdsat, t1d * t1d).sqrt();
+            let t0d = t1d / t2d;
+            let t3d = c(2.0) * delta / t2d;
+            let dt2_dvg = t3d.mul_add(dvdsat_dvg, t0d * dt1_dvg);
+            let dt2_dvd = t3d.mul_add(dvdsat_dvd, t0d * dt1_dvd);
+            let dt2_dvb = t3d.mul_add(dvdsat_dvb, t0d * dt1_dvb);
+            let (vdseff, dvdseff_dvg, dvdseff_dvb) = if vds.is_zero()
+                && (PHYSICAL
+                    || m.revision() != crate::Bsim3Revision::V32(crate::bsim3v32::Revision::V320))
+            {
+                (c(0.0), c(0.0), c(0.0))
+            } else {
+                (
+                    // Conjugate of vdsat - (t1d + t2d)/2. This retains
+                    // first-order dependence on vds even far below an ulp
+                    // of vdsat, in the physical positive-root region.
+                    if vdsat.compare(0.) == Some(Ordering::Greater) && p.binned.delta >= 0. {
+                        vds * (c(2.0) * (vdsat / (vdsat + vds + delta + t2d)))
+                    } else {
+                        vdsat - t1d.midpoint(t2d)
+                    },
+                    dvdsat_dvg - dt1_dvg.midpoint(dt2_dvg),
+                    dvdsat_dvb - dt1_dvb.midpoint(dt2_dvb),
+                )
+            };
+            let dvdseff_dvd = dvdsat_dvd - dt1_dvd.midpoint(dt2_dvd);
+
+            (vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, vds - vdseff)
+        };
 
         // Early voltage: saturation, CLM and DIBL components.
         let tmp4v = c(1.0) - c(0.5) * abulk * vdsat / vgst2vtm;
