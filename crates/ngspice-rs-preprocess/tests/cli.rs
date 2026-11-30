@@ -282,7 +282,7 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
         binding.kind,
         ngspice_rs_preprocess::ModelBindingKind::PreparedBsim3
     );
-    assert!(binding.instance_path.is_empty());
+    assert_eq!(binding.instance_path, [] as [String; 0]);
     assert_eq!(binding.selection, 0);
     assert!(recipe.models.contains_key(&binding.alias));
 

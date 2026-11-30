@@ -298,7 +298,7 @@ fn prepared_bsim4_nested_scope_keeps_source_dimensions_and_temperature() -> Resu
             }
         );
         assert!((occurrence.drawn_geometry_m[1] - width).abs() < 1e-18);
-        assert!((occurrence.channel_geometry_m[1] - 2. * width).abs() < 1e-18);
+        assert!(2.0_f64.mul_add(-width, occurrence.channel_geometry_m[1]).abs() < 1e-18);
         assert!((occurrence.channel_geometry_m[0] - 1e-6).abs() < 1e-18);
         assert!((occurrence.operating_temperature_k - 340.15).abs() < 1e-10);
         assert!((occurrence.multiplier - multiplier).abs() < 1e-12);
