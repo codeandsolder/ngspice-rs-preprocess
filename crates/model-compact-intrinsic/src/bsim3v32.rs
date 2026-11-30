@@ -1,10 +1,14 @@
 //! Physical preparation specific to the four BSIM3v3.2 release modes in
-//! ngspice 47. Channel and charge kernel availability is independent of
+//! ngspice 47.
+//!
+//! Channel and charge kernel availability is independent of
 //! revision selection and the junction-temperature preparation below.
 
 use crate::{
-    BoundParameters, Bsim3JunctionTemperature, ModelError, ModelVariant,
-    MosDepletionTemperatureCoefficients, MosJunctionDepletion, ParameterScope, ParameterValue,
+    BoundParameters, Bsim3JunctionModel, ModelError, ModelVariant, MosBottomDensity,
+    MosDepletionShape, MosDepletionTemperatureCoefficients, MosJunctionDepletion,
+    MosJunctionSaturation, MosSaturationFallback, ParameterScope, ParameterValue,
+    PreparedBsim3JunctionModel,
 };
 
 /// Exact physical revision selected within the BSIM3v3.2 source family.
@@ -66,33 +70,107 @@ impl Revision {
 /// its nominal densities. Instances at a given preparation share the same
 /// operating coefficients rather than advancing this state individually.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DepletionState {
+pub struct JunctionState {
     revision: Revision,
-    stored: MosJunctionDepletion,
+    model: Bsim3JunctionModel,
 }
 
 /// A candidate temperature pass. Publish `next` only after the entire model
 /// preparation succeeds; rejected/speculative preparations have no effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DepletionPreparation {
-    pub operating: MosJunctionDepletion,
-    pub next: DepletionState,
+pub struct JunctionPreparation {
+    pub operating: PreparedBsim3JunctionModel,
+    pub next: JunctionState,
 }
 
-impl DepletionState {
+impl JunctionState {
     /// Start a new independent model preparation sequence.
     #[must_use = "the state must be retained for later accepted temperature passes"]
-    pub const fn new(revision: Revision, nominal: MosJunctionDepletion) -> Self {
-        Self {
-            revision,
-            stored: nominal,
+    pub const fn new(revision: Revision, model: Bsim3JunctionModel) -> Self {
+        Self { revision, model }
+    }
+
+    /// Bind native v3.2 junction defaults and explicit model-card setters.
+    ///
+    /// The circuit nominal temperature is absolute Kelvin; explicit TNOM is
+    /// Celsius. Gate-side defaults inherit the corresponding sidewall value.
+    /// Geometry and series resistance are selected separately by the caller.
+    ///
+    /// # Errors
+    /// Wrong family, unrecognized release or invalid nominal temperature.
+    pub fn from_bound(
+        source: &BoundParameters,
+        circuit_nominal_k: f64,
+    ) -> Result<Self, ModelError> {
+        let revision = Revision::from_bound(source)?;
+        let read = |name: &str| -> Result<Option<f64>, ModelError> {
+            let slot = source
+                .variant()
+                .parameter(ParameterScope::Model, name)
+                .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
+                .slot;
+            match source.get_slot(slot) {
+                None => Ok(None),
+                Some(ParameterValue::Real(value)) => Ok(Some(*value)),
+                Some(_) => Err(ModelError::WrongModelScope),
+            }
+        };
+        let real = |name, default| Ok::<_, ModelError>(read(name)?.unwrap_or(default));
+        let nominal_temperature_k =
+            read("tnom")?.map_or(circuit_nominal_k, |celsius| celsius + 273.15);
+        if !nominal_temperature_k.is_finite() || nominal_temperature_k <= 0. {
+            return Err(ModelError::InvalidNominalTemperature);
         }
+        let sidewall_f_per_m = real("cjsw", 5e-10)?;
+        let sidewall_shape = MosDepletionShape {
+            potential_v: real("pbsw", 1.)?,
+            grading: real("mjsw", 0.33)?,
+        };
+        let coefficients = |capacitance, potential| {
+            Ok::<_, ModelError>(MosDepletionTemperatureCoefficients {
+                capacitance_per_k: real(capacitance, 0.)?,
+                potential_v_per_k: real(potential, 0.)?,
+            })
+        };
+        let model = Bsim3JunctionModel {
+            saturation: MosJunctionSaturation {
+                // The native temperature pass clamps negative saturation densities to zero.
+                bottom: MosBottomDensity::PerSquareMetre(real("js", 1e-4)?.max(0.)),
+                sidewall_a_per_m: real("jsw", 0.)?.max(0.),
+                fallback: MosSaturationFallback::ZeroGeometry(1e-14),
+            },
+            depletion: MosJunctionDepletion {
+                bottom: MosBottomDensity::PerSquareMetre(real("cj", 5e-4)?),
+                bottom_shape: MosDepletionShape {
+                    potential_v: real("pb", 1.)?,
+                    grading: real("mj", 0.5)?,
+                },
+                sidewall_f_per_m,
+                sidewall_shape,
+                gate_edge_f_per_m: real("cjswg", sidewall_f_per_m)?,
+                gate_edge_shape: MosDepletionShape {
+                    potential_v: real("pbswg", sidewall_shape.potential_v)?,
+                    grading: real("mjswg", sidewall_shape.grading)?,
+                },
+                fallback_f: 0.,
+            },
+            depletion_temperature: [
+                coefficients("tcj", "tpb")?,
+                coefficients("tcjsw", "tpbsw")?,
+                coefficients("tcjswg", "tpbswg")?,
+            ],
+            nominal_temperature_k,
+            emission_coefficient: real("nj", 1.)?,
+            saturation_temperature_exponent: real("xti", 3.)?,
+            limiting_current_a: real("ijth", 0.1)?,
+        };
+        Ok(Self::new(revision, model))
     }
 
     /// Model-card density readback at the current accepted preparation.
     #[must_use = "these are model storage values, not operating coefficients"]
     pub const fn stored(self) -> MosJunctionDepletion {
-        self.stored
+        self.model.depletion
     }
 
     /// Compute operating junction coefficients using the common Berkeley
@@ -100,25 +178,25 @@ impl DepletionState {
     ///
     /// # Errors
     /// Invalid or nonrepresentable thermal corrections.
-    pub fn prepare(
-        self,
-        thermal: Bsim3JunctionTemperature,
-        coefficients: [MosDepletionTemperatureCoefficients; 3],
-    ) -> Result<DepletionPreparation, ModelError> {
-        let operating = thermal.depletion(self.stored, coefficients)?;
+    pub fn prepare(self, operating_temperature_k: f64) -> Result<JunctionPreparation, ModelError> {
+        let operating = self.model.at_temperature(operating_temperature_k)?;
+        let depletion = operating.depletion();
         let next = if self.revision.accumulates_depletion_temperature() {
             Self {
-                stored: MosJunctionDepletion {
-                    bottom: operating.bottom,
-                    sidewall_f_per_m: operating.sidewall_f_per_m,
-                    gate_edge_f_per_m: operating.gate_edge_f_per_m,
-                    ..self.stored
+                model: Bsim3JunctionModel {
+                    depletion: MosJunctionDepletion {
+                        bottom: depletion.bottom,
+                        sidewall_f_per_m: depletion.sidewall_f_per_m,
+                        gate_edge_f_per_m: depletion.gate_edge_f_per_m,
+                        ..self.model.depletion
+                    },
+                    ..self.model
                 },
                 ..self
             }
         } else {
             self
         };
-        Ok(DepletionPreparation { operating, next })
+        Ok(JunctionPreparation { operating, next })
     }
 }

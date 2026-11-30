@@ -40,8 +40,8 @@ pub use mos_junction::{
     MosJunctionSaturation, MosLinearReverseGeometry, MosLinearReverseJunction,
     MosLinearReverseModel, MosLinearReverseTemperature, MosSaturationFallback, MosSeriesResistance,
     MosSeriesResistanceRule, MosSidewallLengths, MosSidewallRule, PreparedBsim3Junction,
-    PreparedBsim4Junction, PreparedBsim4PhysicalJunction, PreparedMosJunction,
-    PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
+    PreparedBsim3JunctionModel, PreparedBsim4Junction, PreparedBsim4PhysicalJunction,
+    PreparedMosJunction, PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
     mos_abrupt_junction_area_capacitance, mos_resistance_at_temperature, prepare_mos_diffusion,
 };
 

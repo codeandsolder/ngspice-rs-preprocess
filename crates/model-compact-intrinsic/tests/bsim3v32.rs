@@ -1,8 +1,10 @@
 use model_compact_intrinsic::{
-    BoundParameters, Bsim3JunctionTemperature, ModelVariant, MosBottomDensity, MosBottomMeasure,
-    MosDepletionShape, MosDepletionTemperatureCoefficients, MosDiffusionGeometry,
-    MosJunctionDepletion, MosSidewallRule, ParameterScope, ParameterValue,
-    bsim3v32::{DepletionState, Revision},
+    BoundParameters, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, ModelVariant,
+    MosBottomDensity, MosDepletionShape, MosDepletionTemperatureCoefficients,
+    MosDiffusionDimensions, MosDiffusionRule, MosDiffusionTerminal, MosJunctionDepletion,
+    MosJunctionOccurrence, MosJunctionSaturation, MosSaturationFallback, MosSeriesResistance,
+    MosSeriesResistanceRule, MosSidewallRule, ParameterScope, ParameterValue,
+    bsim3v32::{JunctionState, Revision},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -39,6 +41,52 @@ const COEFFICIENTS: [MosDepletionTemperatureCoefficients; 3] = [
         potential_v_per_k: 0.,
     },
 ];
+
+const MODEL: Bsim3JunctionModel = Bsim3JunctionModel {
+    saturation: MosJunctionSaturation {
+        bottom: MosBottomDensity::PerSquareMetre(1e-4),
+        sidewall_a_per_m: 0.,
+        fallback: MosSaturationFallback::ZeroGeometry(1e-14),
+    },
+    depletion: NOMINAL,
+    depletion_temperature: COEFFICIENTS,
+    nominal_temperature_k: 300.15,
+    emission_coefficient: 1.,
+    saturation_temperature_exponent: 3.,
+    limiting_current_a: 0.1,
+};
+const RULES: Bsim3JunctionRules = Bsim3JunctionRules {
+    diffusion: MosDiffusionRule::ExplicitPhysical,
+    sidewall: MosSidewallRule::SplitPerimeter,
+    resistance: MosSeriesResistanceRule::SheetOnly,
+    knee_reference: Bsim3KneeReference::Resolved,
+};
+const fn occurrence(operating_temperature_k: f64) -> MosJunctionOccurrence {
+    MosJunctionOccurrence {
+        dimensions: MosDiffusionDimensions {
+            width_m: 10e-6,
+            width_multiplier: 1.,
+            width_offset_m: 0.,
+            heavy_diffusion_m: 0.,
+        },
+        terminal: MosDiffusionTerminal {
+            area_m2: Some(10e-12),
+            perimeter_m: Some(12e-6),
+            shared: false,
+        },
+        gate_width_m: 10e-6,
+        series: MosSeriesResistance {
+            terminal_resistance: 0.,
+            sheet_resistance_ohm_per_square: 0.,
+            contact_resistance_ohm: 0.,
+            squares: None,
+            default_squares: 1.,
+            light_path_m: 0.,
+        },
+        resistance_temperature_per_k: 0.,
+        operating_temperature_k,
+    }
+}
 
 fn close(actual: f64, expected: f64) {
     assert!(
@@ -87,34 +135,48 @@ fn junction_temperature_sequence_matches_native() -> TestResult {
         Revision::V323,
         Revision::V324,
     ] {
-        let mut state = DepletionState::new(revision, NOMINAL);
+        let version = match revision {
+            Revision::V320 => "3.2",
+            Revision::V322 => "3.2.2",
+            Revision::V323 => "3.2.3",
+            Revision::V324 => "3.2.4",
+        };
+        let bound = BoundParameters::bind(
+            ModelVariant::Bsim3V32,
+            ParameterScope::Model,
+            [
+                ("version", ParameterValue::Text(version.to_owned())),
+                ("tnom", ParameterValue::Real(27.)),
+                ("cj", ParameterValue::Real(1e-3)),
+                ("cjsw", ParameterValue::Real(2e-10)),
+                ("cjswg", ParameterValue::Real(3e-10)),
+                ("tcj", ParameterValue::Real(0.001)),
+                ("tcjsw", ParameterValue::Real(0.002)),
+                ("tcjswg", ParameterValue::Real(0.003)),
+            ],
+        )?;
+        let mut state = JunctionState::from_bound(&bound, 300.15)?;
         for (index, temp) in [300.15, 350.15, 300.15].into_iter().enumerate() {
-            let result = state.prepare(
-                Bsim3JunctionTemperature::new(300.15, temp, 1., 3.)?,
-                COEFFICIENTS,
-            )?;
+            let result = state.prepare(temp)?;
             let elevated =
                 index == 1 || (index == 2 && revision.accumulates_depletion_temperature());
             let expected = if elevated {
-                [1.324_800_029_080_507_6e-14, 1.378_091_158_748_286_1e-14]
+                [1.324_800_029_080_507_6e-14, 1.378_091_158_748_286e-14]
             } else {
                 [1.233_017_685_400_980_6e-14, 1.282_935_210_360_607_1e-14]
             };
-            let components = result.operating.prepare(
-                MosDiffusionGeometry {
-                    bottom: MosBottomMeasure::AreaM2(10e-12),
-                    perimeter_m: 12e-6,
-                },
-                MosSidewallRule::SplitPerimeter,
-                10e-6,
-            )?;
+            let terminal = result.operating.prepare(RULES, occurrence(temp))?;
             for (voltage, expected) in [-0.2, -0.1].into_iter().zip(expected) {
-                let mut capacitance = 0.;
-                for component in components {
-                    capacitance += component.evaluate(voltage)?.capacitance_f;
-                }
-                close(capacitance, expected);
+                close(terminal.evaluate(voltage)?.capacitance_f, expected);
             }
+            // Every terminal shares the same temperature pass without advancing model state.
+            assert_eq!(terminal, result.operating.prepare(RULES, occurrence(temp))?);
+            assert!(
+                result
+                    .operating
+                    .prepare(RULES, occurrence(temp + 1.))
+                    .is_err()
+            );
             let stored_elevated = index != 0 && revision.accumulates_depletion_temperature();
             let expected_cj = if stored_elevated { 1.05e-3 } else { 1e-3 };
             let MosBottomDensity::PerSquareMetre(cj) = result.next.stored().bottom else {
@@ -137,21 +199,102 @@ fn junction_temperature_sequence_matches_native() -> TestResult {
 
 #[test]
 fn rejected_preparation_does_not_advance_and_potentials_do_not_accumulate() -> TestResult {
-    let state = DepletionState::new(Revision::V322, NOMINAL);
-    let mut coefficients = COEFFICIENTS;
-    coefficients[0].potential_v_per_k = 0.001;
-    let thermal = Bsim3JunctionTemperature::new(300.15, 350.15, 1., 3.)?;
-    let candidate = state.prepare(thermal, coefficients)?;
+    let mut model = MODEL;
+    model.depletion_temperature[0].potential_v_per_k = 0.001;
+    let state = JunctionState::new(Revision::V322, model);
+    let candidate = state.prepare(350.15)?;
     assert_eq!(state.stored(), NOMINAL);
-    let accepted = candidate.next.prepare(thermal, coefficients)?;
-    close(candidate.operating.bottom_shape.potential_v, 0.95);
-    close(accepted.operating.bottom_shape.potential_v, 0.95);
-    let MosBottomDensity::PerSquareMetre(cj) = accepted.operating.bottom else {
+    let accepted = candidate.next.prepare(350.15)?;
+    close(
+        candidate.operating.depletion().bottom_shape.potential_v,
+        0.95,
+    );
+    close(
+        accepted.operating.depletion().bottom_shape.potential_v,
+        0.95,
+    );
+    let MosBottomDensity::PerSquareMetre(cj) = accepted.operating.depletion().bottom else {
         return Err("incorrect density units".into());
     };
     close(cj, 1.1025e-3);
-    coefficients[2].capacitance_per_k = f64::NAN;
-    assert!(state.prepare(thermal, coefficients).is_err());
+    assert!(state.prepare(f64::NAN).is_err());
     assert_eq!(state.stored(), NOMINAL);
+    Ok(())
+}
+
+#[test]
+fn native_dependent_defaults_and_explicit_zero() -> TestResult {
+    let bound = BoundParameters::bind(
+        ModelVariant::Bsim3V32,
+        ParameterScope::Model,
+        [
+            ("cjsw", ParameterValue::Real(3e-10)),
+            ("pbsw", ParameterValue::Real(0.8)),
+            ("mjsw", ParameterValue::Real(0.4)),
+            ("cjswg", ParameterValue::Real(0.)),
+        ],
+    )?;
+    let state = JunctionState::from_bound(&bound, 300.15)?;
+    let stored = state.stored();
+    assert_eq!(stored.bottom, MosBottomDensity::PerSquareMetre(5e-4));
+    assert_eq!(stored.gate_edge_shape, stored.sidewall_shape);
+    assert_eq!(stored.gate_edge_f_per_m.to_bits(), 0_f64.to_bits());
+    let defaulted = BoundParameters::bind(ModelVariant::Bsim3V32, ParameterScope::Model, [])?;
+    let defaulted = JunctionState::from_bound(&defaulted, 300.15)?.stored();
+    close(defaulted.gate_edge_f_per_m, defaulted.sidewall_f_per_m);
+    Ok(())
+}
+
+#[test]
+fn native_forward_knee_and_storage_at_all_revisions() -> TestResult {
+    for revision in [
+        Revision::V320,
+        Revision::V322,
+        Revision::V323,
+        Revision::V324,
+    ] {
+        let model = Bsim3JunctionModel {
+            saturation: MosJunctionSaturation {
+                bottom: MosBottomDensity::PerSquareMetre(0.1),
+                sidewall_a_per_m: 2e-8,
+                ..MODEL.saturation
+            },
+            limiting_current_a: 1e-5,
+            ..MODEL
+        };
+        let mut state = JunctionState::new(revision, model);
+        for (index, temperature) in [300.15, 350.15, 300.15].into_iter().enumerate() {
+            let preparation = state.prepare(temperature)?;
+            let terminal = preparation
+                .operating
+                .prepare(RULES, occurrence(temperature))?;
+            let (currents, conductance) = if index == 1 {
+                (
+                    [8.755_663_335_174_663e-5, 1.207_040_564_814_721_2e-4],
+                    3.314_742_312_972_549e-4,
+                )
+            } else {
+                (
+                    [4.428_766_420_552_450_2e-5, 8.295_116_978_125_225e-5],
+                    3.866_350_557_572_775_7e-4,
+                )
+            };
+            let capacitances =
+                if index == 1 || (index == 2 && revision.accumulates_depletion_temperature()) {
+                    [1.765_685e-14, 1.831_022e-14]
+                } else {
+                    [1.646_1e-14, 1.707_32e-14]
+                };
+            for ((voltage, current), capacitance) in
+                [0.5, 0.6].into_iter().zip(currents).zip(capacitances)
+            {
+                let point = terminal.evaluate(voltage)?;
+                close(point.current_a, current);
+                close(point.conductance_s, conductance);
+                close(point.capacitance_f, capacitance);
+            }
+            state = preparation.next;
+        }
+    }
     Ok(())
 }
