@@ -813,7 +813,7 @@ pub struct MappedSource {
 
 impl ModelSelection {
     /// Whether this selection uses the HSPICE BSIM3 source preparation laws.
-    #[must_use]
+    #[must_use = "the selected family determines whether MOS preparation is required"]
     pub const fn is_hspice_bsim3(&self) -> bool {
         matches!(
             self.mapping.device,
