@@ -108,14 +108,17 @@ The DC, channel charge, overlap and prepared junction equations are shared
 with scalar evaluation. Taylor coefficients of local partial derivatives
 are propagated through the same constitutive equations, with physical
 one-sided derivatives where the reference Newton or AC stamps use a special
-convention. Static-only modes, disabled XPART and NQS do not advertise
-Taylor capability. External series resistors contribute linear current and
+convention. Static-only modes and disabled XPART do not advertise Taylor
+capability. Dynamic NQS includes the independent signed deficit germ and
+all state/terminal cross-Jacobians. ACNQSMOD-only storage remains QS; the
+frequency-specific AC law is not a time germ. External series resistors contribute linear current and
 constant conductance, not stored charge.
 
 Executed guard sites include electrostatics and transport (1–24), the
 charge-overdrive branches (80–82), earlier charge laws (100–107), charge
 thickness (120–124), overlap (150–151) and drain/source junction continuations
-(160–166). Analytically equivalent numerical rearrangements are not separate
+(160–166), NQS drift sign (180), and active nonsymmetric mobile-charge
+partition sign/magnitude (181–182). Analytically equivalent numerical rearrangements are not separate
 physical surfaces. Near a guard, series reconstruction must remain on the
 selected local branch; a valid Taylor series does not guarantee a large
 convergence radius, especially near pinch-off at zero drain bias.

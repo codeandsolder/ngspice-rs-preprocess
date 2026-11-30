@@ -21,7 +21,7 @@ pub const NQS_STATE_SCALE: f64 = 1e-9;
 
 /// Physical F/Q and Jacobians in D/G/S/B/deficit order, including multiplicity.
 /// The final row is an internal relaxation equation, not electrical KCL.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NqsPoint<S = f64> {
     pub current: [S; 5],
     pub charge: [S; 5],
@@ -125,15 +125,13 @@ fn partition<S: Scalar>(
     let q = charge.qinv;
     let negative = guards.select(181, GuardPredicate::Less, q, S::constant(0.), true);
     let magnitude = if negative { -q } else { q };
-    if !guards.select(
+    if guards.select(
         182,
         GuardPredicate::Greater,
         magnitude,
         S::constant(1e-5 * cox_wl),
         true,
     ) {
-        (S::constant(small_charge_partition), [S::constant(0.); 4])
-    } else {
         let fraction = charge.qdrn / q;
         let [gate, drain, bulk] = std::array::from_fn(|j| {
             let q_gradient = charge.qinv_gradient[j];
@@ -141,6 +139,8 @@ fn partition<S: Scalar>(
             (-fraction).mul_add(q_gradient, drain_gradient).scale(sign) / q
         });
         (fraction, oriented_gradient(orientation, drain, gate, bulk))
+    } else {
+        (S::constant(small_charge_partition), [S::constant(0.); 4])
     }
 }
 
@@ -209,7 +209,7 @@ impl PreparedInstance {
     pub fn nqs_taylor(
         &self,
         voltage: &[Series; 4],
-        deficit: Series,
+        deficit: &Series,
         gmin: f64,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<NqsPoint<Series>> {
@@ -226,7 +226,7 @@ impl PreparedInstance {
             setup: &self.setup,
         }
         .evaluate_law::<Series, true>(&dc, bias, junctions, guards)?;
-        self.nqs_from_sample(bias, &dc, &charge, deficit, guards)
+        self.nqs_from_sample(bias, &dc, &charge, *deficit, guards)
     }
 
     fn nqs_from_sample<S: Scalar>(

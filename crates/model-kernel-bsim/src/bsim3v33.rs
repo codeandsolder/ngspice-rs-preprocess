@@ -381,7 +381,7 @@ impl Kernel for Bsim3V33Kernel {
                 .physical
                 .nqs_taylor(
                     &voltage,
-                    input.coordinate(width, deficit)?,
+                    &input.coordinate(width, deficit)?,
                     prepared.gmin,
                     &mut guards,
                 )
