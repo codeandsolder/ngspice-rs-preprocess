@@ -93,3 +93,32 @@ three CAPMOD values, three XPART regimes, two temperatures, both polarities,
 four signed drain biases and two frequencies) pass. All four series layouts
 are covered for each native quasi-static CAPMOD. The complete BSIM3 artifact
 suite passes 14 tests.
+
+### NQS qualification witnesses
+
+`bsim3v33-nqs-ac-ngspice47.txt` is generated independently with
+`.github/scripts/generate_bsim3v33_nqs_oracle.py`, using the native ngspice-47
+executable. The matrix contains all four NQSMOD/ACNQSMOD combinations,
+NMOS/PMOS, forward/inverse drain bias, four independent terminal excitations,
+and 1 MHz, 1 GHz and 1 THz frequencies. These are supply currents with the
+same sign convention as the existing DC/AC fixture, not intrinsic C asks.
+
+The native `b3ld.c` charge-deficit equation uses
+`qcheq = -(qbulk + qgate)` from the mode-selected intrinsic charge before
+overlap adjustment. In model-normalized coordinates, with `z = qdef * 1e-9`,
+the state residual is `rate*z + d(z-qcheq)/dt`, where
+`rate = abs(tconst*qcheq) + 16*u0temp*vtm/leffCV^2`. The terminal relaxation
+currents are `rate*z` times drain and source partition fractions and minus
+that current at the gate. The source/drain fractions sum to one; use the
+intrinsic drain fraction in forward mode and intrinsic source fraction in
+inverse mode. Native small-charge fallback is selected at
+`abs(qcheq) <= 1e-5*CoxWL` (XPART below/equal/above 0.5 selects 0.4/0.5/0).
+When transient NQS is enabled, terminal stored charge retains overlap and
+junction storage rather than duplicating the equilibrating channel charge.
+
+`b3acld.c` with ACNQSMOD enabled instead filters channel conductances and
+intrinsic drain/source charge response by `1/(1+j*omega/rate)` and reconstructs
+the gate response using the unfiltered bulk response. This must not be
+substituted by the transient charge-deficit equation alone. The fixture is a
+first independent AC witness; the augmented state implementation and separate
+transient trajectory qualification remain outstanding.
