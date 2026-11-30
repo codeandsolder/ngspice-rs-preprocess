@@ -6,12 +6,14 @@
 //! they are not physical parameters.
 
 use super::{
-    Bsim3JunctionTemperature, MosDepletionComponent, MosDepletionTemperatureCoefficients,
-    MosDiffusionRule, MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint,
-    MosJunctionSaturation, MosSaturationFallback, MosSeriesResistanceRule, MosSidewallRule, finite,
-    nonnegative, positive, prepare_mos_diffusion,
+    Bsim3JunctionTemperature, MosDepletionComponent, MosDepletionPoint,
+    MosDepletionTemperatureCoefficients, MosDiffusionRule, MosJunctionDepletion,
+    MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation, MosSaturationFallback,
+    MosSeriesResistanceRule, MosSidewallRule, depletion_law, finite, finite_law, nonnegative,
+    nonnegative_law, positive, prepare_mos_diffusion,
 };
 use crate::ModelError;
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ForwardKnee {
@@ -88,35 +90,53 @@ impl Bsim3BerkeleyJunction {
         self.knee
     }
 
-    fn conduction(self, voltage_v: f64) -> (f64, f64) {
+    fn conduction<S: Scalar>(
+        self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
         let saturation = self.saturation_current_a;
         if saturation == 0. {
-            return (0., 0.);
+            return (S::constant(0.), S::constant(0.));
         }
         if let Some(knee) = self.knee
-            && voltage_v >= knee.voltage_v
+            && !guards.select(
+                site,
+                GuardPredicate::Less,
+                voltage_v,
+                S::constant(knee.voltage_v),
+                true,
+            )
         {
             return (
-                knee.conductance_s
-                    .mul_add(voltage_v - knee.voltage_v, knee.current_a),
-                knee.conductance_s,
+                S::constant(knee.conductance_s).mul_add(
+                    voltage_v.offset(-knee.voltage_v),
+                    S::constant(knee.current_a),
+                ),
+                S::constant(knee.conductance_s),
             );
         }
-        let exponent = voltage_v / self.emission_thermal_voltage_v;
-        let exponential = exponent.exp();
-        // Avoid both forward overflow for tiny Is and cancellation of reverse
-        // conductance in the limit I -> -Is.
-        let weighted = if exponential.is_finite() && exponential > 0. {
+        let exponent = voltage_v / S::constant(self.emission_thermal_voltage_v);
+        let constant = exponent.value();
+        let exponential = constant.exp();
+        // Avoid unweighted overflow and reverse cancellation. Seed the
+        // actual weighted exponential, rather than forming exp(germ) first.
+        let weighted_value = if exponential.is_finite() && exponential > 0. {
             saturation * exponential
         } else {
-            (saturation.ln() + exponent).exp()
+            (saturation.ln() + constant).exp()
         };
-        let current = if exponent.abs() < 0.5 {
-            saturation * exponent.exp_m1()
+        let current = if constant.abs() < 0.5 {
+            saturation * constant.exp_m1()
         } else {
-            weighted - saturation
+            weighted_value - saturation
         };
-        (current, weighted / self.emission_thermal_voltage_v)
+        let weighted = exponent.exp_with_value(weighted_value);
+        (
+            weighted.with_value(current),
+            weighted / S::constant(self.emission_thermal_voltage_v),
+        )
     }
 
     /// Evaluate conduction and the supplied depletion contributions. No diffusion
@@ -129,20 +149,33 @@ impl Bsim3BerkeleyJunction {
         voltage_v: f64,
         depletion: &[MosDepletionComponent],
     ) -> Result<MosJunctionPoint, ModelError> {
-        finite(voltage_v, "BSIM3 junction voltage")?;
-        let (current, conductance) = self.conduction(voltage_v);
-        let mut charge = 0.;
-        let mut capacitance = 0.;
-        for component in depletion {
-            let point = component.evaluate(voltage_v)?;
-            charge += point.charge_c;
-            capacitance += point.capacitance_f;
-        }
+        self.evaluate_law(voltage_v, depletion, 0, &mut GuardRecorder::disabled())
+    }
+
+    fn evaluate_law<S: Scalar>(
+        self,
+        voltage_v: S,
+        depletion: &[MosDepletionComponent],
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        finite_law(voltage_v, "BSIM3 junction voltage")?;
+        let (current, conductance) = self.conduction(voltage_v, site, guards);
+        let stored = depletion_law(
+            voltage_v,
+            depletion,
+            MosDepletionPoint {
+                charge_c: S::constant(0.),
+                capacitance_f: S::constant(0.),
+            },
+            site + 2,
+            guards,
+        )?;
         Ok(MosJunctionPoint {
-            current_a: finite(current, "BSIM3 junction current")?,
-            conductance_s: nonnegative(conductance, "BSIM3 junction conductance")?,
-            charge_c: finite(charge, "BSIM3 junction charge")?,
-            capacitance_f: nonnegative(capacitance, "BSIM3 junction capacitance")?,
+            current_a: finite_law(current, "BSIM3 junction current")?,
+            conductance_s: nonnegative_law(conductance, "BSIM3 junction conductance")?,
+            charge_c: finite_law(stored.charge_c, "BSIM3 junction charge")?,
+            capacitance_f: nonnegative_law(stored.capacitance_f, "BSIM3 junction capacitance")?,
         })
     }
 }
@@ -273,6 +306,16 @@ impl PreparedBsim3Junction {
     /// # Errors
     /// Nonfinite bias or nonrepresentable physical output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
-        self.conduction.evaluate(voltage_v, &self.depletion)
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    pub(super) fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        self.conduction
+            .evaluate_law(voltage_v, &self.depletion, site, guards)
     }
 }

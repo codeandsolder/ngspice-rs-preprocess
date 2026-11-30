@@ -27,6 +27,11 @@ use super::{Error, Result};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 use std::cmp::Ordering;
 
+mod electrostatics;
+mod geometry;
+use electrostatics::Electrostatics;
+use geometry::TransportGeometry;
+
 const EXP_THRESHOLD: f64 = 34.0;
 const MIN_EXP: f64 = 1.713_908_431e-15;
 const MAX_EXP: f64 = 5.834_617_425e14;
@@ -36,13 +41,13 @@ const CHARGE_Q: f64 = 1.602_19e-19;
 /// Terminal bias applied to the intrinsic device (the `dNodePrime`/
 /// `sNodePrime` reference C uses), already multiplied by the model polarity.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bias {
+pub struct Bias<S = f64> {
     /// Body-source voltage.
-    pub vbs: f64,
+    pub vbs: S,
     /// Gate-source voltage.
-    pub vgs: f64,
+    pub vgs: S,
     /// Drain-source voltage.
-    pub vds: f64,
+    pub vds: S,
 }
 
 /// Bias-dependent intermediates `b3ld.c` computes before the charge block and
@@ -261,13 +266,9 @@ impl DcModel<'_> {
         let p = self.setup;
         let m = self.model;
         let t = self.temperature;
-        let type_ = f64::from(p.polarity);
         let cox = m.oxide_capacitance;
         let tox = m.values.tox.value;
         let vtm = t.vtm;
-        let temp = t.temp;
-        let tnom = t.tnom;
-        let factor1 = t.factor1;
 
         let gbs = source.conductance_s + gmin;
         let gbd = drain.conductance_s + gmin;
@@ -281,358 +282,52 @@ impl DcModel<'_> {
             (-1, -bias.vds, bias.vgs - bias.vds, bias.vbs - bias.vds)
         };
 
-        // Body-effect and depletion charge.
         let phi = p.derived.phi;
-        let BodySurface {
+        let leff = p.leff;
+        let electrostatics =
+            self.electrostatics(Bias { vbs, vgs, vds }, &mut GuardRecorder::disabled());
+        let TransportGeometry {
+            weff,
+            dweff_dvg,
+            dweff_dvb,
+            rds,
+            drds_dvg,
+            drds_dvb,
+            abulk0,
+            dabulk0_dvb,
+            abulk,
+            dabulk_dvg,
+            dabulk_dvb,
+            noise_abulk,
+            ueff,
+            dueff_dvg,
+            dueff_dvd,
+            dueff_dvb,
+        } = self.transport_geometry(&electrostatics, &mut GuardRecorder::disabled());
+        let Electrostatics {
             vbseff,
             dvbseff_dvb,
             phis,
             dphis_dvb,
             sqrt_phis,
             dsqrt_phis_dvb,
-        } = body_surface(
-            vbs,
-            p.derived.vbsc,
-            phi,
-            p.derived.phis3,
-            &mut GuardRecorder::disabled(),
-        );
-        let xdep = p.derived.xdep0 * sqrt_phis / p.derived.sqrtphi;
-        let dxdep_dvb = (p.derived.xdep0 / p.derived.sqrtphi) * dsqrt_phis_dvb;
-
-        let leff = p.leff;
-        let v0 = p.derived.vbi - phi;
-        let t3 = xdep.sqrt();
-
-        // dvt2 body-bias dependence of the threshold.
-        let (t1, t2) = {
-            let t0 = p.binned.dvt2 * vbseff;
-            if t0 >= -0.5 {
-                (1.0 + t0, p.binned.dvt2)
-            } else {
-                let t4 = 1.0 / 8.0f64.mul_add(t0, 3.0);
-                (3.0f64.mul_add(t0, 1.0) * t4, p.binned.dvt2 * t4 * t4)
-            }
-        };
-        let lt1 = factor1 * t3 * t1;
-        let dlt1_dvb = factor1 * t3.mul_add(t2, 0.5 / t3 * t1 * dxdep_dvb);
-        let (t1, t2) = {
-            let t0 = p.binned.dvt2w * vbseff;
-            if t0 >= -0.5 {
-                (1.0 + t0, p.binned.dvt2w)
-            } else {
-                let t4 = 1.0 / 8.0f64.mul_add(t0, 3.0);
-                (3.0f64.mul_add(t0, 1.0) * t4, p.binned.dvt2w * t4 * t4)
-            }
-        };
-        let ltw = factor1 * t3 * t1;
-        let dltw_dvb = factor1 * t3.mul_add(t2, 0.5 / t3 * t1 * dxdep_dvb);
-
-        // Narrow/short-channel threshold shifts.
-        let (theta0, dtheta0_dvb) = {
-            let t0 = -0.5 * p.binned.dvt1 * leff / lt1;
-            if t0 > -EXP_THRESHOLD {
-                let t1 = t0.exp();
-                let dt1_dvb = -t0 / lt1 * t1 * dlt1_dvb;
-                (
-                    t1 * 2.0f64.mul_add(t1, 1.0),
-                    4.0f64.mul_add(t1, 1.0) * dt1_dvb,
-                )
-            } else {
-                let t1 = MIN_EXP;
-                (t1 * 2.0f64.mul_add(t1, 1.0), 0.0)
-            }
-        };
-        let thetavth = p.binned.dvt0 * theta0;
-        let delt_vth = thetavth * v0;
-        let ddelt_vth_dvb = p.binned.dvt0 * dtheta0_dvb * v0;
-
-        let (t2w, dt2w_dvb) = {
-            let t0 = -0.5 * p.binned.dvt1w * p.weff * leff / ltw;
-            if t0 > -EXP_THRESHOLD {
-                let t1 = t0.exp();
-                let dt1_dvb = -t0 / ltw * t1 * dltw_dvb;
-                (
-                    t1 * 2.0f64.mul_add(t1, 1.0),
-                    4.0f64.mul_add(t1, 1.0) * dt1_dvb,
-                )
-            } else {
-                let t1 = MIN_EXP;
-                (t1 * 2.0f64.mul_add(t1, 1.0), 0.0)
-            }
-        };
-        let t0 = p.binned.dvt0w * t2w;
-        let t2 = t0 * v0;
-        let dt2_dvb = p.binned.dvt0w * dt2w_dvb * v0;
-
-        let temp_ratio = (temp - tnom) / tnom;
-        let length_ratio = p.binned.nlx / leff;
-        let root_offset = length_ratio / ((1.0 + length_ratio).sqrt() + 1.0);
-        let t1 = p
-            .binned
-            .kt2
-            .mul_add(vbseff, p.binned.kt1 + p.binned.kt1l / leff)
-            .mul_add(temp_ratio, p.derived.k1ox * root_offset * p.derived.sqrtphi);
-        let effective_width_offset = p.weff + p.binned.w0;
-        let tmp2 = tox * phi / effective_width_offset;
-
-        let t3eta = p.binned.etab.mul_add(vbseff, p.binned.eta0);
-        let (t3eta, t4) = if t3eta < 1.0e-4 {
-            let t9 = 1.0 / 2.0e4f64.mul_add(-t3eta, 3.0);
-            ((2.0e-4 - t3eta) * t9, t9 * t9)
-        } else {
-            (t3eta, 1.0)
-        };
-        let ddibl_sft_dvd = t3eta * p.derived.theta0vb0;
-        let dibl_sft = ddibl_sft_dvd * vds;
-
-        // `here->BSIM3vth0` is the instance value after DELVTO.
-        let vth = p.binned.k3b.mul_add(vbseff, p.binned.k3).mul_add(
-            tmp2,
-            p.derived.k2ox.mul_add(
-                -vbseff,
-                p.derived.k1ox.mul_add(
-                    sqrt_phis,
-                    p.binned.k1.mul_add(-p.derived.sqrtphi, type_ * p.vth0),
-                ),
-            ) - delt_vth
-                - t2,
-        ) + t1
-            - dibl_sft;
+            thetavth,
+            vth,
+            dvth_dvb,
+            dvth_dvd,
+            n,
+            dn_dvb,
+            dn_dvd,
+            vgs_eff,
+            dvgseff_dvg,
+            vgst,
+            vgsteff,
+            dvgsteff_dvg,
+            dvgsteff_dvd,
+            dvgsteff_dvb,
+            ..
+        } = electrostatics;
         let von = vth;
-        let dvth_dvb = p.binned.kt2.mul_add(
-            temp_ratio,
-            (p.binned.etab * vds * p.derived.theta0vb0).mul_add(
-                -t4,
-                p.binned.k3b.mul_add(
-                    tmp2,
-                    p.derived.k1ox.mul_add(dsqrt_phis_dvb, -p.derived.k2ox)
-                        - ddelt_vth_dvb
-                        - dt2_dvb,
-                ),
-            ),
-        );
-        let dvth_dvd = -ddibl_sft_dvd;
-
-        // Subthreshold slope factor n.
-        let tmp2n = p.binned.nfactor * EPS_SI / xdep;
-        let tmp3n = p
-            .binned
-            .cdscd
-            .mul_add(vds, p.binned.cdscb.mul_add(vbseff, p.binned.cdsc));
-        let tmp4 = (tmp3n.mul_add(theta0, tmp2n) + p.binned.cit) / cox;
-        let (n, dn_dvb, dn_dvd) = if tmp4 >= -0.5 {
-            (
-                1.0 + tmp4,
-                p.binned.cdscb.mul_add(
-                    theta0,
-                    tmp3n.mul_add(dtheta0_dvb, -tmp2n / xdep * dxdep_dvb),
-                ) / cox,
-                p.binned.cdscd * theta0 / cox,
-            )
-        } else {
-            let t0 = 1.0 / 8.0f64.mul_add(tmp4, 3.0);
-            let factor = t0 * t0;
-            (
-                3.0f64.mul_add(tmp4, 1.0) * t0,
-                p.binned.cdscb.mul_add(
-                    theta0,
-                    tmp3n.mul_add(dtheta0_dvb, -tmp2n / xdep * dxdep_dvb),
-                ) / cox
-                    * factor,
-                p.binned.cdscd * theta0 / cox * factor,
-            )
-        };
-
-        // Poly-gate depletion.
-        let t0 = p.vfb + phi;
-        let (vgs_eff, dvgseff_dvg) =
-            if p.binned.ngate > 1.0e18 && p.binned.ngate < 1.0e25 && vgs > t0 {
-                let t1 = 1.0e6 * CHARGE_Q * EPS_SI * p.binned.ngate / (cox * cox);
-                let t4 = (1.0 + 2.0 * (vgs - t0) / t1).sqrt();
-                // Rationalize both subtractive square-root differences.
-                let t2 = 2.0 * (vgs - t0) / (t4 + 1.0);
-                let t3 = 0.5 * t2 * t2 / t1;
-                let t7 = 1.07 - t3;
-                let t6 = t7.mul_add(t7, 0.224).sqrt();
-                let t5 = 2.24 * t3 / (2.24 - t7 + t6);
-                (
-                    vgs - t5,
-                    (0.5 * t2 / (t1 * t4)).mul_add(-(1.0 + t7 / t6), 1.0),
-                )
-            } else {
-                (vgs, 1.0)
-            };
-        let vgst = vgs_eff - vth;
-
-        // Effective gate overdrive (Vgsteff), with C's three regimes.
-        let t10 = 2.0 * n * vtm;
-        let vgst_nvt = vgst / t10;
-        let exp_arg = 2.0f64.mul_add(p.binned.voff, -vgst) / t10;
-        let (vgsteff, mut dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb);
-        if vgst_nvt > EXP_THRESHOLD {
-            vgsteff = vgst;
-            dvgsteff_dvg = dvgseff_dvg;
-            dvgsteff_dvd = -dvth_dvd;
-            dvgsteff_dvb = -dvth_dvb;
-        } else if exp_arg > EXP_THRESHOLD {
-            let t0 = (vgst - p.binned.voff) / (n * vtm);
-            let exp_vgst = t0.exp();
-            vgsteff = vtm * p.derived.cdep0 / cox * exp_vgst;
-            dvgsteff_dvg = vgsteff / (n * vtm);
-            dvgsteff_dvd = -dvgsteff_dvg * (t0 * vtm).mul_add(dn_dvd, dvth_dvd);
-            dvgsteff_dvb = -dvgsteff_dvg * (t0 * vtm).mul_add(dn_dvb, dvth_dvb);
-            dvgsteff_dvg *= dvgseff_dvg;
-        } else {
-            let exp_vgst = vgst_nvt.exp();
-            let t1 = t10 * exp_vgst.ln_1p();
-            let dt1_dvg = exp_vgst / (1.0 + exp_vgst);
-            let dt1_dvb = (t1 / n).mul_add(dn_dvb, -dt1_dvg * (vgst / n).mul_add(dn_dvb, dvth_dvb));
-            let dt1_dvd = (t1 / n).mul_add(dn_dvd, -dt1_dvg * (vgst / n).mul_add(dn_dvd, dvth_dvd));
-
-            let dt2_dvg = -cox / (vtm * p.derived.cdep0) * exp_arg.exp();
-            let t2v = t10.mul_add(-dt2_dvg, 1.0);
-            let dt2_dvd = ((t2v - 1.0) / n).mul_add(
-                dn_dvd,
-                -dt2_dvg * (2.0 * vtm * exp_arg).mul_add(-dn_dvd, dvth_dvd),
-            );
-            let dt2_dvb = ((t2v - 1.0) / n).mul_add(
-                dn_dvb,
-                -dt2_dvg * (2.0 * vtm * exp_arg).mul_add(-dn_dvb, dvth_dvb),
-            );
-
-            vgsteff = t1 / t2v;
-            let t3 = t2v * t2v;
-            dvgsteff_dvg = t1.mul_add(-dt2_dvg, t2v * dt1_dvg) / t3 * dvgseff_dvg;
-            dvgsteff_dvd = t1.mul_add(-dt2_dvd, t2v * dt1_dvd) / t3;
-            dvgsteff_dvb = t1.mul_add(-dt2_dvb, t2v * dt1_dvb) / t3;
-        }
-
-        // Effective channel width.
-        let t9 = sqrt_phis - p.derived.sqrtphi;
-        let mut weff = 2.0f64.mul_add(-p.binned.dwb.mul_add(t9, p.binned.dwg * vgsteff), p.weff);
-        let mut dweff_dvg = -2.0 * p.binned.dwg;
-        let mut dweff_dvb = -2.0 * p.binned.dwb * dsqrt_phis_dvb;
-        if weff < 2.0e-8 {
-            let t0 = 1.0 / 2.0f64.mul_add(-weff, 6.0e-8);
-            weff = 2.0e-8 * (4.0e-8 - weff) * t0;
-            let factor = t0 * t0 * 4.0e-16;
-            dweff_dvg *= factor;
-            dweff_dvb *= factor;
-        }
-
-        // Series resistance.
-        let t0 = p.binned.prwb.mul_add(t9, p.binned.prwg * vgsteff);
-        let (rds, drds_dvg, drds_dvb) = if t0 >= -0.9 {
-            (
-                p.thermal.rds0 * (1.0 + t0),
-                p.thermal.rds0 * p.binned.prwg,
-                p.thermal.rds0 * p.binned.prwb * dsqrt_phis_dvb,
-            )
-        } else {
-            let t1 = 1.0 / 20.0f64.mul_add(t0, 17.0);
-            let t1s = t1 * t1;
-            (
-                p.thermal.rds0 * (0.8 + t0) * t1,
-                p.thermal.rds0 * p.binned.prwg * t1s,
-                p.thermal.rds0 * p.binned.prwb * dsqrt_phis_dvb * t1s,
-            )
-        };
-
-        // Bulk-charge factor.
-        let t1 = 0.5 * p.derived.k1ox / sqrt_phis;
-        let dt1_dvb = -t1 / sqrt_phis * dsqrt_phis_dvb;
-        let t9 = (p.binned.xj * xdep).sqrt();
-        let tmp1 = 2.0f64.mul_add(t9, leff);
-        let t5 = leff / tmp1;
-        let tmp2a = p.binned.a0 * t5;
-        let tmp3a = p.weff + p.binned.b1;
-        let tmp4a = p.binned.b0 / tmp3a;
-        let t2a = tmp2a + tmp4a;
-        let dt2_dvb = -t9 / tmp1 / xdep * dxdep_dvb;
-        let t6 = t5 * t5;
-        let t7 = t5 * t6;
-        let mut abulk0 = t1.mul_add(t2a, 1.0);
-        let mut dabulk0_dvb = t2a.mul_add(dt1_dvb, t1 * tmp2a * dt2_dvb);
-        let t8 = p.binned.ags * p.binned.a0 * t7;
-        let mut dabulk_dvg = -t1 * t8;
-        let mut abulk = dabulk_dvg.mul_add(vgsteff, abulk0);
-        let mut dabulk_dvb =
-            (t8 * vgsteff).mul_add(-(3.0 * t1).mul_add(dt2_dvb, dt1_dvb), dabulk0_dvb);
-        if abulk0 < 0.1 {
-            let t9c = 1.0 / 20.0f64.mul_add(-abulk0, 3.0);
-            abulk0 = (0.2 - abulk0) * t9c;
-            dabulk0_dvb *= t9c * t9c;
-        }
-        if abulk < 0.1 {
-            let t9c = 1.0 / 20.0f64.mul_add(-abulk, 3.0);
-            abulk = (0.2 - abulk) * t9c;
-            let t10c = t9c * t9c;
-            dabulk_dvb *= t10c;
-            dabulk_dvg *= t10c;
-        }
-        let noise_abulk = abulk;
-        let t2k = p.binned.keta * vbseff;
-        let (t0k, dt0_dvb) = if t2k >= -0.9 {
-            let t0k = 1.0 / (1.0 + t2k);
-            (t0k, -p.binned.keta * t0k * t0k)
-        } else {
-            let t1k = 1.0 / (0.8 + t2k);
-            (20.0f64.mul_add(t2k, 17.0) * t1k, -p.binned.keta * t1k * t1k)
-        };
-        dabulk_dvg *= t0k;
-        dabulk_dvb = abulk.mul_add(dt0_dvb, dabulk_dvb * t0k);
-        dabulk0_dvb = abulk0.mul_add(dt0_dvb, dabulk0_dvb * t0k);
-        abulk *= t0k;
-        abulk0 *= t0k;
-
-        // Mobility, by MOBMOD.
-        let mut denomi_dvg;
-        let mut denomi_dvd;
-        let mut denomi_dvb;
-        let t5m;
-        if m.values.mobmod.value == 1 {
-            let t0 = vgsteff + vth + vth;
-            let t2 = p.binned.uc.mul_add(vbseff, p.binned.ua);
-            let t3 = t0 / tox;
-            t5m = t3 * p.binned.ub.mul_add(t3, t2);
-            denomi_dvg = (2.0 * p.binned.ub).mul_add(t3, t2) / tox;
-            denomi_dvd = denomi_dvg * 2.0 * dvth_dvd;
-            denomi_dvb = p.binned.uc.mul_add(t3, denomi_dvg * 2.0 * dvth_dvb);
-        } else if m.values.mobmod.value == 2 {
-            t5m = vgsteff / tox
-                * (p.binned.uc.mul_add(vbseff, p.binned.ua) + p.binned.ub * vgsteff / tox);
-            denomi_dvg = (p.binned.uc.mul_add(vbseff, p.binned.ua)
-                + 2.0 * p.binned.ub * vgsteff / tox)
-                / tox;
-            denomi_dvd = 0.0;
-            denomi_dvb = vgsteff * p.binned.uc / tox;
-        } else {
-            let t0 = vgsteff + vth + vth;
-            let t2 = p.binned.uc.mul_add(vbseff, 1.0);
-            let t3 = t0 / tox;
-            let t4 = t3 * p.binned.ub.mul_add(t3, p.binned.ua);
-            t5m = t4 * t2;
-            denomi_dvg = (2.0 * p.binned.ub).mul_add(t3, p.binned.ua) * t2 / tox;
-            denomi_dvd = denomi_dvg * 2.0 * dvth_dvd;
-            denomi_dvb = p.binned.uc.mul_add(t4, denomi_dvg * 2.0 * dvth_dvb);
-        }
-        let denomi = if t5m >= -0.8 {
-            1.0 + t5m
-        } else {
-            let t9c = 1.0 / 10.0f64.mul_add(t5m, 7.0);
-            let factor = t9c * t9c;
-            denomi_dvg *= factor;
-            denomi_dvd *= factor;
-            denomi_dvb *= factor;
-            (0.6 + t5m) * t9c
-        };
-        let u0temp = p.u0temp;
-        let ueff = u0temp / denomi;
-        let t9c = -ueff / denomi;
-        let dueff_dvg = t9c * denomi_dvg;
-        let dueff_dvd = t9c * denomi_dvd;
-        let dueff_dvb = t9c * denomi_dvb;
 
         // Saturation drain voltage.
         let wvcox = weff * p.thermal.vsattemp * cox;
