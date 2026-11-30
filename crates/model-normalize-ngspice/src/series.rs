@@ -182,7 +182,7 @@ fn rewrite_native(rewriter: &mut Rewriter<'_>, statement: &lexical::Statement) -
 /// Native extensions run before source normalization; `LTspice` physical
 /// arithmetic runs after its scalar fields have acquired native semantics.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Phase {
+pub enum Phase {
     Native,
     Ltspice,
 }

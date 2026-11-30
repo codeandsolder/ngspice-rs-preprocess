@@ -740,8 +740,8 @@ fn source_scalar_edits(
             None => {
                 let unsigned = raw.trim_start_matches(['+', '-']);
                 ensure!(
-                    !unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                        && !(unsigned.starts_with('.')
+                    !(unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        || unsigned.starts_with('.')
                             && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)),
                     "invalid complete LTspice numeric source field {raw}"
                 );

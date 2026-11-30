@@ -122,14 +122,14 @@ pub(super) fn try_evaluate(
     runtime_literal: bool,
     budget: &WorkBudget,
 ) -> Result<Option<f64>> {
-    evaluate_expression(lower(raw, runtime_literal, budget)?, budget)
+    evaluate_expression(&lower(raw, runtime_literal, budget)?, budget)
 }
 
 pub(super) fn try_evaluate_native(raw: &str, budget: &WorkBudget) -> Result<Option<f64>> {
-    evaluate_expression(lower_native(raw, budget)?, budget)
+    evaluate_expression(&lower_native(raw, budget)?, budget)
 }
 
-fn evaluate_expression(expression: SpiceExpression, budget: &WorkBudget) -> Result<Option<f64>> {
+fn evaluate_expression(expression: &SpiceExpression, budget: &WorkBudget) -> Result<Option<f64>> {
     let mut context = Constants {
         frames: Vec::new(),
         budget: budget.clone(),

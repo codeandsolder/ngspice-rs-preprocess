@@ -7,7 +7,7 @@
 use anyhow::{Result, ensure};
 
 #[derive(Debug)]
-pub(crate) struct NumericRangeError {
+pub struct NumericRangeError {
     raw: String,
     reason: &'static str,
 }

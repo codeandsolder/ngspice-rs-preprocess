@@ -275,6 +275,24 @@ fn single_token(byte: u8, dialect: Dialect, runtime: bool) -> Result<Token> {
     })
 }
 
+fn numeric_token(literal: &str, dialect: Dialect, runtime: bool) -> Result<Token> {
+    if dialect == Dialect::Native {
+        return Ok(Token::Value(parse_spice_constant(literal)?));
+    }
+    let value = if runtime {
+        crate::ltspice::parse_numeric_literal(literal)?
+    } else {
+        crate::ltspice::parse_parameter_literal(literal)?
+    };
+    Ok(
+        if parse_spice_constant(literal).is_ok_and(|native| native.to_bits() == value.to_bits()) {
+            Token::SourceAtom(literal.to_owned())
+        } else {
+            Token::Value(value)
+        },
+    )
+}
+
 fn tokenize(
     raw: &str,
     dialect: Dialect,
@@ -296,7 +314,7 @@ fn tokenize(
             continue;
         }
         let start = cursor;
-        let active = phases.last().copied().unwrap_or(phase.runtime());
+        let active = phases.last().copied().unwrap_or_else(|| phase.runtime());
         if dialect == Dialect::Ltspice {
             if byte == b'{' {
                 let grouping = phase.macro_body();
@@ -335,23 +353,7 @@ fn tokenize(
                 cursor = end;
                 continue;
             }
-            let literal = &raw[start..cursor];
-            tokens.push(if dialect == Dialect::Ltspice {
-                let value = if active {
-                    crate::ltspice::parse_numeric_literal(literal)?
-                } else {
-                    crate::ltspice::parse_parameter_literal(literal)?
-                };
-                if parse_spice_constant(literal)
-                    .is_ok_and(|native| native.to_bits() == value.to_bits())
-                {
-                    Token::SourceAtom(literal.to_owned())
-                } else {
-                    Token::Value(value)
-                }
-            } else {
-                Token::Value(parse_spice_constant(literal)?)
-            });
+            tokens.push(numeric_token(&raw[start..cursor], dialect, active)?);
             continue;
         }
         if identifier_start(byte) {
