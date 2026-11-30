@@ -87,7 +87,11 @@ Repeat collisions differ from ordinary flat PWL averaging. Independent
 LTspice 24.0.12 synthetic traces show that an open repeat frame retains its
 logical start index before coalescing; nested closure translates that
 frame's current suffix using its current predecessor, then coalesces
-adjacent equal coordinates across the accumulated stream. The untranslated
+adjacent equal coordinates across the accumulated stream. A child sharing
+its enclosing frame's logical start has a zero placement origin, including
+when earlier duplicate coalescing has made the two indices equal. Cumulative
+logical indices and a coalesced-prefix boundary limit normalization to the
+changed suffix. The untranslated
 copy preserves the first ordinate of each duplicate group, whereas the
 original preserves the last; a coincident boundary at nonzero repeat
 origin can materialize a second pass. This affects earlier coordinates
@@ -95,11 +99,19 @@ when nested closure changes outer logical indices. Unbounded sections
 terminate following syntax, including the vendor's nested unbounded
 boundary case where only the first two passes remain. Zero-duration
 repeats and finite suffixes have separately measured behavior. See
-`tests/fixtures/ltspice/repeat-witnesses.tsv` and
-`repeat-random-witnesses.tsv` in the preprocessor crate: 56 targeted and
-35 independently generated valid decks, sampled on both sides of their
-physical knots. A separate nested count of 1e9 times 1000 represents
+`tests/fixtures/ltspice/repeat-witnesses.tsv`,
+`repeat-random-witnesses.tsv` and `repeat-holdout-witnesses.tsv` in the
+preprocessor crate: 56 targeted, 35 randomized and 57 holdout/minimized
+independent reference decks, evaluated with both event sides at the
+recorded sampling times. A separate nested count of 1e9 times 1000 represents
 2,001,000,000,001 logical knots in fewer than 32 stored nodes.
+
+The shared LTspice decimal literal conversion requires separate
+qualification ([#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137)).
+For example, the vendor converts `0.3` differently from correctly rounded
+binary64 parsing, affecting coincident relative/absolute coordinates.
+Until that conversion is qualified, ambiguous decreasing coordinates remain
+diagnostic; no arbitrary time tolerance is applied.
 
 ## Runtime trigger control
 
