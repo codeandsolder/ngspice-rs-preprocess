@@ -44,7 +44,7 @@ The shared Berkeley junction preparer now distinguishes native ACM saturation ge
 
 The native oracle `.github/scripts/generate_bsim3v32_acm_oracle.py` produces 16,384 junction operating points, spanning every revision, both polarities, 27 and 85 °C, all eight ACM/CALCACM choices, IJTH disabled/enabled, all four GEO values, four mixed explicit/omitted/zero geometry patterns and four body biases. Checks use native internal junction voltages and compare saturation/forward continuation current, conductance, depletion capacitance and both terminal series-resistance voltage drops. The matrix includes intentionally different sidewall and gate-edge voltage laws and asymmetric contact/resistance coefficients.
 
-The first source version token still selects the native family. Inside v3.2, final VERSION uses native ordered matching: dotted 3.2.2/3.2.3/3.2.4 spellings match exactly, compact 3.22/3.23/3.24 spellings are prefixes, and any remaining 3.2 prefix selects original 3.2. The native pre-3.2 placeholder is not admitted.
+The first source version token selects the native family, including the native default-substring precedence over historical version prefixes. The source-dispatch fixture `bsim3v32-source-dispatch.cir` exercises duplicate VERSION assignments and 27→77→27 °C repeated setup. All four source cases reproduce native length and capacitance readback; the v3.3 case also revealed and corrected an unscaled gate-edge junction density in the shared preparer. Inside v3.2, final VERSION uses native ordered matching: dotted 3.2.2/3.2.3/3.2.4 spellings match exactly, compact 3.22/3.23/3.24 spellings are prefixes, and any remaining 3.2 prefix selects original 3.2. The native pre-3.2 placeholder is not admitted.
 
 ## Prepared physical artifacts
 

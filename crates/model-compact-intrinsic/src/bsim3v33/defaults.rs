@@ -153,11 +153,15 @@ impl SelectedVersion {
     /// # Errors
     /// The source selected a distinct, unqualified physical revision.
     pub fn select(first: Option<&str>) -> Result<Self> {
-        if let Some(version) = first
-            && !version.starts_with("3.3")
-        {
+        if !matches!(
+            ModelVariant::from_level_version(8, first),
+            Ok(ModelVariant::Bsim3V33)
+        ) {
             return Err(Error::unsupported(
-                format!("BSIM3 v3.3 kernel cannot evaluate selected VERSION={version}"),
+                format!(
+                    "BSIM3 v3.3 kernel cannot evaluate selected VERSION={}",
+                    first.unwrap_or("default")
+                ),
                 "src/spicelib/parser/inpfindv.c (model revision)",
             ));
         }

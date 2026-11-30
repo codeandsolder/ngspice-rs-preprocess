@@ -315,3 +315,105 @@ fn native_forward_knee_and_storage_at_all_revisions() -> TestResult {
     }
     Ok(())
 }
+
+// Native ngspice 47 output from fixtures/bsim3v32-source-dispatch.cir.
+#[test]
+fn first_family_and_last_revision_are_independent() -> TestResult {
+    use ParameterValue::{Real, Text};
+    use model_compact_intrinsic::{
+        Bsim3Revision,
+        bsim3v32::OccurrenceState,
+        bsim3v33::{ModelSetup, SelectedVersion},
+    };
+
+    for (first, last, expected_revision) in [
+        ("3.2.4", "3.2", Bsim3Revision::V32(Revision::V320)),
+        ("3.2", "3.2.4", Bsim3Revision::V32(Revision::V324)),
+        ("3.24default", "3.2.4", Bsim3Revision::V33),
+        ("3.2.4.0", "3.2.4.0", Bsim3Revision::V32(Revision::V320)),
+    ] {
+        let variant = ModelVariant::from_level_version(8, Some(first))?;
+        let native_v32 = variant == ModelVariant::Bsim3V32;
+        let mut fields = vec![
+            ("version", Text(first.into())),
+            ("version", Text(last.into())),
+            ("cj", Real(1e-3)),
+            ("cjsw", Real(2e-10)),
+            ("cjswg", Real(3e-10)),
+            ("tcj", Real(0.001)),
+            ("tcjsw", Real(0.002)),
+            ("tcjswg", Real(0.003)),
+        ];
+        if native_v32 {
+            fields.push(("lmlt", Real(1.2)));
+        }
+        let bound = BoundParameters::bind(variant, ParameterScope::Model, fields)?;
+        let defaults = if native_v32 {
+            ModelDefaults::prepare_v32(&bound, MosPolarity::Nmos, 300.15)?
+        } else {
+            ModelDefaults::prepare(
+                &bound,
+                MosPolarity::Nmos,
+                300.15,
+                SelectedVersion::select(Some(first))?,
+            )?
+        };
+        assert_eq!(defaults.revision(), expected_revision);
+        let source = BoundParameters::bind(
+            variant,
+            ParameterScope::Instance,
+            [
+                ("l", Real(1e-6)),
+                ("w", Real(5e-6)),
+                ("ad", Real(10e-12)),
+                ("as", Real(10e-12)),
+                ("pd", Real(12e-6)),
+                ("ps", Real(12e-6)),
+                ("nrd", Real(0.)),
+                ("nrs", Real(0.)),
+            ],
+        )?;
+        let mut state = if native_v32 {
+            Some(OccurrenceState::from_bound(source.clone())?)
+        } else {
+            None
+        };
+        let mut setup = ModelSetup::new(defaults, 300.15)?;
+        let base_cap = 1.234_483_354_314_281_4e-14;
+        let hot_cap = 1.317_526_338_690_379e-14;
+        let retains_hot = expected_revision == Bsim3Revision::V32(Revision::V320);
+        for (index, (temperature, native_length, expected_cap)) in [
+            (300.15, 1.44e-6, base_cap),
+            (350.15, 1.728e-6, hot_cap),
+            (
+                300.15,
+                2.0736e-6,
+                if retains_hot { hot_cap } else { base_cap },
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index != 0 {
+                setup = setup.at_temperature(temperature)?;
+            }
+            let prepared = if let Some(accepted) = &mut state {
+                *accepted = accepted.next_setup(setup.defaults())?;
+                setup.prepare_v32_instance(accepted)?
+            } else {
+                setup.prepare_instance(&source)?
+            };
+            close(
+                prepared.reported_length(),
+                if native_v32 { native_length } else { 1e-6 },
+            );
+            close(
+                prepared.setup().junctions()[0]
+                    .evaluate(-0.1)?
+                    .capacitance_f,
+                expected_cap,
+            );
+        }
+    }
+    Ok(())
+}

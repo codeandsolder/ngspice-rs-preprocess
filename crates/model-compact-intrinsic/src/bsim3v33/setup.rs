@@ -1584,8 +1584,7 @@ fn native_junction(
             potential_v: temperature.phi_bsw,
             grading: model.values.mjsw.value,
         },
-        // Native v3.3 uses the unscaled gate-edge density in its load.
-        gate_edge_f_per_m: model.values.cjswg.value,
+        gate_edge_f_per_m: temperature.unit_length_gate_sidewall_temp_jct_cap,
         gate_edge_shape: MosDepletionShape {
             potential_v: temperature.phi_bswg,
             grading: model.values.mjswg.value,

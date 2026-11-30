@@ -411,11 +411,15 @@ impl ModelVariant {
             4 => Ok(Self::Bsim1),
             5 => Ok(Self::Bsim2),
             8 | 49 => match version {
-                None | Some("default") => Ok(Self::Bsim3V33),
+                None => Ok(Self::Bsim3V33),
+                // inpdomod.c applies its default-substring test after the
+                // historical family prefixes, so it takes precedence.
+                Some(ver) if ver.contains("default") || ver.starts_with("3.3") => {
+                    Ok(Self::Bsim3V33)
+                }
                 Some(ver) if ver.starts_with("3.0") => Ok(Self::Bsim3V0),
                 Some(ver) if ver.starts_with("3.1") => Ok(Self::Bsim3V1),
                 Some(ver) if ver.starts_with("3.2") => Ok(Self::Bsim3V32),
-                Some(ver) if ver.starts_with("3.3") => Ok(Self::Bsim3V33),
                 Some(ver) => Err(ModelError::UnknownBsim3Version(ver.to_owned())),
             },
             68 => Ok(Self::HiSim2),

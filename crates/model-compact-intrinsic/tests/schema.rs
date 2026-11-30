@@ -325,6 +325,7 @@ fn legacy_bsim_exact_source_family_and_setter_schema() -> Result<(), ModelError>
         for (version, variant) in [
             (None, Bsim3V33),
             (Some("default"), Bsim3V33),
+            (Some("3.24default"), Bsim3V33),
             (Some("3.0.0"), Bsim3V0),
             (Some("3.1"), Bsim3V1),
             (Some("3.2.4"), Bsim3V32),
