@@ -1,6 +1,7 @@
 """Native HiSIM-HV source-resolved noise via a unit drain transresistance."""
 from itertools import product
 from pathlib import Path
+import argparse
 import math
 import subprocess
 import sys
@@ -14,16 +15,27 @@ CARDS=(
 )
 FREQS=(1e3,1e6,1e9)
 def main():
-    with tempfile.TemporaryDirectory(prefix='hisim-hv-noise-') as tmp, Path(sys.argv[1]).open('w') as f:
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--depletion', action='store_true')
+    parser.add_argument('--ngspice', default='ngspice')
+    args=parser.parse_args()
+    families=(2,) if args.depletion else (1,2)
+    gates=(-6.,-3.,1.,3.,5.,8.) if args.depletion else (1.,3.,5.,8.)
+    with tempfile.TemporaryDirectory(prefix='hisim-hv-noise-') as tmp, args.output.open('w') as f:
         f.write('# family polarity temp length width M NF config reverse Vgs Vds Vbs frequency; thermal flicker induced PSD A^2/Hz\n')
         p=Path(tmp)
         for family,polarity,temp,geometry,config,reverse,gate,drain,body in product(
-            (1,2),(1,-1),(27.,100.),((3e-6,10e-6,2.,1.),(4e-6,30e-6,3.,3.)),range(len(CARDS)),(False,True),(1.,3.,5.,8.),(.1,5.),(0.,-.5)):
+            families,(1,-1),(27.,100.),((3e-6,10e-6,2.,1.),(4e-6,30e-6,3.,3.)),range(len(CARDS)),(False,True),gates,(.1,5.),(0.,-.5)):
             length,width,m,nf=geometry
             vd,vg,vb=(-drain,gate-drain,body-drain) if reverse else (drain,gate,body)
             model=f'{"nmos" if polarity==1 else "pmos"} level=73 version={"1.24" if family==1 else "2.20"} corsrd=0 coisti=0 coisub=0 coadov=0 coovlp=0 coovlps=0 coiigs=0 cogidl=0 xqy=0 xqy1=0 conqs=0 noise=1 {CARDS[config]}'
             if family==2:
                 model+=' cordrift=0'
+            if args.depletion:
+                model+=' codep=1'
+                if config==1:
+                    model+=' xwdc=0.1u'
             deck=f"""HiSIM-HV source noise reference
 Vd d 0 {polarity*vd}
 Vg g 0 {polarity*vg} ac 1
@@ -47,7 +59,7 @@ quit
 """
             data=p/'d.dat'
             data.unlink(missing_ok=True)
-            proc=subprocess.run(['ngspice','-b','-n','/dev/stdin'],input='wrapper title\n'+deck,text=True,capture_output=True,cwd=tmp,timeout=30)
+            proc=subprocess.run([args.ngspice,'-b','-n','/dev/stdin'],input='wrapper title\n'+deck,text=True,capture_output=True,cwd=tmp,timeout=30)
             if proc.returncode or not data.exists():
                 raise RuntimeError(proc.stdout+proc.stderr+deck)
             if proc.stderr.strip(): print(proc.stderr,file=sys.stderr)

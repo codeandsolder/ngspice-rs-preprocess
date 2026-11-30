@@ -28,6 +28,7 @@ pub struct PreparedHiSimHvDepletionChannel {
     area: PreparedHiSimHvChannelChargeArea,
     correction: ChannelCorrection,
     access: PreparedHiSimHvAccessCorrection,
+    noise: super::noise::Noise,
     layer_thickness_m: f64,
     drift_gate_offset: f64,
     drift_scale: f64,
@@ -123,6 +124,7 @@ pub fn prepare_hisim_hv_depletion_channel(
         area,
         correction: ChannelCorrection::prepare(model, instance, multiplicity)?,
         access: prepare_hisim_hv_access_correction(model, instance)?,
+        noise: super::noise::Noise::prepare(model, instance)?,
         layer_thickness_m: model_real(model, "tndep")?,
         drift_gate_offset: model_real(model, "depvdsef1")?,
         drift_scale: model_real(model, "depvdsef2")?,
@@ -305,5 +307,21 @@ impl PreparedHiSimHvDepletionChannel {
             conducting_channel: true,
         })?;
         Ok(HiSimHvDepletionChannelWithAccessPoint { intrinsic, access })
+    }
+
+    /// Evaluate intrinsic depletion-channel noise at the specified frequency.
+    ///
+    /// # Errors
+    /// Invalid trial state, frequency, or mismatched prepared context.
+    pub fn evaluate_noise(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        external: HiSimHvExternalBias,
+        transport: &PreparedHiSimHvTransport,
+        frequency: f64,
+    ) -> Result<super::HiSimHvChannelNoise, ModelError> {
+        let state = self.evaluate_with_access(bias, external, transport)?;
+        self.noise
+            .evaluate_depletion(&state, &transport.temperature, frequency)
     }
 }

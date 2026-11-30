@@ -57,6 +57,8 @@ pub struct HiSimHvDepletionChannelPoint {
     pub drift_diffusion_integral: Jet,
     pub surface_universal_mobility: Jet,
     pub surface_mobility: Jet,
+    /// Surface longitudinal field used by mobility and flicker noise (V/m).
+    pub surface_longitudinal_field: Jet,
     pub residual_mobility: Jet,
     pub back_mobility: Jet,
     pub surface_current_a: Jet,
@@ -139,7 +141,7 @@ impl HiSimHvDepletionChannelCoefficients {
         density_factor: Jet,
         integral: Jet,
         input: &HiSimHvDepletionChannelInputs,
-    ) -> Result<(Jet, Jet), ModelError> {
+    ) -> Result<(Jet, Jet, Jet), ModelError> {
         let transverse = self.inversion_field_factor * density / density_factor;
         let inverse = 1. / self.surface.coulomb(density)
             + input.surface_phonon_coefficient
@@ -157,7 +159,7 @@ impl HiSimHvDepletionChannelCoefficients {
                 universal * longitudinal / input.surface_saturation_velocity,
                 self.surface_velocity_exponent,
             );
-        Ok((universal, mobility))
+        Ok((universal, mobility, longitudinal))
     }
 
     /// Evaluate all three native depletion-channel currents and area densities.
@@ -200,7 +202,7 @@ impl HiSimHvDepletionChannelCoefficients {
         {
             return Err(ERR);
         }
-        let (universal, mobility) =
+        let (universal, mobility, longitudinal) =
             self.surface_mobilities(surface_density, density_factor, integral, input)?;
         let neutral_field = input.effective_neutral_drain / self.length_m;
         let residual =
@@ -232,6 +234,8 @@ impl HiSimHvDepletionChannelCoefficients {
             surface_universal_mobility: universal
                 .checked("HiSIM-HV2 depletion surface universal mobility")?,
             surface_mobility: mobility.checked("HiSIM-HV2 depletion surface mobility")?,
+            surface_longitudinal_field: longitudinal
+                .checked("HiSIM-HV2 depletion surface longitudinal field")?,
             residual_mobility: residual.checked("HiSIM-HV2 depletion residual mobility")?,
             back_mobility: back.checked("HiSIM-HV2 depletion back mobility")?,
             surface_current_a: surface_current.checked("HiSIM-HV2 depletion surface current")?,

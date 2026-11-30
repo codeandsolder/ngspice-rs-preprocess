@@ -849,6 +849,15 @@ relative accuracy in Pds; the comparison propagates the endpoint ULP bound
 through the squared-current law while retaining the ordinary relative and
 absolute criteria. The Rust difference solve does not lose that precision.
 
+HV2 CODEP=1 uses the same flicker constitutive law with the actual accumulation
+charge, native accumulation cutoff, and the surface longitudinal field shared
+with the depletion transport mobility. The charge area uses the capacitance
+width, distinct from the conducting channel width. Channel thermal and
+induced-gate noise are explicitly disabled by the native depletion selector.
+All 4,608 additional native source-resolved depletion noise points pass the
+ordinary relative and absolute criteria, including a separate capacitance-width
+card, both polarities, reversed bias, cutoff, frequency and mechanism selectors.
+
 ### Physical HiSIM-HV2 nonlinear drift resistance
 
 The CORDRIFT preparation binds the drift geometry, local-temperature mobility,

@@ -2,11 +2,14 @@
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvExternalBias, HiSimHvIntrinsicBias, ModelError, ModelVariant,
     ParameterScope, ParameterValue, PreparedHiSimHvInstance, PreparedHiSimHvModel,
-    prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
-    prepare_hisim_hv_transport,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_instance, prepare_hisim_hv_model,
+    prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
+fn prepare(
+    row: &[f64],
+    depletion: bool,
+) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = if row[0] == 1. {
         ModelVariant::HiSimHv1
     } else {
@@ -28,6 +31,12 @@ fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance
     }
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
+        if row[7] == 1. {
+            fields.push(("xwdc", ParameterValue::Real(0.1e-6)));
+        }
     }
     fields.extend([("xqy", 0.), ("xqy1", 0.)].map(|(n, v)| (n, ParameterValue::Real(v))));
     if row[7] == 1. {
@@ -76,7 +85,7 @@ fn native_source_noise() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native noise fixture width")?;
-        let (model, instance) = prepare(&row)?;
+        let (model, instance) = prepare(&row, false)?;
         let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let bias = HiSimHvIntrinsicBias {
@@ -130,6 +139,64 @@ fn native_source_noise() -> TestResult {
         count += 1;
     }
     assert_eq!(count, 6144);
+    assert_eq!(failures, [0; 3], "worst relative {worst:?}");
+    Ok(())
+}
+
+#[test]
+fn native_depletion_noise() -> TestResult {
+    let mut count = 0;
+    let mut failures = [0; 3];
+    let mut worst = [0_f64; 3];
+    for (index, line) in include_str!("fixtures/hisim-hv-depletion-noise-ngspice47.txt")
+        .lines()
+        .enumerate()
+    {
+        if line.starts_with('#') {
+            continue;
+        }
+        let row: [f64; 16] = line
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| "native depletion noise fixture width")?;
+        let (model, instance) = prepare(&row, true)?;
+        let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+        let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
+        let bias = HiSimHvIntrinsicBias {
+            vgs: row[9],
+            vds: row[10],
+            vbs: row[11],
+        };
+        let outer = HiSimHvExternalBias {
+            vgs: bias.vgs,
+            vds: bias.vds,
+            vbs: bias.vbs,
+        };
+        let result = channel.evaluate_noise(bias, outer, &temp, row[12])?;
+        for (i, actual) in [result.thermal, result.flicker, result.induced_gate]
+            .into_iter()
+            .enumerate()
+        {
+            let expected = row[13 + i];
+            let error = (actual - expected).abs();
+            let scale = actual.abs().max(expected.abs());
+            let relative = error / scale.max(1e-45);
+            if error > 5e-6 * scale + 1e-45 {
+                failures[i] += 1;
+                if failures[i] <= 8 || relative > worst[i] {
+                    eprintln!(
+                        "{index} {:?} field={i} actual={actual:.16e} native={expected:.16e} rel={relative:.3e}",
+                        &row[..13]
+                    );
+                }
+                worst[i] = worst[i].max(relative);
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(count, 4608);
     assert_eq!(failures, [0; 3], "worst relative {worst:?}");
     Ok(())
 }

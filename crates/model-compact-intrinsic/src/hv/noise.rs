@@ -1,8 +1,8 @@
-//! Native HiSIM-HV enhancement-mode source-referred noise.
+//! Native HiSIM-HV source-referred noise.
 use super::{
-    HiSimHvChannelRegion, HiSimHvIntrinsicBias, HiSimHvNormalChannelWithParasiticsPoint,
-    PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvTemperature,
-    instance::model_real, instance_real_at, lookup_slot,
+    HiSimHvChannelRegion, HiSimHvDepletionChannelWithAccessPoint, HiSimHvIntrinsicBias,
+    HiSimHvNormalChannelWithParasiticsPoint, PreparedHiSimHvInstance, PreparedHiSimHvModel,
+    PreparedHiSimHvTemperature, instance::model_real, instance_real_at, lookup_slot,
 };
 use crate::{ModelError, ModelVariant, ParameterScope, ParameterValue};
 
@@ -31,28 +31,56 @@ pub(super) struct Noise {
     frequency_exponent: f64,
     velocity_exponent: f64,
     width: f64,
+    capacitance_width: f64,
     length: f64,
     multiplicity: f64,
     small: f64,
 }
 #[derive(Clone, Copy)]
-struct OperatingPoint {
+struct FlickerPoint {
     length: f64,
     thermal_voltage: f64,
     oxide: f64,
-    inversion_voltage: f64,
     source_density: f64,
     source_body_voltage: f64,
     inversion_charge: f64,
     current: f64,
     mobility: f64,
-    universal: f64,
     field: f64,
+}
+#[derive(Clone, Copy)]
+struct OperatingPoint {
+    physical: FlickerPoint,
+    inversion_voltage: f64,
+    universal: f64,
     drain_field: f64,
     alpha: f64,
     integral: f64,
     source_capacitance: f64,
     drain_voltage: f64,
+}
+fn validate_frequency(frequency: f64) -> Result<(), ModelError> {
+    if frequency.is_finite() && frequency > 0. {
+        Ok(())
+    } else {
+        Err(ModelError::InvalidPhysicalParameter(
+            "HiSIM-HV noise frequency",
+        ))
+    }
+}
+impl HiSimHvChannelNoise {
+    fn checked(self) -> Result<Self, ModelError> {
+        if [self.thermal, self.flicker, self.induced_gate]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.)
+        {
+            Ok(self)
+        } else {
+            Err(ModelError::InvalidPhysicalParameter(
+                "HiSIM-HV channel noise power",
+            ))
+        }
+    }
 }
 fn smooth_positive(x: f64) -> f64 {
     let root = x.hypot(0.002);
@@ -96,6 +124,7 @@ impl Noise {
             frequency_exponent: model_real(model, "falph")?,
             velocity_exponent: model_real(model, "bb")?,
             width: g.channel_width_total_m,
+            capacitance_width: g.capacitance_width_total_m,
             length: g.channel_length_m,
             multiplicity: instance_real_at(instance, m)?,
             small: if model.variant() == ModelVariant::HiSimHv1 {
@@ -105,7 +134,7 @@ impl Noise {
             },
         })
     }
-    fn flicker(self, p: OperatingPoint) -> f64 {
+    fn flicker(self, p: FlickerPoint) -> f64 {
         let source = p.source_density / Q;
         let offset =
             (p.oxide + p.source_density / p.source_body_voltage + self.interface_capacitance)
@@ -142,8 +171,8 @@ impl Noise {
     }
     fn thermal(self, p: OperatingPoint, drain_mobility: f64) -> f64 {
         // Normalize the two mobilities by their average, avoiding tiny squared factors.
-        let average = f64::midpoint(p.mobility, drain_mobility);
-        let source = p.mobility / average;
+        let average = f64::midpoint(p.physical.mobility, drain_mobility);
+        let source = p.physical.mobility / average;
         let drain = drain_mobility / average;
         let a = p.alpha;
         let dd = a.mul_add(6_f64.mul_add(a, 3.), 1.);
@@ -151,18 +180,19 @@ impl Noise {
         let ss = a.mul_add(a + 3., 6.);
         let factor =
             (ss * source).mul_add(source, (ds * drain).mul_add(source, dd * drain * drain));
-        self.width * p.oxide * p.inversion_voltage * p.mobility * factor
-            / (15. * p.length * (1. + a))
+        self.width * p.physical.oxide * p.inversion_voltage * p.physical.mobility * factor
+            / (15. * p.physical.length * (1. + a))
     }
     fn induced(self, p: OperatingPoint, drain_mobility: f64, thermal_conductance: f64) -> f64 {
         let source_square = p.inversion_voltage * p.inversion_voltage;
-        let drain_square = (2. * p.thermal_voltage / p.oxide).mul_add(-p.integral, source_square);
+        let drain_square = (2. * p.physical.thermal_voltage / p.physical.oxide)
+            .mul_add(-p.integral, source_square);
         let source = smooth_positive(source_square) + self.small;
         let drain = smooth_positive(drain_square) + self.small;
         let difference = source - drain;
-        if p.source_density < EPS
+        if p.physical.source_density < EPS
             || difference < EPS
-            || p.source_capacitance <= 1e-6 * p.oxide * self.width * self.length
+            || p.source_capacitance <= 1e-6 * p.physical.oxide * self.width * self.length
         {
             return 0.;
         }
@@ -172,15 +202,15 @@ impl Noise {
             source + drain,
             (42. * source).mul_add(drain, 4. * drain.mul_add(drain, source * source)),
         );
-        let conductance = self.width / p.length * p.mobility * p.oxide;
+        let conductance = self.width / p.physical.length * p.physical.mobility * p.physical.oxide;
         let gamma = thermal_conductance / (conductance * p.inversion_voltage);
         let cross =
             15_f64.sqrt() * difference * (4. * p.inversion_voltage).mul_add(root, source + drain)
                 / (6. * sum * (gamma * sum * p.inversion_voltage * shape).sqrt());
-        let scale =
-            (16. / 135.) * Q * p.thermal_voltage * p.source_capacitance.powi(2) / conductance;
+        let scale = (16. / 135.) * Q * p.physical.thermal_voltage * p.source_capacitance.powi(2)
+            / conductance;
         let correction = if p.drain_voltage > EPS {
-            let a = p.universal / p.mobility;
+            let a = p.universal / p.physical.mobility;
             let b = (p.universal / drain_mobility - a) / p.drain_voltage;
             a + (2. / 3.) * b * p.inversion_voltage.mul_add(root, source + drain) / sum
         } else {
@@ -195,11 +225,7 @@ impl Noise {
         temperature: &PreparedHiSimHvTemperature,
         frequency: f64,
     ) -> Result<HiSimHvChannelNoise, ModelError> {
-        if !frequency.is_finite() || frequency <= 0. {
-            return Err(ModelError::InvalidPhysicalParameter(
-                "HiSIM-HV noise frequency",
-            ));
-        }
+        validate_frequency(frequency)?;
         let channel = &state.channel.intrinsic;
         let electro = &channel.electrostatics;
         let charge = &electro.charge;
@@ -216,20 +242,22 @@ impl Noise {
         };
         let length = electro.modulation.effective_length_m.value;
         let p = OperatingPoint {
-            length,
-            thermal_voltage: 1. / temperature.inverse_thermal_voltage,
-            oxide: electro.oxide.capacitance.value,
+            physical: FlickerPoint {
+                length,
+                thermal_voltage: 1. / temperature.inverse_thermal_voltage,
+                oxide: electro.oxide.capacitance.value,
+                source_density: charge.source_inversion_density.value,
+                source_body_voltage: charge.source_surface.value
+                    - electro.conditioned.confined_body.value,
+                inversion_charge: (-electro.terminal_charges.drain.value
+                    - electro.terminal_charges.source.value)
+                    / self.multiplicity,
+                current: state.channel.access.current.current_a / self.multiplicity,
+                mobility: channel.mobility.mobility_m2_per_vs.value,
+                field: channel.mobility.longitudinal_field.value,
+            },
             inversion_voltage: charge.inversion_voltage.value,
-            source_density: charge.source_inversion_density.value,
-            source_body_voltage: charge.source_surface.value
-                - electro.conditioned.confined_body.value,
-            inversion_charge: (-electro.terminal_charges.drain.value
-                - electro.terminal_charges.source.value)
-                / self.multiplicity,
-            current: state.channel.access.current.current_a / self.multiplicity,
-            mobility: channel.mobility.mobility_m2_per_vs.value,
             universal: channel.mobility.universal_mobility_m2_per_vs.value,
-            field: channel.mobility.longitudinal_field.value,
             drain_field: (electro.modulation.drain_surface.value - charge.source_surface.value)
                 / length
                 + self.small,
@@ -239,7 +267,7 @@ impl Noise {
             drain_voltage: bias.vds,
         };
         let flicker = if self.flicker {
-            self.flicker(p) / frequency.powf(self.frequency_exponent)
+            self.flicker(p.physical) / frequency.powf(self.frequency_exponent)
         } else {
             0.
         };
@@ -257,20 +285,47 @@ impl Noise {
         } else {
             (0., 0.)
         };
-        let result = HiSimHvChannelNoise {
+        HiSimHvChannelNoise {
             thermal,
             flicker,
             induced_gate,
-        };
-        if [thermal, flicker, induced_gate]
-            .into_iter()
-            .all(|v| v.is_finite() && v >= 0.)
-        {
-            Ok(result)
-        } else {
-            Err(ModelError::InvalidPhysicalParameter(
-                "HiSIM-HV channel noise power",
-            ))
         }
+        .checked()
+    }
+
+    pub(super) fn evaluate_depletion(
+        self,
+        state: &HiSimHvDepletionChannelWithAccessPoint,
+        temperature: &PreparedHiSimHvTemperature,
+        frequency: f64,
+    ) -> Result<HiSimHvChannelNoise, ModelError> {
+        validate_frequency(frequency)?;
+        let channel = &state.intrinsic;
+        // The native no-inversion flag is set from actual accumulation,
+        // not the smoothed carrier used for surface transport.
+        let source_density = -channel.source.accumulation_charge.value;
+        if !self.flicker || source_density < self.small {
+            return Ok(HiSimHvChannelNoise::default());
+        }
+        let p = FlickerPoint {
+            length: self.length,
+            thermal_voltage: temperature.inverse_thermal_voltage.recip(),
+            oxide: channel.frontend.oxide.capacitance.value,
+            source_density,
+            source_body_voltage: channel.source.surface.surface.value
+                - channel.frontend.conditioned.confined_body.value,
+            inversion_charge: channel.channel.noise_inversion_density.value
+                * self.capacitance_width
+                * self.length,
+            current: state.access.current.current_a / self.multiplicity,
+            mobility: channel.channel.surface_mobility.value,
+            field: channel.channel.surface_longitudinal_field.value,
+        };
+        // HV2 CODEP=1 explicitly disables channel thermal and induced-gate noise.
+        HiSimHvChannelNoise {
+            flicker: self.flicker(p) / frequency.powf(self.frequency_exponent),
+            ..HiSimHvChannelNoise::default()
+        }
+        .checked()
     }
 }
