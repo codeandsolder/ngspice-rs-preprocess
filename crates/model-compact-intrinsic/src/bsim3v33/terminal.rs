@@ -36,7 +36,12 @@ fn branch(
     }
 }
 
-fn oriented_gradient([high, low]: [usize; 2], drain: f64, gate: f64, bulk: f64) -> [f64; 4] {
+pub(super) fn oriented_gradient(
+    [high, low]: [usize; 2],
+    drain: f64,
+    gate: f64,
+    bulk: f64,
+) -> [f64; 4] {
     let mut result = [0.; 4];
     result[high] = drain;
     result[1] = gate;
@@ -68,16 +73,60 @@ impl PreparedInstance {
         voltage: [f64; 4],
         gmin: f64,
     ) -> Result<(TerminalPoint, Point)> {
-        let [drain, gate, source, bulk] = voltage;
+        let bias = self.normalized_bias(voltage);
+        let point = self.evaluate(bias, gmin)?;
+        let result = self.terminal_from_sample(bias, &point)?;
+        Ok((result, point))
+    }
+
+    pub(super) fn normalized_bias(&self, [drain, gate, source, bulk]: [f64; 4]) -> Bias {
         let sign = f64::from(self.setup().polarity);
-        let m = self.setup().multiplier;
-        let bias = Bias {
+        Bias {
             vds: sign * (drain - source),
             vgs: sign * (gate - source),
             vbs: sign * (bulk - source),
-        };
-        let point = self.evaluate(bias, gmin)?;
+        }
+    }
+
+    pub(super) fn terminal_from_sample(&self, bias: Bias, point: &Point) -> Result<TerminalPoint> {
+        let sign = f64::from(self.setup().polarity);
+        let m = self.setup().multiplier;
         let d = &point.dc;
+        let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
+        let mut result = self.conductive_terminal(&point.dc, 1.);
+        result.storage = point.charge.as_ref().map(|charge| {
+            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
+        });
+        if result
+            .current
+            .iter()
+            .chain(result.conductance.iter().flatten())
+            .any(|x| !x.is_finite())
+            || result.storage.as_ref().is_some_and(|storage| {
+                storage
+                    .charge
+                    .iter()
+                    .chain(storage.capacitance.iter().flatten())
+                    .any(|x| !x.is_finite())
+            })
+        {
+            return Err(super::Error::Domain(
+                "nonfinite physical terminal residual or Jacobian".into(),
+            ));
+        }
+        Ok(result)
+    }
+
+    // ACNQS scales only channel transport, never junction/substrate branches.
+    // Assembling the weighted branch directly avoids cancellation when its
+    // response approaches zero at high frequency.
+    pub(super) fn conductive_terminal(
+        &self,
+        d: &super::DcEvaluation,
+        channel_scale: f64,
+    ) -> TerminalPoint {
+        let sign = f64::from(self.setup().polarity);
+        let m = self.setup().multiplier;
         let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
         let mut result = TerminalPoint {
             current: [0.; 4],
@@ -85,7 +134,11 @@ impl PreparedInstance {
             storage: None,
         };
         for (end, current, derivative) in [
-            (low, d.ids, [d.gds, d.gm, d.gmbs]),
+            (
+                low,
+                channel_scale * d.ids,
+                [d.gds, d.gm, d.gmbs].map(|v| channel_scale * v),
+            ),
             (3, d.isub, [d.gbds, d.gbgs, d.gbbs]),
         ] {
             branch(
@@ -111,27 +164,7 @@ impl PreparedInstance {
                 gradient,
             );
         }
-        result.storage = point.charge.as_ref().map(|charge| {
-            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
-        });
-        if result
-            .current
-            .iter()
-            .chain(result.conductance.iter().flatten())
-            .any(|x| !x.is_finite())
-            || result.storage.as_ref().is_some_and(|storage| {
-                storage
-                    .charge
-                    .iter()
-                    .chain(storage.capacitance.iter().flatten())
-                    .any(|x| !x.is_finite())
-            })
-        {
-            return Err(super::Error::Domain(
-                "nonfinite physical terminal residual or Jacobian".into(),
-            ));
-        }
-        Ok((result, point))
+        result
     }
 }
 
@@ -154,6 +187,18 @@ fn terminal_storage(
         .map(|q| sign * m * q),
         capacitance: [[0.; 4]; 4],
     };
+    result.capacitance = intrinsic_capacitance(c, m, [high, low]);
+    add_extrinsic_capacitance(c, m, &mut result.capacitance);
+    result
+}
+
+/// Mode-oriented intrinsic derivatives, without overlap or junction terms.
+pub(super) fn intrinsic_capacitance(
+    c: &ChargeEvaluation,
+    m: f64,
+    [high, low]: [usize; 2],
+) -> [[f64; 4]; 4] {
+    let mut capacitance = [[0.; 4]; 4];
     // Native channel derivatives are oriented to the conducting drain;
     // derive the fourth column and fourth row from conservation, then
     // permute the two channel terminals together for reverse mode.
@@ -167,13 +212,16 @@ fn terminal_storage(
         gradient[high] = m * drain;
         gradient[low] = m * source;
         gradient[3] = -(gradient[1] + gradient[high] + gradient[low]);
-        result.capacitance[row] = gradient;
+        capacitance[row] = gradient;
     }
     for column in 0..4 {
-        result.capacitance[low][column] = -(result.capacitance[high][column]
-            + result.capacitance[1][column]
-            + result.capacitance[3][column]);
+        capacitance[low][column] =
+            -(capacitance[high][column] + capacitance[1][column] + capacitance[3][column]);
     }
+    capacitance
+}
+
+fn add_extrinsic_capacitance(c: &ChargeEvaluation, m: f64, matrix: &mut [[f64; 4]; 4]) {
     for (a, b, capacitance) in [
         (1, 0, c.cgdo),
         (1, 2, c.cgso),
@@ -182,10 +230,28 @@ fn terminal_storage(
         (3, 2, c.capbs),
     ] {
         let derivative = m * capacitance;
-        result.capacitance[a][a] += derivative;
-        result.capacitance[b][b] += derivative;
-        result.capacitance[a][b] -= derivative;
-        result.capacitance[b][a] -= derivative;
+        matrix[a][a] += derivative;
+        matrix[b][b] += derivative;
+        matrix[a][b] -= derivative;
+        matrix[b][a] -= derivative;
     }
-    result
+}
+
+/// Storage of the instantaneous overlap and junction branches alone.
+pub(super) fn extrinsic_storage(
+    c: &ChargeEvaluation,
+    vgb: f64,
+    sign: f64,
+    m: f64,
+) -> TerminalStorage {
+    let qgb = c.cgbo * vgb;
+    let qg = c.qgdo + c.qgso + qgb;
+    let qd = -c.qgdo - c.qbd;
+    let qb = -qgb + c.qbd + c.qbs;
+    let mut capacitance = [[0.; 4]; 4];
+    add_extrinsic_capacitance(c, m, &mut capacitance);
+    TerminalStorage {
+        charge: [qd, qg, -(qd + qg + qb), qb].map(|q| sign * m * q),
+        capacitance,
+    }
 }
