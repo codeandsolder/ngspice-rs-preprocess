@@ -6,7 +6,7 @@ use crate::{
     model_card::parse_spice_constant,
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
-        LtspiceSine, LtspiceWaveform, PreparedWaveform, WaveformSpec,
+        LtspiceSine, LtspiceWaveform, PreparedWaveform, TriggerControl, WaveformSpec,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -224,6 +224,84 @@ struct ParsedWaveform {
     spec: LtspiceWaveform,
     span: Span,
     ignored: Vec<Span>,
+    trigger: Option<TriggerClause>,
+}
+
+struct TriggerClause {
+    span: Span,
+    expression: String,
+}
+
+fn source_option(word: &[u8]) -> bool {
+    [
+        b"ac".as_slice(),
+        b"dc",
+        b"rser",
+        b"rpar",
+        b"cpar",
+        b"distof1",
+        b"distof2",
+        b"trigger",
+        b"time_scale_factor",
+        b"value_scale_factor",
+    ]
+    .iter()
+    .any(|option| word.eq_ignore_ascii_case(option))
+}
+
+fn trigger_clause(
+    text: &[u8],
+    fields: &[Span],
+    after: usize,
+    budget: &WorkBudget,
+) -> Result<Option<TriggerClause>> {
+    let Some((index, keyword)) = fields.iter().enumerate().find(|(_, field)| {
+        field.start >= after && text[(*field).clone()].eq_ignore_ascii_case(b"trigger")
+    }) else {
+        return Ok(None);
+    };
+    let mut first = index + 1;
+    if fields
+        .get(first)
+        .is_some_and(|field| text[field.clone()] == *b"=")
+    {
+        first += 1;
+    }
+    let start = fields
+        .get(first)
+        .context("missing LTspice trigger expression")?
+        .start;
+    // A named source option can follow an unquoted expression. Test the
+    // expression prefix rather than splitting at a symbol of the same name.
+    let mut last_error = None;
+    for end in fields
+        .iter()
+        .skip(first + 1)
+        .filter(|field| source_option(&text[(*field).clone()]))
+        .map(|field| field.start)
+        .chain(std::iter::once(text.len()))
+    {
+        let raw = std::str::from_utf8(&text[start..end])?.trim_end();
+        match crate::param_expression::lower_ltspice(raw, true, budget) {
+            Ok(expression) => {
+                let end = start + raw.len();
+                ensure!(
+                    !fields.iter().any(|field| field.start >= end
+                        && text[field.clone()].eq_ignore_ascii_case(b"trigger")),
+                    "duplicate LTspice source trigger"
+                );
+                return Ok(Some(TriggerClause {
+                    span: keyword.start..end,
+                    expression,
+                }));
+            }
+            Err(error) => {
+                budget.check()?;
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.context("missing LTspice trigger expression")?)
 }
 
 fn point(time: String, value: String) -> LtspicePoint {
@@ -440,9 +518,17 @@ fn parse_pwl(
     let sections = parser.sequence(0)?;
     index = parser.index;
     let end = parser.end;
+    let trigger = trigger_clause(text, &tokens, end, budget)?;
     let mut ignored = Vec::new();
     // The vendor consumes trailing scale assignments without applying them.
     while let Some(field) = tokens.get(index) {
+        if trigger
+            .as_ref()
+            .is_some_and(|trigger| trigger.span.contains(&field.start))
+        {
+            index += 1;
+            continue;
+        }
         let word = &text[field.clone()];
         if ScaleAxis::parse(word).is_some() {
             let value = assignment_value(text, &tokens, index)?;
@@ -474,6 +560,7 @@ fn parse_pwl(
         }),
         span: start..end,
         ignored,
+        trigger,
     })
 }
 
@@ -493,15 +580,12 @@ fn parse_waveform(
             parse_pwl(text, start, name_end, load_file, budget).map(Some)
         } else {
             let (arguments, close) = arguments(text, name_end)?;
-            ensure!(
-                !fields.iter().any(|field| field.start > close
-                    && text[field.clone()].eq_ignore_ascii_case(b"trigger")),
-                "LTspice triggered source requires typed waveform lowering"
-            );
+            let trigger = trigger_clause(text, fields, close + 1, budget)?;
             Ok(Some(ParsedWaveform {
                 spec: shape.positional(text, &arguments)?,
                 span: start..close + 1,
                 ignored: Vec::new(),
+                trigger,
             }))
         };
     }
@@ -524,6 +608,10 @@ fn dc_field(text: &[u8], fields: &[Span], wave: &ParsedWaveform) -> Result<Optio
     for (index, field) in fields.iter().enumerate().skip(3) {
         if wave.span.contains(&field.start)
             || wave.ignored.iter().any(|span| span.contains(&field.start))
+            || wave
+                .trigger
+                .as_ref()
+                .is_some_and(|trigger| trigger.span.contains(&field.start))
         {
             continue;
         }
@@ -582,6 +670,25 @@ impl Bind<'_> {
         self.aliases.insert(expression, name.clone());
         Ok(name)
     }
+
+    fn trigger(&mut self, expression: &str) -> Result<TriggerControl> {
+        // A scoped zero-argument runtime function participates in all the
+        // ordinary operator, intrinsic, macro and current-read passes.
+        let name = String::from_utf8(self.used.fresh(b"ltprep_trigger")?)?;
+        let expression = expression.trim();
+        let body = if expression.starts_with('{') && expression.ends_with('}') {
+            expression.to_owned()
+        } else {
+            format!("{{{expression}}}")
+        };
+        let line = format!(".func {name}() {body}\n");
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(Resource::EmittedBytes, line.len())?;
+        self.declarations.extend_from_slice(line.as_bytes());
+        Ok(TriggerControl {
+            expression: format!("{name}()"),
+        })
+    }
 }
 
 struct SourcePass<'a, 'r> {
@@ -625,7 +732,7 @@ impl SourcePass<'_, '_> {
             declarations: Vec::new(),
         };
         parsed.spec.map_scalars(|raw| bind.scalar(raw))?;
-        let reference = if bind.aliases.is_empty() {
+        let reference = if bind.aliases.is_empty() && parsed.trigger.is_none() {
             parsed.spec.native_reference(parse_spice_constant)?
         } else {
             None
@@ -656,11 +763,22 @@ impl SourcePass<'_, '_> {
             let name = scalar(text, &fields[0])?;
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
+            let spec = if let Some(trigger) = parsed.trigger {
+                let control = bind.trigger(&trigger.expression)?;
+                let start = text[..trigger.span.start].trim_ascii_end().len();
+                replacements.push((start..trigger.span.end, Vec::new()));
+                WaveformSpec::LtspiceTriggered {
+                    waveform: parsed.spec,
+                    control,
+                }
+            } else {
+                WaveformSpec::Ltspice(parsed.spec)
+            };
             let declaration = PreparedWaveform {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),
                 source: name.clone(),
-                spec: WaveformSpec::Ltspice(parsed.spec),
+                spec,
                 idle_in_pop: "0".to_owned(),
                 dc_override,
             };

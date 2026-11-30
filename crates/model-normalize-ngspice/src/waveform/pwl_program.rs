@@ -189,7 +189,10 @@ impl PwlProgram {
             len
         } else {
             let mut end = 1_u64;
-            while sample(&self.nodes, self.root, end - 1)?.time < time {
+            loop {
+                if sample(&self.nodes, self.root, end - 1)?.time >= time {
+                    break;
+                }
                 end = end
                     .checked_mul(2)
                     .context("PWL query exceeds logical index range")?;

@@ -1,4 +1,4 @@
-//! Compile LTspice's mutable repeat-frame coordinate stream into shared knot programs.
+//! Compile `LTspice`'s mutable repeat-frame coordinate stream into shared knot programs.
 
 use super::{
     Forcing, Knot, LtspicePoint, LtspicePwlSection, LtspiceRepeatCount,
@@ -328,7 +328,7 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
             }
             match section {
                 LtspicePwlSection::Points(points) => {
-                    self.points(points, depth != 0 && index == 0, depth != 0)?
+                    self.points(points, depth != 0 && index == 0, depth != 0)?;
                 }
                 LtspicePwlSection::Repeat { count, sections } => {
                     let count = match count {

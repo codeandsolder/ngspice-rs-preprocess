@@ -46,6 +46,10 @@ pub enum WaveformSpec {
     Qspice(QspiceWaveform),
     /// Positional source forms with LTspice-specific parameter defaults.
     Ltspice(LtspiceWaveform),
+    LtspiceTriggered {
+        waveform: LtspiceWaveform,
+        control: TriggerControl,
+    },
     Pulse(PulseSpec),
     Saw {
         first: Scalar,
@@ -284,14 +288,96 @@ impl ExponentialDefaults {
     }
 }
 
-/// Dialect-neutral resolved source forcing. No SPICE expression evaluation
-/// is needed during transient stepping.
+/// Runtime control of an independently clocked forcing law.
+///
+/// The expression names a runtime function in the source's occurrence scope.
+/// The solver resolves its parameters, node reads and current reads through
+/// the same elaboration path as behavioral source expressions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TriggerControl {
+    pub expression: String,
+}
+
+impl TriggerControl {
+    /// An exact threshold comparison defines the trigger's Boolean value.
+    pub const THRESHOLD: f64 = 0.5;
+
+    /// Convert a runtime control value into its enabled state.
+    ///
+    /// # Errors
+    /// The control value is not finite.
+    pub fn enabled(value: f64) -> Result<bool> {
+        ensure!(value.is_finite(), "nonfinite source trigger control");
+        Ok(value > Self::THRESHOLD)
+    }
+}
+
+/// Accepted state of a source's reset-and-restart clock.
+///
+/// Disabled sources hold their right-sided time-zero waveform value, and
+/// have no time-dependent forcing events. A rising transition establishes a
+/// new origin at the localized event time; a falling transition resets it.
+/// A transition returns a new state, so rejected trials cannot mutate history.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum TriggerClock {
+    #[default]
+    Disabled,
+    Running {
+        origin: f64,
+    },
+}
+
+impl TriggerClock {
+    /// Apply a localized control observation without changing the prior state.
+    ///
+    /// # Errors
+    /// Nonfinite input or time preceding the running clock's origin.
+    pub fn transition(self, time: f64, control: f64) -> Result<Self> {
+        self.local_time(time)?;
+        Ok(if TriggerControl::enabled(control)? {
+            match self {
+                Self::Disabled => Self::Running { origin: time },
+                Self::Running { .. } => self,
+            }
+        } else {
+            Self::Disabled
+        })
+    }
+
+    /// Return elapsed time, or no elapsed-time law while disabled.
+    ///
+    /// # Errors
+    /// Nonfinite time or an invalid/unrepresentable running clock.
+    pub fn local_time(self, time: f64) -> Result<Option<f64>> {
+        ensure!(time.is_finite(), "nonfinite source trigger time");
+        match self {
+            Self::Disabled => Ok(None),
+            Self::Running { origin } => {
+                let elapsed = time - origin;
+                ensure!(
+                    elapsed.is_finite() && elapsed >= 0.,
+                    "invalid source trigger elapsed time"
+                );
+                Ok(Some(elapsed))
+            }
+        }
+    }
+}
+
+/// Dialect-neutral resolved source forcing.
+///
+/// Waveform coefficients are numeric; only a triggered law's separate
+/// runtime control expression needs occurrence-specific electrical binding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Forcing {
     Exponential(ExponentialForcing),
     ExponentialDefaults(ExponentialDefaults),
     StructuredPwl(PwlProgram),
+    Triggered {
+        control: TriggerControl,
+        waveform: Box<Self>,
+    },
     PiecewiseLinear {
         knots: Vec<Knot>,
         repeat: Option<Repeat>,
@@ -553,6 +639,10 @@ impl WaveformSpec {
         match self {
             Self::Qspice(spec) => spec.forcing(&mut resolve),
             Self::Ltspice(spec) => spec.resolve(&mut resolve),
+            Self::LtspiceTriggered { waveform, control } => Ok(Forcing::Triggered {
+                control: control.clone(),
+                waveform: Box::new(waveform.resolve(&mut resolve)?),
+            }),
             Self::Pulse(spec) => pulse_forcing(spec, &mut resolve),
             Self::Saw {
                 first,
@@ -677,6 +767,7 @@ impl Forcing {
         let value = match self {
             Self::PiecewiseLinear { knots, repeat } => startup_pwl(knots, *repeat)?,
             Self::StructuredPwl(program) => program.value_at(0., true)?,
+            Self::Triggered { waveform, .. } => waveform.startup()?,
             Self::Exponential(exponential) => exponential.startup(),
             Self::ExponentialDefaults(_) => {
                 anyhow::bail!("exponential startup requires bound transient timing")
@@ -708,6 +799,26 @@ impl Forcing {
         ensure!(value.is_finite(), "nonfinite waveform startup value");
         Ok(value)
     }
+    fn dc_value(&self) -> Result<f64> {
+        match self {
+            Self::ExponentialDefaults(defaults) => defaults.dc_value(),
+            Self::Triggered { waveform, .. } => waveform.dc_value(),
+            _ => self.startup(),
+        }
+    }
+
+    fn bind_transient(self, max_step: f64) -> Result<Self> {
+        Ok(match self {
+            Self::ExponentialDefaults(defaults) => {
+                Self::Exponential(defaults.bind_transient(max_step)?)
+            }
+            Self::Triggered { control, waveform } => Self::Triggered {
+                control,
+                waveform: Box::new(waveform.bind_transient(max_step)?),
+            },
+            forcing => forcing,
+        })
+    }
 }
 
 impl ResolvedWaveform {
@@ -724,9 +835,7 @@ impl ResolvedWaveform {
     /// # Errors
     /// Invalid transient timing or forcing.
     pub fn bind_transient(mut self, max_step: f64) -> Result<Self> {
-        if let Forcing::ExponentialDefaults(defaults) = self.forcing {
-            self.forcing = Forcing::Exponential(defaults.bind_transient(max_step)?);
-        }
+        self.forcing = self.forcing.bind_transient(max_step)?;
         self.startup()?;
         Ok(self)
     }
@@ -742,10 +851,7 @@ impl PreparedWaveform {
         mut resolve: impl FnMut(&str) -> Result<f64>,
     ) -> Result<ResolvedWaveform> {
         let forcing = self.spec.resolve(&mut resolve)?;
-        let default_dc = match &forcing {
-            Forcing::ExponentialDefaults(defaults) => defaults.dc_value()?,
-            _ => forcing.startup()?,
-        };
+        let default_dc = forcing.dc_value()?;
         let dc = optional(self.dc_override.as_deref(), default_dc, &mut resolve)?;
         let idle_in_pop = flag(&self.idle_in_pop, &mut resolve)?;
         Ok(ResolvedWaveform {

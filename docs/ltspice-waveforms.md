@@ -34,8 +34,8 @@ are bound together with the existing PWL contract. The file is not reopened
 during simulation. Native provenance contains a `source_graph.data_sources`
 entry for each reference, with canonical data path and circuit source origin.
 
-Structured repeat and trigger semantics require separate typed preparation;
-these forms are not silently reduced to an ordinary flat PWL.
+Structured repeat and trigger declarations require typed execution;
+the native placeholder is not an executable equivalent.
 
 ## Analysis-dependent EXP timing
 
@@ -68,3 +68,68 @@ cap, EXP(1 3 -10p 0 1u 20n) has 1.786938680574733 V at time zero,
 whereas its DC-only value is 3 V. With explicit DC 7, transient startup
 is unchanged. Manifest v17 requires a consumer that understands deferred
 timing; the placeholder source is not a valid transient substitute.
+
+
+## Structured repeat programs
+
+`REPEAT FOR count ... ENDREPEAT` and `REPEAT FOREVER ... ENDREPEAT`
+are parsed as nested coordinate sections. Repeat counts and coordinate
+expressions bind in the actual occurrence, and file-backed groups use the
+same admitted snapshot and relative-time rules as inline groups. Finite
+counts truncate toward zero and must be positive. The compiler shares each
+repeated body; it never allocates a point list proportional to the repeat
+count. The `PwlProgram` provides logical knot indexing, time lower-bound
+queries, neighboring sided intervals and evaluation. Event queries are
+fallible: invalid references or indistinguishable floating-point event times
+are diagnosed rather than silently skipping a transition.
+
+Repeat collisions differ from ordinary flat PWL averaging. Independent
+LTspice 24.0.12 synthetic traces show that an open repeat frame retains its
+logical start index before coalescing; nested closure translates that
+frame's current suffix using its current predecessor, then coalesces
+adjacent equal coordinates across the accumulated stream. The untranslated
+copy preserves the first ordinate of each duplicate group, whereas the
+original preserves the last; a coincident boundary at nonzero repeat
+origin can materialize a second pass. This affects earlier coordinates
+when nested closure changes outer logical indices. Unbounded sections
+terminate following syntax, including the vendor's nested unbounded
+boundary case where only the first two passes remain. Zero-duration
+repeats and finite suffixes have separately measured behavior. See
+`tests/fixtures/ltspice/repeat-witnesses.tsv` and
+`repeat-random-witnesses.tsv` in the preprocessor crate: 56 targeted and
+35 independently generated valid decks, sampled on both sides of their
+physical knots. A separate nested count of 1e9 times 1000 represents
+2,001,000,000,001 logical knots in fewer than 32 stored nodes.
+
+## Runtime trigger control
+
+`TRIGGER expression` and `TRIGGER=expression` wrap any of the prepared
+LTspice PWL, repeated PWL, PULSE, SINE and EXP forcing laws. The control
+is a scoped runtime function call: its emitted definition participates
+in ordinary expression, intrinsic, macro and current-read normalization,
+with no artificial electrical device. Occurrence parameter binding
+resolves the waveform coefficients independently of the runtime control.
+
+A numerical control is enabled strictly when greater than 0.5. Initially
+enabled sources start their local clock at zero; a disabled source holds
+its right-sided time-zero forcing (including nonzero sine phase and
+negative timing offsets). A falling transition resets the clock and a
+later rising transition restarts it. This is neither pause/resume nor a
+one-shot latch. A standalone DC analysis honors explicit source DC
+independently of trigger state, whereas transient startup uses the bound
+waveform's local time-zero value.
+
+`Forcing::Triggered` carries a numeric inner waveform and its
+`TriggerControl`. `TriggerClock::transition` is a pure, copyable state
+transition: the solver supplies the localized transition time and the
+control value on the selected side. A disabled clock returns no elapsed
+time, so the solver holds the startup value with zero derivative and no
+scheduled waveform events. A running clock supplies elapsed time; local
+events translate by its origin. Rejected trials retain the previous
+accepted clock. Threshold localization, nonlinear electrical control
+binding, accepted-step history and rescheduling belong to the consumer.
+In the vendor's sampled-clock implementation, decreasing the integration
+cap from 0.1 s to 0.0001 s moves the inferred first restart origin from
+1.007 s to 1.00505 s for a linear threshold crossing at 1.005 s.
+This independently establishes the limiting physical event, rather than
+requiring reproduction of the vendor's finite-step timing error.
