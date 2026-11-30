@@ -1,8 +1,11 @@
-//! Specialize phase-sensitive table macros without duplicating the source
+//! Specialize phase-sensitive numeric and table macros without duplicating the source
 //! scope resolver. Native macro expansion retains declaration scope.
 
 use super::operators;
-use crate::{IdentifierAllocator, expression_start, lexical};
+use crate::{
+    IdentifierAllocator, expression_start, lexical,
+    param_expression::{LtspicePhase, lower_ltspice},
+};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +25,32 @@ pub(super) fn name(text: &[u8]) -> Result<Range<usize>> {
         .map_or(field.end, |index| field.start + index);
     ensure!(field.start < end, "empty LTspice function name");
     Ok(field.start..end)
+}
+
+/// The outer braces delimit the function declaration, not a static
+/// parameter substitution in its eventual runtime expansion.
+pub(super) fn body_span(text: &[u8], start: usize) -> Range<usize> {
+    let tail = &text[start..];
+    let begin = start + tail.len() - tail.trim_ascii_start().len();
+    let end = begin + text[begin..].trim_ascii_end().len();
+    if matches!(text.get(begin), Some(b'{' | b'\''))
+        && matches!(text.get(end.saturating_sub(1)), Some(b'}' | b'\''))
+    {
+        begin + 1..end - 1
+    } else {
+        begin..end
+    }
+}
+
+fn numeric_phase_sensitive(text: &[u8], start: usize, budget: &WorkBudget) -> Result<bool> {
+    let raw = std::str::from_utf8(&text[body_span(text, start)])?;
+    if !raw.bytes().any(|byte| byte.is_ascii_digit()) {
+        return Ok(false);
+    }
+    let static_body = lower_ltspice(raw, LtspicePhase::Static, budget);
+    let runtime_body = lower_ltspice(raw, LtspicePhase::Runtime, budget);
+    budget.check()?;
+    Ok(matches!((static_body, runtime_body), (Ok(a), Ok(b)) if a != b))
 }
 
 fn first(text: &[u8]) -> &[u8] {
@@ -61,13 +90,15 @@ fn specialized_names(
         let Some(start) = expression_start(text, first(text))? else {
             continue;
         };
+        let ltspice = dialects.at_mapped(origins, statement.line)?
+            == crate::linked_source::SourceDialect::Ltspice;
+        if ltspice && numeric_phase_sensitive(text, start, budget)? {
+            seeds.insert(identifier.clone());
+        }
         for call in expression_calls(text, start) {
             budget.charge(Resource::GeneratedNodes, 1)?;
             let called = text[call].to_ascii_uppercase();
-            if called == b"TABLE"
-                && dialects.at_mapped(origins, statement.line)?
-                    == crate::linked_source::SourceDialect::Ltspice
-            {
+            if called == b"TABLE" && ltspice {
                 seeds.insert(identifier.clone());
             }
             reverse
@@ -127,7 +158,7 @@ pub(super) struct Specialization {
     pub static_macros: BTreeSet<Vec<u8>>,
 }
 
-/// Clone only macros that directly or transitively invoke a table. Insert the
+/// Clone macros that directly or transitively have phase-sensitive bodies. Insert the
 /// static clone next to the original declaration, and rewrite static call
 /// sites. Each clone has a single physical line with its declaration origin.
 pub(super) fn specialize(

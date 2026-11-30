@@ -5,11 +5,12 @@
 
 use crate::{
     expression_start, lexical,
-    param_expression::{LtspicePhase, lower_ltspice_if_needed},
+    model_card::parse_model_card,
+    param_expression::{LtspicePhase, lower_ltspice_if_needed, ltspice_runtime_reference},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 fn needs_lowering(text: &[u8]) -> bool {
     text.windows(2).any(|pair| matches!(pair, b"**" | b"=="))
@@ -101,6 +102,7 @@ fn rewrite_expression(
     span: Range<usize>,
     edits: &mut Vec<lexical::Edit>,
     mut runtime: bool,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<()> {
     let text = &statement.text;
@@ -110,19 +112,26 @@ fn rewrite_expression(
     }
     // Preserve outer parameter quoting rather than converting its evaluation
     // phase to ordinary runtime parentheses.
+    let prepared_runtime = runtime && target == super::NumericTarget::Prepared;
     if matches!(text[span.start], b'{' | b'\'')
         && braced_ranges(text, span.clone())?.as_slice() == [span.clone()]
+        && !prepared_runtime
     {
-        runtime = false;
         span.start += 1;
         span.end -= 1;
+        runtime = runtime && ltspice_runtime_reference(&text[span.clone()]);
     }
     let force = needs_lowering(&text[span.clone()]);
     let raw = std::str::from_utf8(&text[span.clone()])?;
-    if !force && !raw.bytes().any(|byte| byte.is_ascii_digit()) {
+    if !force
+        && !raw.bytes().any(|byte| byte.is_ascii_digit())
+        && !(prepared_runtime && raw.contains('{'))
+    {
         return Ok(());
     }
-    let phase = if runtime {
+    let phase = if prepared_runtime {
+        LtspicePhase::PreparedRuntime
+    } else if runtime {
         LtspicePhase::Runtime
     } else {
         LtspicePhase::Static
@@ -143,6 +152,7 @@ fn rewrite_expression(
                             span.start + field.start..span.start + field.end,
                             edits,
                             runtime,
+                            target,
                             budget,
                         )?;
                     }
@@ -165,16 +175,38 @@ fn rewrite_expression(
                 statement.line
             );
             for group in groups {
-                rewrite_expression(statement, group, edits, false, budget)?;
+                rewrite_expression(statement, group, edits, false, target, budget)?;
             }
         }
     }
     Ok(())
 }
 
+fn rewrite_physical_field(
+    statement: &lexical::Statement,
+    span: Range<usize>,
+    edits: &mut Vec<lexical::Edit>,
+    target: super::NumericTarget,
+    budget: &WorkBudget,
+) -> Result<()> {
+    let span = trimmed_span(&statement.text, span);
+    let raw = std::str::from_utf8(&statement.text[span.clone()])?;
+    match super::numeric::physical_field(raw, target, budget)? {
+        Some(std::borrow::Cow::Owned(replacement)) => {
+            budget.charge(Resource::EmittedBytes, replacement.len())?;
+            lexical::replace_span(statement, span, replacement.as_bytes(), edits);
+            Ok(())
+        }
+        Some(std::borrow::Cow::Borrowed(_)) => Ok(()),
+        None => rewrite_expression(statement, span, edits, false, target, budget),
+    }
+}
+
 fn rewrite_card(
     statement: &lexical::Statement,
     first: &[u8],
+    static_macros: &BTreeSet<Vec<u8>>,
+    target: super::NumericTarget,
     edits: &mut Vec<lexical::Edit>,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -184,34 +216,86 @@ fn rewrite_card(
     };
     let lower = first.to_ascii_lowercase();
     match lower.as_slice() {
-        b".func" | b".if" | b".elseif" => {
-            rewrite_expression(statement, start..text.len(), edits, false, budget)
+        b".func" => {
+            let runtime =
+                !static_macros.contains(&text[super::functions::name(text)?].to_ascii_uppercase());
+            rewrite_expression(
+                statement,
+                super::functions::body_span(text, start),
+                edits,
+                runtime,
+                target,
+                budget,
+            )
+        }
+        b".if" | b".elseif" => {
+            rewrite_expression(statement, start..text.len(), edits, false, target, budget)
         }
         b".model" => {
-            // A parenthesized model parameter list is an assignment list,
-            // not a function call.
-            let model = &text[start..];
-            let open = model.iter().position(|byte| *byte == b'(');
-            let (start, end) = if let Some(open) = open
-                && model.last() == Some(&b')')
-                && !model[..open].contains(&b'=')
-            {
-                (start + open + 1, text.len() - 1)
-            } else {
-                (start, text.len())
-            };
-            for span in assignment_ranges(text, start, end)? {
-                rewrite_expression(statement, span, edits, false, budget)?;
+            let model = parse_model_card(std::str::from_utf8(text)?, statement.line, &[])?;
+            for field in model.parameters {
+                if let Some(span) = field.span.value {
+                    rewrite_physical_field(statement, span, edits, target, budget)?;
+                }
             }
             Ok(())
         }
         _ => {
             for span in assignment_ranges(text, start, text.len())? {
+                let physical = lower.first().is_some_and(|byte| {
+                    matches!(
+                        byte,
+                        b'r' | b'c'
+                            | b'l'
+                            | b'd'
+                            | b'j'
+                            | b'q'
+                            | b'm'
+                            | b's'
+                            | b'w'
+                            | b't'
+                            | b'o'
+                            | b'u'
+                            | b'k'
+                            | b'z'
+                    )
+                });
+                if physical {
+                    let span = trimmed_span(text, span.clone());
+                    let fields = lexical::tokens(&text[span.clone()])?;
+                    if !fields.is_empty()
+                        && fields.iter().all(|field| {
+                            let raw = &text[span.start + field.start..span.start + field.end];
+                            !ltspice_runtime_reference(raw)
+                                && (fields.len() == 1
+                                    || raw
+                                        .first()
+                                        .is_some_and(|byte| matches!(byte, b'{' | b'\'' | b'"'))
+                                    || raw.iter().all(|byte| identifier(*byte))
+                                    || std::str::from_utf8(raw).is_ok_and(|word| {
+                                        crate::param_expression::parse_ltspice_numeric_field(word)
+                                            .is_ok()
+                                    }))
+                        })
+                    {
+                        for field in fields {
+                            rewrite_physical_field(
+                                statement,
+                                span.start + field.start..span.start + field.end,
+                                edits,
+                                target,
+                                budget,
+                            )?;
+                        }
+                        continue;
+                    }
+                }
                 rewrite_expression(
                     statement,
                     span,
                     edits,
                     !matches!(lower.first(), Some(b'.' | b'x' | b'v' | b'i')),
+                    target,
                     budget,
                 )?;
             }
@@ -224,6 +308,8 @@ pub(super) fn rewrite(
     body: &[u8],
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
+    static_macros: &BTreeSet<Vec<u8>>,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<Option<Vec<u8>>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -246,7 +332,7 @@ pub(super) fn rewrite(
             && dialects.at_mapped(origins, statement.line)?
                 == crate::linked_source::SourceDialect::Ltspice
         {
-            rewrite_card(&statement, first, &mut edits, budget)
+            rewrite_card(&statement, first, static_macros, target, &mut edits, budget)
                 .with_context(|| dialects.describe_mapped(origins, statement.line))?;
         }
     }
@@ -293,14 +379,7 @@ impl TablePhases {
                 .into_iter()
                 .map(|group| {
                     let expression = &text[group.clone()];
-                    let runtime = [b"v".as_slice(), b"i"]
-                        .iter()
-                        .any(|name| !lexical::function_names(expression, name, 0).is_empty())
-                        || expression.split(|byte| !identifier(*byte)).any(|word| {
-                            [b"time".as_slice(), b"hertz", b"frequency", b"temper"]
-                                .iter()
-                                .any(|name| word.eq_ignore_ascii_case(name))
-                        });
+                    let runtime = ltspice_runtime_reference(expression);
                     (group, !runtime)
                 })
                 .collect(),

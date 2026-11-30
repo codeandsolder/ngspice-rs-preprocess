@@ -304,7 +304,7 @@ fn trigger_clause(
     {
         let raw = std::str::from_utf8(&text[start..end])?.trim_end();
         match lower_ltspice(raw, LtspicePhase::Runtime, budget) {
-            Ok(expression) => {
+            Ok(_) => {
                 let end = start + raw.len();
                 ensure!(
                     !fields.iter().any(|field| field.start >= end
@@ -313,7 +313,7 @@ fn trigger_clause(
                 );
                 return Ok(Some(TriggerClause {
                     span: keyword.start..end,
-                    expression,
+                    expression: raw.to_owned(),
                 }));
             }
             Err(error) => {
@@ -715,6 +715,7 @@ fn source_scalar_edits(
     text: &[u8],
     fields: &[Span],
     excluded: impl Fn(&Span) -> bool,
+    target: super::NumericTarget,
     budget: &WorkBudget,
     edits: &mut Vec<lexical::Edit>,
 ) -> Result<()> {
@@ -727,11 +728,9 @@ fn source_scalar_edits(
             continue;
         }
         let raw = std::str::from_utf8(&text[field.clone()])?;
-        budget.charge(Resource::EvaluationSteps, raw.len())?;
-        if let Ok(value) = parse_ltspice_numeric_field(raw)
-            && !parse_spice_constant(raw).is_ok_and(|native| native.to_bits() == value.to_bits())
+        if let Some(std::borrow::Cow::Owned(replacement)) =
+            super::numeric::physical_field(raw, target, budget)?
         {
-            let replacement = value.to_string();
             budget.charge(Resource::EmittedBytes, replacement.len())?;
             edits.push((field.clone(), replacement.into_bytes()));
         }
@@ -819,6 +818,7 @@ struct SourcePass<'a, 'r> {
     used: IdentifierAllocator,
     budget: &'a WorkBudget,
     resources: Option<&'a mut DataResources<'r>>,
+    target: super::NumericTarget,
     edits: Vec<lexical::Edit>,
     inserted: BTreeMap<usize, usize>,
     waveforms: Vec<PreparedWaveform>,
@@ -854,7 +854,14 @@ impl SourcePass<'_, '_> {
             budget,
         )?
         else {
-            source_scalar_edits(text, &fields, |_| false, budget, &mut replacements)?;
+            source_scalar_edits(
+                text,
+                &fields,
+                |_| false,
+                self.target,
+                budget,
+                &mut replacements,
+            )?;
             lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
             return Ok(());
         };
@@ -902,6 +909,7 @@ impl SourcePass<'_, '_> {
                         .is_some_and(|trigger| trigger.span.contains(&field.start))
                     || reference.is_none() && dc.as_ref() == Some(field)
             },
+            self.target,
             budget,
             &mut replacements,
         )?;
@@ -974,6 +982,7 @@ pub(super) fn rewrite(
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<Option<SourceRewrite>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -983,6 +992,7 @@ pub(super) fn rewrite(
         used: IdentifierAllocator::new(body, budget)?,
         budget,
         resources,
+        target,
         edits: Vec::new(),
         inserted: BTreeMap::new(),
         waveforms: Vec::new(),

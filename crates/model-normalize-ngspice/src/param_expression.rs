@@ -210,25 +210,43 @@ pub(crate) fn parse_ltspice_numeric_field(raw: &str) -> Result<f64> {
     Ok(sign * value)
 }
 
-fn single_token(
-    byte: u8,
-    dialect: Dialect,
-    runtime: bool,
-    brace_depth: &mut usize,
-) -> Result<Token> {
+/// Recognize explicit electrical or time-dependent references. The caller
+/// supplies a complete scalar expression or a balanced parameter group.
+pub(crate) fn ltspice_runtime_reference(text: &[u8]) -> bool {
+    crate::lexical::function_calls(text, 0).iter().any(|span| {
+        let name = &text[span.clone()];
+        name.eq_ignore_ascii_case(b"v") || name.eq_ignore_ascii_case(b"i")
+    }) || text
+        .split(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'$' | b'#' | b'.'))
+        .any(|word| {
+            [b"time".as_slice(), b"hertz", b"frequency", b"temper"]
+                .iter()
+                .any(|name| word.eq_ignore_ascii_case(name))
+        })
+}
+
+fn dynamic_group(raw: &[u8], budget: &WorkBudget) -> Result<bool> {
+    let mut depth = 1_usize;
+    for (index, byte) in raw.iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    budget.charge(Resource::ScannedBytes, index + 1)?;
+                    return Ok(ltspice_runtime_reference(&raw[..index]));
+                }
+            }
+            _ => {}
+        }
+    }
+    bail!("unclosed LTspice parameter brace")
+}
+
+fn single_token(byte: u8, dialect: Dialect, runtime: bool) -> Result<Token> {
     Ok(match byte {
         b'(' => Token::Open,
         b')' => Token::Close,
-        b'{' if dialect == Dialect::Ltspice => {
-            *brace_depth += 1;
-            Token::BraceOpen
-        }
-        b'}' if dialect == Dialect::Ltspice => {
-            *brace_depth = brace_depth
-                .checked_sub(1)
-                .context("unmatched parameter brace")?;
-            Token::BraceClose
-        }
         b',' => Token::Comma,
         b'?' => Token::Question,
         b':' => Token::Colon,
@@ -236,7 +254,7 @@ fn single_token(
         b'-' => Token::Op("-"),
         b'*' => Token::Op("*"),
         b'/' => Token::Op("/"),
-        b'%' if dialect == Dialect::Ltspice && runtime && *brace_depth == 0 => {
+        b'%' if dialect == Dialect::Ltspice && runtime => {
             bail!("runtime LTspice percent suffix must follow a numeric literal")
         }
         b'%' => Token::Op("%"),
@@ -257,12 +275,12 @@ fn single_token(
     })
 }
 
-fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
+fn tokenize(raw: &str, dialect: Dialect, runtime: bool, budget: &WorkBudget) -> Result<Vec<Token>> {
     ensure!(raw.is_ascii(), "non-ASCII ngspice parameter expression");
     let bytes = raw.as_bytes();
     let mut cursor = 0;
     let mut tokens = Vec::new();
-    let mut brace_depth = 0_usize;
+    let mut phases = Vec::new();
     while let Some(&byte) = bytes.get(cursor) {
         ensure!(
             tokens.len() < MAX_TREE_NODES,
@@ -273,15 +291,35 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
             continue;
         }
         let start = cursor;
+        let active = phases.last().copied().unwrap_or(runtime);
+        if dialect == Dialect::Ltspice {
+            if byte == b'{' {
+                let dynamic = active && dynamic_group(&bytes[cursor + 1..], budget)?;
+                phases.push(dynamic);
+                tokens.push(if dynamic {
+                    Token::Open
+                } else {
+                    Token::BraceOpen
+                });
+                cursor += 1;
+                continue;
+            }
+            if byte == b'}' {
+                let dynamic = phases.pop().context("unmatched parameter brace")?;
+                tokens.push(if dynamic {
+                    Token::Close
+                } else {
+                    Token::BraceClose
+                });
+                cursor += 1;
+                continue;
+            }
+        }
         if byte.is_ascii_digit()
             || (byte == b'.' && bytes.get(cursor + 1).is_some_and(u8::is_ascii_digit))
         {
-            cursor = number_end(bytes, cursor, dialect, runtime && brace_depth == 0);
-            if dialect == Dialect::Ltspice
-                && runtime
-                && brace_depth == 0
-                && bytes.get(cursor) == Some(&b'%')
-            {
+            cursor = number_end(bytes, cursor, dialect, active);
+            if dialect == Dialect::Ltspice && active && bytes.get(cursor) == Some(&b'%') {
                 let (number, end) = percent_literal(raw, start, cursor, false)?;
                 tokens.push(Token::Value(number));
                 cursor = end;
@@ -289,7 +327,7 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
             }
             let literal = &raw[start..cursor];
             tokens.push(if dialect == Dialect::Ltspice {
-                let value = if runtime && brace_depth == 0 {
+                let value = if active {
                     crate::ltspice::parse_numeric_literal(literal)?
                 } else {
                     crate::ltspice::parse_parameter_literal(literal)?
@@ -328,7 +366,7 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool) -> Result<Vec<Token>> {
             continue;
         }
         cursor += 1;
-        tokens.push(single_token(byte, dialect, runtime, &mut brace_depth)?);
+        tokens.push(single_token(byte, dialect, active)?);
     }
     ensure!(
         tokens.len() <= MAX_TREE_NODES,
@@ -589,7 +627,7 @@ impl SpiceExpression {
             raw
         };
         let mut parser = Parser {
-            tokens: tokenize(inner, Dialect::Native, false)?,
+            tokens: tokenize(inner, Dialect::Native, false, budget)?,
             offset: 0,
             dialect: Dialect::Native,
             budget,
@@ -652,6 +690,7 @@ impl SpiceExpression {
 pub(crate) enum LtspicePhase {
     Static,
     Runtime,
+    PreparedRuntime,
     BoundScalar,
 }
 
@@ -678,8 +717,13 @@ pub(crate) fn lower_ltspice_if_needed(
     budget: &WorkBudget,
 ) -> Result<Option<String>> {
     budget.charge(Resource::EvaluationSteps, raw.len().max(1))?;
-    let tokens = tokenize(raw, Dialect::Ltspice, phase.runtime())?;
-    if !force && !tokens.iter().any(|token| matches!(token, Token::Value(_))) {
+    let tokens = tokenize(raw, Dialect::Ltspice, phase.runtime(), budget)?;
+    if !force
+        && !tokens.iter().any(|token| {
+            matches!(token, Token::Value(_))
+                || phase == LtspicePhase::PreparedRuntime && matches!(token, Token::BraceOpen)
+        })
+    {
         return Ok(None);
     }
     let mut parser = Parser {
@@ -728,10 +772,19 @@ impl Expr {
             }
             Self::SourceAtom(value) | Self::Symbol(value) => out.push_str(value),
             Self::ParameterGroup(value) => {
-                if phase == LtspicePhase::BoundScalar {
+                if matches!(
+                    phase,
+                    LtspicePhase::BoundScalar | LtspicePhase::PreparedRuntime
+                ) {
+                    if phase == LtspicePhase::PreparedRuntime {
+                        out.push('{');
+                    }
                     out.push_str("ltspice_substitute(");
                     value.render_ltspice(out, LtspicePhase::Static, budget)?;
                     out.push(')');
+                    if phase == LtspicePhase::PreparedRuntime {
+                        out.push('}');
+                    }
                 } else {
                     out.push('{');
                     value.render_ltspice(out, LtspicePhase::Static, budget)?;

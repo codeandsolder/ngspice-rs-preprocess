@@ -735,6 +735,7 @@ pub fn normalize_mapped(
         SourceDialects::Uniform(dialect),
         None,
         None,
+        ltspice::NumericTarget::Portable,
         budget,
     )
 }
@@ -774,6 +775,7 @@ pub fn normalize_bound_mapped(
         SourceDialects::Rows(dialects),
         None,
         None,
+        ltspice::NumericTarget::Portable,
         budget,
     )
 }
@@ -817,6 +819,7 @@ pub fn normalize_linked(
     linked: &linked_source::LinkedSource,
     kind: linked_source::RootKind,
     session: &mut model_preprocess_command::SourceSession,
+    target: ltspice::NumericTarget,
 ) -> Result<NativeNormalization> {
     let budget = &session.budget().clone();
     let dialects = SourceDialects::Linked(linked);
@@ -862,8 +865,15 @@ pub fn normalize_linked(
         session,
         visits: Vec::new(),
     };
-    let mut mapped =
-        normalize_selected(input, kind, dialects, origins, Some(&mut resources), budget)?;
+    let mut mapped = normalize_selected(
+        input,
+        kind,
+        dialects,
+        origins,
+        Some(&mut resources),
+        target,
+        budget,
+    )?;
     passes.append(&mut mapped.model.passes);
     mapped.model.passes = passes;
     mapped.waveforms.extend(waveforms);
@@ -889,6 +899,7 @@ fn normalize_selected(
     dialects: SourceDialects<'_>,
     origins: Option<&[usize]>,
     resources: Option<&mut linked_source::DataResources<'_>>,
+    target: ltspice::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
     ensure_textual(input)?;
@@ -956,7 +967,7 @@ fn normalize_selected(
         waveforms: Vec::new(),
     };
     if dialects.includes(SourceDialect::Ltspice) {
-        ltspice::normalize(mapped, kind, dialects, resources, budget)
+        ltspice::normalize(mapped, kind, dialects, resources, target, budget)
     } else {
         Ok(mapped)
     }

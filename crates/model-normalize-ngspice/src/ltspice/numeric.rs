@@ -306,3 +306,46 @@ pub fn substitute_parameter(value: f64) -> Result<f64> {
     }
     parse_numeric_literal(&raw)
 }
+
+/// Lower a physical field at its occurrence boundary. A direct literal is
+/// decoded once; a static braced expression is substituted only by consumers
+/// that implement the exact prepared scalar contract.
+pub(super) fn physical_field<'a>(
+    raw: &'a str,
+    target: super::NumericTarget,
+    budget: &model_preprocess_command::WorkBudget,
+) -> Result<Option<std::borrow::Cow<'a, str>>> {
+    use crate::{
+        model_card::parse_spice_constant,
+        param_expression::{LtspicePhase, lower_ltspice, parse_ltspice_numeric_field},
+    };
+    use model_preprocess_command::Resource;
+    use std::borrow::Cow;
+    let raw = raw.trim();
+    budget.charge(Resource::EvaluationSteps, raw.len())?;
+    if let Ok(value) = parse_ltspice_numeric_field(raw) {
+        return Ok(Some(
+            if parse_spice_constant(raw).is_ok_and(|native| native.to_bits() == value.to_bits()) {
+                Cow::Borrowed(raw)
+            } else {
+                Cow::Owned(value.to_string())
+            },
+        ));
+    }
+    if target == super::NumericTarget::Prepared
+        && let Some(inner) = raw
+            .strip_prefix('{')
+            .and_then(|tail| tail.strip_suffix('}'))
+            .or_else(|| {
+                raw.strip_prefix('\'')
+                    .and_then(|tail| tail.strip_suffix('\''))
+            })
+    {
+        let lowered = lower_ltspice(inner, LtspicePhase::Static, budget)?;
+        return Ok(Some(Cow::Owned(format!(
+            "{{ltspice_substitute({})}}",
+            lowered.replace('{', "(").replace('}', ")")
+        ))));
+    }
+    Ok(None)
+}
