@@ -12,6 +12,7 @@ use super::{
     positive, prepare_mos_diffusion,
 };
 use crate::ModelError;
+use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
 /// Silicon or explicitly supplied semiconductor energy-gap law.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -359,7 +360,16 @@ impl PreparedMosLinearReverseJunction {
     /// # Errors
     /// Nonfinite voltage or nonrepresentable physical output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
-        self.law.evaluate(voltage_v)
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    pub(super) fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        self.law.evaluate_law(voltage_v, site, guards)
     }
 }
 
@@ -369,6 +379,16 @@ impl PreparedMosLinearReverseLaw {
     /// # Errors
     /// Nonfinite voltage or nonrepresentable physical output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
-        self.conduction.evaluate(voltage_v, &self.depletion)
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        self.conduction
+            .evaluate_law(voltage_v, &self.depletion, site, guards)
     }
 }

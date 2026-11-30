@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
-use model_prepare_mos::{HspiceBsim3CandidateContext, HspiceBsim3Deck};
+use model_prepare_mos::{HspiceMosCandidateContext, HspiceMosDeck};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, ModelTarget, Options, PreparedBundle, Request, SourceInput, prepare,
 };
@@ -22,8 +22,8 @@ fn compile(path: &Path, target: ModelTarget) -> Result<PreparedBundle> {
     )
 }
 
-const fn context() -> HspiceBsim3CandidateContext {
-    HspiceBsim3CandidateContext {
+const fn context() -> HspiceMosCandidateContext {
+    HspiceMosCandidateContext {
         temperature_k: 325.15,
         nominal_temperature_k: 300.15,
         gmin: 1e-12,
@@ -54,11 +54,11 @@ fn prepared_model_contract_reselects_bins_on_candidate_change() -> Result<()> {
     );
     assert!(text.contains(&format!("M1 d g 0 0 {anchor}")), "{text}");
     assert!(!text.to_ascii_lowercase().contains("level=53"));
-    let roundtrip: HspiceBsim3Deck = serde_json::from_slice(&serde_json::to_vec(&bundle.bsim3)?)?;
+    let roundtrip: HspiceMosDeck = serde_json::from_slice(&serde_json::to_vec(&bundle.bsim3)?)?;
     assert_eq!(roundtrip, bundle.bsim3);
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     for (width, index, physical) in [(3e-6, 0, 6e-6), (5e-6, 1, 2.5e-6), (9e-6, 1, 4.5e-6)] {
-        let mut candidate = roundtrip.compile_candidate(context(), |raw| {
+        let mut candidate = roundtrip.compile_bsim3_candidate(context(), |raw| {
             library.evaluate_scalar(0, raw, &[(0, "width", width)])
         })?;
         let (selected, artifact) = candidate
@@ -80,7 +80,7 @@ fn prepared_model_contract_reselects_bins_on_candidate_change() -> Result<()> {
     }
     assert!(
         roundtrip
-            .compile_candidate(context(), |raw| library.evaluate_scalar(
+            .compile_bsim3_candidate(context(), |raw| library.evaluate_scalar(
                 0,
                 raw,
                 &[(0, "width", 10e-6)]
@@ -102,7 +102,7 @@ fn prepared_model_contract_preserves_local_models_and_omissions() -> Result<()> 
     let mut widths = Vec::new();
     let mut candidate = bundle
         .bsim3
-        .compile_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+        .compile_bsim3_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
     for (anchor, recipe) in &bundle.bsim3.occurrences {
         assert_eq!(recipe.instance_name, "M1");
         assert_eq!(recipe.candidates.len(), 1);
@@ -149,7 +149,7 @@ fn shared_model_coefficients_are_resolved_once_per_candidate() -> Result<()> {
         .and_then(|field| field.expression.as_deref())
         .context("missing threshold expression")?;
     let mut threshold_reads = 0;
-    let candidate = bundle.bsim3.compile_candidate(context(), |raw| {
+    let candidate = bundle.bsim3.compile_bsim3_candidate(context(), |raw| {
         if raw == expression {
             threshold_reads += 1;
         }
@@ -212,7 +212,7 @@ fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Res
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let compiled = bundle
         .bsim3
-        .compile_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+        .compile_bsim3_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
     let mut widths = compiled
         .values()
         .map(|(_, artifact)| artifact.drawn_geometry_m[1])
@@ -221,5 +221,95 @@ fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Res
     assert_eq!(widths.len(), 2);
     assert!((widths[0] - 3e-6).abs() < 1e-18);
     assert!((widths[1] - 6e-6).abs() < 1e-18);
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim4_source_reselects_exact_releases_without_native_substitution() -> Result<()> {
+    use model_prepare_mos::{Bsim4Release, HspiceMosKind};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bsim4.cir");
+    fs::write(&root, b"* exact BSIM4 source bins\n.param width=3u\n.option defas=9p\n.model n.1 nmos level=54 version=4.5 acm=10 lmin=1u lmax=2u wmin=1u wmax=5u wmlt=2 rsh=100\n.model n.2 nmos level=54 version=4.7 acm=12 calcacm=0 lmin=1u lmax=2u wmin=5u wmax=10u wmlt=.5 rsh=200\nM1 d g 0 0 n L=1u W={width} AD=0 NRD=0 RDC=4\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    assert!(compile(&root, ModelTarget::NativeNgspice).is_err());
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert!(bundle.bsim3.occurrences.is_empty());
+    assert_eq!(bundle.bsim4.occurrences.len(), 1);
+    assert_eq!(bundle.bsim4.models.len(), 2);
+    let (anchor, recipe) = bundle
+        .bsim4
+        .occurrences
+        .first_key_value()
+        .context("missing occurrence")?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(
+        text.contains(&format!(".model {anchor} prepared_bsim4_v1")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("M1 d g 0 0 {anchor}")), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("level=14"));
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (width, index, release, physical) in [
+        (3e-6, 0, Bsim4Release::V450, 6e-6),
+        (5e-6, 1, Bsim4Release::V470, 2.5e-6),
+        (3e-6, 0, Bsim4Release::V450, 6e-6),
+    ] {
+        let candidate = bundle.bsim4.bind_bsim4_candidate(context(), |raw| {
+            library.evaluate_scalar(0, raw, &[(0, "width", width)])
+        })?;
+        let (selected, occurrence) = candidate.get(anchor).context("missing candidate")?;
+        assert_eq!(selected, &recipe.candidates[index].model);
+        assert_eq!(occurrence.model.kind, HspiceMosKind::Bsim4 { release });
+        assert!((occurrence.channel_geometry_m[1] - physical).abs() < 1e-18);
+        assert_eq!(occurrence.diffusion()[0].area_m2, Some(0.));
+        assert_eq!(occurrence.diffusion()[0].squares, Some(0.));
+        if index == 0 {
+            assert_eq!(occurrence.diffusion()[1].area_m2, Some(9e-12));
+        } else {
+            assert_eq!(occurrence.diffusion()[1].area_m2, None);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim4_nested_scope_keeps_source_dimensions_and_temperature() -> Result<()> {
+    use model_prepare_mos::{Bsim4Release, HspiceMosKind};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("nested.cir");
+    fs::write(&root, b"* nested BSIM4 source scope\n.option parhier=local scale=1u scalm=1u\n.subckt cell d g s params: width=3 vt=.5\n.model n nmos level=54 version=4.6.4 acm=12 vth0={vt} lmlt=-2 wmlt=2\nM1 d g s s n L=1 W={width} NF=2 DTEMP=15\n.ends cell\nX1 a g 0 cell width=3 vt=.5 m=2\nX2 b g 0 cell width=6 vt=.8 m=3\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim4.occurrences.len(), 2);
+    assert_eq!(bundle.bsim4.models.len(), 2);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let bound = bundle
+        .bsim4
+        .bind_bsim4_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+    for (anchor, (width, threshold, multiplier)) in bundle
+        .bsim4
+        .occurrence_order
+        .iter()
+        .zip([(3e-6, 0.5, 2.), (6e-6, 0.8, 3.)])
+    {
+        let (_, occurrence) = &bound[anchor];
+        assert_eq!(
+            occurrence.model.kind,
+            HspiceMosKind::Bsim4 {
+                release: Bsim4Release::V464
+            }
+        );
+        assert!((occurrence.drawn_geometry_m[1] - width).abs() < 1e-18);
+        assert!(2.0_f64.mul_add(-width, occurrence.channel_geometry_m[1]).abs() < 1e-18);
+        assert!((occurrence.channel_geometry_m[0] - 1e-6).abs() < 1e-18);
+        assert!((occurrence.operating_temperature_k - 340.15).abs() < 1e-10);
+        assert!((occurrence.multiplier - multiplier).abs() < 1e-12);
+        let raw = occurrence
+            .model
+            .parameters
+            .iter()
+            .find(|field| field.name == "vth0")
+            .and_then(|field| field.expression.as_deref())
+            .context("missing bound threshold")?;
+        assert!((raw.parse::<f64>()? - threshold).abs() < 1e-12);
+    }
     Ok(())
 }

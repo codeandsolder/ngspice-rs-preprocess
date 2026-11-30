@@ -17,7 +17,7 @@ pub use model_normalize_ngspice::{
     linked_source::{LinkedLocation, SourceGraph},
     passive_ic, passive_storage, pwl_resistor, waveform,
 };
-use model_prepare_mos::HspiceBsim3Deck;
+use model_prepare_mos::HspiceMosDeck;
 pub use model_preprocess_command::{
     AdmissionConfig, AdmittedSource, Cancellation, CommandConfig, ProcessLimits, Resource,
     SourceSession, WorkBudget, WorkLimits,
@@ -275,6 +275,8 @@ pub enum ModelBindingKind {
     ProjectedMos,
     /// A candidate model in the mandatory prepared BSIM3 recipe table.
     PreparedBsim3,
+    /// A candidate model in the mandatory prepared BSIM4 recipe table.
+    PreparedBsim4,
 }
 
 /// Identity of a specialized model declaration, not just its native spelling.
@@ -338,7 +340,9 @@ pub struct PreparedBundle {
     /// A consumer must bind the emitted branch anchors before solving.
     pub pwl_resistors: Vec<pwl_resistor::PreparedPwlResistor>,
     /// Mandatory source-selected BSIM3 model and occurrence recipes.
-    pub bsim3: HspiceBsim3Deck,
+    pub bsim3: HspiceMosDeck,
+    /// Mandatory exact-release source BSIM4 occurrence recipes.
+    pub bsim4: HspiceMosDeck,
 }
 
 impl PreparedBundle {
@@ -686,7 +690,8 @@ fn native_bundle(
         analysis_plan: None,
         waveforms,
         pwl_resistors: Vec::new(),
-        bsim3: HspiceBsim3Deck::default(),
+        bsim3: HspiceMosDeck::default(),
+        bsim4: HspiceMosDeck::default(),
     })
 }
 

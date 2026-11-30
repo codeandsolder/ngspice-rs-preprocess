@@ -5,7 +5,7 @@ use super::{
     LoweredExpansion, SelectedModels, analysis_plan, map_value_tail, map_values, models, mos,
     simetrix,
 };
-use crate::{HspiceBsim3Deck, ModelBinding, ModelBindingKind, OriginLine};
+use crate::{HspiceMosDeck, ModelBinding, ModelBindingKind, ModelTarget, OriginLine};
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{
     controlled_transfer::{ControlledTransfer, TransferEmitter},
@@ -333,6 +333,7 @@ impl<'a> ModelFrame<'a> {
 }
 
 struct Binder<'a> {
+    target: ModelTarget,
     budget: &'a WorkBudget,
     source: &'a ModelLibrary,
     index: SubcircuitIndex,
@@ -544,6 +545,8 @@ impl<'a> Binder<'a> {
             let alias = self.fresh('d')?;
             let kind = if mos::source_bsim3(selection) {
                 ModelBindingKind::PreparedBsim3
+            } else if mos::source_bsim4(selection, self.target) {
+                ModelBindingKind::PreparedBsim4
             } else if mos::simetrix_mos(selection) {
                 ModelBindingKind::ProjectedMos
             } else {
@@ -1037,11 +1040,12 @@ impl<'a> Binder<'a> {
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         let library = bound_model_library(&result, self.budget)?;
-        let bsim3 = mos::finish(
+        let (bsim3, bsim4) = mos::finish(
             &mut result,
             &self.pending_mos,
             self.selections,
             &mos::FinishContext {
+                target: self.target,
                 library: &library,
                 options: &mos_options,
                 default_temperature,
@@ -1059,14 +1063,16 @@ impl<'a> Binder<'a> {
         // Unreferenced prepared declarations have no recipe candidate and
         // are absent from the electrical artifact. Keep their source selection,
         // but do not publish a non-existent binding.
-        self.model_bindings.retain(|binding| {
-            binding.kind != ModelBindingKind::PreparedBsim3
-                || bsim3.models.contains_key(&binding.alias)
+        self.model_bindings.retain(|binding| match binding.kind {
+            ModelBindingKind::PreparedBsim3 => bsim3.models.contains_key(&binding.alias),
+            ModelBindingKind::PreparedBsim4 => bsim4.models.contains_key(&binding.alias),
+            _ => true,
         });
         Ok(BoundRows {
             rows: result,
             waveforms: self.bound_waveforms,
             bsim3,
+            bsim4,
             model_bindings: self.model_bindings,
         })
     }
@@ -1116,7 +1122,8 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
 struct BoundRows {
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
-    bsim3: HspiceBsim3Deck,
+    bsim3: HspiceMosDeck,
+    bsim4: HspiceMosDeck,
     model_bindings: Vec<ModelBinding>,
 }
 
@@ -1125,7 +1132,8 @@ pub(super) struct BoundExpansion {
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
     pub waveforms: Vec<PreparedWaveform>,
-    pub bsim3: HspiceBsim3Deck,
+    pub bsim3: HspiceMosDeck,
+    pub bsim4: HspiceMosDeck,
     pub model_bindings: Vec<ModelBinding>,
 }
 
@@ -1177,6 +1185,7 @@ pub(super) fn bind(
     );
     budget.charge(Resource::GeneratedNodes, selections.len())?;
     let binder = Binder {
+        target: state.model_target,
         budget,
         source: &source,
         index,
@@ -1271,6 +1280,7 @@ fn project_bound_rows(
         dialects,
         waveforms: bound.waveforms,
         bsim3: bound.bsim3,
+        bsim4: bound.bsim4,
         model_bindings: bound.model_bindings,
     })
 }

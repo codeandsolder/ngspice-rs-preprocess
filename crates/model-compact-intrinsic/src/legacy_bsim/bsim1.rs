@@ -51,7 +51,7 @@ struct Coordinates {
 }
 
 impl Coordinates {
-    const fn new(bias: LegacyBsimBias) -> Self {
+    fn new(bias: LegacyBsimBias) -> Self {
         Self {
             drain: Jet::coordinate(bias.vds, 0),
             gate: Jet::coordinate(bias.vgs, 1),

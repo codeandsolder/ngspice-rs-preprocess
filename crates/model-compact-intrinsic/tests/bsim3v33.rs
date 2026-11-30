@@ -242,10 +242,12 @@ fn render(values: &[(&str, ParameterValue)]) -> String {
 fn native(deck: &str) -> Result<BTreeMap<String, f64>, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("witness.cir"), deck)?;
-    let output = std::process::Command::new("ngspice")
-        .current_dir(dir.path())
-        .args(["-b", "witness.cir"])
-        .output()?;
+    let output = std::process::Command::new(
+        std::env::var_os("NGSPICE_BIN").unwrap_or_else(|| "ngspice".into()),
+    )
+    .current_dir(dir.path())
+    .args(["-b", "witness.cir"])
+    .output()?;
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && !log.contains("Fatal error") && !log.contains("aborted"),
@@ -532,5 +534,98 @@ fn prepared_junction_diagnostics_are_the_actual_current_law() -> TestResult {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "opt-in BSIM3 scalar throughput and bitwise point witness"]
+fn scalar_terminal_workload() -> TestResult {
+    scalar_terminal_matrix(false)
+}
+
+#[test]
+#[ignore = "opt-in BSIM3 scalar point comparison"]
+fn scalar_terminal_samples() -> TestResult {
+    scalar_terminal_matrix(true)
+}
+
+fn scalar_terminal_matrix(samples: bool) -> TestResult {
+    use std::{hint::black_box, time::Instant};
+    let mut cases = Vec::new();
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for capmod in 0..=3 {
+            for mobmod in 1..=3 {
+                for xpart in [0., 0.5, 1.] {
+                    let mut setup = ModelSetup::new(
+                        defaults(
+                            &[
+                                ("capmod", Integer(capmod)),
+                                ("mobmod", Integer(mobmod)),
+                                ("xpart", Real(xpart)),
+                                ("cgdl", Real(2e-10)),
+                                ("cgsl", Real(3e-10)),
+                                ("ngate", Real(1e20)),
+                                ("alpha0", Real(1e-8)),
+                                ("beta0", Real(0.1)),
+                            ],
+                            polarity,
+                        )?,
+                        330.,
+                    )?;
+                    let instance = setup.prepare_instance(&bind_instance([
+                        ("l", Real(0.5e-6)),
+                        ("w", Real(3e-6)),
+                        ("m", Real(3.)),
+                        ("ad", Real(1e-12)),
+                        ("as", Real(2e-12)),
+                        ("pd", Real(3e-6)),
+                        ("ps", Real(4e-6)),
+                    ])?)?;
+                    cases.push((instance, sign));
+                }
+            }
+        }
+    }
+    let voltages: Vec<_> = [-1.4, -0.02, 0., 0.04, 0.8, 1.6]
+        .into_iter()
+        .flat_map(|d| {
+            [-0.5, 0.3, 0.9, 1.8]
+                .into_iter()
+                .flat_map(move |g| [-0.7, -0.03, 0.03].map(|b| [d, g, 0., b]))
+        })
+        .collect();
+    let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+    let start = Instant::now();
+    let repeats = if samples { 1 } else { 128 };
+    for _ in 0..repeats {
+        for (instance, sign) in &cases {
+            for voltage in &voltages {
+                let point = instance.terminal_point(black_box(voltage.map(|v| sign * v)), 1e-12)?;
+                let storage = point.storage.ok_or("missing scalar charge")?;
+                for value in point
+                    .current
+                    .into_iter()
+                    .chain(point.conductance.into_iter().flatten())
+                    .chain(storage.charge)
+                    .chain(storage.capacitance.into_iter().flatten())
+                {
+                    if samples {
+                        println!("sample {value:.17e}");
+                    }
+                    digest = (digest ^ value.to_bits()).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+    }
+    println!(
+        "bsim3_scalar points={} elapsed_ns={} digest={digest:016x}",
+        cases.len() * voltages.len() * repeats,
+        start.elapsed().as_nanos()
+    );
     Ok(())
 }

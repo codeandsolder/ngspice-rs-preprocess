@@ -11,6 +11,7 @@
 //! select a complete model revision or resolve source-specific defaults.
 
 use crate::ModelError;
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 mod berkeley;
 mod bsim4;
@@ -415,9 +416,18 @@ impl PreparedMosJunction {
     /// # Errors
     /// Nonfinite voltage or nonrepresentable physical output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    pub(crate) fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
         match self {
-            Self::BerkeleyBsim3(junction) => junction.evaluate(voltage_v),
-            Self::LinearReverse(junction) => junction.evaluate(voltage_v),
+            Self::BerkeleyBsim3(junction) => junction.evaluate_law(voltage_v, site, guards),
+            Self::LinearReverse(junction) => junction.evaluate_law(voltage_v, site, guards),
         }
     }
 }
@@ -434,10 +444,10 @@ pub struct MosDepletionComponent {
 }
 
 /// Stored depletion charge and its voltage derivative, relative to zero bias.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosDepletionPoint {
-    pub charge_c: f64,
-    pub capacitance_f: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosDepletionPoint<S = f64> {
+    pub charge_c: S,
+    pub capacitance_f: S,
 }
 
 const fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
@@ -446,6 +456,48 @@ const fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
     } else {
         Err(ModelError::InvalidPhysicalParameter(name))
     }
+}
+
+fn finite_law<S: Scalar>(value: S, name: &'static str) -> Result<S, ModelError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(ModelError::InvalidPhysicalParameter(name))
+    }
+}
+
+fn nonnegative_law<S: Scalar>(value: S, name: &'static str) -> Result<S, ModelError> {
+    if value.value() >= 0. {
+        finite_law(value, name)
+    } else {
+        Err(ModelError::InvalidPhysicalParameter(name))
+    }
+}
+
+/// The prepared depletion contributions share a single physical zero-bias
+/// surface. Emit it once per terminal, not once for every geometric component.
+fn depletion_law<S: Scalar>(
+    voltage: S,
+    components: &[MosDepletionComponent],
+    mut result: MosDepletionPoint<S>,
+    site: u16,
+    guards: &mut GuardRecorder<'_>,
+) -> Result<MosDepletionPoint<S>, ModelError> {
+    let reverse = guards.select(
+        site,
+        GuardPredicate::Less,
+        voltage,
+        S::constant(0.),
+        components
+            .iter()
+            .any(|c| c.capacitance_f != 0. && c.grading != 0.),
+    );
+    for component in components {
+        let point = component.evaluate_law(voltage, reverse)?;
+        result.charge_c = result.charge_c + point.charge_c;
+        result.capacitance_f = result.capacitance_f + point.capacitance_f;
+    }
+    Ok(result)
 }
 
 impl MosDepletionComponent {
@@ -468,36 +520,44 @@ impl MosDepletionComponent {
     /// Nonfinite voltage or nonrepresentable charge/capacitance.
     pub fn evaluate(self, voltage_v: f64) -> Result<MosDepletionPoint, ModelError> {
         finite(voltage_v, "MOS depletion voltage")?;
+        self.evaluate_law(voltage_v, voltage_v < 0.)
+    }
+
+    fn evaluate_law<S: Scalar>(
+        self,
+        voltage_v: S,
+        reverse: bool,
+    ) -> Result<MosDepletionPoint<S>, ModelError> {
         let c0 = self.capacitance_f;
         if c0 == 0. {
             return Ok(MosDepletionPoint {
-                charge_c: 0.,
-                capacitance_f: 0.,
+                charge_c: S::constant(0.),
+                capacitance_f: S::constant(0.),
             });
         }
-        let (charge, capacitance) = if voltage_v < 0. {
-            let log = (-voltage_v / self.potential_v).ln_1p();
+        let (charge, capacitance) = if reverse {
+            let log = (-voltage_v / S::constant(self.potential_v)).ln_1p();
             let exponent = 1. - self.grading;
-            let scaled = exponent * log;
-            let integral = if scaled == 0. {
+            let scaled = log.scale(exponent);
+            let integral = if exponent == 0. || scaled.is_zero() {
                 log
             } else {
-                scaled.exp_m1() / exponent
+                scaled.exp_m1() / S::constant(exponent)
             };
             (
-                -c0 * self.potential_v * integral,
-                c0 * (-self.grading * log).exp(),
+                integral.scale(-c0 * self.potential_v),
+                log.scale(-self.grading).exp().scale(c0),
             )
         } else {
-            let delta = self.grading * (voltage_v / self.potential_v);
+            let delta = (voltage_v / S::constant(self.potential_v)).scale(self.grading);
             (
-                c0 * voltage_v * 0.5f64.mul_add(delta, 1.),
-                c0 * (1. + delta),
+                voltage_v.scale(c0) * S::constant(0.5).mul_add(delta, S::constant(1.)),
+                delta.offset(1.).scale(c0),
             )
         };
         Ok(MosDepletionPoint {
-            charge_c: finite(charge, "MOS depletion charge")?,
-            capacitance_f: nonnegative(capacitance, "MOS depletion capacitance")?,
+            charge_c: finite_law(charge, "MOS depletion charge")?,
+            capacitance_f: nonnegative_law(capacitance, "MOS depletion capacitance")?,
         })
     }
 }
@@ -520,12 +580,12 @@ pub struct MosLinearReverseJunction {
 
 /// Junction current and total stored charge, with their voltage derivatives.
 /// The voltage is forward-positive and all results are per device.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosJunctionPoint {
-    pub current_a: f64,
-    pub conductance_s: f64,
-    pub charge_c: f64,
-    pub capacitance_f: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosJunctionPoint<S = f64> {
+    pub current_a: S,
+    pub conductance_s: S,
+    pub charge_c: S,
+    pub capacitance_f: S,
 }
 
 impl MosLinearReverseJunction {
@@ -562,32 +622,51 @@ impl MosLinearReverseJunction {
         })
     }
 
-    fn conduction(self, voltage_v: f64) -> (f64, f64) {
+    fn conduction<S: Scalar>(
+        self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
         let saturation = self.saturation_current_a;
         if saturation == 0. {
-            return (0., 0.);
+            return (S::constant(0.), S::constant(0.));
         }
-        if voltage_v >= 0. {
-            let exponent = voltage_v / self.emission_thermal_voltage_v;
-            let exponential = exponent.exp_m1();
+        // Both reverse boundaries use the more-positive law at a constant
+        // equality; a nonconstant zero germ selects its actual right side.
+        if guards.select(site, GuardPredicate::Less, voltage_v, S::constant(0.), true) {
+            if guards.select(
+                site + 1,
+                GuardPredicate::Less,
+                voltage_v,
+                S::constant(self.reverse_transition_v),
+                self.deep_reverse_conductance_s.to_bits() != saturation.to_bits()
+                    && self.reverse_transition_v != 0.,
+            ) {
+                (
+                    S::constant(self.deep_reverse_conductance_s).mul_add(
+                        voltage_v.offset(-self.reverse_transition_v),
+                        S::constant(saturation * self.reverse_transition_v),
+                    ),
+                    S::constant(self.deep_reverse_conductance_s),
+                )
+            } else {
+                (voltage_v.scale(saturation), S::constant(saturation))
+            }
+        } else {
+            let exponent = voltage_v / S::constant(self.emission_thermal_voltage_v);
+            let exponential = exponent.value().exp_m1();
             let current = if exponential.is_finite() {
                 saturation * exponential
             } else {
-                (saturation.ln() + exponent).exp() - saturation
+                (saturation.ln() + exponent.value()).exp() - saturation
             };
+            // Weight the exponential before propagating coefficients. The
+            // unweighted exponential can overflow even with finite current.
+            let weighted = exponent.exp_with_value(current + saturation);
             (
-                current,
-                (current + saturation) / self.emission_thermal_voltage_v,
-            )
-        } else if voltage_v >= self.reverse_transition_v {
-            (saturation * voltage_v, saturation)
-        } else {
-            (
-                self.deep_reverse_conductance_s.mul_add(
-                    voltage_v - self.reverse_transition_v,
-                    saturation * self.reverse_transition_v,
-                ),
-                self.deep_reverse_conductance_s,
+                weighted.with_value(current),
+                weighted / S::constant(self.emission_thermal_voltage_v),
             )
         }
     }
@@ -604,20 +683,33 @@ impl MosLinearReverseJunction {
         voltage_v: f64,
         depletion: &[MosDepletionComponent],
     ) -> Result<MosJunctionPoint, ModelError> {
-        finite(voltage_v, "MOS junction voltage")?;
-        let (current, conductance) = self.conduction(voltage_v);
-        let mut charge = self.transit_time_s * current;
-        let mut capacitance = self.transit_time_s * conductance;
-        for component in depletion {
-            let point = component.evaluate(voltage_v)?;
-            charge += point.charge_c;
-            capacitance += point.capacitance_f;
-        }
+        self.evaluate_law(voltage_v, depletion, 0, &mut GuardRecorder::disabled())
+    }
+
+    fn evaluate_law<S: Scalar>(
+        self,
+        voltage_v: S,
+        depletion: &[MosDepletionComponent],
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        finite_law(voltage_v, "MOS junction voltage")?;
+        let (current, conductance) = self.conduction(voltage_v, site, guards);
+        let stored = depletion_law(
+            voltage_v,
+            depletion,
+            MosDepletionPoint {
+                charge_c: current.scale(self.transit_time_s),
+                capacitance_f: conductance.scale(self.transit_time_s),
+            },
+            site + 2,
+            guards,
+        )?;
         Ok(MosJunctionPoint {
-            current_a: finite(current, "MOS junction current")?,
-            conductance_s: nonnegative(conductance, "MOS junction conductance")?,
-            charge_c: finite(charge, "MOS junction charge")?,
-            capacitance_f: nonnegative(capacitance, "MOS junction capacitance")?,
+            current_a: finite_law(current, "MOS junction current")?,
+            conductance_s: nonnegative_law(conductance, "MOS junction conductance")?,
+            charge_c: finite_law(stored.charge_c, "MOS junction charge")?,
+            capacitance_f: nonnegative_law(stored.capacitance_f, "MOS junction capacitance")?,
         })
     }
 }
@@ -752,5 +844,238 @@ impl MosJunctionDepletion {
             self.sidewall_shape.component(side)?,
             self.gate_edge_shape.component(gate)?,
         ])
+    }
+}
+
+#[cfg(test)]
+mod taylor_tests {
+    use super::*;
+    use model_kernel_api::taylor::{GuardTrace, MAX_ORDER, arithmetic::Series};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn sample(germ: Series, time: f64) -> f64 {
+        (0..=germ.order())
+            .rev()
+            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
+    }
+
+    #[track_caller]
+    fn close(actual: f64, expected: f64, scale: f64, context: &str) {
+        let tolerance = 2e-11 * actual.abs().max(expected.abs())
+            + 64. * f64::EPSILON * scale
+            + f64::MIN_POSITIVE;
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+            "{context}: {actual:.17e} != {expected:.17e}, tolerance {tolerance:.3e}"
+        );
+    }
+
+    fn chain(value: Series, slope: Series, voltage: Series, context: &str) {
+        for (n, degree) in (1_u32..).take(MAX_ORDER).enumerate() {
+            let mut sum = 0.;
+            let mut scale = 0.;
+            for (k, factor) in (1_u32..=degree).rev().enumerate() {
+                let term =
+                    slope.coefficient(k) * f64::from(factor) * voltage.coefficient(n - k + 1);
+                sum += term;
+                scale += term.abs();
+            }
+            close(
+                f64::from(degree) * value.coefficient(n + 1),
+                sum,
+                scale,
+                context,
+            );
+        }
+    }
+
+    fn witness(
+        bias: f64,
+        rate: f64,
+        curvature: f64,
+        series: impl Fn(Series, &mut GuardRecorder<'_>) -> Result<MosJunctionPoint<Series>, ModelError>,
+        scalar: impl Fn(f64) -> Result<MosJunctionPoint, ModelError>,
+    ) -> Result<GuardTrace, Box<dyn std::error::Error>> {
+        let mut coefficients = [0.; MAX_ORDER + 1];
+        coefficients[..3].copy_from_slice(&[bias, rate, curvature]);
+        let voltage = Series::from_coefficients(coefficients)?;
+        let mut trace = GuardTrace::default();
+        let point = series(voltage, &mut GuardRecorder::new(&mut trace))?;
+        let context = format!("bias={bias:.17e} rate={rate:.17e}");
+        chain(
+            point.current_a,
+            point.conductance_s,
+            voltage,
+            &format!("current {context}"),
+        );
+        chain(
+            point.charge_c,
+            point.capacitance_f,
+            voltage,
+            &format!("charge {context}"),
+        );
+        // Sample strictly inside the right-hand branch, including knees where
+        // the scalar equality convention need not be the same as the germ.
+        for time in [1e-4, 1e-3] {
+            let v = sample(voltage, time);
+            let actual = scalar(v)?;
+            let scale = bias.abs().max((v - bias).abs()).max(1e-3);
+            for (germ, expected, local_scale) in [
+                (
+                    point.current_a,
+                    actual.current_a,
+                    actual.conductance_s * scale,
+                ),
+                (
+                    point.conductance_s,
+                    actual.conductance_s,
+                    actual.conductance_s,
+                ),
+                (
+                    point.charge_c,
+                    actual.charge_c,
+                    actual.capacitance_f * scale,
+                ),
+                (
+                    point.capacitance_f,
+                    actual.capacitance_f,
+                    actual.capacitance_f,
+                ),
+            ] {
+                close(sample(germ, time), expected, local_scale.abs(), &context);
+            }
+        }
+        Ok(trace)
+    }
+
+    #[test]
+    fn berkeley_prepared_junction_full_order_and_discontinuous_knee_germs() -> TestResult {
+        let depletion = [
+            MosDepletionComponent::new(1e-12, 0.8, 0.5)?,
+            MosDepletionComponent::new(2e-12, 0.7, 1.)?,
+            MosDepletionComponent::new(3e-13, 1.1, 1. + f64::EPSILON)?,
+        ];
+        for reference in [2e-12, 8e-12] {
+            let law = Bsim3BerkeleyJunction::new(2e-12, 0.03, 1e-3, reference)?;
+            let knee = law.forward_knee().ok_or("missing knee")?.voltage_v;
+            let junction = PreparedMosJunction::BerkeleyBsim3(
+                PreparedBsim3Junction::from_coefficients(law, depletion, 2.)?,
+            );
+            for bias in [-1.5, -0.02, 0., 0.2, knee - 0.01, knee, knee + 0.01, 1.2] {
+                for rate in [-0.04, 0.04] {
+                    let trace = witness(
+                        bias,
+                        rate,
+                        0.005,
+                        |v, g| junction.evaluate_law(v, 160, g),
+                        |v| junction.evaluate(v),
+                    )?;
+                    let [forward, stored] = trace.records() else {
+                        return Err("expected one knee and one depletion site".into());
+                    };
+                    assert_eq!((forward.site, stored.site), (160, 162));
+                    assert_eq!(forward.selected, bias < knee || (bias == knee && rate < 0.));
+                    assert_eq!(stored.selected, bias < 0. || (bias == 0. && rate < 0.));
+                }
+            }
+        }
+        // Tiny saturation, exponential beyond binary64's unweighted range.
+        let law = Bsim3BerkeleyJunction::new(1e-300, 0.04, 0., 1e-300)?;
+        let junction = PreparedMosJunction::BerkeleyBsim3(
+            PreparedBsim3Junction::from_coefficients(law, depletion, 0.)?,
+        );
+        let trace = witness(
+            32.,
+            0.04,
+            0.,
+            |v, g| junction.evaluate_law(v, 160, g),
+            |v| junction.evaluate(v),
+        )?;
+        assert_eq!(
+            trace.records().iter().map(|g| g.site).collect::<Vec<_>>(),
+            [162]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn linear_reverse_full_order_and_exact_zero_joins() -> TestResult {
+        let depletion = [
+            MosDepletionComponent::new(1e-12, 0.8, 0.)?,
+            MosDepletionComponent::new(2e-12, 0.7, 1. - f64::EPSILON)?,
+            MosDepletionComponent::new(3e-13, 1.1, 1.5)?,
+        ];
+        for (saturation, transit) in [(2e-9, 4e-9), (0., 4e-9), (2e-9, 0.)] {
+            let law = MosLinearReverseJunction::new(saturation, 0.05, -1., 4., transit)?;
+            for bias in [-2., -1., -0.4, -0.01, 0., 0.05, 0.2] {
+                for rate in [-0.03, 0.03] {
+                    let trace = witness(
+                        bias,
+                        rate,
+                        0.001,
+                        |v, g| law.evaluate_law(v, &depletion, 164, g),
+                        |v| law.evaluate(v, &depletion),
+                    )?;
+                    let reverse = bias < 0. || (bias == 0. && rate < 0.);
+                    let expected: &[u16] = if saturation == 0. {
+                        &[166]
+                    } else if reverse {
+                        &[164, 165, 166]
+                    } else {
+                        &[164, 166]
+                    };
+                    assert_eq!(
+                        trace.records().iter().map(|g| g.site).collect::<Vec<_>>(),
+                        expected
+                    );
+                    for guard in trace.records() {
+                        assert_eq!(
+                            guard.selected,
+                            if guard.site == 165 {
+                                bias < -1. || (bias == -1. && rate < 0.)
+                            } else {
+                                reverse
+                            }
+                        );
+                    }
+                }
+            }
+        }
+        let tiny = MosLinearReverseJunction::new(1e-300, 0.04, -1., 4., 0.)?;
+        witness(
+            32.,
+            0.04,
+            0.,
+            |v, g| tiny.evaluate_law(v, &depletion, 164, g),
+            |v| tiny.evaluate(v, &depletion),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn paired_prepared_junctions_have_disjoint_physical_guard_sites() -> TestResult {
+        let depletion = [MosDepletionComponent::new(1e-12, 0.8, 0.5)?; 3];
+        let law = Bsim3BerkeleyJunction::new(2e-12, 0.03, 1e-3, 2e-12)?;
+        let junction = PreparedMosJunction::BerkeleyBsim3(
+            PreparedBsim3Junction::from_coefficients(law, depletion, 0.)?,
+        );
+        let mut trace = GuardTrace::default();
+        let mut guards = GuardRecorder::new(&mut trace);
+        junction.evaluate_law(
+            Series::from_coefficients([-0.1, 0.01, 0.])?,
+            160,
+            &mut guards,
+        )?;
+        junction.evaluate_law(
+            Series::from_coefficients([0.2, -0.01, 0.])?,
+            164,
+            &mut guards,
+        )?;
+        assert_eq!(
+            trace.records().iter().map(|g| g.site).collect::<Vec<_>>(),
+            [160, 162, 164, 166]
+        );
+        Ok(())
     }
 }
