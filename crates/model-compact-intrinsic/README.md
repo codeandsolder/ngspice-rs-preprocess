@@ -9,7 +9,7 @@ Rust MIT license. See the package [`LICENSE`](LICENSE) and the repository's
 ## Exact scope
 
 The crate binds **source-defined model and instance parameters** and implements family-specific physical subkernels. BSIM1 and BSIM2 provide nonlinear intrinsic currents, conservative terminal charges, and analytic Jacobians; their complete generalized residual/charge/noise assembly is in [model-kernel-bsim](../model-kernel-bsim/). Other families have their own explicitly documented implementation boundaries. Source-derived
-**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** are implemented.
+**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** and **SOI3 nominal-model preparation** are implemented.
 HiSIM-HV1/HV2 additionally have source-derived **instance defaults, binning,
 metallurgical channel geometry and leading temperature-dependent bandgap,
 thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws. BSIM3 v3.2.x and v3.3 have shared, release-selected physical preparation and constitutive laws; the v3.2 qualification covers all four physical revisions, including their distinct setup and temperature histories. A recognized source schema is not itself a capability declaration; downstream must use the actual prepared kernel's advertised capabilities rather than substitute generic MOS laws.
@@ -56,6 +56,33 @@ The terminal arrays preserve the upstream positions rather than collapsing to fo
 MOS terminals. HiSIM-HV adds substrate and temperature; BSIMSOI/BSIM3SOI have
 additional backgate, body, thermal and charge terminals with a reserved blank
 fifth position; SOI3 has separate front/back gates and a thermal terminal.
+
+## SOI3 (STAG v2.7) nominal-model preparation
+
+`prepare_soi3_model` implements level-60 model setup and nominal electrostatic
+preprocessing from ngspice 47 `soi3set.c` and `soi3temp.c` (reference revision
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`). The upstream DERA copyright and
+distribution terms are reproduced in the package LICENSE.
+
+The immutable model retains original given bits separately from the numerical
+defaults. Front and back oxide, film and interface capacitance densities,
+nominal mobility/transconductance, substrate-derived potential and body
+coefficients, gate work functions, and conventional/extracted-threshold
+precedence follow the STAG equations. The channel-length modulation selection
+distinguishes an explicitly supplied zero LAMBDA from an omitted LAMBDA.
+Model TNOM is represented in Kelvin. Missing CHID/CHID1 remain unbound until
+occurrence temperature is known; neither is an invented nominal default.
+
+This is not a solver-capable SOI3 kernel. Occurrence setup, temperature-dependent
+junction and transport coefficients, electrical/thermal topology, I/Q/noise
+laws and derivative qualification remain separate. The model's obsolete upstream
+status is unchanged.
+
+On Linux with ngspice 47 installed, the independent model preparation oracle is:
+
+```sh
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation -- --include-ignored --nocapture
+```
 
 ## BSIMSOI 4.x source-derived model preparation
 
@@ -751,7 +778,7 @@ cargo fmt --all -- --check
 
 1. Expand representative *actual PDK* model-card/mode/selector coverage, then
    prioritize HiSIM-HV and BSIMSOI numerical packages against measured usage.
-2. Extend defaults and selector checks to HiSIM2, BSIM3SOI and SOI3;
+2. Extend defaults and selector checks to HiSIM2 and BSIM3SOI, and continue SOI3 occurrence preparation;
    implement BSIMSOI per-instance preparation, and **temperature-dependent,
    remaining electrothermal and topology/state preparation** for both
    source-backed HiSIM-HV families. Verify real selector/parameter batches
