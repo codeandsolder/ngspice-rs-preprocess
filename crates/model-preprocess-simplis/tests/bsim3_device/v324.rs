@@ -170,9 +170,58 @@ fn native_relaxation(row: &str) -> Result<Option<Relaxation>> {
     }))
 }
 
-#[test]
-fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
+struct Admittance<'a> {
+    real: &'a [f64; 25],
+    imaginary: &'a [f64; 25],
+}
+
+impl Admittance<'_> {
+    fn terminal_response(&self, terminal: usize, column: usize) -> [f64; 2] {
+        let Self { real, imaginary } = self;
+        let pole = [real[24], imaginary[24]];
+        let denominator = pole[0].mul_add(pole[0], pole[1] * pole[1]);
+        let right = [real[20 + column], imaginary[20 + column]];
+        let left = [real[terminal * 5 + 4], imaginary[terminal * 5 + 4]];
+        let product = [
+            left[0].mul_add(right[0], -left[1] * right[1]),
+            left[0].mul_add(right[1], left[1] * right[0]),
+        ];
+        let entry = terminal * 5 + column;
+        [
+            real[entry] - product[0].mul_add(pole[0], product[1] * pole[1]) / denominator,
+            imaginary[entry] - product[1].mul_add(pole[0], -product[0] * pole[1]) / denominator,
+        ]
+    }
+}
+
+fn expected_response(
+    terminal: usize,
+    omega: f64,
+    data: &[f64],
+    reference: &[f64],
+    native: Option<&Relaxation>,
+) -> [f64; 2] {
     use model_compact_intrinsic::bsim3v33::NQS_STATE_SCALE;
+    native.map_or_else(
+        || [data[2 * terminal], data[2 * terminal + 1]],
+        |native| {
+            // Correct the historical native analytic gradient using
+            // independent perturbed-charge derivatives.
+            let x = omega / native.rate;
+            let gradient = reference[0] / (2. * NQS_STATE_SCALE);
+            let denom = x.mul_add(x, 1.);
+            let state = [gradient * x * x / denom, gradient * x / denom];
+            let factor = [native.partition, -1., 1. - native.partition, 0.][terminal];
+            let gain = factor * 2. * NQS_STATE_SCALE * native.rate;
+            [
+                gain.mul_add(state[0], data[10 + 2 * terminal]),
+                gain.mul_add(state[1], omega * reference[1 + terminal]),
+            ]
+        },
+    )
+}
+
+fn relaxation_witnesses() -> Result<std::collections::BTreeMap<Vec<&'static str>, Relaxation>> {
     use std::collections::BTreeMap;
     let mut relaxation = BTreeMap::<Vec<&str>, Relaxation>::new();
     for row in rows(NQS_AC) {
@@ -185,6 +234,13 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
             relaxation.insert(key, value);
         }
     }
+    Ok(relaxation)
+}
+
+#[test]
+fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
+    use std::collections::BTreeMap;
+    let relaxation = relaxation_witnesses()?;
     let derivatives = rows(NQS_DERIVATIVES)
         .map(|row| {
             Ok((
@@ -243,9 +299,6 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
                 imaginary: &mut imaginary,
             },
         )?;
-        let pole = [real[24], imaginary[24]];
-        let denominator = pole[0].mul_add(pole[0], pole[1] * pole[1]);
-        let right = [real[20 + column], imaginary[20 + column]];
         let native = relaxation.get(&key[..8]);
         if let Some(native) = native {
             close(
@@ -261,33 +314,13 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
                 1e-7,
             );
         }
+        let admittance = Admittance {
+            real: &real,
+            imaginary: &imaginary,
+        };
         for terminal in 0..4 {
-            let left = [real[terminal * 5 + 4], imaginary[terminal * 5 + 4]];
-            let product = [
-                left[0].mul_add(right[0], -left[1] * right[1]),
-                left[0].mul_add(right[1], left[1] * right[0]),
-            ];
-            let entry = terminal * 5 + column;
-            let response = [
-                real[entry] - product[0].mul_add(pole[0], product[1] * pole[1]) / denominator,
-                imaginary[entry] - product[1].mul_add(pole[0], -product[0] * pole[1]) / denominator,
-            ];
-            let expected = if let Some(native) = native {
-                // Correct the historical native analytic gradient using
-                // independent perturbed-charge derivatives.
-                let x = omega / native.rate;
-                let gradient = reference[0] / (2. * NQS_STATE_SCALE);
-                let denom = x.mul_add(x, 1.);
-                let state = [gradient * x * x / denom, gradient * x / denom];
-                let factor = [native.partition, -1., 1. - native.partition, 0.][terminal];
-                let gain = factor * 2. * NQS_STATE_SCALE * native.rate;
-                [
-                    gain.mul_add(state[0], data[10 + 2 * terminal]),
-                    gain.mul_add(state[1], omega * reference[1 + terminal]),
-                ]
-            } else {
-                [data[2 * terminal], data[2 * terminal + 1]]
-            };
+            let response = admittance.terminal_response(terminal, column);
+            let expected = expected_response(terminal, omega, &data, reference, native);
             for (actual, expected) in response.into_iter().zip(expected) {
                 assert!(
                     (actual - expected).abs()
@@ -335,7 +368,10 @@ fn source_nqs_transient_matches_independent_native_ramps() -> Result<()> {
         for row in ramp {
             let values = numeric_fields(row, 6)?;
             assert_eq!(values.len(), 14);
-            while time < values[0] {
+            loop {
+                if time >= values[0] {
+                    break;
+                }
                 let next = (time + 0.25e-12_f64).min(values[0]);
                 anyhow::ensure!(next > time, "unrepresentable transient reference step");
                 let half = (next - time) * 0.5;

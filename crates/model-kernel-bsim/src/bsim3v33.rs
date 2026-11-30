@@ -261,6 +261,7 @@ pub fn artifact_v32(
 }
 
 /// Compile an exact physical channel with an independently selected junction policy.
+///
 /// The context must be constructed for that policy, and instance geometry
 /// must already include the source-specific dimensional transforms.
 /// Both reference and edited candidates run the same preparation law.

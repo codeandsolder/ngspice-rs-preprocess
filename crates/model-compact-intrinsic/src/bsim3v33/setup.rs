@@ -1306,7 +1306,7 @@ impl ModelSetup {
             .junction_state()
             .map(|state| state.prepare(temperature_k))
             .transpose()?;
-        Self::from_defaults(defaults, temperature_k, v32_junction)
+        Self::from_defaults(defaults, temperature_k, v32_junction.as_ref())
     }
 
     /// Prepare the channel for a separately supplied occurrence policy.
@@ -1322,14 +1322,14 @@ impl ModelSetup {
     fn from_defaults(
         defaults: ModelDefaults,
         temperature_k: f64,
-        v32_junction: Option<JunctionPreparation>,
+        v32_junction: Option<&JunctionPreparation>,
     ) -> Result<Self> {
         let mut temperature = defaults.at_temperature(temperature_k)?;
         if let Some(junction) = v32_junction {
             temperature.set_v32_depletion(junction.operating.depletion())?;
         }
         Ok(Self {
-            v32_junction,
+            v32_junction: v32_junction.copied(),
             checks: ModelChecks::new(&defaults),
             defaults: Arc::new(defaults),
             temperature: Arc::new(temperature),

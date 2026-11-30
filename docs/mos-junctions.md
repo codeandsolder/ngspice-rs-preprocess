@@ -86,7 +86,7 @@ are checked against independently generated ngspice 47 DC, AC (corrected
 with independent charge derivatives) and transient witnesses, not a
 proprietary HSPICE executable.
 
-For the new source release, the matched Berkeley ACM10 reference comparison uses the independently generated native v3.2.4 rows: 144 DC operating points and 576 charge/AC derivative witnesses across polarity, temperature, mobility, geometry, CAPMOD and XPART. Native source and HSPICE defaults are kept distinct; the comparison explicitly matches coefficients where necessary. Source unit/temperature equivalence is checked in all eight ACM modes for both releases.
+For the new source release, the matched Berkeley ACM10 reference comparison uses the independently generated native v3.2.4 rows: 144 DC operating points and 576 charge/AC derivative witnesses across polarity, temperature, mobility, geometry, CAPMOD and XPART. Native source and HSPICE defaults are kept distinct; the comparison explicitly matches coefficients where necessary. The source-prepared augmented NQS artifact also matches 2,304 independent AC excitation/frequency witnesses (with charge-gradient corrections from finite differences) and 672 transient samples over 96 independently driven ramps. The v3.3 earlier CAPMOD modes match 504 independent transient samples. Source unit/temperature equivalence is checked in all eight ACM modes for both releases.
 
 Source-specific overlap defaults are selected separately from the native
 Berkeley default law: omitted CGBO is zero and inferred CGSO/CGDO are

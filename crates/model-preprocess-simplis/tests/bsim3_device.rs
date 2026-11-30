@@ -478,6 +478,61 @@ fn source_berkeley_matches_independent_native_transient_currents() -> Result<()>
 }
 
 #[test]
+fn source_v33_earlier_charge_modes_match_independent_transient() -> Result<()> {
+    let rows = fixture_rows::<22>(include_str!(
+        "../../model-kernel-bsim/tests/fixtures/bsim3v33-earlier-transient-ngspice47.txt"
+    ))?;
+    assert_eq!(rows.len(), 504);
+    for [
+        capmod,
+        xpart,
+        length,
+        width,
+        cgdl,
+        cgsl,
+        ngate,
+        sign,
+        celsius,
+        _,
+        vd,
+        vg,
+        vs,
+        vb,
+        dd,
+        dg,
+        ds,
+        db,
+        id,
+        ig,
+        is,
+        ib,
+    ] in rows
+    {
+        let polarity = if sign > 0. { "NMOS" } else { "PMOS" };
+        let mut card = model(&format!(
+            ".model m {polarity} LEVEL=53 VERSION=3.3 ACM=10 TNOM=27 RSH=25 VTH0={} K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10 CAPMOD={capmod} XPART={xpart} CGDL={cgdl:e} CGSL={cgsl:e} NGATE={ngate:e}",
+            sign * 0.6
+        ))?;
+        let temperature = celsius + 273.15;
+        let artifact = compile(
+            &mut card,
+            &format!("L={length:e} W={width:e} M=2 AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0"),
+            options(1., temperature),
+        )?;
+        let point = sample(&artifact, temperature, &[vd, vg, vs, vb])?;
+        let capacitance = &point[24..];
+        for (row, reference) in [id, ig, is, ib].into_iter().enumerate() {
+            let current = capacitance[row * 4..row * 4 + 4]
+                .iter()
+                .zip([dd, dg, ds, db])
+                .fold(point[row], |sum, (cap, dvdt)| cap.mul_add(dvdt, sum));
+            close(current, -reference, 1e-4, 1e-10);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn source_overlap_defaults_and_aliases_preserve_explicit_coefficients() -> Result<()> {
     // HSPICE MOSFET Models Manual X-2005.09, pp. 419, 426: the default
     // bulk overlap is zero; inferred D/S overlap cannot be negative.
