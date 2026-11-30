@@ -242,10 +242,12 @@ fn render(values: &[(&str, ParameterValue)]) -> String {
 fn native(deck: &str) -> Result<BTreeMap<String, f64>, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("witness.cir"), deck)?;
-    let output = std::process::Command::new("ngspice")
-        .current_dir(dir.path())
-        .args(["-b", "witness.cir"])
-        .output()?;
+    let output = std::process::Command::new(
+        std::env::var_os("NGSPICE_BIN").unwrap_or_else(|| "ngspice".into()),
+    )
+    .current_dir(dir.path())
+    .args(["-b", "witness.cir"])
+    .output()?;
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && !log.contains("Fatal error") && !log.contains("aborted"),

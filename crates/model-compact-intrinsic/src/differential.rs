@@ -1,35 +1,47 @@
 //! Stack-only forward differentiation of a three-coordinate constitutive law.
+//!
+//! The coefficient type owns time-series arithmetic. Differentiating a law
+//! with `Series` values yields the normalized physical Jacobian series, not
+//! derivatives of an interpolation or a Newton linearization.
 
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use model_kernel_api::taylor::arithmetic::Scalar;
+use std::{
+    cmp::Ordering,
+    ops::{Add, Div, Mul, Neg, Sub},
+};
 
 #[derive(Clone, Copy)]
-pub struct Jet {
-    pub value: f64,
-    pub gradient: [f64; 3],
+pub struct Jet<S = f64> {
+    pub value: S,
+    pub gradient: [S; 3],
 }
 
-impl Jet {
-    pub const fn constant(value: f64) -> Self {
+impl<S: Scalar> Jet<S> {
+    pub fn constant(value: f64) -> Self {
+        Self::constant_value(S::constant(value))
+    }
+
+    pub fn constant_value(value: S) -> Self {
         Self {
             value,
-            gradient: [0.; 3],
+            gradient: [S::constant(0.); 3],
         }
     }
 
-    pub const fn coordinate(value: f64, index: usize) -> Self {
-        let mut point = Self::constant(value);
-        point.gradient[index] = 1.;
+    pub fn coordinate(value: S, index: usize) -> Self {
+        let mut point = Self::constant_value(value);
+        point.gradient[index] = S::constant(1.);
         point
     }
 
-    fn unary(self, value: f64, slope: f64) -> Self {
+    fn unary(self, value: S, slope: S) -> Self {
         Self {
             value,
             gradient: self.gradient.map(|d| d * slope),
         }
     }
 
-    fn binary(self, rhs: Self, value: f64, a: f64, b: f64) -> Self {
+    fn binary(self, rhs: Self, value: S, a: S, b: S) -> Self {
         Self {
             value,
             gradient: std::array::from_fn(|i| a.mul_add(self.gradient[i], b * rhs.gradient[i])),
@@ -47,26 +59,27 @@ impl Jet {
 
     pub fn tanh(self) -> Self {
         let value = self.value.tanh();
-        let tail = (-2. * self.value.abs()).exp();
-        self.unary(value, 4. * tail / (1. + tail).powi(2))
+        let tail = self.value.abs().scale(-2.).exp();
+        let denominator = tail.offset(1.);
+        self.unary(value, tail.scale(4.) / (denominator * denominator))
     }
 
     pub fn sqrt(self) -> Self {
         let value = self.value.sqrt();
-        self.unary(value, 0.5 / value)
+        self.unary(value, S::constant(0.5) / value)
     }
 
     /// A bound is part of the constitutive law, not a Jacobian-only clamp.
-    pub const fn max(self, lower: f64) -> Self {
-        if self.value < lower {
+    pub fn max(self, lower: f64) -> Self {
+        if self.value.compare(lower) == Some(Ordering::Less) {
             Self::constant(lower)
         } else {
             self
         }
     }
 
-    pub const fn min(self, upper: f64) -> Self {
-        if self.value > upper {
+    pub fn min(self, upper: f64) -> Self {
+        if self.value.compare(upper) == Some(Ordering::Greater) {
             Self::constant(upper)
         } else {
             self
@@ -74,33 +87,43 @@ impl Jet {
     }
 
     pub fn finite(self) -> bool {
-        self.value.is_finite() && self.gradient.into_iter().all(f64::is_finite)
+        self.value.is_finite() && self.gradient.into_iter().all(Scalar::is_finite)
     }
 }
 
-impl From<f64> for Jet {
+impl<S: Scalar> From<f64> for Jet<S> {
     fn from(value: f64) -> Self {
         Self::constant(value)
     }
 }
 
-impl<T: Into<Self>> Add<T> for Jet {
+impl<S: Scalar, T: Into<Self>> Add<T> for Jet<S> {
     type Output = Self;
     fn add(self, rhs: T) -> Self {
         let rhs = rhs.into();
-        self.binary(rhs, self.value + rhs.value, 1., 1.)
+        self.binary(
+            rhs,
+            self.value + rhs.value,
+            S::constant(1.),
+            S::constant(1.),
+        )
     }
 }
 
-impl<T: Into<Self>> Sub<T> for Jet {
+impl<S: Scalar, T: Into<Self>> Sub<T> for Jet<S> {
     type Output = Self;
     fn sub(self, rhs: T) -> Self {
         let rhs = rhs.into();
-        self.binary(rhs, self.value - rhs.value, 1., -1.)
+        self.binary(
+            rhs,
+            self.value - rhs.value,
+            S::constant(1.),
+            S::constant(-1.),
+        )
     }
 }
 
-impl<T: Into<Self>> Mul<T> for Jet {
+impl<S: Scalar, T: Into<Self>> Mul<T> for Jet<S> {
     type Output = Self;
     fn mul(self, rhs: T) -> Self {
         let rhs = rhs.into();
@@ -108,8 +131,10 @@ impl<T: Into<Self>> Mul<T> for Jet {
     }
 }
 
-impl Jet {
-    fn quotient(self, rhs: Self) -> Self {
+impl<S: Scalar, T: Into<Self>> Div<T> for Jet<S> {
+    type Output = Self;
+    fn div(self, rhs: T) -> Self {
+        let rhs = rhs.into();
         let value = self.value / rhs.value;
         // Divide after the derivative subtraction; do not square the denominator.
         let gradient = std::array::from_fn(|i| {
@@ -119,16 +144,9 @@ impl Jet {
     }
 }
 
-impl<T: Into<Self>> Div<T> for Jet {
-    type Output = Self;
-    fn div(self, rhs: T) -> Self {
-        self.quotient(rhs.into())
-    }
-}
-
-impl Neg for Jet {
+impl<S: Scalar> Neg for Jet<S> {
     type Output = Self;
     fn neg(self) -> Self {
-        self.unary(-self.value, -1.)
+        self.unary(-self.value, S::constant(-1.))
     }
 }

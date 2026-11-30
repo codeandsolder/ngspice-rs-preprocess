@@ -11,5 +11,8 @@ description = "Source-backed compact semiconductor model catalogs and intrinsic 
 [lints]
 workspace = true
 
+[dependencies]
+model-kernel-api.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
