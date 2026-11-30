@@ -187,19 +187,18 @@ fn mixed_prepared_and_native_mos_keep_their_source_declaration_identity() -> Res
         } else {
             assert_eq!(binding.kind, ModelBindingKind::PreparedBsim3);
             assert_eq!(selection.context.language, SourceDialect::Hspice);
-            assert_eq!(selection.linked, bundle.bsim3.models[&binding.alias].linked);
+            assert_eq!(
+                selection.mapping.device,
+                Device::Bsim3HspiceBerkeleyJunction
+            );
+            assert_eq!(selection.scope, ["hcell"]);
+            assert!(selection.linked.is_some());
+            assert!(selection.source.ends_with("hs.lib"));
+            assert!(selection.original.contains("level=53"));
+            let recipe = &bundle.bsim3.models[&binding.alias];
+            assert_eq!(recipe.kind, selection.hspice_mos_model()?.kind);
+            assert_eq!(recipe.polarity, selection.hspice_mos_model()?.polarity);
         }
-    }
-    for selection in bundle.bsim3.models.values() {
-        assert_eq!(selection.context.language, SourceDialect::Hspice);
-        assert_eq!(
-            selection.mapping.device,
-            Device::Bsim3HspiceBerkeleyJunction
-        );
-        assert_eq!(selection.scope, ["hcell"]);
-        assert!(selection.linked.is_some());
-        assert!(selection.source.ends_with("hs.lib"));
-        assert!(selection.original.contains("level=53"));
     }
     assert!(
         bundle
