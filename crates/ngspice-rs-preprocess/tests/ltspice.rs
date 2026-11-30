@@ -1422,6 +1422,14 @@ fn structured_pwl_matches_random_repeat_witnesses() -> Result<()> {
 }
 
 #[test]
+fn structured_pwl_matches_holdout_repeat_witnesses() -> Result<()> {
+    check_repeat_witnesses(
+        include_str!("fixtures/ltspice/repeat-holdout-witnesses.tsv"),
+        57,
+    )
+}
+
+#[test]
 fn structured_pwl_is_compact_and_supports_exact_indexed_events() -> Result<()> {
     use model_normalize_ngspice::model_card::parse_spice_constant;
     use ngspice_rs_preprocess::waveform::Forcing;
@@ -1655,5 +1663,65 @@ fn malformed_triggers_are_not_emitted_as_native_sources() -> Result<()> {
             "{source}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn structured_pwl_seek_preserves_valid_events_near_numeric_horizon() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\nV1 a 0 PWL REPEAT FOREVER (1 3) ENDREPEAT\nV2 b 0 PWL REPEAT FOREVER (1e300 3) ENDREPEAT\nV3 c 0 PWL REPEAT FOR 9007199254740992 (1 3) ENDREPEAT\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let [single, large, finite] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing repeat sources");
+    };
+    let single = single.resolve(parse_spice_constant)?;
+    let Forcing::StructuredPwl(single) = single.forcing else {
+        anyhow::bail!("missing unbounded program");
+    };
+    // These are exact integers beyond the previous conservative 2^52 cap.
+    for (time, index) in [
+        (4_503_599_627_370_497., 4_503_599_627_370_496),
+        (9_007_199_254_740_991., 9_007_199_254_740_990),
+        (9_007_199_254_740_992., 9_007_199_254_740_991),
+    ] {
+        assert_eq!(single.lower_bound(time)?, index);
+        assert_eq!(
+            single
+                .knot(index)?
+                .context("missing representable event")?
+                .time
+                .to_bits(),
+            time.to_bits()
+        );
+    }
+    assert!(single.knot(9_007_199_254_740_992).is_err());
+    assert!(single.lower_bound(9_007_199_254_740_994.).is_err());
+    let large = large.resolve(parse_spice_constant)?;
+    let Forcing::StructuredPwl(large) = large.forcing else {
+        anyhow::bail!("missing large-period program");
+    };
+    // Doubling the logical upper bracket may overflow physical f64 time,
+    // but earlier finite events remain individually queryable.
+    let time = 1.5e308;
+    let index = large.lower_bound(time)?;
+    let current = large.knot(index)?.context("missing finite upper knot")?;
+    assert!(current.time >= time);
+    assert!(large.knot(index - 1)?.context("missing lower knot")?.time < time);
+    let finite = finite.resolve(parse_spice_constant)?;
+    let Forcing::StructuredPwl(finite) = finite.forcing else {
+        anyhow::bail!("missing large finite program");
+    };
+    assert_eq!(finite.logical_knots(), Some(9_007_199_254_740_992));
+    assert_eq!(
+        finite.lower_bound(9_007_199_254_740_992.)?,
+        9_007_199_254_740_991
+    );
+    assert_eq!(
+        finite.lower_bound(9_007_199_254_740_994.)?,
+        9_007_199_254_740_992
+    );
     Ok(())
 }

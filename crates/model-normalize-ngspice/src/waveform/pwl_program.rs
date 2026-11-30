@@ -85,15 +85,46 @@ enum Node {
     Cycle { body: View, period: f64 },
 }
 
+// A valid infinite sequence may extend beyond the physical numeric horizon.
+// Distinguish that ordered upper sentinel from a malformed program reference.
+#[derive(Debug)]
+struct TimeHorizon;
+
+impl std::fmt::Display for TimeHorizon {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("PWL event time exceeds representable cycle or coordinate range")
+    }
+}
+
+impl std::error::Error for TimeHorizon {}
+
+fn time_sum(left: f64, right: f64) -> Result<f64> {
+    let time = left + right;
+    if time.is_finite() {
+        Ok(time)
+    } else {
+        Err(TimeHorizon.into())
+    }
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "cycle index is checked within the exact f64 integer range"
 )]
 fn cycle_offset(cycle: u64, period: f64) -> Result<f64> {
-    ensure!(cycle <= 1_u64 << 52, "unresolvable PWL cycle index");
+    ensure!(
+        period.is_finite() && period > 0.,
+        "invalid PWL cycle period"
+    );
+    if cycle > 1_u64 << 53 {
+        return Err(TimeHorizon.into());
+    }
     let offset = cycle as f64 * period;
-    ensure!(offset.is_finite(), "PWL cycle time overflows");
-    Ok(offset)
+    if offset.is_finite() {
+        Ok(offset)
+    } else {
+        Err(TimeHorizon.into())
+    }
 }
 
 fn sample(nodes: &[Node], mut view: View, mut index: u64) -> Result<Knot> {
@@ -111,18 +142,19 @@ fn sample(nodes: &[Node], mut view: View, mut index: u64) -> Result<Knot> {
         index = index
             .checked_add(view.start)
             .context("PWL index overflow")?;
-        offset += view.offset;
+        ensure!(view.offset.is_finite(), "invalid PWL placement offset");
+        offset = time_sum(offset, view.offset)?;
         parent = view.node;
         match nodes.get(view.node).context("missing PWL program node")? {
             Node::Run(knots) => {
                 let mut knot = *knots
                     .get(usize::try_from(index)?)
                     .context("PWL knot index outside run")?;
-                knot.time += offset;
                 ensure!(
                     knot.time.is_finite() && knot.left.is_finite() && knot.right.is_finite(),
                     "nonfinite PWL knot"
                 );
+                knot.time = time_sum(knot.time, offset)?;
                 return Ok(knot);
             }
             Node::Sequence(parts) => {
@@ -138,12 +170,19 @@ fn sample(nodes: &[Node], mut view: View, mut index: u64) -> Result<Knot> {
                     .len
                     .filter(|len| *len > 0)
                     .context("invalid PWL cycle body")?;
-                offset += cycle_offset(index / len, *period)?;
+                offset = time_sum(offset, cycle_offset(index / len, *period)?)?;
                 index %= len;
                 view = *body;
             }
         }
-        ensure!(offset.is_finite(), "nonfinite PWL placement");
+    }
+}
+
+fn before(nodes: &[Node], root: View, index: u64, time: f64) -> Result<bool> {
+    match sample(nodes, root, index) {
+        Ok(knot) => Ok(knot.time < time),
+        Err(error) if error.is::<TimeHorizon>() => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -190,24 +229,26 @@ impl PwlProgram {
         } else {
             let mut end = 1_u64;
             loop {
-                if sample(&self.nodes, self.root, end - 1)?.time >= time {
+                if !before(&self.nodes, self.root, end - 1, time)? {
                     break;
                 }
-                end = end
-                    .checked_mul(2)
-                    .context("PWL query exceeds logical index range")?;
+                ensure!(end < u64::MAX, "PWL query exceeds logical index range");
+                end = end.saturating_mul(2);
             }
             end
         };
         let mut low = 0;
         while low < high {
             let middle = low + (high - low) / 2;
-            if sample(&self.nodes, self.root, middle)?.time < time {
+            if before(&self.nodes, self.root, middle, time)? {
                 low = middle + 1;
             } else {
                 high = middle;
             }
         }
+        // A horizon sentinel can bound the search but cannot be returned
+        // as a physical event. Validate the selected logical index.
+        self.knot(low)?;
         Ok(low)
     }
 

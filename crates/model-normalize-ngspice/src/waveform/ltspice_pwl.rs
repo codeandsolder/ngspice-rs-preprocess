@@ -71,18 +71,45 @@ impl Piece {
     }
 }
 
-#[derive(Default)]
 struct Stream {
     pieces: Vec<Piece>,
+    starts: Vec<u64>,
+    length: Option<u64>,
+    clean_prefix: usize,
     terminal: bool,
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self {
+            pieces: Vec::new(),
+            starts: Vec::new(),
+            length: Some(0),
+            clean_prefix: 0,
+            terminal: false,
+        }
+    }
 }
 
 impl Stream {
     fn len(&self) -> Result<u64> {
-        self.pieces.iter().try_fold(0_u64, |sum, piece| {
-            sum.checked_add(piece.len()?.context("unbounded PWL length")?)
-                .context("PWL logical length overflow")
-        })
+        self.length.context("unbounded PWL length")
+    }
+
+    fn push(&mut self, piece: Piece) -> Result<()> {
+        let start = self.len()?;
+        let length = match piece.len()? {
+            Some(len) => Some(
+                start
+                    .checked_add(len)
+                    .context("PWL logical length overflow")?,
+            ),
+            None => None,
+        };
+        self.starts.push(start);
+        self.pieces.push(piece);
+        self.length = length;
+        Ok(())
     }
 
     fn last(&self, builder: &Builder) -> Result<Option<Knot>> {
@@ -93,35 +120,54 @@ impl Stream {
             .map(Option::flatten)
     }
 
-    fn split_off(&mut self, mut start: u64) -> Result<Vec<Piece>> {
-        // The split is by logical index, not stored node or syntactic section.
-        for index in 0..self.pieces.len() {
-            let len = self.pieces[index].len()?;
-            if len.is_some_and(|len| start >= len) {
-                start -= len.context("missing PWL piece length")?;
-                continue;
-            }
-            let mut tail = self.pieces.split_off(index);
-            let piece = tail.remove(0);
-            let (left, right) = piece.split_at(start)?;
-            self.pieces.extend(left);
-            if let Some(right) = right {
-                tail.insert(0, right);
-            }
-            return Ok(tail);
+    fn take_suffix(&mut self, index: usize) -> Vec<Piece> {
+        if index == self.pieces.len() {
+            return Vec::new();
+        }
+        self.length = Some(self.starts[index]);
+        self.starts.truncate(index);
+        self.clean_prefix = self.clean_prefix.min(index);
+        self.pieces.split_off(index)
+    }
+
+    fn split_off(&mut self, start: u64) -> Result<Vec<Piece>> {
+        if self.length == Some(start) {
+            return Ok(Vec::new());
         }
         ensure!(
-            start == 0,
+            self.length.is_none_or(|len| start < len),
             "repeat frame begins beyond its coalesced stream"
         );
-        Ok(Vec::new())
+        let index = self
+            .starts
+            .partition_point(|&offset| offset <= start)
+            .checked_sub(1)
+            .context("repeat frame begins outside its stream")?;
+        let offset = start - self.starts[index];
+        let mut tail = self.take_suffix(index);
+        let piece = tail.remove(0);
+        let (left, right) = piece.split_at(offset)?;
+        if let Some(left) = left {
+            self.push(left)?;
+        }
+        if let Some(right) = right {
+            tail.insert(0, right);
+        }
+        Ok(tail)
     }
 
     fn normalize(&mut self, builder: &mut Builder, collision: Collision) -> Result<()> {
-        self.pieces = coalesce(builder, std::mem::take(&mut self.pieces), collision)?
-            .into_iter()
-            .map(Piece::Ready)
-            .collect();
+        if self.clean_prefix == self.pieces.len() {
+            return Ok(());
+        }
+        // An already coalesced prefix cannot contain adjacent duplicate
+        // coordinates. Include its last piece to handle the changed boundary.
+        // Repeat frame indices remain global logical indices.
+        let suffix = self.take_suffix(self.clean_prefix.saturating_sub(1));
+        for view in coalesce(builder, suffix, collision)? {
+            self.push(Piece::Ready(view))?;
+        }
+        self.clean_prefix = self.pieces.len();
         Ok(())
     }
 }
@@ -281,7 +327,7 @@ struct Compiler<'a, F> {
 fn finite_count(value: f64) -> Result<u64> {
     let count = value.trunc();
     ensure!(
-        (1. ..=4_503_599_627_370_496.).contains(&count),
+        (1. ..=9_007_199_254_740_992.).contains(&count),
         "invalid LTspice PWL repeat count"
     );
     Ok(count as u64)
@@ -315,12 +361,17 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
             previous = Some(time);
         }
         if !raw.is_empty() {
-            self.stream.pieces.push(Piece::Raw(raw));
+            self.stream.push(Piece::Raw(raw))?;
         }
         Ok(())
     }
 
-    fn sequence(&mut self, sections: &[LtspicePwlSection], depth: usize) -> Result<()> {
+    fn sequence(
+        &mut self,
+        sections: &[LtspicePwlSection],
+        depth: usize,
+        frame_start: Option<u64>,
+    ) -> Result<()> {
         ensure!(depth <= 64, "LTspice PWL nesting exceeds structural bound");
         for (index, section) in sections.iter().enumerate() {
             if self.stream.terminal {
@@ -338,20 +389,25 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
                         LtspiceRepeatCount::Forever => None,
                     };
                     let start = self.stream.len()?;
-                    self.sequence(sections, depth + 1)?;
-                    self.repeat(start, count, depth != 0)?;
+                    self.sequence(sections, depth + 1, Some(start))?;
+                    self.repeat(start, count, frame_start)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn repeat(&mut self, start: u64, count: Option<u64>, nested: bool) -> Result<()> {
+    fn repeat(&mut self, start: u64, count: Option<u64>, frame_start: Option<u64>) -> Result<()> {
         let body = self.stream.split_off(start)?;
-        let origin = self
-            .stream
-            .last(&self.builder)?
-            .map_or(0., |knot| knot.time);
+        // A child sharing its parent's logical start has no independent
+        // origin. This includes starts made equal by earlier coalescing.
+        let origin = if frame_start == Some(start) {
+            0.
+        } else {
+            self.stream
+                .last(&self.builder)?
+                .map_or(0., |knot| knot.time)
+        };
         // Keep a first-duplicate copy of the untranslated body before moving
         // the original. Nested closures may have already changed this frame's
         // logical start index or its predecessor, as in the vendor's parser.
@@ -362,16 +418,14 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
             let views = coalesce(&mut self.builder, body.clone(), Collision::First)?;
             Some(self.builder.sequence(views)?)
         };
-        self.stream.pieces.extend(
-            body.into_iter()
-                .map(|piece| piece.shifted(origin))
-                .collect::<Result<Vec<_>>>()?,
-        );
+        for piece in body {
+            self.stream.push(piece.shifted(origin)?)?;
+        }
         self.stream.normalize(&mut self.builder, Collision::Last)?;
         let Some(copy) = copy else {
             return Ok(());
         };
-        self.append_cycles(copy, origin, count, nested)
+        self.append_cycles(copy, origin, count, frame_start.is_some())
     }
 
     fn append_cycles(
@@ -400,7 +454,7 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
         };
         let mut offset = origin + period;
         if replace_first_boundary {
-            self.stream.pieces.push(Piece::Ready(copy.shifted(offset)?));
+            self.stream.push(Piece::Ready(copy.shifted(offset)?))?;
             self.stream.normalize(&mut self.builder, Collision::Last)?;
             remaining = remaining.map(|count| count - 1);
             offset += period;
@@ -413,9 +467,7 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
             };
             if let Some(unit) = unit {
                 let repeated = self.builder.repeat(unit, period, remaining)?;
-                self.stream
-                    .pieces
-                    .push(Piece::Ready(repeated.shifted(offset)?));
+                self.stream.push(Piece::Ready(repeated.shifted(offset)?))?;
             }
         }
         self.stream.terminal = count.is_none();
@@ -438,7 +490,7 @@ pub(super) fn compile(
         resolve,
         stream: Stream::default(),
     };
-    compiler.sequence(sections, 0)?;
+    compiler.sequence(sections, 0, None)?;
     let views = coalesce(
         &mut compiler.builder,
         compiler.stream.pieces,

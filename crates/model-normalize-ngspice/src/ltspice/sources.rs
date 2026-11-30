@@ -689,6 +689,23 @@ impl Bind<'_> {
             expression: format!("{name}()"),
         })
     }
+
+    fn prepared_spec(
+        &mut self,
+        waveform: LtspiceWaveform,
+        trigger: Option<TriggerClause>,
+        text: &[u8],
+        replacements: &mut Vec<lexical::Edit>,
+    ) -> Result<WaveformSpec> {
+        Ok(if let Some(trigger) = trigger {
+            let control = self.trigger(&trigger.expression)?;
+            let start = text[..trigger.span.start].trim_ascii_end().len();
+            replacements.push((start..trigger.span.end, Vec::new()));
+            WaveformSpec::LtspiceTriggered { waveform, control }
+        } else {
+            WaveformSpec::Ltspice(waveform)
+        })
+    }
 }
 
 struct SourcePass<'a, 'r> {
@@ -763,17 +780,7 @@ impl SourcePass<'_, '_> {
             let name = scalar(text, &fields[0])?;
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
-            let spec = if let Some(trigger) = parsed.trigger {
-                let control = bind.trigger(&trigger.expression)?;
-                let start = text[..trigger.span.start].trim_ascii_end().len();
-                replacements.push((start..trigger.span.end, Vec::new()));
-                WaveformSpec::LtspiceTriggered {
-                    waveform: parsed.spec,
-                    control,
-                }
-            } else {
-                WaveformSpec::Ltspice(parsed.spec)
-            };
+            let spec = bind.prepared_spec(parsed.spec, parsed.trigger, text, &mut replacements)?;
             let declaration = PreparedWaveform {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),
