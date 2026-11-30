@@ -6,8 +6,10 @@
 //! catalog. Vendor-specific extensions are not implicitly interpreted.
 
 use super::{Bsim4SeriesInput, DiffusionResistance, HspiceBsim4Occurrence};
-use crate::source_dialect::model_mapping::{
-    HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
+use crate::MosParameter;
+use crate::{
+    Bsim4Release, HspiceJunctionSourceOptions, HspiceMosJunctionMode, HspiceMosKind,
+    HspiceMosModel,
     bsim3_junction::{Coefficients, JunctionGeometry},
     finite_coefficient,
     mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
@@ -21,7 +23,6 @@ use model_compact_intrinsic::{
     MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
     PreparedBsim4PhysicalJunction, PreparedBsim4PhysicalOccurrence,
 };
-use model_normalize_ngspice::model_card::ModelParameter;
 
 #[derive(Clone, Copy)]
 struct Names {
@@ -279,11 +280,17 @@ impl HspiceBsim4PhysicalPolicy {
     }
 }
 
-fn revision(selection: &ModelSelection) -> Result<Bsim4JunctionRevision> {
-    Ok(match selection.effective_version.as_deref() {
-        Some("4.5") => Bsim4JunctionRevision::V450,
-        Some("4.64") => Bsim4JunctionRevision::V464,
-        Some("4.70") => Bsim4JunctionRevision::V470,
+fn revision(selection: &HspiceMosModel) -> Result<Bsim4JunctionRevision> {
+    Ok(match selection.kind {
+        HspiceMosKind::Bsim4 {
+            release: Bsim4Release::V450,
+        } => Bsim4JunctionRevision::V450,
+        HspiceMosKind::Bsim4 {
+            release: Bsim4Release::V464,
+        } => Bsim4JunctionRevision::V464,
+        HspiceMosKind::Bsim4 {
+            release: Bsim4Release::V470,
+        } => Bsim4JunctionRevision::V470,
         _ => bail!("unqualified BSIM4 physical junction revision"),
     })
 }
@@ -525,7 +532,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         &mut self,
         revision: Bsim4JunctionRevision,
         scale: f64,
-        instance: &[ModelParameter],
+        instance: &[MosParameter],
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<NativeLayoutSettings> {
         let mut occurrence =
@@ -558,7 +565,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     }
 }
 
-impl ModelSelection {
+impl HspiceMosModel {
     /// Bind a qualified BSIM4 junction/geometry policy.
     ///
     /// # Errors
@@ -566,14 +573,12 @@ impl ModelSelection {
     /// invalid coefficient binding. The omitted width-normalized (ACM1) CJ default remains unqualified.
     pub fn bind_hspice_bsim4_physical_policy(
         &self,
-        instance: &[ModelParameter],
+        instance: &[MosParameter],
         options: HspiceJunctionSourceOptions,
         mut evaluate_model: impl FnMut(&str) -> Result<f64>,
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim4PhysicalPolicy> {
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM4 ACM selector")?;
+        let selected = self.hspice_mos_junction()?;
         let occurrence = self.bind_hspice_bsim4_occurrence(
             instance,
             options,

@@ -6,6 +6,7 @@ members = [
     "crates/model-kernel-api",
     "crates/model-import-ltspice",
     "crates/model-prepare-osdi",
+    "crates/model-prepare-mos",
     "crates/model-statistics",
     "crates/model-kernel-diode",
     "crates/model-kernel-bipolar",
@@ -25,6 +26,7 @@ default-members = [
     "crates/model-kernel-api",
     "crates/model-import-ltspice",
     "crates/model-prepare-osdi",
+    "crates/model-prepare-mos",
     "crates/model-statistics",
     "crates/model-kernel-diode",
     "crates/model-kernel-bipolar",
@@ -59,6 +61,7 @@ model-kernel-diode = { path = "crates/model-kernel-diode", version = "=0.1.0" }
 model-kernel-ekv = { path = "crates/model-kernel-ekv", version = "=0.1.0" }
 model-normalize-ngspice = { path = "crates/model-normalize-ngspice", version = "=0.1.0" }
 model-preprocess-command = { path = "crates/model-preprocess-command", version = "=0.1.0" }
+model-prepare-mos = { path = "crates/model-prepare-mos", version = "=0.1.0" }
 model-preprocess-simplis = { path = "crates/model-preprocess-simplis", version = "=0.1.0" }
 model-statistics = { path = "crates/model-statistics", version = "=0.1.0" }
 model-translate-simplis = { path = "crates/model-translate-simplis", version = "=0.1.0" }

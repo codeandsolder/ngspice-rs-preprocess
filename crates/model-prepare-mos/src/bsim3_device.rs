@@ -21,16 +21,14 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{Artifact, Prepared};
 use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_policy};
-use model_normalize_ngspice::model_card::{
-    ModelParameter, instance_vector_fields, parse_spice_constant,
-};
+use model_normalize_ngspice::model_card::{instance_vector_fields, parse_spice_constant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
-    ModelSelection, finite_coefficient,
+    Bsim3Release, HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
+    HspiceMosKind, HspiceMosModel, MosParameter, SourcePolarity, finite_coefficient,
 };
 
 const VARIANT: ModelVariant = ModelVariant::Bsim3V33;
@@ -98,7 +96,7 @@ pub struct HspiceBsim3Artifact {
     pub drawn_geometry_m: [f64; 2],
 }
 
-fn scalar(fields: &[ModelParameter], names: &[&str], default: f64) -> Result<f64> {
+fn scalar(fields: &[MosParameter], names: &[&str], default: f64) -> Result<f64> {
     Ok(finite_coefficient(fields, names, parse_spice_constant)?.unwrap_or(default))
 }
 
@@ -116,9 +114,9 @@ fn integer(value: f64, name: &str) -> Result<i32> {
 }
 
 fn evaluated_fields(
-    fields: &[ModelParameter],
+    fields: &[MosParameter],
     mut evaluate: impl FnMut(&str) -> Result<f64>,
-) -> Result<Vec<ModelParameter>> {
+) -> Result<Vec<MosParameter>> {
     let mut resolved = Vec::with_capacity(fields.len());
     let mut seen = BTreeSet::new();
     for field in fields {
@@ -280,7 +278,7 @@ fn inactive_source_flag(name: &str, value: f64) -> Result<bool> {
 /// micron coordinates; other BINUNIT values use length-valued coordinates.
 fn channel_scale_power(
     name: &str,
-    fields: &[ModelParameter],
+    fields: &[MosParameter],
     binned_names: &[&str],
     binunit: f64,
 ) -> Result<f64> {
@@ -327,7 +325,7 @@ fn channel_scale_power(
 fn model_parameter(
     spec: &ParameterSpec,
     raw: &str,
-    fields: &[ModelParameter],
+    fields: &[MosParameter],
     binned_names: &[&str],
     scale: f64,
     binunit: f64,
@@ -345,7 +343,7 @@ fn model_parameter(
 }
 
 fn channel_parameters(
-    fields: &[ModelParameter],
+    fields: &[MosParameter],
     scale: f64,
     capmod: u8,
     xpart: u8,
@@ -412,7 +410,7 @@ fn channel_parameters(
     )?)
 }
 
-fn bin_axis(fields: &[ModelParameter], scale: f64, names: [&str; 4]) -> Result<MosBinAxis> {
+fn bin_axis(fields: &[MosParameter], scale: f64, names: [&str; 4]) -> Result<MosBinAxis> {
     let [min, max, bias, reference] = names;
     let bias = scalar(fields, &[bias], 0.)? * scale;
     let reference = finite_coefficient(fields, &[reference], parse_spice_constant)?
@@ -425,7 +423,7 @@ fn bin_axis(fields: &[ModelParameter], scale: f64, names: [&str; 4]) -> Result<M
     MosBinAxis::new(bound(min, 0.)?, bound(max, 1.)?, bias, reference)
 }
 
-impl ModelSelection {
+impl HspiceMosModel {
     /// Bind one exact source model in its own lexical/candidate scope.
     ///
     /// # Errors
@@ -440,14 +438,19 @@ impl ModelSelection {
             .hspice_bsim3_defaults()
             .context("not an HSPICE BSIM3 source model")?;
         ensure!(
-            self.effective_version.as_deref() == Some("3.3"),
+            matches!(
+                self.kind,
+                HspiceMosKind::Bsim3 {
+                    release: Bsim3Release::V33,
+                    ..
+                }
+            ),
             "requires exact BSIM3 v3.3 source revision"
         );
-        self.hspice_mos_junction()?
-            .context("missing source junction selector")?;
+        self.hspice_mos_junction()?;
         let mut resolved = self.clone();
-        resolved.card.parameters = evaluated_fields(&self.card.parameters, evaluate_model)?;
-        let fields = &resolved.card.parameters;
+        resolved.parameters = evaluated_fields(&self.parameters, evaluate_model)?;
+        let fields = &resolved.parameters;
         let scale = scalar(fields, &["scalm"], options.model_scale)?;
         ensure!(scale.is_finite() && scale > 0., "invalid BSIM3 model scale");
         let lithography = [
@@ -460,10 +463,9 @@ impl ModelSelection {
                 .all(|value| *value > 0. && value.is_finite()),
             "invalid BSIM3 lithography multiplier"
         );
-        let polarity = match self.card.family.to_ascii_lowercase().as_str() {
-            "nmos" => MosPolarity::Nmos,
-            "pmos" => MosPolarity::Pmos,
-            _ => bail!("BSIM3 source model must select NMOS or PMOS"),
+        let polarity = match self.polarity {
+            SourcePolarity::Nmos => MosPolarity::Nmos,
+            SourcePolarity::Pmos => MosPolarity::Pmos,
         };
         let parameters = channel_parameters(fields, scale, defaults.capmod, defaults.xpart)?;
         let channel = ModelDefaults::prepare_with_overlap(
@@ -540,7 +542,7 @@ fn instance_parameter(
 }
 
 fn project_instance(
-    fields: &[ModelParameter],
+    fields: &[MosParameter],
     options: HspiceBsim3CompileOptions,
     mut evaluate: impl FnMut(&str) -> Result<f64>,
 ) -> Result<InstanceProjection> {
@@ -630,7 +632,7 @@ impl HspiceBsim3Model {
     /// Invalid occurrence coefficients or physical model preparation.
     pub fn compile_occurrence(
         &mut self,
-        fields: &[ModelParameter],
+        fields: &[MosParameter],
         options: HspiceBsim3CompileOptions,
         evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim3Artifact> {
@@ -699,7 +701,7 @@ pub struct HspiceBsim3OccurrenceRecipe {
     /// Source lookup order, including outer lexical fallback.
     pub candidates: Vec<HspiceBsim3BinCandidate>,
     /// Instance fields after lexical alias rewriting, before unit conversion.
-    pub fields: Vec<ModelParameter>,
+    pub fields: Vec<MosParameter>,
 }
 
 /// Transportable source preparation data, indexed by elaborated aliases.
@@ -712,7 +714,7 @@ pub struct HspiceBsim3Deck {
     /// Global HSPICE MOS options in their elaborated expression scope.
     pub options: BTreeMap<String, String>,
     /// Exact source selections after lexical alias rewriting.
-    pub models: BTreeMap<String, ModelSelection>,
+    pub models: BTreeMap<String, HspiceMosModel>,
     /// Occurrences keyed by the unique electrical model anchor.
     pub occurrences: BTreeMap<String, HspiceBsim3OccurrenceRecipe>,
     /// Elaborated source order, preserving ordered physical model checks.

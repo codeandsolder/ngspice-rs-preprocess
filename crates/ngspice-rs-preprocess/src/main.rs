@@ -238,7 +238,7 @@ struct Manifest<'a> {
     analysis_plan: &'a Option<ngspice_rs_preprocess::analysis_plan::AnalysisPlan>,
     waveforms: &'a [ngspice_rs_preprocess::waveform::PreparedWaveform],
     pwl_resistors: &'a [ngspice_rs_preprocess::pwl_resistor::PreparedPwlResistor],
-    bsim3: &'a ngspice_rs_preprocess::HspiceBsim3Deck,
+    bsim3: &'a model_prepare_mos::HspiceBsim3Deck,
 }
 
 #[derive(Serialize)]

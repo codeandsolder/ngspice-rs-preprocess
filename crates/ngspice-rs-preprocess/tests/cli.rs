@@ -250,7 +250,7 @@ fn linked_logic_runtime_is_declared_by_companion_and_bundle() -> Result<()> {
 
 #[test]
 fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
-    use ngspice_rs_preprocess::HspiceBsim3Deck;
+    use model_prepare_mos::HspiceBsim3Deck;
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("input.cir");
     let output = dir.path().join("bundle");

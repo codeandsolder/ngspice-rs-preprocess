@@ -4,18 +4,18 @@ mod physical;
 pub use physical::{Bsim4PhysicalOccurrenceInput, HspiceBsim4PhysicalPolicy};
 
 use super::{
-    Device, HspiceJunctionSourceOptions, HspiceMosJunctionMode, ModelSelection,
+    HspiceJunctionSourceOptions, HspiceMosJunctionMode, HspiceMosKind, HspiceMosModel,
     bsim3_junction::{Coefficients, JunctionGeometry},
     finite_coefficient,
 };
-use anyhow::{Context, Result, ensure};
+use crate::MosParameter;
+use anyhow::{Result, ensure};
 use model_compact_intrinsic::{
     Bsim4ChannelModifiers, Bsim4ModifiedSeries, Bsim4OccurrenceModifiers, Bsim4SeriesModifiers,
     MosSeriesResistanceRule,
 };
-use model_normalize_ngspice::model_card::ModelParameter;
 
-impl ModelSelection {
+impl HspiceMosModel {
     /// Bind the independently documented channel and series-resistance
     /// modifiers for an occurrence of an explicitly supported BSIM4 release.
     /// The model and occurrence evaluators are distinct, preserving their
@@ -27,21 +27,13 @@ impl ModelSelection {
     /// or unresolved coefficients.
     pub fn bind_hspice_bsim4_occurrence_modifiers(
         &self,
-        instance: &[ModelParameter],
+        instance: &[MosParameter],
         mut evaluate_model: impl FnMut(&str) -> Result<f64>,
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<Bsim4OccurrenceModifiers> {
         ensure!(
-            self.mapping.device == Device::Bsim4 && self.mapping.key.level == 54,
+            matches!(self.kind, HspiceMosKind::Bsim4 { .. }),
             "not an HSPICE BSIM4 model"
-        );
-        ensure!(
-            self.declared_version.is_some()
-                && matches!(
-                    self.effective_version.as_deref(),
-                    Some("4.5" | "4.64" | "4.70")
-                ),
-            "unqualified HSPICE BSIM4 modifier revision"
         );
         let mut occurrence = |names: &[&str], default| {
             Ok::<_, anyhow::Error>(
@@ -50,7 +42,7 @@ impl ModelSelection {
         };
         let mut model = |names: &[&str], default| {
             Ok::<_, anyhow::Error>(
-                finite_coefficient(&self.card.parameters, names, &mut evaluate_model)?
+                finite_coefficient(&self.parameters, names, &mut evaluate_model)?
                     .unwrap_or(default),
             )
         };
@@ -144,7 +136,7 @@ impl HspiceBsim4Occurrence {
     }
 }
 
-impl ModelSelection {
+impl HspiceMosModel {
     /// Bind the documented BSIM4 parasitic-resistance law and occurrence
     /// modifiers. ACM12 retains native BSIM4 diffusion geometry; other modes
     /// select the corresponding chapter-2 resistance law.
@@ -153,7 +145,7 @@ impl ModelSelection {
     /// Unsupported source identity, revision, selector, or model coefficient.
     pub fn bind_hspice_bsim4_occurrence(
         &self,
-        instance: &[ModelParameter],
+        instance: &[MosParameter],
         options: HspiceJunctionSourceOptions,
         mut evaluate_model: impl FnMut(&str) -> Result<f64>,
         evaluate_instance: impl FnMut(&str) -> Result<f64>,
@@ -163,9 +155,7 @@ impl ModelSelection {
             &mut evaluate_model,
             evaluate_instance,
         )?;
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM4 junction selector")?;
+        let selected = self.hspice_mos_junction()?;
         let mut coefficients = Coefficients {
             selection: self,
             evaluate: evaluate_model,

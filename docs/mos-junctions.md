@@ -195,3 +195,20 @@ capacitance against independently evaluated equations and verifies the
 corresponding nominal resistance, per-finger contacts and temperature
 correction. The native geometry and constitutive reference suites pass
 unchanged.
+
+## Reusable occurrence preparation
+
+`model-prepare-mos` owns source-selected MOS physical preparation, independent
+of the lexical dialect translator. The source compiler projects a selected
+model into `HspiceMosModel` (typed family, exact release, polarity and ordered
+parameter expressions) and emits `HspiceBsim3Deck` occurrence recipes. Source
+locations, mapping provenance and lexical scopes are not transported; candidate
+expressions refer to the scalar declarations of the elaborated deck. Consumers
+use `compile_candidate` to resolve these expressions and select the physical
+artifact for each occurrence. BSIM4 preparation methods are available on the
+same typed source-model identity. The existing physical kernels and source
+selection policies are shared, not reimplemented.
+
+The `model-prepare-mos` transport integration test constructs and compiles a
+recipe without using the lexical translator. To inspect its normal dependency
+closure, run `cargo tree --locked -p model-prepare-mos --edges normal`.
