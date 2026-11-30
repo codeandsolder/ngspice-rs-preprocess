@@ -58,8 +58,10 @@ including Cargo.toml.orig before normalization, and rejects unexpected files.
 It also compares packaged license/readme bytes and checks that normalized
 manifests contain only registry dependencies. It then builds a temporary checksum-verified directory source
 from the exact public dependencies in Cargo.lock and the actual local package
-tarballs. Every packaged lockfile resolves offline against that source. It
-performs a real offline registry installation of the CLI (not a path install),
+tarballs. Every packaged lockfile resolves offline against that source. The verifier
+also runs all kernel API contract tests and doctests directly from its
+registry-format archive, outside the workspace. It then performs a real
+offline registry installation of the CLI (not a path install),
 and runs it against an independently authored native deck outside the source
 tree. This verifies the package-format/install boundary without requiring a
 published workspace package or registry credentials. Temporary source,
