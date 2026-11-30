@@ -492,6 +492,31 @@ impl ModelLibrary {
         )
     }
 
+    /// Evaluate a scalar that must remain fixed across root parameter sweeps.
+    /// Resolve through lexical parameters and functions, rejecting a read of
+    /// any swept root symbol rather than freezing its nominal coordinate.
+    ///
+    /// # Errors
+    /// Invalid expression, unresolved symbol, or dependency on a swept symbol.
+    pub fn evaluate_fixed_scalar(
+        &self,
+        caller_scope: usize,
+        expression: &str,
+        swept_root_parameters: &BTreeSet<String>,
+    ) -> Result<f64> {
+        ensure!(
+            caller_scope < self.scopes.len(),
+            "caller scope out of bounds"
+        );
+        let mut resolver = ScopeResolver::new(self, &[])?;
+        resolver.fixed_exclusions = Some(swept_root_parameters);
+        resolver.evaluate(
+            caller_scope,
+            &SpiceExpression::parse_with_budget(expression, &self.budget)?,
+            None,
+        )
+    }
+
     /// Resolve a model's numeric SPICE expressions in their lexical context.
     /// For instantiated subcircuits, `overrides` binds evaluated *numeric*
     /// values at the targeted scope ID (one resolver context per instance).
@@ -571,6 +596,7 @@ impl ModelLibrary {
 
 struct ScopeResolver<'a> {
     source: &'a ModelLibrary,
+    fixed_exclusions: Option<&'a BTreeSet<String>>,
     overrides: BTreeMap<usize, BTreeMap<String, f64>>,
     parameter_parents: BTreeMap<usize, Option<usize>>,
     active: Vec<(usize, String)>,
@@ -625,6 +651,7 @@ impl<'a> ScopeResolver<'a> {
         }
         Ok(Self {
             source,
+            fixed_exclusions: None,
             overrides: values,
             parameter_parents: BTreeMap::new(),
             active: Vec::new(),
@@ -703,6 +730,13 @@ impl<'a> ScopeResolver<'a> {
         let mut current = Some(requested_scope);
         while let Some(scope) = current {
             self.source.budget.charge(Resource::EvaluationSteps, 1)?;
+            ensure!(
+                scope != 0
+                    || !self
+                        .fixed_exclusions
+                        .is_some_and(|names| names.contains(&name)),
+                "static physical projection depends on swept root parameter {name}"
+            );
             if let Some(value) = self
                 .overrides
                 .get(&scope)

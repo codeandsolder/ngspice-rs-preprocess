@@ -119,7 +119,7 @@ fn standard_primitive_families_match_vendor_exports() -> Result<()> {
             "* authored empty model library\n",
         )?;
     }
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vendor/standard");
+    let fixtures = std::env::current_dir()?.join("tests/fixtures/vendor/standard");
     for name in ["default", "selected"] {
         let path = fixtures.join(format!("{name}.asc"));
         let actual = imported(&path, std::slice::from_ref(&lib))?;
@@ -170,7 +170,7 @@ fn sparse_special_function_terminals_match_vendor_export() -> Result<()> {
         "SYMATTR Prefix R\nSYMATTR Value 1k\n",
         &[(1, 16, 16), (2, 16, 96)],
     )?;
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vendor/digital");
+    let fixtures = std::env::current_dir()?.join("tests/fixtures/vendor/digital");
     let path = fixtures.join("logic.asc");
     let actual = imported(&path, &[dir.path().to_owned()])?;
     assert_eq!(

@@ -8,17 +8,23 @@
 
 use crate::{
     MappedNormalization, NativeNormalization, NormalizationPass, RenamedDevice, SourceDialects,
+    controlled_transfer::{self, ControlledTransfer},
     lexical::{self, Edit},
     linked_source::{RootKind, SourceDialect},
     model_card::{ModelCard, parse_parameter_fields, parse_spice_constant},
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 mod initialization;
 mod instances;
-pub use initialization::capture_initialization;
+pub use initialization::{capture_bound_initialization, capture_initialization};
+mod physical;
+pub use physical::{PhysicalKind, PhysicalProjection};
 mod nodes;
 mod options;
 mod passive;
@@ -58,22 +64,29 @@ struct Functions {
     gmin_name: String,
     options: options::GlobalOptions,
     renamed: Vec<RenamedDevice>,
+    physical_models: BTreeMap<usize, PhysicalProjection>,
+    transfers: Option<BTreeMap<usize, ControlledTransfer>>,
 }
 
 impl Functions {
-    fn new(input: &[u8], scopes: Scopes, options: options::GlobalOptions) -> Result<Self> {
+    fn new(
+        input: &[u8],
+        scopes: Scopes,
+        options: options::GlobalOptions,
+        defer_transfers: bool,
+    ) -> Result<Self> {
         let mut identifiers = crate::IdentifierAllocator::new(input, scopes.budget())?;
         let mut names = BTreeMap::new();
         for (name, _) in FUNCTIONS {
-            let base = format!("__ps_{name}");
+            let base = format!("ps_{name}");
             let chosen = identifiers.fresh(base.as_bytes())?;
             names.insert((*name).to_owned(), String::from_utf8(chosen)?);
         }
         let ground = String::from_utf8(identifiers.fresh(b"__ps_gnd")?)?;
         let passives = passive::PassiveModels::collect(&scopes, &mut identifiers)?;
-        let temperature_name = String::from_utf8(identifiers.fresh(b"__ps_temperature")?)?;
-        let thermal_voltage_name = String::from_utf8(identifiers.fresh(b"__ps_thermal_voltage")?)?;
-        let gmin_name = String::from_utf8(identifiers.fresh(b"__ps_gmin")?)?;
+        let temperature_name = String::from_utf8(identifiers.fresh(b"ps_temperature")?)?;
+        let thermal_voltage_name = String::from_utf8(identifiers.fresh(b"ps_thermal_voltage")?)?;
+        let gmin_name = String::from_utf8(identifiers.fresh(b"ps_gmin")?)?;
         Ok(Self {
             names,
             used: BTreeMap::new(),
@@ -90,7 +103,54 @@ impl Functions {
             gmin_name,
             options,
             renamed: Vec::new(),
+            physical_models: BTreeMap::new(),
+            transfers: defer_transfers.then(BTreeMap::new),
         })
+    }
+
+    fn record_model(&mut self, line: usize, kind: PhysicalKind, source_level: u16) -> Result<()> {
+        let declaration = self.scopes.declaration(line)?;
+        scope::charge_scope(self.scopes.path(self.scope), self.scopes.budget())?;
+        self.scopes.budget().charge(Resource::GeneratedNodes, 1)?;
+        self.physical_models.insert(
+            line,
+            PhysicalProjection {
+                declaration,
+                scope: self.scopes.path(self.scope).to_vec(),
+                source_level,
+                kind,
+            },
+        );
+        Ok(())
+    }
+
+    fn defer_transfer(&mut self, text: &str, line: usize) -> Result<bool> {
+        if self.transfers.is_none() {
+            return Ok(false);
+        }
+        let Some(mut transfer) =
+            controlled_transfer::parse_with_budget(text, self.scopes.budget())?
+        else {
+            return Ok(false);
+        };
+        let local = self.scopes.local_ground(self.scope);
+        transfer.map_nodes(|node| {
+            nodes::project_node(node, &self.ground, local, |name| {
+                self.scopes.hierarchical_ground(self.scope, name)
+            })
+            .unwrap_or_else(|| node.to_owned())
+        });
+        transfer.map_expressions(|expression| {
+            let expression = self.expression(expression, false)?;
+            nodes::rewrite(&expression, local, &self.ground, true, |node| {
+                self.scopes.hierarchical_ground(self.scope, node)
+            })
+        })?;
+        self.transfers
+            .as_mut()
+            .context("missing deferred transfers")?
+            .insert(line, transfer);
+        Ok(true)
     }
 
     fn allocate(&mut self, base: &str) -> Result<String> {
@@ -314,6 +374,15 @@ enum SwitchLaw {
 }
 
 impl SwitchLaw {
+    const fn physical_kind(self) -> PhysicalKind {
+        match self {
+            Self::ThresholdVoltage => PhysicalKind::ThresholdVoltageSwitch,
+            Self::ThresholdCurrent => PhysicalKind::ThresholdCurrentSwitch,
+            Self::ContinuousVoltage => PhysicalKind::ContinuousVoltageSwitch,
+            Self::ContinuousCurrent => PhysicalKind::ContinuousCurrentSwitch,
+        }
+    }
+
     fn from_model(card: &ModelCard) -> Result<Option<Self>> {
         let voltage = card.family.eq_ignore_ascii_case("vswitch");
         if !voltage && !card.family.eq_ignore_ascii_case("iswitch") {
@@ -559,39 +628,21 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
     ] {
         rename_parameter(&mut card, from, to);
     }
-    if matches!(family.as_str(), "nmos" | "pmos" | "npn" | "pnp")
+    let mut selected = physical::project_junction(&mut card)?;
+    if selected.is_none()
+        && matches!(family.as_str(), "npn" | "pnp")
         && let Some(level) = parameter(&card, "level")
     {
         let level =
             parse_spice_constant(&level).context("PSpice physical model level must be constant")?;
-        // Model levels are discrete identifiers, not measured quantities.
-        if matches!(family.as_str(), "nmos" | "pmos") {
-            match level {
-                5.0 => {
-                    let tag = if family == "nmos" {
-                        model_kernel_ekv::pspice::NMOS_FAMILY
-                    } else {
-                        model_kernel_ekv::pspice::PMOS_FAMILY
-                    };
-                    tag.clone_into(&mut card.family);
-                }
-                6.0 | 7.0 => {
-                    set_parameter(&mut card, "level", "8")?;
-                    set_parameter(&mut card, "version", "3.2.4")?;
-                }
-                8.0 => {
-                    set_parameter(&mut card, "level", "14")?;
-                    set_parameter(&mut card, "version", "4.5.0")?;
-                }
-                _ => {}
-            }
-        } else if matches!(level, 2.0) {
+        if matches!(level, 2.0) {
             let tag = if family == "npn" {
                 crate::mextram_card::NPN_FAMILY
             } else {
                 crate::mextram_card::PNP_FAMILY
             };
             tag.clone_into(&mut card.family);
+            selected = Some((PhysicalKind::Mextram50412p1, 2));
         }
     }
     if family == "lpnp" {
@@ -607,8 +658,15 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
     }
     if let Some(switch) = SwitchLaw::from_model(&card)? {
         switch.lower_model(&mut card, functions.options.gmin)?;
+        selected = Some((switch.physical_kind(), 0));
+    }
+    if let Some(kind) = functions.passives.physical_kind(line) {
+        selected = Some((kind, 0));
     }
     let multiplier = functions.passives.lower_model(line, &mut card);
+    if let Some((kind, source_level)) = selected {
+        functions.record_model(line, kind, source_level)?;
+    }
     let mut output = String::new();
     if let Some((name, value)) = multiplier {
         let value = functions.expression(temperature::expression(&value), false)?;
@@ -677,7 +735,10 @@ struct LoweredBody {
     bytes: Vec<u8>,
     lines: Vec<usize>,
     definitions: (String, Vec<usize>),
+    native_functions: BTreeSet<String>,
     renamed: Vec<RenamedDevice>,
+    physical_models: BTreeMap<usize, PhysicalProjection>,
+    transfers: BTreeMap<usize, ControlledTransfer>,
 }
 
 fn rewrite_statements(
@@ -725,6 +786,16 @@ fn rewrite_statements(
             })?
         } else {
             functions.scope = functions.scopes.scope(statement.line)?;
+            if functions.defer_transfer(text, statement.line)? {
+                // Keep the declaration row for provenance and hierarchy,
+                // but carry the physical transfer separately.
+                functions
+                    .scopes
+                    .budget()
+                    .charge(Resource::EmittedBytes, text.len())?;
+                rewritten_statements.push(text.to_owned());
+                continue;
+            }
             let text = instances::rewrite(
                 text,
                 functions.scopes.local_ground(functions.scope),
@@ -773,12 +844,13 @@ fn lower_body(
     origins: &[usize],
     dialects: SourceDialects<'_>,
     budget: &WorkBudget,
+    defer_transfers: bool,
 ) -> Result<LoweredBody> {
     budget.charge(Resource::ScannedBytes, body.len())?;
     let statements = lexical::statements(body)?;
     let scopes = Scopes::collect(&statements, origins, dialects, budget)?;
     let options = options::GlobalOptions::collect(&statements)?;
-    let mut functions = Functions::new(body, scopes, options)?;
+    let mut functions = Functions::new(body, scopes, options, defer_transfers)?;
     let rewritten_statements = rewrite_statements(&statements, &mut functions, origins, dialects)?;
     let mut edits: Vec<Edit> = Vec::new();
     let mut inserted = BTreeMap::<usize, usize>::new();
@@ -838,7 +910,14 @@ fn lower_body(
         bytes,
         lines,
         definitions: functions.definitions()?,
+        native_functions: functions
+            .used
+            .keys()
+            .map(|name| functions.names[name].to_ascii_uppercase())
+            .collect(),
         renamed: functions.renamed,
+        physical_models: functions.physical_models,
+        transfers: functions.transfers.unwrap_or_default(),
     })
 }
 
@@ -862,11 +941,74 @@ pub fn normalize_mapped(
     )
 }
 
+/// Project `PSpice` rows in a complete mixed-language declaration graph.
+///
+/// The caller has already joined logical statements and projected other
+/// source dialects, but has not specialized hierarchy or controlled transfers.
+/// The map includes the title when preparing a deck.
+///
+/// # Errors
+/// Invalid row map, malformed source, or unsupported `PSpice` semantics.
+pub fn project_rows(
+    input: &[u8],
+    kind: RootKind,
+    dialects: &[SourceDialect],
+    budget: &WorkBudget,
+) -> Result<NativeNormalization> {
+    let count = input.split_inclusive(|byte| *byte == b'\n').count();
+    ensure!(
+        count == dialects.len(),
+        "PSpice source dialect map mismatch"
+    );
+    budget.charge(Resource::GeneratedNodes, count)?;
+    budget.charge(Resource::EmittedBytes, input.len())?;
+    project_mapped(
+        MappedNormalization {
+            model: crate::NormalizedModel {
+                bytes: input.to_vec(),
+                passes: Vec::new(),
+            },
+            input_lines: (1..=count).collect(),
+            native_functions: BTreeSet::new(),
+            waveforms: Vec::new(),
+        },
+        kind,
+        SourceDialects::Rows(dialects),
+        budget,
+        true,
+    )
+}
+
 pub(crate) fn lower_mapped(
     shared: MappedNormalization,
     kind: RootKind,
     dialects: SourceDialects<'_>,
     budget: &WorkBudget,
+) -> Result<NativeNormalization> {
+    project_mapped(shared, kind, dialects, budget, false)
+}
+
+fn remap_rows<T>(
+    rows: BTreeMap<usize, T>,
+    input_lines: &[usize],
+    first: usize,
+) -> Result<BTreeMap<usize, T>> {
+    rows.into_iter()
+        .map(|(line, value)| {
+            let original = *input_lines
+                .get(first + line - 1)
+                .context("missing PSpice physical declaration origin")?;
+            Ok((original, value))
+        })
+        .collect()
+}
+
+fn project_mapped(
+    shared: MappedNormalization,
+    kind: RootKind,
+    dialects: SourceDialects<'_>,
+    budget: &WorkBudget,
+    defer_transfers: bool,
 ) -> Result<NativeNormalization> {
     budget.charge(Resource::EmittedBytes, shared.model.bytes.len())?;
     let first = usize::from(kind == RootKind::Deck);
@@ -884,12 +1026,16 @@ pub(crate) fn lower_mapped(
         bytes: body,
         lines,
         definitions: (definitions, definition_lines),
+        native_functions,
         mut renamed,
+        physical_models,
+        transfers,
     } = lower_body(
         &shared.model.bytes[title_end..],
         &shared.input_lines[first..],
         dialects,
         budget,
+        defer_transfers,
     )?;
     for device in &mut renamed {
         device.input_line = *shared
@@ -897,6 +1043,8 @@ pub(crate) fn lower_mapped(
             .get(first + device.input_line - 1)
             .context("missing renamed device origin")?;
     }
+    let physical_models = remap_rows(physical_models, &shared.input_lines, first)?;
+    let transfers = remap_rows(transfers, &shared.input_lines, first)?;
     budget.charge(
         Resource::EmittedBytes,
         title_end
@@ -923,6 +1071,8 @@ pub(crate) fn lower_mapped(
                 .context("missing PSpice source origin")?,
         );
     }
+    let mut native_functions = native_functions;
+    native_functions.extend(shared.native_functions);
     let mut passes = shared.model.passes;
     if bytes != shared.model.bytes {
         passes.push(NormalizationPass::PspiceSource);
@@ -935,9 +1085,12 @@ pub(crate) fn lower_mapped(
         mapped: MappedNormalization {
             model: crate::NormalizedModel { bytes, passes },
             waveforms: shared.waveforms,
+            native_functions,
             input_lines,
         },
         renamed,
         data_sources: Vec::new(),
+        pspice_models: physical_models,
+        pspice_transfers: transfers,
     })
 }

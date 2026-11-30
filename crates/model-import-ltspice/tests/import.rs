@@ -119,7 +119,7 @@ fn public_rc_schematic_matches_supplied_ltspice_netlist() -> Result<()> {
 
 #[test]
 fn synthetic_schematics_match_vendor_exports() -> Result<()> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vendor");
+    let fixtures = std::env::current_dir()?.join("tests/fixtures/vendor");
     let normalize = |text: &str| {
         let mut lines = text
             .lines()
