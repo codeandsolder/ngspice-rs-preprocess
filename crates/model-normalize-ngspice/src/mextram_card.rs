@@ -1,5 +1,5 @@
-//! Source-selected PSpice level 2 model binding. Native BJT LEVEL=2 is
-//! not this family. See PSpice Reference Guide 16.6 pp. 272, 283–287.
+//! Source-selected `PSpice` level 2 model binding. Native BJT LEVEL=2 is
+//! not this family. See `PSpice` Reference Guide 16.6 pp. 272, 283–287.
 
 use anyhow::{Context, Result, bail, ensure};
 use model_kernel_mextram::{Model, Occurrence, OperatingTemperature, Polarity, ReverseGain};
@@ -245,12 +245,12 @@ mod tests {
             b".subckt cell c b e params: gain=2\n.model a pspice_mextram50412p1_npn(level=2 bf={gain*100} exphi=1 exmod=2 dta=7 dtemp=10)\n.ends cell\n",
             RootKind::Include,
         )?;
-        for gain in [1., 4.] {
+        for gain in [1_f64, 4.] {
             let model = library
                 .resolve_mextram(0, &[(1, "gain", gain)], 1e-13)?
                 .context("missing scoped MEXTRAM model")?;
             let bound = model.bind([])?;
-            assert!((bound.model.base.bf - gain * 100.).abs() < 1e-12);
+            assert!((gain.mul_add(-100., bound.model.base.bf)).abs() < 1e-12);
             assert!(bound.model.distributed_base);
             assert_eq!(bound.model.reverse_gain, ReverseGain::NoOhmicAsymptote);
             assert!((bound.occurrence.temperature.resolve(300.)? - 310.).abs() < 1e-12);
