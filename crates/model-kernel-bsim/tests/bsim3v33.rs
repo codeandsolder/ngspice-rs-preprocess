@@ -1534,8 +1534,24 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
                 let expected = sample(&model, &candidate, &x)?;
                 let observation = model.evaluate_observed(&candidate, &x, &mut buffer.point())?;
                 let terminal = meta.intrinsic_rows.map(|row| x[row]);
-                let (_, direct) = physical.terminal_point_observed(terminal, 1e-12)?;
-                assert_eq!(observation, direct);
+                let (direct_point, direct) = physical.terminal_point_observed(terminal, 1e-12)?;
+                assert_eq!(observation.native, direct);
+                assert_eq!(
+                    observation.intrinsic.voltage.map(f64::to_bits),
+                    terminal.map(f64::to_bits)
+                );
+                assert_eq!(
+                    observation.intrinsic.current.map(f64::to_bits),
+                    direct_point.current.map(f64::to_bits)
+                );
+                assert_eq!(
+                    observation.intrinsic.charge,
+                    direct_point.storage.map(|storage| storage.charge)
+                );
+                assert_eq!(
+                    observation.external_current.map(f64::to_bits),
+                    std::array::from_fn(|i| expected.current[i].to_bits())
+                );
                 let out = buffer.point();
                 assert_eq!(out.current, expected.current);
                 assert_eq!(out.charge, expected.charge);
@@ -1557,10 +1573,16 @@ fn check_static_bias(
 ) -> TestResult {
     let mut buffer = PointBuffer::new(x.len())?;
     let point = static_model.evaluate_observed(prepared, &x, &mut buffer.point())?;
-    assert!(point.charge.is_none());
+    assert!(point.native.charge.is_none());
+    assert!(point.intrinsic.charge.is_none());
+    assert!(
+        point
+            .ask(model_kernel_bsim::bsim3v33::OperatingAsk::GateCharge)
+            .is_none()
+    );
     let mut reference = PointBuffer::new(x.len())?;
     let expected = qs.evaluate_observed(qs_candidate, &x, &mut reference.point())?;
-    assert_eq!(point.dc, expected.dc);
+    assert_eq!(point.native.dc, expected.native.dc);
     let out = buffer.point();
     let expected = reference.point();
     assert_eq!(out.current, expected.current);
@@ -1596,7 +1618,7 @@ fn check_static_bias(
     }
     let hot = static_model.prepare(initial, 360.)?;
     let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
-    assert_ne!(changed.dc, point.dc);
+    assert_ne!(changed.native.dc, point.native.dc);
     assert_eq!(
         static_model.evaluate_observed(prepared, &x, &mut reference.point())?,
         point
@@ -2878,5 +2900,171 @@ fn v32_dynamic_taylor_reconstructs_all_native_charge_modes() -> TestResult {
         }
     }
     assert_eq!(witnesses, 384);
+    Ok(())
+}
+
+#[test]
+fn typed_native_asks_match_ngspice() -> TestResult {
+    use model_kernel_bsim::bsim3v33::OperatingAsk;
+    let mut lines = include_str!("fixtures/bsim3v33-asks-ngspice47.txt").lines();
+    let asks = lines
+        .next()
+        .ok_or("missing header")?
+        .split_whitespace()
+        .skip(11)
+        .take(27)
+        .map(|name| OperatingAsk::from_keyword(name).ok_or("unknown ask"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(asks.len(), 27);
+    let mut count = 0;
+    for line in lines {
+        let row = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        check_typed_ask_row(&asks, &row)?;
+        count += 1;
+    }
+    assert_eq!(count, 384);
+    Ok(())
+}
+
+fn prepare_typed_ask_witness(
+    sign: f64,
+    temperature: f64,
+    capmod: f64,
+    xpart: f64,
+    nqs: f64,
+    acnqs: f64,
+) -> TestResult<model_kernel_bsim::bsim3v33::Compiled> {
+    let polarity = if sign > 0. {
+        MosPolarity::Nmos
+    } else {
+        MosPolarity::Pmos
+    };
+    let selector = |value: f64| {
+        (0..=3)
+            .find(|&n| f64::from(n).to_bits() == value.to_bits())
+            .ok_or("invalid selector")
+    };
+    let mut context =
+        model_with_parameters(polarity, 1, selector(capmod)?, [("xpart", Real(xpart))])?
+            .at_temperature(temperature + 273.15)?;
+    let template = bind_instance([
+        ("l", Real(1e-6)),
+        ("w", Real(5e-6)),
+        ("m", Real(3.)),
+        ("ad", Real(2e-12)),
+        ("as", Real(3e-12)),
+        ("pd", Real(7e-6)),
+        ("ps", Real(9e-6)),
+        ("nrd", Real(0.)),
+        ("nrs", Real(0.)),
+        ("nqsmod", Integer(selector(nqs)?)),
+        ("acnqsmod", Integer(selector(acnqs)?)),
+    ])?;
+    Ok(artifact(
+        &mut context,
+        &template,
+        1e-12,
+        [18; 16],
+        ChargeRequirement::Dynamic,
+    )?)
+}
+
+fn check_typed_ask_row(
+    asks: &[model_kernel_bsim::bsim3v33::OperatingAsk],
+    row: &[f64],
+) -> TestResult {
+    use model_kernel_bsim::bsim3v33::OperatingAsk;
+    let [
+        sign,
+        temperature,
+        capmod,
+        xpart,
+        nqs,
+        acnqs,
+        d,
+        g,
+        s,
+        b,
+        values @ ..,
+    ] = row
+    else {
+        return Err("invalid witness".into());
+    };
+    let (artifact, candidate) =
+        prepare_typed_ask_witness(*sign, *temperature, *capmod, *xpart, *nqs, *acnqs)?;
+    assert_eq!(values.len(), 34);
+    let metadata = artifact.metadata(&candidate)?;
+    close(
+        "temperature",
+        metadata.temperature_k,
+        temperature + 273.15,
+        0.,
+        1e-12,
+    );
+    close(
+        "nominal temperature",
+        metadata.nominal_temperature_k,
+        300.15,
+        0.,
+        1e-12,
+    );
+    close("length", metadata.geometry.drawn_length, 1e-6, 0., 1e-20);
+    close("width", metadata.geometry.drawn_width, 5e-6, 0., 1e-20);
+    let mut coordinates = vec![*d, *g, *s, *b];
+    if metadata.deficit_row.is_some() {
+        coordinates.push(0.);
+    }
+    let mut buffer = PointBuffer::new(coordinates.len())?;
+    let mut out = buffer.point();
+    let observed = artifact.evaluate_observed(&candidate, &coordinates, &mut out)?;
+    assert_eq!(
+        observed.intrinsic.voltage.map(f64::to_bits),
+        [*d, *g, *s, *b].map(f64::to_bits)
+    );
+    for (ask, expected) in asks.iter().zip(values) {
+        let actual = observed.ask(*ask).ok_or("missing native ask")?;
+        // The upstream source-column readbacks use an erroneous
+        // body-potential derivative. The independent physical charge
+        // difference witnesses in the final columns are authoritative.
+        let (reference, relative, absolute) = match *ask {
+            OperatingAsk::GateSourceCapacitance => (values[31], 3e-5, 1e-22),
+            OperatingAsk::DrainSourceCapacitance => (values[32], 3e-5, 1e-22),
+            OperatingAsk::BulkSourceCapacitance => (values[33], 3e-5, 1e-22),
+            _ => (*expected, 3e-7, 1e-24),
+        };
+        close(
+            &format!(
+                "{}: {sign} {temperature} {capmod} {xpart} {nqs} {acnqs} {d}",
+                ask.keyword()
+            ),
+            actual,
+            reference,
+            relative,
+            absolute,
+        );
+    }
+    for (actual, expected) in observed
+        .external_current
+        .iter()
+        .zip(&values[asks.len()..31])
+    {
+        close("physical terminal current", *actual, *expected, 2e-7, 2e-16);
+    }
+    assert_eq!(
+        observed.intrinsic.current.map(f64::to_bits),
+        std::array::from_fn(|i| out.current[i].to_bits())
+    );
+    assert_eq!(
+        observed
+            .intrinsic
+            .charge
+            .ok_or("storage")?
+            .map(f64::to_bits),
+        std::array::from_fn(|i| out.charge[i].to_bits())
+    );
+    assert_eq!(observed.deficit.is_some(), metadata.deficit_row.is_some());
     Ok(())
 }

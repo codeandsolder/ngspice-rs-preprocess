@@ -10,8 +10,7 @@ use model_compact_intrinsic::{
     BoundParameters, Bsim3Revision, ParameterScope, ParameterValue,
     bsim3v32::OccurrenceState,
     bsim3v33::{
-        Bias, ChargeMode, ModelSetup, NoiseDensities, OccurrencePreparation, Point as NativePoint,
-        PreparedInstance,
+        Bias, ChargeMode, ModelSetup, NoiseDensities, OccurrencePreparation, PreparedInstance,
     },
 };
 use model_kernel_api::{
@@ -27,6 +26,10 @@ use model_kernel_api::{
 };
 
 use super::{Layout, SeriesNodes, branch, noise::emit};
+mod observations;
+pub use observations::{
+    Bsim3Observations, DeficitObservation, IntrinsicTerminals, OccurrenceGeometry, OperatingAsk,
+};
 
 /// Native occurrence source and accepted geometry setup. v3.3 has no
 /// mutable LMLT setup state; v3.2 uses an explicitly staged occurrence.
@@ -111,6 +114,11 @@ pub struct Bsim3V33Metadata {
     pub charge_mode: ChargeMode,
     /// Hidden, signed charge-deficit coordinate, if transient NQS is admitted.
     pub deficit_row: Option<usize>,
+    /// Absolute prepared operating and nominal temperatures, in kelvin.
+    pub temperature_k: f64,
+    pub nominal_temperature_k: f64,
+    /// Actual occurrence dimensions and extrinsic series branches.
+    pub geometry: OccurrenceGeometry,
 }
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
@@ -616,7 +624,7 @@ impl ObservedNoiseKernel for Bsim3V33Kernel {
 
 impl ObservedKernel for Bsim3V33Kernel {
     type Metadata = Bsim3V33Metadata;
-    type Observations = NativePoint;
+    type Observations = Bsim3Observations;
 
     fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
         let setup = prepared.physical.setup();
@@ -629,6 +637,23 @@ impl ObservedKernel for Bsim3V33Kernel {
             vcrit: prepared.physical.critical_voltage(),
             charge_mode: self.charge_mode,
             deficit_row: self.deficit_row(),
+            temperature_k: prepared.physical.temperature_k(),
+            nominal_temperature_k: prepared.physical.nominal_temperature_k(),
+            geometry: OccurrenceGeometry {
+                drawn_length: setup.length,
+                drawn_width: setup.width,
+                effective_length: setup.leff,
+                effective_width: setup.weff,
+                cv_length: setup.leff_cv,
+                cv_width: setup.weff_cv,
+                drain_area: setup.drain_area,
+                source_area: setup.source_area,
+                drain_perimeter: setup.drain_perimeter,
+                source_perimeter: setup.source_perimeter,
+                drain_conductance: setup.drain_conductance * setup.multiplier,
+                source_conductance: setup.source_conductance * setup.multiplier,
+                reported_length: prepared.physical.reported_length(),
+            },
         }
     }
 
@@ -702,6 +727,19 @@ impl ObservedKernel for Bsim3V33Kernel {
             }
             observation
         };
+        let intrinsic = IntrinsicTerminals {
+            voltage,
+            current: rows.map(|row| out.current[row]),
+            charge: observation
+                .charge
+                .as_ref()
+                .map(|_| rows.map(|row| out.charge[row])),
+        };
+        let deficit = self.deficit_row().map(|row| DeficitObservation {
+            coordinate: coordinates[row],
+            residual: out.current[row],
+            storage: out.charge[row],
+        });
         let setup = prepared.physical.setup();
         for (external, inner, conductance) in [
             (0, self.layout.drain, setup.drain_conductance),
@@ -717,7 +755,14 @@ impl ObservedKernel for Bsim3V33Kernel {
                 g,
             );
         }
-        Ok(observation)
+        Ok(Bsim3Observations {
+            native: observation,
+            intrinsic,
+            external_current: std::array::from_fn(|row| out.current[row]),
+            deficit,
+            multiplier: setup.multiplier,
+            polarity: setup.polarity,
+        })
     }
 }
 

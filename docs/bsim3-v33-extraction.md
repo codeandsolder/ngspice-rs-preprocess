@@ -226,3 +226,22 @@ Across 5,184 distinct points (207,360 output components), current and
 conductance are bit-identical; maximum absolute charge and capacitance
 changes are 1.26e-29 C and 4.34e-30 F, respectively. The scalar overhead
 remains a performance optimization opportunity, not a change of physical law.
+
+## Typed operating observations
+
+The prepared ABI returns a single `Bsim3Observations` from the exact evaluated
+point. Intrinsic D/G/S/B voltages, physical oriented residual current and actual
+storage are distinct from the native equilibrium sample and external conductive
+current (which includes series branches). NQS adds an explicitly separate
+internal deficit observation. The immutable metadata carries occurrence
+geometry and operating/nominal temperature. `OperatingAsk` uses normalized
+original source-referenced voltage, with multiplicity applied to extensive
+quantities only. Source-column intrinsic capacitance asks use the physically
+correct derivative, not the upstream body-derivative error. CQG/CQD/CQB and
+displacement current depend on consumer integration history.
+
+Independent operating witnesses:
+`uv run --no-project python -B .github/scripts/generate_bsim3v33_asks_oracle.py --output crates/model-kernel-bsim/tests/fixtures/bsim3v33-asks-ngspice47.txt`.
+The matrix covers 384 native operating points with 27 asks and four terminal
+currents each, plus isolated intrinsic-charge differences for the three
+source-column derivatives.
