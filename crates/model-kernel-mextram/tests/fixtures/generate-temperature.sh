@@ -17,7 +17,7 @@ tar xzf "$archive"
 # The upstream archive expects the simulator's discipline header.
 printf '`include "disciplines.vams"\n' > vacode/discipline.h
 # Add observation-only outputs; no physical expressions are modified.
-fields='Tk Tamb Vt VDE_T VDC_T VDS_T CJE_TM CJC_TM CJS_TM XP_T RE_TM RBC_TM RBV_TM RCCxx_TM RCCex_TM RCCin_TM RCV_TM BF_T BRI_T IS_TM IK_TM IBF_TM IBR_TM ISS_TM ICSS_TM IKS_TM VEF_T VER_T TAUE_T TAUB_T TEPI_T TAUR_T BnT DEG_T nZEB_T IZEB_TM RTH_Tamb_M KF_M KFN_M CTH_M SCRCV_M IHC_M'
+fields='Tk Tamb Vt VDE_T VDC_T VDS_T CJE_TM CJC_TM CJS_TM XP_T RE_TM RBC_TM RBV_TM RCCxx_TM RCCex_TM RCCin_TM RCV_TM BF_T BRI_T IS_TM IK_TM IBF_TM IBR_TM ISS_TM ICSS_TM IKS_TM VEF_T VER_T TAUE_T TAUB_T TEPI_T TAUR_T BnT DEG_T nZEB_T IZEB_TM RTH_Tamb_M KF_M KFN_M CTH_M SCRCV_M IHC_M VGZEB_T'
 awk -v fields="$fields" '
     BEGIN { n=split(fields, vars, " ") }
     /^analog begin/ {

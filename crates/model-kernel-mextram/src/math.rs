@@ -56,3 +56,12 @@ pub fn smooth_min<S: Scalar>(x: S, cap: S, width: S) -> (S, S) {
         (x - width * growth.ln_1p(), growth.offset(1.).recip())
     }
 }
+
+/// Difference of exponentials, preserving a small bias difference.
+pub fn exp_difference<S: Scalar>(left: S, right: S) -> S {
+    if left.value() >= right.value() {
+        -left.exp() * (right - left).exp_m1()
+    } else {
+        right.exp() * (left - right).exp_m1()
+    }
+}
