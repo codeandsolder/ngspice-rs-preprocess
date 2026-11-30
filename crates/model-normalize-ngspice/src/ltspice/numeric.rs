@@ -356,6 +356,11 @@ pub(super) fn physical_field<'a>(
     use std::borrow::Cow;
     let raw = raw.trim();
     budget.charge(Resource::EvaluationSteps, raw.len())?;
+    if target == super::NumericTarget::Prepared
+        && super::functions::is_phase_selection(raw, budget)?
+    {
+        return Ok(Some(Cow::Borrowed(raw)));
+    }
     match parse_ltspice_numeric_field(raw) {
         Ok(value) => {
             return Ok(Some(

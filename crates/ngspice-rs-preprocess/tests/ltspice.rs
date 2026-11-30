@@ -2181,3 +2181,131 @@ fn waveform_macro_substitution_is_static_and_physical_fields_are_not_arithmetic(
     }
     Ok(())
 }
+
+#[test]
+fn prepared_macro_braces_retain_both_calling_occurrence_phases() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, native_scalar::LTSPICE_PHASE_SELECT, parameter_scope::ModelLibrary,
+    };
+    use ngspice_rs_preprocess::ModelTarget;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\nVx x 0 0\n.func d() {(V(x)+.3-3/10)*1e16}\n.func nested() {d()}\n.func s() {(.3-3/10)*1e16}\n.func discard(x) {0}\nBroot a 0 V={nested()}\nBdiscard b 0 V={discard(V(x))+(.3-3/10)*1e16}\nBnested c 0 V={d()+{s()}}\nBinner e 0 V=1+{s()}\nBtable f 0 V={s()+table(0,0,1,0,2,1,3)}\n.subckt cell p n\n.func d() {(.3-3/10)*1e16}\nBshadow p n V={nested()}\nRshadow p n {nested()+1}\n.ends cell\nX1 q 0 cell\n.end\n")?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::LtspiceDeck,
+            input: SourceInput::File(root),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let expression = |name: &str| -> Result<&str> {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing behavioral source")?;
+        Ok(line.split_once('=').context("missing expression")?.1)
+    };
+    let root = expression("Broot")?;
+    assert!(root.contains(LTSPICE_PHASE_SELECT), "{root}");
+    assert!(
+        root.to_ascii_lowercase().contains("lt_param_nested("),
+        "{root}"
+    );
+    assert!(root.contains(",nested("), "{root}");
+    assert!(library.evaluate_scalar(0, root, &[]).is_err());
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| {
+            scope
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("cell"))
+        })
+        .context("missing cell scope")?;
+    for (name, scope, expected) in [
+        ("Bshadow", scope, 0_f64),
+        ("Bdiscard", 0, 0.),
+        ("Binner", 0, 1.),
+        ("Btable", 0, 1.),
+    ] {
+        let raw = expression(name)?;
+        assert!(raw.contains(LTSPICE_PHASE_SELECT), "{name}: {raw}");
+        assert_eq!(
+            library.evaluate_scalar(scope, raw, &[])?.to_bits(),
+            expected.to_bits(),
+            "{name}: {raw}"
+        );
+    }
+    let nested = expression("Bnested")?;
+    assert_eq!(nested.matches(LTSPICE_PHASE_SELECT).count(), 2, "{nested}");
+    let resistor = text
+        .lines()
+        .find(|line| line.starts_with("Rshadow"))
+        .context("missing passive law")?;
+    let raw = resistor
+        .split_whitespace()
+        .last()
+        .context("missing passive expression")?;
+    assert_eq!(
+        library.evaluate_scalar(scope, raw, &[])?.to_bits(),
+        1_f64.to_bits(),
+        "{resistor}"
+    );
+    Ok(())
+}
+
+#[test]
+fn prepared_phase_selection_respects_runtime_symbol_shadowing() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        native_scalar::LTSPICE_PHASE_SELECT,
+        parameter_scope::ModelLibrary,
+    };
+    use ngspice_rs_preprocess::ModelTarget;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\n.param time=0 hertz=0 frequency=0 temper=0\n.func discard(x) {0}\nB1 a 0 V={(time+.3-3/10)*1e16}\nB2 b 0 V={(hertz+.3-3/10)*1e16}\nB3 c 0 V={(frequency+.3-3/10)*1e16}\nB4 d 0 V={(temper+.3-3/10)*1e16}\nB5 e 0 V={discard(V(node:with#hierarchy))+(.3-3/10)*1e16}\n.end\n")?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::LtspiceDeck,
+            input: SourceInput::File(root),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let dialects = vec![SourceDialect::Ltspice; text.lines().count()];
+    assert!(ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck).is_err());
+    let library = ModelLibrary::parse_source_mapped(
+        &bundle.primary.bytes,
+        RootKind::Deck,
+        &dialects,
+        Default::default(),
+    )?;
+    for line in text.lines().filter(|line| line.starts_with('B')) {
+        let (_, expression) = line
+            .split_once('=')
+            .context("missing behavioral expression")?;
+        assert!(expression.contains(LTSPICE_PHASE_SELECT), "{line}");
+        assert_eq!(
+            library.evaluate_scalar(0, expression, &[])?.to_bits(),
+            0_f64.to_bits(),
+            "{line}"
+        );
+    }
+    Ok(())
+}

@@ -1153,7 +1153,9 @@ pub(super) fn bind(
         lines.len() == origins.len() && lines.len() == contexts.len() && !lines.is_empty(),
         "inconsistent HSPICE source span map"
     );
-    let source = ModelLibrary::parse_source_with_budget(bytes, RootKind::Deck, budget.clone())?;
+    let dialects = lowered.dialects(budget)?;
+    let source =
+        ModelLibrary::parse_source_mapped(bytes, RootKind::Deck, &dialects, budget.clone())?;
     let index = SubcircuitIndex::new(&source)?;
     ensure!(
         index.duplicates().is_empty(),

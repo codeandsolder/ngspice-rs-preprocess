@@ -18,3 +18,11 @@ reference with integer arithmetic and powers of two, and measure the residual.
   decoder's contract.
 
 No numerical tolerance is applied to the direct conversion witnesses.
+
+`nested-groups.cir` and `nested-groups.tsv` record LTspice operating-point
+results for nested substitutions, dynamic macro calls, unused formal
+arguments and intrinsic conditional branches. The voltage column is the
+rounded ASCII measurement; the outer phase is inferred from the amplified
+residual. The producer regression explicitly selects the measured outer
+phase and supplies a zero-valued probe; actual occurrence selection is
+qualified in the solver.

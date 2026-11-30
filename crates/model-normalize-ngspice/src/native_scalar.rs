@@ -297,6 +297,16 @@ fn remainder(left: f64, right: f64) -> f64 {
     left - product
 }
 
+/// Prepared expression special form. The first alternative is the static
+/// substitution, the second is the runtime expression. Runtime consumers
+/// select after expanding macros in the calling occurrence; scalar consumers
+/// evaluate only the first alternative.
+pub const LTSPICE_PHASE_SELECT: &str = "ltspice_phase_select";
+
+/// A syntactically invalid alternative. Its argument carries dependency
+/// syntax from the other grammar, not a numerically usable value.
+pub const LTSPICE_INVALID_PHASE: &str = "ltspice_invalid_phase";
+
 macro_rules! functions {
     ($($variant:ident => $name:literal / $arity:literal,)*) => {
         /// Native numparam functions and explicitly named prepared operations.

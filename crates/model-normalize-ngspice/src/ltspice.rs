@@ -31,7 +31,9 @@ pub enum NumericTarget {
     #[default]
     Portable,
     /// The consumer implements the shared scalar substitution operation and
-    /// preserves prepared binary64 constants through expression elaboration.
+    /// preserves prepared binary64 constants through expression elaboration,
+    /// including occurrence-dependent selection of static or runtime brace
+    /// alternatives after macro expansion.
     Prepared,
 }
 
@@ -611,6 +613,7 @@ fn normalize_with_origins(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
         dialects,
+        target,
         budget,
     )? {
         input.model.bytes.truncate(title);

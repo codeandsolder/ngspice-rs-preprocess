@@ -107,7 +107,9 @@ fn rewrite_expression(
 ) -> Result<()> {
     let text = &statement.text;
     let mut span = trimmed_span(text, span);
-    if span.is_empty() {
+    if span.is_empty()
+        || super::functions::is_phase_selection(std::str::from_utf8(&text[span.clone()])?, budget)?
+    {
         return Ok(());
     }
     // Preserve outer parameter quoting rather than converting its evaluation
@@ -214,6 +216,7 @@ fn rewrite_macro(
     statement: &lexical::Statement,
     start: usize,
     runtime: bool,
+    target: super::NumericTarget,
     edits: &mut Vec<lexical::Edit>,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -225,7 +228,27 @@ fn rewrite_macro(
         LtspicePhase::StaticMacro
     };
     let force = needs_lowering(raw.as_bytes()) || raw.contains('{');
-    if let Some(lowered) = lower_ltspice_if_needed(raw, phase, force, budget)? {
+    let lowered = match lower_ltspice_if_needed(raw, phase, force, budget) {
+        Ok(lowered) => lowered,
+        Err(error) if target == super::NumericTarget::Prepared => {
+            budget.check()?;
+            let alternative = if runtime {
+                LtspicePhase::StaticMacro
+            } else {
+                LtspicePhase::RuntimeMacro
+            };
+            let alternate = crate::param_expression::lower_ltspice(raw, alternative, budget)
+                .with_context(|| {
+                    format!("invalid macro in both LTspice numeric phases: {error:#}")
+                })?;
+            Some(format!(
+                "{}({alternate})",
+                crate::native_scalar::LTSPICE_INVALID_PHASE
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(lowered) = lowered {
         lexical::replace_span(statement, span, lowered.as_bytes(), edits);
     }
     Ok(())
@@ -248,7 +271,7 @@ fn rewrite_card(
         b".func" => {
             let runtime =
                 !static_macros.contains(&text[super::functions::name(text)?].to_ascii_uppercase());
-            rewrite_macro(statement, start, runtime, edits, budget)
+            rewrite_macro(statement, start, runtime, target, edits, budget)
         }
         b".if" | b".elseif" => {
             rewrite_expression(statement, start..text.len(), edits, false, target, budget)
@@ -384,7 +407,7 @@ pub(super) fn rewrite(
 pub(super) enum TablePhases {
     Static,
     Runtime,
-    Groups(Vec<(Range<usize>, bool)>),
+    Groups(Vec<Range<usize>>),
 }
 
 impl TablePhases {
@@ -411,19 +434,33 @@ impl TablePhases {
         if first.eq_ignore_ascii_case(b".func") {
             return Ok(Self::Runtime);
         }
-        budget.charge(Resource::ScannedBytes, text.len() - start)?;
-        let groups = braced_ranges(text, start..text.len())?;
-        budget.charge(Resource::GeneratedNodes, groups.len())?;
-        Ok(Self::Groups(
-            groups
-                .into_iter()
-                .map(|group| {
-                    let expression = &text[group.clone()];
-                    let runtime = ltspice_runtime_reference(expression);
-                    (group, !runtime)
-                })
-                .collect(),
-        ))
+        let mut static_ranges = Vec::new();
+        for group in lexical::parameter_groups(text, start..text.len(), budget)? {
+            let raw = &text[group.clone()];
+            budget.charge(Resource::EvaluationSteps, raw.len())?;
+            if !super::functions::is_phase_selection(std::str::from_utf8(raw)?, budget)?
+                && !ltspice_runtime_reference(raw)
+            {
+                static_ranges.push(group);
+            }
+        }
+        // Explicit prepared substitution arguments remain static even if a
+        // discarded macro argument contains an electrical reference.
+        for call in lexical::function_names(text, b"ltspice_substitute", start) {
+            static_ranges.push(lexical::call_span(text, call, budget)?);
+        }
+        static_ranges.sort_unstable_by_key(|range| range.start);
+        let mut disjoint: Vec<Range<usize>> = Vec::new();
+        for range in static_ranges {
+            if let Some(last) = disjoint.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                disjoint.push(range);
+            }
+        }
+        Ok(Self::Groups(disjoint))
     }
 
     pub(super) fn is_static(&self, call: usize) -> bool {
@@ -431,10 +468,8 @@ impl TablePhases {
             Self::Static => true,
             Self::Runtime => false,
             Self::Groups(groups) => {
-                let index = groups.partition_point(|(range, _)| range.end <= call);
-                groups
-                    .get(index)
-                    .is_some_and(|(range, static_phase)| range.contains(&call) && *static_phase)
+                let index = groups.partition_point(|range| range.end <= call);
+                groups.get(index).is_some_and(|range| range.contains(&call))
             }
         }
     }

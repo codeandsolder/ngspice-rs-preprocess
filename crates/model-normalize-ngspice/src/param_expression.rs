@@ -5,7 +5,9 @@
 //! functions avoid silently substituting deterministic model parameters.
 
 use crate::model_card::{identifier_start, parse_spice_constant};
-use crate::native_scalar::{BinaryOp, ConditionalChain, Function, UnaryOp};
+use crate::native_scalar::{
+    BinaryOp, ConditionalChain, Function, LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT, UnaryOp,
+};
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 mod rational;
@@ -17,6 +19,8 @@ pub(crate) use rational::{
 enum Token {
     Value(f64),
     SourceAtom(String),
+    PreparedStatic(String),
+    PreparedInvalid,
     Name(String),
     Op(&'static str),
     Open,
@@ -144,7 +148,13 @@ fn number_end(bytes: &[u8], mut cursor: usize, dialect: Dialect, runtime: bool) 
     cursor
 }
 
-fn name_token(raw: &str, start: usize, dialect: Dialect) -> Result<(Token, usize)> {
+fn name_token(
+    raw: &str,
+    start: usize,
+    dialect: Dialect,
+    phase: LtspicePhase,
+    budget: &WorkBudget,
+) -> Result<(Token, usize)> {
     let mut cursor = start + 1;
     while raw.as_bytes().get(cursor).is_some_and(|b| {
         b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'#' | b'$' | b'[' | b']')
@@ -152,13 +162,47 @@ fn name_token(raw: &str, start: usize, dialect: Dialect) -> Result<(Token, usize
         cursor += 1;
     }
     let name = &raw[start..cursor];
+    let prepared_call = (name.eq_ignore_ascii_case(LTSPICE_PHASE_SELECT)
+        || name.eq_ignore_ascii_case(LTSPICE_INVALID_PHASE))
+        && raw[cursor..].trim_start().starts_with('(');
     if dialect == Dialect::Ltspice {
+        if prepared_call {
+            let span = crate::lexical::call_span(raw.as_bytes(), start..cursor, budget)?;
+            let end = span.end;
+            return Ok((Token::SourceAtom(raw[span].to_owned()), end));
+        }
         if (name.eq_ignore_ascii_case("v") || name.eq_ignore_ascii_case("i"))
             && let Some(end) = source_probe(raw, cursor)?
         {
             return Ok((Token::SourceAtom(raw[start..end].to_owned()), end));
         }
         return Ok((Token::Name(name.to_ascii_lowercase()), cursor));
+    }
+    if prepared_call {
+        let (span, arguments) =
+            crate::lexical::call_arguments(raw.as_bytes(), start..cursor, budget)?;
+        if name.eq_ignore_ascii_case(LTSPICE_INVALID_PHASE) {
+            ensure!(
+                arguments.len() == 1,
+                "{LTSPICE_INVALID_PHASE} expects dependency syntax"
+            );
+            return Ok((Token::PreparedInvalid, span.end));
+        }
+        let [static_branch, _runtime_branch] = arguments.as_slice() else {
+            bail!("{LTSPICE_PHASE_SELECT} expects two alternatives");
+        };
+        // Scalar parsing must not even tokenize the unused runtime branch:
+        // its electrical node names need not be scalar expression tokens.
+        return Ok((
+            Token::PreparedStatic(raw[static_branch.clone()].trim().to_owned()),
+            span.end,
+        ));
+    }
+    if phase == LtspicePhase::PreparedStatic
+        && (name.eq_ignore_ascii_case("v") || name.eq_ignore_ascii_case("i"))
+        && let Some(end) = source_probe(raw, cursor)?
+    {
+        return Ok((Token::SourceAtom(raw[start..end].to_owned()), end));
     }
     let token = match name.to_ascii_lowercase().as_str() {
         "not" => Token::Op("!"),
@@ -357,7 +401,7 @@ fn tokenize(
             continue;
         }
         if identifier_start(byte) {
-            let (token, end) = name_token(raw, cursor, dialect)?;
+            let (token, end) = name_token(raw, cursor, dialect, phase, budget)?;
             cursor = end;
             tokens.push(token);
             continue;
@@ -494,6 +538,27 @@ impl Parser<'_> {
         match self.take() {
             Token::Value(value) => self.node(Expr::Number(value), 1),
             Token::SourceAtom(value) => self.node(Expr::SourceAtom(value), 1),
+            Token::PreparedStatic(raw) => {
+                self.budget
+                    .charge(Resource::EvaluationSteps, raw.len().max(1))?;
+                let mut parser = Self {
+                    tokens: tokenize(
+                        &raw,
+                        Dialect::Native,
+                        LtspicePhase::PreparedStatic,
+                        self.budget,
+                    )?,
+                    offset: 0,
+                    dialect: Dialect::Native,
+                    budget: self.budget,
+                };
+                let parsed = parser.expression(0)?;
+                parser.expect(&Token::End)?;
+                Ok(parsed)
+            }
+            Token::PreparedInvalid => {
+                self.node(Expr::Call(LTSPICE_INVALID_PHASE.to_owned(), Vec::new()), 1)
+            }
             Token::Name(name) => {
                 if self.peek() == &Token::Open {
                     self.call(name)
@@ -703,14 +768,19 @@ pub(crate) enum LtspicePhase {
     Static,
     Runtime,
     StaticMacro,
+    PreparedStatic,
     RuntimeMacro,
     PreparedRuntime,
+    PreparedAlternative,
     BoundScalar,
 }
 
 impl LtspicePhase {
     const fn runtime(self) -> bool {
-        !matches!(self, Self::Static | Self::StaticMacro)
+        !matches!(
+            self,
+            Self::Static | Self::StaticMacro | Self::PreparedStatic
+        )
     }
 
     const fn macro_body(self) -> bool {
@@ -739,7 +809,10 @@ pub(crate) fn lower_ltspice_if_needed(
     if !force
         && !tokens.iter().any(|token| {
             matches!(token, Token::Value(_))
-                || phase == LtspicePhase::PreparedRuntime && matches!(token, Token::BraceOpen)
+                || matches!(
+                    phase,
+                    LtspicePhase::PreparedRuntime | LtspicePhase::PreparedAlternative
+                ) && matches!(token, Token::BraceOpen)
         })
     {
         return Ok(None);
@@ -770,7 +843,9 @@ impl Expr {
     ) -> Result<()> {
         if matches!(
             phase,
-            LtspicePhase::BoundScalar | LtspicePhase::PreparedRuntime
+            LtspicePhase::BoundScalar
+                | LtspicePhase::PreparedRuntime
+                | LtspicePhase::PreparedAlternative
         ) {
             if phase == LtspicePhase::PreparedRuntime {
                 out.push('{');
@@ -954,6 +1029,10 @@ impl Expr {
                 op.evaluate(l, rhs.evaluate(resolve, budget)?)
             }
             Self::Call(name, args) => {
+                ensure!(
+                    name != LTSPICE_INVALID_PHASE,
+                    "invalid selected LTspice numeric phase"
+                );
                 if name == "ternary_fcn" {
                     ensure!(args.len() == 3, "ternary_fcn expects 3 arguments");
                     let branch = if truthy(args[0].evaluate(resolve, budget)?) {
@@ -994,6 +1073,25 @@ mod tests {
             "b" => Ok(5.0),
             _ => bail!("undefined {name}"),
         })
+    }
+
+    #[test]
+    fn prepared_phase_selection_is_lazy_in_scalar_evaluation() -> Result<()> {
+        assert_eq!(
+            evaluate("ltspice_phase_select(2,V(node:with#hierarchy))")?.to_bits(),
+            2_f64.to_bits()
+        );
+        assert_eq!(
+            evaluate("ltspice_phase_select(2,undefined_symbol)")?.to_bits(),
+            2_f64.to_bits()
+        );
+        assert_eq!(
+            evaluate("ltspice_phase_select(2,ltspice_invalid_phase(3))")?.to_bits(),
+            2_f64.to_bits()
+        );
+        assert!(evaluate("ltspice_phase_select(ltspice_invalid_phase(3),2)").is_err());
+        assert!(evaluate("ltspice_phase_select(2)").is_err());
+        Ok(())
     }
 
     #[test]

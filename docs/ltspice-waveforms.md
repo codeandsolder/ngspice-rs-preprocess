@@ -120,8 +120,19 @@ PWL averages the coincident ordinates. No approximate time tolerance is used.
 Independent LTspice 24.0.12 probes also distinguish unsigned D exponents in
 physical fields from D unit suffixes in expressions. The decoder rejects
 nonfinite coefficients, preserves finite underflow, and retains exact
-native binary64 spellings at the boundary. General behavioral and model
-expression phase qualification remains tracked by
+native binary64 spellings at the boundary. Prepared behavioral expressions retain both alternatives of a brace group
+when its phase depends on occurrence-bound macro expansion or runtime
+variable binding. The prepared scalar syntax is
+`ltspice_phase_select(static_alternative,runtime_alternative)`. Its first
+alternative contains the exact substitution operation. Its second
+alternative retains lowered runtime constants and nested phase selections.
+A scalar-only evaluator selects the first alternative lazily; a solver
+must classify the expanded runtime alternative in the calling occurrence
+(including discarded macro arguments and shadowed runtime symbols), select
+one alternative, and reject a selected `ltspice_invalid_phase` marker.
+These operations are special forms, not eager numeric functions. They are
+not emitted for the portable ngspice target. Full occurrence-dependent
+behavioral execution qualification remains tracked by
 [#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137) and
 [solver #349](https://github.com/codeandsolder/ngspice-rs-fast/issues/349).
 

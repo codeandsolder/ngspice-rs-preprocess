@@ -5,7 +5,8 @@
 //! source-side topology pass; the numerical solver owns equation binding.
 
 use crate::{
-    linked_source::{LinkedSource, RootKind, SourceOrigin},
+    SourceDialects,
+    linked_source::{LinkedSource, RootKind, SourceDialect, SourceOrigin},
     model_card::{
         ModelCard, identifier_start, logical_statements, parse_assignments,
         parse_function_signature, parse_one, positional_prefix,
@@ -24,6 +25,7 @@ pub mod topology;
 struct SourceCard {
     line: usize,
     text: String,
+    dialect: SourceDialect,
 }
 
 /// An immutable lexical scope belonging to a source `.subckt` definition.
@@ -154,7 +156,11 @@ fn directive<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 /// ngspice front-end parameter names cannot shadow its operators, built-ins
 /// or dynamic behavioral variables. The C front end may silently substitute
 /// incorrect values for some of these (notably `pow`). Reject at source load.
-fn reserved_parameter(name: &str) -> bool {
+/// LTspice allows declarations to shadow its runtime variables.
+fn reserved_parameter(name: &str, dialect: SourceDialect) -> bool {
+    if dialect == SourceDialect::Ltspice && matches!(name, "time" | "temper" | "hertz") {
+        return false;
+    }
     matches!(
         name,
         "not"
@@ -207,6 +213,7 @@ fn reserved_parameter(name: &str) -> bool {
 fn assignments(
     source: &str,
     line: usize,
+    dialect: SourceDialect,
     budget: &WorkBudget,
 ) -> Result<BTreeMap<String, SpiceExpression>> {
     let mut definitions = BTreeMap::new();
@@ -217,7 +224,7 @@ fn assignments(
             .context("missing parameter assignment expression")?;
         let name = field.name.to_ascii_lowercase();
         ensure!(
-            !reserved_parameter(&name),
+            !reserved_parameter(&name, dialect),
             "line {line}: reserved ngspice parameter identifier {name}"
         );
         ensure!(
@@ -241,6 +248,7 @@ fn assignments(
 fn subcircuit_header(
     input: &str,
     line: usize,
+    dialect: SourceDialect,
     budget: &WorkBudget,
 ) -> Result<(String, Vec<String>, BTreeMap<String, SpiceExpression>)> {
     let (tokens, params) = positional_prefix(input);
@@ -254,13 +262,14 @@ fn subcircuit_header(
     Ok((
         name.0.to_ascii_lowercase(),
         ports,
-        assignments(params, line, budget)?,
+        assignments(params, line, dialect, budget)?,
     ))
 }
 
 fn parse_function(
     source: &str,
     line: usize,
+    dialect: SourceDialect,
     budget: &WorkBudget,
 ) -> Result<(String, UserFunction)> {
     budget.charge(Resource::ScannedBytes, source.len())?;
@@ -268,7 +277,7 @@ fn parse_function(
         parse_function_signature(source).with_context(|| format!("line {line}"))?;
     let name = signature.name.to_ascii_lowercase();
     ensure!(
-        !reserved_parameter(&name),
+        !reserved_parameter(&name, dialect),
         "line {line}: builtin/reserved function identifier {name}"
     );
     budget.charge(Resource::GeneratedNodes, signature.formals.len())?;
@@ -309,7 +318,12 @@ impl ModelLibrary {
             source.bytes.split_inclusive(|&b| b == b'\n').count() == source.origins.len(),
             "linked source origin count does not match physical lines"
         );
-        let mut library = Self::parse_source(&source.bytes, kind)?;
+        let mut library = Self::parse_source_dialects(
+            &source.bytes,
+            kind,
+            SourceDialects::Linked(source),
+            WorkBudget::default(),
+        )?;
         library.origins.clone_from(&source.origins);
         Ok(library)
     }
@@ -327,6 +341,38 @@ impl ModelLibrary {
     pub fn parse_source_with_budget(
         source: &[u8],
         kind: RootKind,
+        budget: WorkBudget,
+    ) -> Result<Self> {
+        Self::parse_source_dialects(
+            source,
+            kind,
+            SourceDialects::Uniform(SourceDialect::Native),
+            budget,
+        )
+    }
+
+    /// Parse already lowered expressions while retaining each declaration's
+    /// source-language name rules. The dialect map includes the title line.
+    ///
+    /// # Errors
+    /// Inconsistent physical row map, invalid declarations, or exhausted budget.
+    pub fn parse_source_mapped(
+        source: &[u8],
+        kind: RootKind,
+        dialects: &[SourceDialect],
+        budget: WorkBudget,
+    ) -> Result<Self> {
+        ensure!(
+            source.split_inclusive(|byte| *byte == b'\n').count() == dialects.len(),
+            "inconsistent model declaration dialect map"
+        );
+        Self::parse_source_dialects(source, kind, SourceDialects::Rows(dialects), budget)
+    }
+
+    fn parse_source_dialects(
+        source: &[u8],
+        kind: RootKind,
+        dialects: SourceDialects<'_>,
         budget: WorkBudget,
     ) -> Result<Self> {
         budget.charge(Resource::ScannedBytes, source.len())?;
@@ -348,6 +394,7 @@ impl ModelLibrary {
         let mut in_control = false;
         for (line, bytes) in logical_statements(&source[skip..])? {
             let line = line + usize::from(kind == RootKind::Deck);
+            let dialect = dialects.at(line)?;
             let text = std::str::from_utf8(&bytes)
                 .with_context(|| format!("line {line}: invalid active source encoding"))?;
             if directive(text, ".control").is_some() {
@@ -372,7 +419,8 @@ impl ModelLibrary {
             if let Some(rest) = directive(text, ".subckt") {
                 library.budget.check_depth(stack.len())?;
                 library.budget.charge(Resource::GeneratedNodes, 1)?;
-                let (name, ports, defaults) = subcircuit_header(rest, line, &library.budget)?;
+                let (name, ports, defaults) =
+                    subcircuit_header(rest, line, dialect, &library.budget)?;
                 let parent = *stack.last().context("missing root parameter scope")?;
                 let id = library.scopes.len();
                 library.scopes.push(ParameterScope {
@@ -403,7 +451,7 @@ impl ModelLibrary {
                 library.scopes[closing].end_line = line;
                 continue;
             }
-            library.record(text, line, *stack.last().context("missing scope")?)?;
+            library.record(text, line, *stack.last().context("missing scope")?, dialect)?;
         }
         ensure!(
             stack.len() == 1,
@@ -412,14 +460,20 @@ impl ModelLibrary {
         Ok(library)
     }
 
-    fn record(&mut self, text: &str, line: usize, current: usize) -> Result<()> {
+    fn record(
+        &mut self,
+        text: &str,
+        line: usize,
+        current: usize,
+        dialect: SourceDialect,
+    ) -> Result<()> {
         if let Some(rest) = directive(text, ".func") {
-            let (name, function) = parse_function(rest, line, &self.budget)?;
+            let (name, function) = parse_function(rest, line, dialect, &self.budget)?;
             self.scopes[current].functions.insert(name, function);
             return Ok(());
         }
         if let Some(rest) = directive(text, ".param") {
-            let definitions = assignments(rest, line, &self.budget)?;
+            let definitions = assignments(rest, line, dialect, &self.budget)?;
             self.scopes[current].local.extend(definitions);
             return Ok(());
         }
@@ -439,6 +493,7 @@ impl ModelLibrary {
             self.scopes[current].cards.push(SourceCard {
                 line,
                 text: text.to_owned(),
+                dialect,
             });
         }
         Ok(())
