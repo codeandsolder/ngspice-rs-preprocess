@@ -411,7 +411,7 @@ struct PwlParser<'a, F> {
     load_file: &'a mut F,
 }
 
-impl<F: FnMut(&str) -> Result<Vec<LtspicePoint>>> PwlParser<'_, F> {
+impl<F: FnMut(&str, Span) -> Result<Vec<LtspicePoint>>> PwlParser<'_, F> {
     fn keyword(&self, keyword: &[u8]) -> bool {
         self.tokens
             .get(self.index)
@@ -443,7 +443,7 @@ impl<F: FnMut(&str) -> Result<Vec<LtspicePoint>>> PwlParser<'_, F> {
             } else if self.keyword(b"file") {
                 let path = assignment_value(self.text, self.tokens, self.index)?;
                 let raw = std::str::from_utf8(&self.text[path.clone()])?;
-                let points = (self.load_file)(file_name(raw)?)?;
+                let points = (self.load_file)(file_name(raw)?, field.start..path.end)?;
                 self.end = path.end;
                 self.index += 3;
                 LtspicePwlSection::Points(points)
@@ -486,7 +486,7 @@ fn parse_pwl(
     text: &[u8],
     start: usize,
     name_end: usize,
-    load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+    load_file: &mut impl FnMut(&str, Span) -> Result<Vec<LtspicePoint>>,
     budget: &WorkBudget,
 ) -> Result<ParsedWaveform> {
     let tokens = lexical::tokens(&text[name_end..])?
@@ -567,7 +567,7 @@ fn parse_pwl(
 fn parse_waveform(
     text: &[u8],
     fields: &[Span],
-    load_file: &mut impl FnMut(&str) -> Result<Vec<LtspicePoint>>,
+    load_file: &mut impl FnMut(&str, Span) -> Result<Vec<LtspicePoint>>,
     budget: &WorkBudget,
 ) -> Result<Option<ParsedWaveform>> {
     for field in fields.iter().skip(3) {
@@ -590,6 +590,60 @@ fn parse_waveform(
         };
     }
     Ok(None)
+}
+
+// Admit the same FILE grammar as the waveform parser, replacing only the
+// file clauses with equivalent numeric point groups. Occurrence expressions,
+// repeat counts, scale factors, DC and trigger syntax remain source-level.
+pub(super) fn inline_files(
+    text: &str,
+    load: &mut impl FnMut(&str) -> Result<AdmittedSource>,
+    budget: &WorkBudget,
+) -> Result<Option<String>> {
+    use std::fmt::Write as _;
+    let text = text.as_bytes();
+    if !matches!(
+        text.trim_ascii_start().first(),
+        Some(b'V' | b'v' | b'I' | b'i')
+    ) {
+        return Ok(None);
+    }
+    let fields = lexical::tokens(text)?;
+    if !fields
+        .iter()
+        .any(|field| text[field.clone()].eq_ignore_ascii_case(b"file"))
+    {
+        return Ok(None);
+    }
+    budget.charge(Resource::ScannedBytes, text.len())?;
+    let mut edits = Vec::new();
+    parse_waveform(
+        text,
+        &fields,
+        &mut |path, span| {
+            let points = file_points(&load(path)?, budget)?;
+            let mut replacement = String::new();
+            replacement.push('(');
+            for (index, point) in points.iter().enumerate() {
+                if index != 0 {
+                    replacement.push(' ');
+                }
+                if point.relative {
+                    replacement.push('+');
+                }
+                write!(replacement, "{} {}", point.time, point.value)?;
+            }
+            replacement.push(')');
+            budget.charge(Resource::EmittedBytes, replacement.len())?;
+            edits.push((span, replacement.into_bytes()));
+            Ok(points)
+        },
+        budget,
+    )?;
+    lexical::apply_budgeted_edits(text, edits, budget)?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(Into::into)
 }
 
 /// Preserve explicit leading or named DC independent of transient forcing.
@@ -729,7 +783,7 @@ impl SourcePass<'_, '_> {
         let Some(mut parsed) = parse_waveform(
             text,
             &fields,
-            &mut |path| {
+            &mut |path, _| {
                 let resources = self
                     .resources
                     .as_deref_mut()

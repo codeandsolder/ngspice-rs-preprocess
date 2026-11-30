@@ -94,40 +94,51 @@ pub(crate) struct DataResources<'a> {
 
 impl DataResources<'_> {
     pub(crate) fn load_ltspice(&mut self, requested: &str, line: usize) -> Result<AdmittedSource> {
-        ensure!(!requested.is_empty(), "empty LTspice data pathname");
-        if !cfg!(windows) {
-            ensure!(
-                !requested.starts_with("\\\\") && requested.as_bytes().get(1) != Some(&b':'),
-                "LTspice Windows absolute data pathname {requested} requires an explicit host path"
-            );
-        }
         let root = self.linked.visits.first().context("missing linked root")?;
-        // Unlike .include, PWL data paths are relative to the simulation
-        // netlist, even when declared in an included subcircuit.
-        let directory = root.path.parent().context("linked root has no directory")?;
-        let path = directory.join(requested.replace('\\', "/"));
-        let source = self.session.load_data(&path)?;
         let reference = self
             .linked
             .origin(line)
             .context("missing data reference origin")?;
-        let budget = self.session.budget();
-        budget.charge(Resource::SourceVisits, 1)?;
-        budget.charge(Resource::GeneratedNodes, 1)?;
-        budget.charge(
-            Resource::EmittedBytes,
-            source
-                .path
-                .as_os_str()
-                .len()
-                .saturating_add(reference.path.as_os_str().len()),
-        )?;
-        self.visits.push(DataSourceVisit {
-            path: source.path.clone(),
-            reference: reference.clone(),
-        });
+        let (source, visit) = admit_ltspice_data(&root.path, reference, requested, self.session)?;
+        self.visits.push(visit);
         Ok(source)
     }
+}
+
+pub(crate) fn admit_ltspice_data(
+    root: &Path,
+    reference: &SourceOrigin,
+    requested: &str,
+    session: &mut SourceSession,
+) -> Result<(AdmittedSource, DataSourceVisit)> {
+    ensure!(!requested.is_empty(), "empty LTspice data pathname");
+    if !cfg!(windows) {
+        ensure!(
+            !requested.starts_with("\\\\") && requested.as_bytes().get(1) != Some(&b':'),
+            "LTspice Windows absolute data pathname {requested} requires an explicit host path"
+        );
+    }
+    // Unlike .include, PWL data paths are relative to the simulation netlist,
+    // even when declared in an included subcircuit.
+    let directory = root.parent().context("linked root has no directory")?;
+    let path = directory.join(requested.replace('\\', "/"));
+    let source = session.load_data(&path)?;
+    let budget = session.budget();
+    budget.charge(Resource::SourceVisits, 1)?;
+    budget.charge(Resource::GeneratedNodes, 1)?;
+    budget.charge(
+        Resource::EmittedBytes,
+        source
+            .path
+            .as_os_str()
+            .len()
+            .saturating_add(reference.path.as_os_str().len()),
+    )?;
+    let visit = DataSourceVisit {
+        path: source.path.clone(),
+        reference: reference.clone(),
+    };
+    Ok((source, visit))
 }
 
 fn serialize_path<S: serde::Serializer>(

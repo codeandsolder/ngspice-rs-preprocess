@@ -101,6 +101,20 @@ impl SourceGraph {
                 "invalid source scope declaration {index}"
             );
         }
+        for data in &self.data_sources {
+            let origin = &data.reference;
+            let visit = self
+                .visits
+                .get(origin.visit)
+                .context("missing data reference visit")?;
+            ensure!(
+                origin.scope < self.scopes.len()
+                    && origin.line > 0
+                    && origin.path == visit.path
+                    && !data.path.as_os_str().is_empty(),
+                "invalid data source reference"
+            );
+        }
         Ok(())
     }
 
@@ -117,7 +131,11 @@ impl SourceGraph {
             .context("missing receiving root scope")?;
         budget.charge(
             Resource::EvaluationSteps,
-            source.visits.len().saturating_add(source.scopes.len()),
+            source
+                .visits
+                .len()
+                .saturating_add(source.scopes.len())
+                .saturating_add(source.data_sources.len()),
         )?;
         source.validate()?;
         let remap = GraphRemap {

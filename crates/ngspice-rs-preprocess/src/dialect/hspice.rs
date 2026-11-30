@@ -1265,6 +1265,56 @@ fn insert_root_defaults(
     Ok(())
 }
 
+// Resolve data against the receiving simulation root, after catalog graphs
+// have been composed. Replay stores these numeric clauses, never a pathname
+// that could reopen a mutable resource.
+fn admit_waveform_data(expansion: &mut LinkedExpansion, session: &mut SourceSession) -> Result<()> {
+    use model_normalize_ngspice::linked_source::SourceOrigin;
+    let root = expansion
+        .graph
+        .visits
+        .first()
+        .context("missing simulation root")?
+        .path
+        .clone();
+    for (statement, origin) in expansion
+        .statements
+        .iter_mut()
+        .zip(&expansion.origins)
+        .skip(1)
+    {
+        session.budget().charge(Resource::EvaluationSteps, 1)?;
+        if statement.context.language != SourceDialect::Ltspice {
+            continue;
+        }
+        let Some(location) = origin.linked else {
+            // Generated catalog source has no admitted filesystem identity.
+            continue;
+        };
+        let visit = expansion
+            .graph
+            .visits
+            .get(location.visit)
+            .context("missing waveform source visit")?;
+        let reference = SourceOrigin {
+            path: visit.path.clone(),
+            line: origin.line,
+            visit: location.visit,
+            scope: location.scope,
+        };
+        if let Some(text) = model_normalize_ngspice::ltspice::admit_waveform_data(
+            &statement.text,
+            &root,
+            &reference,
+            session,
+            &mut expansion.graph.data_sources,
+        )? {
+            statement.text = text;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     root: &AdmittedSource,
     request: &Request,
@@ -1294,14 +1344,22 @@ pub(super) fn prepare(
         options.output_bytes,
         budget,
     )?;
-    let expansion = LinkedExpansion {
+    let mut expansion = LinkedExpansion {
         context,
         statements,
         origins,
         graph,
         sources: BTreeSet::new(),
     };
-    prepare_expansion(&root.path, request.format, expansion, options, None, budget)
+    admit_waveform_data(&mut expansion, session)?;
+    prepare_expansion(
+        &root.path,
+        request.format,
+        expansion,
+        options,
+        None,
+        session.budget(),
+    )
 }
 
 /// Route a native-admitted foreign-root deck through the same occurrence
@@ -1312,8 +1370,9 @@ pub fn prepare_foreign_root(
     mut linked: LinkedSource,
     origins: &[OriginLine],
     options: &Options,
-    budget: &WorkBudget,
+    session: &mut SourceSession,
 ) -> Result<PreparedBundle> {
+    let budget = session.budget();
     let root_language = linked
         .visits
         .first()
@@ -1343,7 +1402,9 @@ pub fn prepare_foreign_root(
         origins,
         budget,
     )?;
-    let expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
+    let mut expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
+    admit_waveform_data(&mut expansion, session)?;
+    let budget = session.budget();
     let recipe = model_sweep::RecipeInput::capture(
         root,
         format,

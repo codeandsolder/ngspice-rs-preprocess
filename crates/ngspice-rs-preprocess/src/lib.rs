@@ -570,7 +570,7 @@ fn prepare_native_linked(
         })
     {
         return dialect::hspice::prepare_foreign_root(
-            &origin, format, linked, origins, options, budget,
+            &origin, format, linked, origins, options, session,
         );
     }
     let analysis_plan =

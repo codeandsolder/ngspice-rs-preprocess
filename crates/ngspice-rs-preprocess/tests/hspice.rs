@@ -3601,3 +3601,139 @@ fn pspice_mextram_preserves_typed_source_identity_in_mixed_deck() -> Result<()> 
     assert!(std::str::from_utf8(&bundle.primary.bytes)?.contains("pspice_mextram50412p1_npn"));
     Ok(())
 }
+
+#[test]
+fn mixed_file_waveforms_are_admitted_once_and_replayed_without_files() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelSweepCoordinate, ModelSweepRecipe};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    let child = dir.path().join("child");
+    fs::create_dir(&child)?;
+    let waveform = child.join("wave.lib");
+    let data = dir.path().join("wave data.txt");
+    let sim = dir.path().join("sim.lib");
+    fs::write(&data, "(0,100%)\n(+1u,3)\n(+0,9)\n(+1u,2)\n* end\n")?;
+    fs::write(child.join("wave data.txt"), "0 7 1u 9")?;
+    fs::write(
+        &sim,
+        "*#SIMETRIX\n.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40)\n.subckt mcell d g\nM1 d g 0 0 global L=2u W=3u\n.ends mcell\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed file replay\n.inc sim.lib\n.inc child/wave.lib\nVd d 0 2\nXm d a mcell\nX1 a cell gain=2\nX2 b cell gain=4\n.step NMOS global(RG) LIST 0 120\n.op\n.end\n",
+    )?;
+    let prefix = "*#LTSPICE\n.subckt cell p params: gain=1\nVdrive p 0 DC {gain*3} PWL VALUE_SCALE_FACTOR={gain} REPEAT FOR 2 ";
+    let suffix = " ENDREPEAT (+1u {gain}) AC 1\n.ends cell\n";
+    fs::write(&waveform, format!("{prefix}FILE=\"wave data.txt\"{suffix}"))?;
+    let nominal = compile(&root, InputFormat::LtspiceDeck)?;
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &nominal.primary.provenance
+    else {
+        anyhow::bail!("missing graph");
+    };
+    graph.validate()?;
+    let [visit] = graph.data_sources.as_slice() else {
+        anyhow::bail!("missing single data admission");
+    };
+    assert_eq!(visit.path, data.canonicalize()?);
+    assert_eq!(visit.reference.path, waveform.canonicalize()?);
+    assert_eq!(visit.reference.line, 3);
+    assert_eq!(nominal.waveforms.len(), 2);
+    let recipe = nominal
+        .model_sweep_recipe
+        .as_ref()
+        .context("missing model sweep recipe")?;
+    let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
+    fs::write(&waveform, format!("{prefix}(0 1 +1u 3 +0 9 +1u 2){suffix}"))?;
+    let inline = compile(&root, InputFormat::LtspiceDeck)?;
+    assert_eq!(inline.waveforms, nominal.waveforms);
+    assert_eq!(inline.primary.bytes, nominal.primary.bytes);
+    fs::remove_file(&data)?;
+    fs::remove_file(&waveform)?;
+    fs::remove_file(&sim)?;
+    fs::remove_file(&root)?;
+    let replay = recipe.prepare_candidate(
+        &[ModelSweepCoordinate {
+            binding: 0,
+            value: 120.,
+        }],
+        &Options::default(),
+        &Cancellation::default(),
+    )?;
+    assert_eq!(replay.waveforms, nominal.waveforms);
+    let Provenance::Native {
+        source_graph: Some(replayed),
+        ..
+    } = &replay.primary.provenance
+    else {
+        anyhow::bail!("missing replay graph");
+    };
+    assert_eq!(replayed.data_sources, graph.data_sources);
+    Ok(())
+}
+
+#[test]
+fn catalog_file_waveform_uses_receiving_simulation_root_and_remapped_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    let child = dir.path().join("child");
+    fs::create_dir(&child)?;
+    let catalog = child.join("waves.lib");
+    let data = dir.path().join("wave.txt");
+    fs::write(&data, "0 1 1u 3\n")?;
+    fs::write(child.join("wave.txt"), "0 7 1u 9\n")?;
+    fs::write(
+        &catalog,
+        "*#LTSPICE\n.subckt wave p params: gain=2\nV1 p 0 PWL VALUE_SCALE_FACTOR={gain} FILE=wave.txt\n.ends wave\n",
+    )?;
+    fs::write(
+        &root,
+        "Catalog data waveform\nX1 a wave\nX2 b wave gain=4\n.end\n",
+    )?;
+    let library = compile(&catalog, InputFormat::HspiceLibrary)?;
+    let parsed = ParsedLibrary::from_json(&library.primary.bytes)?;
+    let request = Request {
+        format: InputFormat::HspiceDeck,
+        input: SourceInput::File(root),
+        libraries: vec![LibraryInput::Source(SourceInput::File(catalog.clone()))],
+        search_paths: Vec::new(),
+    };
+    let options = Options::default();
+    let cancellation = Cancellation::default();
+    let direct = prepare(&request, &options, &cancellation)?;
+    let catalog_path = catalog.canonicalize()?;
+    fs::remove_file(catalog)?;
+    let cached = prepare(
+        &Request {
+            libraries: vec![LibraryInput::Parsed(parsed)],
+            ..request
+        },
+        &options,
+        &cancellation,
+    )?;
+    assert_eq!(direct.primary.bytes, cached.primary.bytes);
+    assert_eq!(direct.waveforms, cached.waveforms);
+    assert_eq!(cached.waveforms.len(), 2);
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &cached.primary.provenance
+    else {
+        anyhow::bail!("missing graph");
+    };
+    graph.validate()?;
+    let [visit] = graph.data_sources.as_slice() else {
+        anyhow::bail!("missing single catalog data reference");
+    };
+    assert_eq!(visit.path, data.canonicalize()?);
+    assert_eq!(visit.reference.path, catalog_path);
+    assert_eq!(visit.reference.line, 3);
+    assert_eq!(
+        graph.scopes[visit.reference.scope].name.as_deref(),
+        Some("wave")
+    );
+    assert!(visit.reference.visit > 0);
+    Ok(())
+}

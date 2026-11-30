@@ -97,6 +97,16 @@ fn copy_expansion(input: &LinkedExpansion, budget: &WorkBudget) -> Result<Linked
             ),
         )?;
     }
+    budget.charge(Resource::GeneratedNodes, input.graph.data_sources.len())?;
+    for data in &input.graph.data_sources {
+        budget.charge(
+            Resource::EmittedBytes,
+            data.path
+                .as_os_str()
+                .len()
+                .saturating_add(data.reference.path.as_os_str().len()),
+        )?;
+    }
     for source in &input.sources {
         budget.charge(Resource::EmittedBytes, source.len())?;
     }

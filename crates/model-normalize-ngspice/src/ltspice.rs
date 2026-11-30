@@ -20,6 +20,32 @@ use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Capture file-backed waveform data before occurrence specialization or
+/// serializing a replay recipe. Returns equivalent inline source and records
+/// each admitted data reference in the original lexical graph.
+///
+/// # Errors
+/// Invalid waveform syntax, unavailable data, or exhausted request budget.
+pub fn admit_waveform_data(
+    text: &str,
+    root: &std::path::Path,
+    reference: &crate::linked_source::SourceOrigin,
+    session: &mut model_preprocess_command::SourceSession,
+    visits: &mut Vec<crate::linked_source::DataSourceVisit>,
+) -> Result<Option<String>> {
+    let budget = session.budget().clone();
+    sources::inline_files(
+        text,
+        &mut |requested| {
+            let (source, visit) =
+                crate::linked_source::admit_ltspice_data(root, reference, requested, session)?;
+            visits.push(visit);
+            Ok(source)
+        },
+        &budget,
+    )
+}
+
 const HELPERS: &[(&[u8], &str)] = &[
     (b"if", "(c,a,b) {ternary_fcn(c>0.5,a,b)}"),
     (b"limit", "(x,a,b) {min(max(x,min(a,b)),max(a,b))}"),
