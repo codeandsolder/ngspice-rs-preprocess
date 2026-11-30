@@ -79,7 +79,7 @@ fn stamp_taylor_output(
     order: usize,
     physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
     series: &[(usize, usize, Series, f64); 2],
-) -> Result<()> {
+) {
     out.current.fill(0.);
     out.conductance.fill(0.);
     out.charge.fill(0.);
@@ -110,7 +110,6 @@ fn stamp_taylor_output(
             );
         }
     }
-    Ok(())
 }
 
 fn layout_for(physical: &PreparedInstance) -> Layout {
@@ -472,7 +471,8 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &series)
+        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
+        Ok(())
     }
 
     fn evaluate_noise(
