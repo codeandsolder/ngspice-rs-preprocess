@@ -105,7 +105,10 @@ pub struct BuiltinDeclaration {
 }
 
 pub(crate) fn is_declaration(text: &[u8]) -> bool {
-    BuiltinClass::from_statement(text).is_some() || text.starts_with("×".as_bytes())
+    std::str::from_utf8(text).is_ok_and(|text| {
+        let text = text.trim_start();
+        BuiltinClass::from_statement(text.as_bytes()).is_some() || text.starts_with('×')
+    })
 }
 
 fn validate_terminal(node: &str) -> Result<()> {
@@ -215,6 +218,7 @@ fn parse_transformer(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclara
 }
 
 fn parse(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
+    let text = text.trim_start();
     if text.starts_with('×') {
         parse_transformer(text, origin)
     } else {
