@@ -1,7 +1,7 @@
 //! Source-scoped QSPICE plaintext normalization. No compiled device execution.
 mod analysis;
 mod bindings;
-/// Source-only fixed-width built-in device declarations.
+/// Source-only specialized built-in device declarations.
 pub mod builtin_device;
 /// Source-only declarations and unresolved module dependency metadata.
 pub mod external_module;

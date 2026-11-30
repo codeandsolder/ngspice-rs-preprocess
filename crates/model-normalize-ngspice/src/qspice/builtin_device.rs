@@ -1,4 +1,4 @@
-//! Source-only fixed-width built-in declarations, before physical binding.
+//! Source-only specialized built-in declarations, before physical binding.
 use super::{Feature, reject};
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
@@ -24,6 +24,7 @@ impl BuiltinClass {
     fn from_statement(text: &[u8]) -> Option<Self> {
         [
             ("Ã", Self::Amplifier),
+            ("ã", Self::Amplifier),
             ("¥", Self::Function),
             ("€", Self::Dac),
             ("£", Self::DualGateDriver),
@@ -52,6 +53,43 @@ pub enum BuiltinPort {
     Node(String),
 }
 
+/// One ordered winding, with source terminal polarity preserved.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TransformerWinding {
+    /// First source terminal of the winding.
+    pub positive: BuiltinPort,
+    /// Second source terminal of the winding.
+    pub negative: BuiltinPort,
+}
+
+/// The two distinct source layouts of specialized built-in declarations.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub enum BuiltinLayout {
+    /// Fixed source slots with an explicit model or function selector.
+    Fixed {
+        /// Designator class, distinct from the selector.
+        class: BuiltinClass,
+        /// Ordered slots, including unused ports.
+        ports: Vec<BuiltinPort>,
+        /// Original model or function selector, not yet resolved.
+        selector: String,
+    },
+    /// Variable winding pairs, without a model selector.
+    Transformer {
+        /// Windings in source order, preserving each pair's polarity.
+        windings: Vec<TransformerWinding>,
+    },
+}
+
+impl BuiltinLayout {
+    fn port_count(&self) -> usize {
+        match self {
+            Self::Fixed { ports, .. } => ports.len(),
+            Self::Transformer { windings } => windings.len().saturating_mul(2),
+        }
+    }
+}
+
 /// Source declaration, not a prepared physical or event kernel.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct BuiltinDeclaration {
@@ -59,22 +97,30 @@ pub struct BuiltinDeclaration {
     pub origin: SourceOrigin,
     /// Original instance name, including the designator.
     pub instance: String,
-    /// Device designator class, distinct from the model selector.
-    pub class: BuiltinClass,
-    /// Ordered source slots, including unused ports.
-    pub ports: Vec<BuiltinPort>,
-    /// Original model or function selector, without assuming model resolution.
-    pub selector: String,
+    /// Source layout; transformer declarations have no model selector.
+    pub layout: BuiltinLayout,
     /// Uninterpreted parameter tail. Composite values and duplicate fields
     /// retain source order until the selected family supplies their grammar.
     pub parameter_text: String,
 }
 
 pub(crate) fn is_declaration(text: &[u8]) -> bool {
-    BuiltinClass::from_statement(text).is_some()
+    BuiltinClass::from_statement(text).is_some() || text.starts_with("×".as_bytes())
 }
 
-fn parse(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
+fn port(node: &str) -> Result<BuiltinPort> {
+    ensure!(
+        !node.contains(['«', '»']) && node != "=",
+        "invalid positional port"
+    );
+    Ok(if node == "¥" {
+        BuiltinPort::Unassigned
+    } else {
+        BuiltinPort::Node(node.to_owned())
+    })
+}
+
+fn parse_fixed(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
     let class = BuiltinClass::from_statement(text.as_bytes()).context("unknown built-in class")?;
     let fields = tokens(text.as_bytes())?;
     let name = fields.first().context("missing built-in instance")?;
@@ -94,11 +140,7 @@ fn parse(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
         .get(1..selector_index)
         .context("missing built-in port slots")?
         .iter()
-        .map(|field| match &text[field.clone()] {
-            "¥" => Ok(BuiltinPort::Unassigned),
-            "=" => anyhow::bail!("assignment in positional port slots"),
-            node => Ok(BuiltinPort::Node(node.to_owned())),
-        })
+        .map(|field| port(&text[field.clone()]))
         .collect::<Result<Vec<_>>>()?;
     let selector_text = &text[selector.clone()];
     ensure!(
@@ -114,11 +156,63 @@ fn parse(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
     Ok(BuiltinDeclaration {
         origin: origin.clone(),
         instance: instance.to_owned(),
-        class,
-        ports,
-        selector: selector_text.to_owned(),
+        layout: BuiltinLayout::Fixed {
+            class,
+            ports,
+            selector: selector_text.to_owned(),
+        },
         parameter_text: text[selector.end..].trim_start().to_owned(),
     })
+}
+
+fn parse_transformer(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
+    let name_end = text
+        .find(|character: char| character.is_whitespace() || character == '«')
+        .context("transformer requires a winding group")?;
+    let instance = &text[..name_end];
+    ensure!(
+        instance.chars().nth(1).is_some(),
+        "missing transformer identity"
+    );
+    let mut tail = &text[name_end..];
+    let group = super::source_declarations::terminal_group(&mut tail)?;
+    let mut nodes = group.split_whitespace();
+    let mut windings = Vec::new();
+    while let Some(positive) = nodes.next() {
+        let negative = nodes
+            .next()
+            .context("incomplete transformer winding pair")?;
+        windings.push(TransformerWinding {
+            positive: port(positive)?,
+            negative: port(negative)?,
+        });
+    }
+    ensure!(
+        windings.len() >= 2,
+        "transformer requires at least two windings"
+    );
+    let tail = tail.trim_start();
+    ensure!(
+        !tail.starts_with(['«', '»']),
+        "unexpected transformer terminal group"
+    );
+    // Validate lexical balancing without assigning meaning to composite turns,
+    // duplicate parameters, or source-specific magnetic properties.
+    tokens(tail.as_bytes())?;
+    Ok(BuiltinDeclaration {
+        origin: origin.clone(),
+        instance: instance.to_owned(),
+        layout: BuiltinLayout::Transformer { windings },
+        parameter_text: tail.to_owned(),
+    })
+}
+
+fn parse(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclaration> {
+    if text.starts_with('×') {
+        parse_transformer(text, origin)
+    } else {
+        parse_fixed(text, origin)
+    }
 }
 
 fn parse_statement(
@@ -146,12 +240,12 @@ fn parse_statement(
         })?;
     budget.charge(
         Resource::GeneratedNodes,
-        1usize.saturating_add(declaration.ports.len()),
+        1usize.saturating_add(declaration.layout.port_count()),
     )?;
     Ok(declaration)
 }
 
-/// Inspect fixed-width built-in declarations in the selected linked graph.
+/// Inspect specialized built-in declarations in the selected linked graph.
 /// This does not resolve family-specific pin roles or authorize simulation.
 ///
 /// # Errors
@@ -171,13 +265,16 @@ pub(super) fn reject_unqualified(
 ) -> Result<()> {
     if is_declaration(&statement.text) {
         let declaration = parse_statement(statement, origin, budget)?;
+        let identity = match &declaration.layout {
+            BuiltinLayout::Fixed { selector, .. } => {
+                format!("{} selector {selector}", declaration.instance)
+            }
+            BuiltinLayout::Transformer { .. } => declaration.instance,
+        };
         return Err(reject(
             origin,
             Feature::SpecialDevice,
-            &format!(
-                "{} selector {} requires a qualified native physical or event kernel",
-                declaration.instance, declaration.selector
-            ),
+            &format!("{identity} requires a qualified native physical or event kernel"),
         ));
     }
     Ok(())

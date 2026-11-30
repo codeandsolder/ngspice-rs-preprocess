@@ -114,7 +114,7 @@ Grammar and interface references: [device declaration](https://spicelib.readthed
 ## Specialized built-in declaration inspection
 
 The source-only `qspice::builtin_device::builtin_devices` inspector retains
-fixed-width declarations in the selected linked graph, independently of
+specialized built-in declarations in the selected linked graph, independently of
 whether an executable family is supported. It preserves physical origin,
 lexical scope, repeated resource visits, model/function selector spelling,
 and the uninterpreted instance parameter tail.
@@ -125,14 +125,18 @@ and the uninterpreted instance parameter tail.
 | `¥` | 16 | Logic and other built-in functions |
 | `€` | 32 | DAC |
 | `£` | 64 | Dual gate driver |
+| `×` | Ordered pairs | Transformer, without a model selector |
 
 A standalone `¥` slot is unassigned; it must not be joined to another
 unassigned slot, ground, or a named node such as `¥7`. Fixed-width
 inspection does not determine electrical pin roles, model defaults,
 parameter expressions, timing, supply currents or saturation behavior.
 Preparation continues to reject these declarations until the selected
-physical or event kernel is independently qualified. The variable-layout
-`×` transformer remains explicitly unqualified. The external module
+physical or event kernel is independently qualified. The `×` transformer
+retains its ordered winding terminal pairs and composite parameter tail,
+without assuming a turns ratio, inductance, or magnetic law. Its source layout
+is documented in the [transformer syntax discussion](https://forum.qorvo.com/t/transformer3-device-attributes/25075).
+The external module
 designator `Ø` is a distinct source and execution contract.
 
 Source grammar references:

@@ -4,8 +4,22 @@ use crate::{
     lexical::{Statement, statements},
     linked_source::{LinkedSource, RootKind, SourceDialect, SourceOrigin},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
+
+// Both variable-layout declaration families use guillemet-delimited nodes.
+pub(super) fn terminal_group<'a>(tail: &mut &'a str) -> Result<&'a str> {
+    let contents = tail
+        .trim_start()
+        .strip_prefix('«')
+        .context("expected opening terminal group «")?;
+    let (nodes, rest) = contents
+        .split_once('»')
+        .context("missing closing terminal group »")?;
+    ensure!(!nodes.contains('«'), "nested terminal group");
+    *tail = rest;
+    Ok(nodes)
+}
 
 pub(super) fn inspect<T>(
     linked: &LinkedSource,

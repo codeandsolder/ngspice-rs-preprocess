@@ -69,15 +69,10 @@ fn terminal(raw: &str) -> Result<ModuleTerminal> {
 }
 
 fn group(tail: &mut &str) -> Result<Vec<ModuleTerminal>> {
-    let contents = tail
-        .trim_start()
-        .strip_prefix('«')
-        .context("expected opening terminal group «")?;
-    let (nodes, rest) = contents
-        .split_once('»')
-        .context("missing closing terminal group »")?;
-    *tail = rest;
-    nodes.split_whitespace().map(terminal).collect()
+    super::source_declarations::terminal_group(tail)?
+        .split_whitespace()
+        .map(terminal)
+        .collect()
 }
 
 fn parameters(text: &str) -> Result<Vec<ModuleParameter>> {
