@@ -9,6 +9,7 @@ mod bsim4_instance;
 mod bsim4_model;
 mod bsim4_occurrence;
 mod bsim4_size;
+mod bsim4_transport;
 mod catalog;
 mod defaults;
 mod differential;
@@ -26,6 +27,10 @@ pub use bsim4_occurrence::{
 pub use bsim4_size::{
     Bsim4AxisCorrections, Bsim4BinCoordinates, Bsim4BinUnit, Bsim4EffectiveSize,
     Bsim4SizeCoefficient, Bsim4SizeModel, Bsim4SizeTerms,
+};
+pub use bsim4_transport::{
+    Bsim4ThermalMobility, Bsim4ThermalOffsets, Bsim4ThermalResistance, Bsim4ThermalTransport,
+    Bsim4VelocityLimit,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use legacy_bsim::{

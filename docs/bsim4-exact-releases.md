@@ -75,3 +75,24 @@ and given bits) with:
 ```sh
 uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_instance.py /path/to/ngspice
 ```
+
+## Thermal transport
+
+`Bsim4ModelDefaults::prepare_transport` binds size and temperature from
+the same exact model. It implements the supported TEMPMOD ratio, linear
+and power laws, mobility normalization, short-channel mobility factor,
+saturation velocity, width-normalized internal/external resistance,
+external negative-resistance clamping, temperature-adjusted leakage
+coefficients and explicit VTL source-end limiting.
+
+The pinned 4.7.0 reference exposes TVOFFCV but never assigns its
+zero-initialized size-dependent slot. Preserve the observed reference
+behavior rather than importing a different version's law. The native
+temperature input is the circuit temperature; occurrence-level source
+temperature selection happens outside this stage.
+
+Regenerate the 72 independent C witnesses (1,636 field comparisons) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_transport.py /path/to/ngspice
+```
