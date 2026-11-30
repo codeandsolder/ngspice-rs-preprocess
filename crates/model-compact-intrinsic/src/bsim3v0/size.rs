@@ -1,4 +1,7 @@
 //! Native v3.0 size and temperature preparation, independent of solver state.
+mod dc;
+pub use dc::{Bsim3V0Bias, Bsim3V0ChannelPoint};
+
 use super::{Bsim3V0ModelSetup, EPS_OXIDE, VARIANT, slot};
 use crate::bsim3_common::BinningFactors;
 use crate::{BoundParameters, ModelError, MosPolarity, ParameterScope, ParameterValue};
@@ -391,6 +394,7 @@ pub struct Bsim3V0InstanceSetup {
     pub pb: f64,
     /// Sidewall junction potential clamped by the native temperature pass.
     pub pbsw: f64,
+    channel_model: dc::ChannelModel,
     binned: BinnedParameters,
     electrostatics: Electrostatics,
     thermal: ThermalSize,
@@ -501,6 +505,7 @@ impl Bsim3V0ModelSetup {
             factor1: (EPS_SI / EPS_OXIDE * self.real("tox")?).sqrt(),
             pb: self.real("pb")?.max(0.1),
             pbsw: self.real("pbsw")?.max(0.1),
+            channel_model: dc::ChannelModel::new(self)?,
             binned,
             electrostatics,
             thermal,

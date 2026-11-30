@@ -9,8 +9,8 @@ mod size;
 mod size_data;
 
 pub use size::{
-    Bsim3V0BodyWarning, Bsim3V0Diffusion, Bsim3V0Geometry, Bsim3V0InstanceSetup,
-    size_dependent_names,
+    Bsim3V0Bias, Bsim3V0BodyWarning, Bsim3V0ChannelPoint, Bsim3V0Diffusion, Bsim3V0Geometry,
+    Bsim3V0InstanceSetup, size_dependent_names,
 };
 
 use crate::{

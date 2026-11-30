@@ -1,6 +1,6 @@
 /*
  * Independent BSIM3 v3.0 setup/temperature oracle.
- * Link the original device table, setters, setup and temperature routines
+ * Link the original device table, setters, setup, temperature and load routines
  * from a configured ngspice checkout. Matrix/node callbacks only provide
  * inert storage for setup; all physical fields are produced by native C.
  */
@@ -105,7 +105,55 @@ static int read_inputs(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircui
 #define I(name, field) OUT(name, instance.BSIM3v0##field)
 #define M(name, field) OUT(name, model.BSIM3v0##field)
 
-int main(void) {
+/* Direct small-signal initialization evaluates the native physical law at
+ * the supplied normalized state. Iteration limiting/integration must never run. */
+double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
+double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
+double DEVpnjlim(double a, double b, double c, double d, int *check) {
+    (void)a; (void)b; (void)c; (void)d; (void)check; abort();
+}
+int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
+    (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
+}
+
+static int channel(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircuit *ckt, char **args) {
+    double state[BSIM3v0numStates] = {0};
+    ckt->CKTstate0 = state;
+    ckt->CKTmode = MODEINITSMSIG;
+    ckt->CKTgmin = 1e-16;
+    double vds = strtod(args[1], NULL);
+    double vgs = strtod(args[2], NULL);
+    double vbs = strtod(args[3], NULL);
+    state[instance->BSIM3v0vds] = vds;
+    state[instance->BSIM3v0vgs] = vgs;
+    state[instance->BSIM3v0vbs] = vbs;
+    state[instance->BSIM3v0vbd] = vbs - vds;
+    if (instance->BSIM3v0nqsMod != 0) return 1;
+    if (BSIM3v0load((GENmodel *)model, ckt)) return 1;
+    double selected_d = vds >= 0. ? vds : -vds;
+    double selected_g = vds >= 0. ? vgs : vgs - vds;
+    double selected_b = vds >= 0. ? vbs : vbs - vds;
+    double vbsc = instance->pParam->BSIM3v0vbsc;
+    double t = selected_b - vbsc - .001;
+    double vbseff = vbsc + .5 * (t + sqrt(t * t - .004 * vbsc));
+    /* Undo the native stored substrate current's linearization intercept. */
+    double isub = instance->BSIM3v0csub + instance->BSIM3v0gbbs * vbseff
+        + instance->BSIM3v0gbds * selected_d + instance->BSIM3v0gbgs * selected_g;
+    OUT("ids", instance->BSIM3v0cd + instance->BSIM3v0cbd);
+    OUT("isub", isub);
+    OUT("mobility", instance->BSIM3v0ueff);
+    OUT("qinv", instance->BSIM3v0qinv);
+    OUT("vth", instance->BSIM3v0von);
+    OUT("vdsat", instance->BSIM3v0vdsat);
+    OUT("qg", state[instance->BSIM3v0qg]);
+    OUT("qd", state[instance->BSIM3v0qd]);
+    OUT("qb", state[instance->BSIM3v0qb]);
+    OUT("qbd", state[instance->BSIM3v0qbd]);
+    OUT("qbs", state[instance->BSIM3v0qbs]);
+    return 0;
+}
+
+int main(int argc, char **argv) {
     BSIM3v0model model = {0};
     BSIM3v0instance instance = { .BSIM3v0dNode = 1, .BSIM3v0gNode = 2,
         .BSIM3v0sNode = 3, .BSIM3v0bNode = 4 };
@@ -121,6 +169,8 @@ int main(void) {
     if (BSIM3v0temp((GENmodel *)&model, &ckt)) return 1;
     struct bsim3v0SizeDependParam *p = instance.pParam;
     if (!p) return 1;
+    if (argc == 4) return channel(&model, &instance, &ckt, argv);
+    if (argc != 1) return 1;
     P("cdsc", cdsc);
     P("cdscb", cdscb);
     P("cdscd", cdscd);

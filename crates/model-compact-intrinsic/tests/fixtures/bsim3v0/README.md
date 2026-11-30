@@ -54,7 +54,7 @@ cc -std=gnu11 -O2 -ffp-contract=off \
   -I /path/to/obj/src/include -I /path/to/ngspice/src/include \
   -I /path/to/ngspice/src/spicelib/devices/bsim3v0 \
   /path/to/bsim3v0_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v0/{b3v0.c,b3v0mpar.c,b3v0par.c,b3v0set.c,b3v0temp.c} \
+  /path/to/ngspice/src/spicelib/devices/bsim3v0/{b3v0.c,b3v0mpar.c,b3v0par.c,b3v0set.c,b3v0temp.c,b3v0ld.c} \
   -lm -o bsim3v0_prepare_oracle
 sed '/^--$/,$d' default-size.txt | ./bsim3v0_prepare_oracle
 ```
@@ -77,3 +77,34 @@ fixture with the following ordered extra parameters:
 These pin the historical mismatched assignment/given destinations in
 `b3v0mpar.c`; model-card input order is not replaceable by a map of final
 keyword values.
+
+
+## Independent intrinsic DC witnesses
+
+Regenerate the four DC and internal DC fixtures using the compiled C
+harness above and an independently installed ngspice-47 executable:
+
+```sh
+uv run --no-project python .github/scripts/generate_bsim3v0_dc_oracle.py \
+  --ngspice /path/to/ngspice --internal-oracle /path/to/bsim3v0_prepare_oracle
+```
+
+The executable OP sweep uses fixed independent terminal supplies. Each
+of the 108 bias points has six additional OPs at +/- 10 µV in each
+normalized terminal coordinate. Intrinsic signed current is the native
+ID plus IBD, with no extrinsic resistance or multiplier. Native GM/GDS/GMBS
+are reported in mode-selected coordinates; the Rust test transforms
+them to the original normalized terminal coordinates. The finite
+differences are calculated from the native current values, not from
+the native reported derivatives. The only extra error budget at
+exactly zero VDS accounts for the native subtractive drain smoothing
+residual and its amplification in finite differences; the physical
+Rust value and gate/body derivatives must be exactly zero there.
+
+The internal fixtures call the pinned native C load directly in
+MODEINITSMSIG, using the supplied normalized state and no solver
+limiting or integration. The harness aborts if these unrelated
+numerical callbacks execute. It exposes native Ueff, Qinv and Isub
+(the latter by undoing the stored linearization intercept), and repeats
+the six independent perturbations for substrate-current derivatives.
+The same native load exposes terminal charges for future CV witnesses.

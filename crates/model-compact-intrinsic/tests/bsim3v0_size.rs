@@ -1,5 +1,5 @@
 use model_compact_intrinsic::{
-    ModelVariant, MosPolarity, ParameterScope, ParameterType, ParameterValue,
+    ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterType, ParameterValue,
     bsim3v0::{Bsim3V0InstanceSetup, Bsim3V0ModelSetup, size_dependent_names},
 };
 
@@ -172,5 +172,241 @@ fn native_body_effect_warnings_are_ordered() -> TestResult {
             Bsim3V0BodyWarning::IgnoredBodyParameter("gamma2"),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn native_v30_intrinsic_dc_reference() -> TestResult {
+    use model_compact_intrinsic::bsim3v0::Bsim3V0Bias;
+    use model_kernel_api::taylor::GuardRecorder;
+    let mut count = 0;
+    for reference in [
+        include_str!("fixtures/bsim3v0/nmos-default-dc.txt"),
+        include_str!("fixtures/bsim3v0/nmos-mob2-dc.txt"),
+        include_str!("fixtures/bsim3v0/pmos-mob3-dc.txt"),
+        include_str!("fixtures/bsim3v0/nmos-short-dc.txt"),
+    ] {
+        let (inputs, output) = reference.split_once("\n--\n").ok_or("fixture separator")?;
+        let prepared = fixture(inputs)?;
+        for line in output.lines().filter(|line| !line.starts_with('#')) {
+            let values: Vec<f64> = line
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<_, _>>()?;
+            let [
+                vd,
+                vg,
+                vb,
+                ids,
+                vth,
+                vdsat,
+                fd_d,
+                fd_g,
+                fd_b,
+                native_gds,
+                native_gm,
+                native_gmbs,
+            ]: [f64; 12] = values.try_into().map_err(|_| "invalid row width")?;
+            let point = prepared.evaluate_channel(
+                Bsim3V0Bias {
+                    vds: vd,
+                    vgs: vg,
+                    vbs: vb,
+                },
+                &mut GuardRecorder::disabled(),
+            )?;
+            let cancellation = 16. * f64::EPSILON * vdsat.abs() * native_gds.abs();
+            // The central difference at exactly zero VDS has a native
+            // subtractive roundoff floor in addition to its ordinary error.
+            let zero_fd_noise = if vd == 0. { cancellation / 1e-5 } else { 0. };
+            let c_jacobian = if vd < 0. {
+                [
+                    native_gds + native_gm + native_gmbs,
+                    -native_gm,
+                    -native_gmbs,
+                ]
+            } else {
+                [native_gds, native_gm, native_gmbs]
+            };
+            if vd == 0. {
+                assert_eq!(point.ids, 0.);
+                assert_eq!(point.dids[1], 0.);
+                assert_eq!(point.dids[2], 0.);
+            }
+            for (name, expected, actual, rel, abs) in [
+                (
+                    "ids",
+                    ids,
+                    point.ids,
+                    2e-6,
+                    // The native subtractive Vdseff can leave a residual
+                    // of a few ulps of Vdsat even at zero drain voltage.
+                    1e-27 + cancellation,
+                ),
+                ("vth", vth, point.threshold, 1e-8, 1e-11),
+                ("vdsat", vdsat, point.vdsat, 1e-8, 1e-11),
+                ("dVds", fd_d, point.dids[0], 5e-5, 1e-23),
+                ("dVgs", fd_g, point.dids[1], 5e-5, 1e-23 + zero_fd_noise),
+                ("dVbs", fd_b, point.dids[2], 5e-5, 1e-23 + zero_fd_noise),
+                ("C_gds", c_jacobian[0], point.dids[0], 5e-6, 1e-23),
+                (
+                    "C_gm",
+                    c_jacobian[1],
+                    point.dids[1],
+                    5e-6,
+                    1e-23 + cancellation,
+                ),
+                (
+                    "C_gmbs",
+                    c_jacobian[2],
+                    point.dids[2],
+                    5e-6,
+                    1e-23 + cancellation,
+                ),
+            ] {
+                let tolerance = f64::mul_add(rel, expected.abs().max(actual.abs()), abs);
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "{inputs}\n{vd} {vg} {vb} {name}: expected {expected:.17e}, actual {actual:.17e}, tolerance {tolerance:.17e}"
+                );
+            }
+            assert_eq!(point.reverse, vd < 0.);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 108);
+    Ok(())
+}
+
+#[test]
+fn channel_taylor_derivatives_and_mode_guards() -> TestResult {
+    use model_compact_intrinsic::bsim3v0::Bsim3V0Bias;
+    use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
+    let (inputs, _) = include_str!("fixtures/bsim3v0/nmos-mob2-dc.txt")
+        .split_once("\n--\n")
+        .ok_or("fixture")?;
+    let instance = fixture(inputs)?;
+    for (drain, slope) in [(0.8, 0.1), (-0.8, 0.1), (0., -0.1), (0., 0.1)] {
+        let series = Bsim3V0Bias {
+            vds: Series::from_coefficients([drain, slope, 0.01, 0.])?,
+            vgs: Series::from_coefficients([1.7, 0.3, -0.02, 0.])?,
+            vbs: Series::from_coefficients([-1., 0.05, 0.03, 0.])?,
+        };
+        let mut trace = GuardTrace::default();
+        let point = instance.evaluate_channel(series, &mut GuardRecorder::new(&mut trace))?;
+        let expected_reverse = drain < 0. || (drain == 0. && slope < 0.);
+        assert_eq!(point.reverse, expected_reverse);
+        let mode = trace
+            .records()
+            .iter()
+            .find(|guard| guard.site == 0)
+            .ok_or("mode guard")?;
+        assert_eq!(mode.selected, expected_reverse);
+        let mut sites = std::collections::BTreeSet::new();
+        assert!(trace.records().iter().all(|guard| sites.insert(guard.site)));
+        let evaluate = |time: f64| -> Result<_, ModelError> {
+            let at = |s: Series| {
+                (0..=s.order())
+                    .rev()
+                    .fold(0., |sum: f64, k| sum.mul_add(time, s.coefficient(k)))
+            };
+            instance.evaluate_channel(
+                Bsim3V0Bias {
+                    vds: at(series.vds),
+                    vgs: at(series.vgs),
+                    vbs: at(series.vbs),
+                },
+                &mut GuardRecorder::disabled(),
+            )
+        };
+        let h = 1e-4;
+        for time in [h, 2. * h] {
+            let native = evaluate(time)?;
+            for (germ, scalar) in [
+                (point.ids, native.ids),
+                (point.isub, native.isub),
+                (point.dids[0], native.dids[0]),
+                (point.dids[1], native.dids[1]),
+                (point.dids[2], native.dids[2]),
+            ] {
+                let evaluated = (0..=germ.order())
+                    .rev()
+                    .fold(0., |sum: f64, k| sum.mul_add(time, germ.coefficient(k)));
+                let tolerance = 2e-8_f64.mul_add(scalar.abs().max(evaluated.abs()), 1e-18);
+                assert!(
+                    (evaluated - scalar).abs() <= tolerance,
+                    "{drain} {slope}: {evaluated:e} != {scalar:e}"
+                );
+            }
+        }
+        let chain = point.dids[2].coefficient(0).mul_add(
+            0.05,
+            point.dids[1]
+                .coefficient(0)
+                .mul_add(0.3, point.dids[0].coefficient(0) * slope),
+        );
+        assert!((point.ids.coefficient(1) - chain).abs() <= 1e-12 * chain.abs().max(1e-30));
+    }
+    // A nonzero tiny drain voltage must not be rounded to zero by the
+    // subtraction in the original Vdseff formula.
+    let point = instance.evaluate_channel(
+        Bsim3V0Bias {
+            vds: 1e-18,
+            vgs: 2.,
+            vbs: -0.1,
+        },
+        &mut GuardRecorder::disabled(),
+    )?;
+    assert!(point.ids > 0. && point.vdseff > 0.);
+    assert!((point.ids / 1e-18 - point.dids[0]).abs() <= 1e-10 * point.dids[0].abs());
+    Ok(())
+}
+
+#[test]
+fn native_v30_internal_channel_observables() -> TestResult {
+    use model_compact_intrinsic::bsim3v0::Bsim3V0Bias;
+    use model_kernel_api::taylor::GuardRecorder;
+    let mut count = 0;
+    for reference in [
+        include_str!("fixtures/bsim3v0/nmos-default-dc-internal.txt"),
+        include_str!("fixtures/bsim3v0/nmos-mob2-dc-internal.txt"),
+        include_str!("fixtures/bsim3v0/pmos-mob3-dc-internal.txt"),
+        include_str!("fixtures/bsim3v0/nmos-short-dc-internal.txt"),
+    ] {
+        let (inputs, output) = reference.split_once("\n--\n").ok_or("fixture separator")?;
+        let prepared = fixture(inputs)?;
+        for line in output.lines().filter(|line| !line.starts_with('#')) {
+            let values: Vec<f64> = line
+                .split_whitespace()
+                .map(str::parse)
+                .collect::<Result<_, _>>()?;
+            let [vd, vg, vb, mobility, qinv, isub, fd_d, fd_g, fd_b]: [f64; 9] =
+                values.try_into().map_err(|_| "invalid row width")?;
+            let point = prepared.evaluate_channel(
+                Bsim3V0Bias {
+                    vds: vd,
+                    vgs: vg,
+                    vbs: vb,
+                },
+                &mut GuardRecorder::disabled(),
+            )?;
+            for (name, expected, actual, rel, abs) in [
+                ("mobility", mobility, point.mobility, 2e-8, 1e-14),
+                ("qinv", qinv, point.qinv, 2e-6, 1e-29),
+                ("isub", isub, point.isub, 2e-6, 1e-27),
+                ("dIsub/dVds", fd_d, point.disub[0], 5e-5, 1e-23),
+                ("dIsub/dVgs", fd_g, point.disub[1], 5e-5, 1e-23),
+                ("dIsub/dVbs", fd_b, point.disub[2], 5e-5, 1e-23),
+            ] {
+                let tolerance = f64::mul_add(rel, expected.abs().max(actual.abs()), abs);
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "{inputs}\n{vd} {vg} {vb} {name}: expected {expected:.17e}, actual {actual:.17e}, tolerance {tolerance:.17e}"
+                );
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 108);
     Ok(())
 }

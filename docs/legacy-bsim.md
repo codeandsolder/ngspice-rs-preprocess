@@ -251,5 +251,30 @@ Verification includes two 352-name ngspice-47 model setup fixtures,
 125-value internal setup/temperature fixtures from the original C
 routines, covering both polarities and every binning relation. See the
 fixture README for the pinned native oracle reproduction. This is
-preparation, not solver dispatch; the v3.0 channel, charge, junction,
-noise, and NQS laws still require independent physical qualification.
+preparation, not solver dispatch.
+
+### BSIM3 v3.0 intrinsic DC
+
+The occurrence evaluates its own v3.0 channel with stack-only
+forward differentiation over scalar or Taylor-series coordinates.
+VBS/VGS/VDS are polarity-normalized; source/drain orientation and
+all physical branch choices are selected from the actual bias germ.
+The reported current and Jacobian are signed in the original normalized
+coordinates, and the substrate-current branch is from the mode-selected
+drain to body. Multiplicity and electrical terminal assembly are consumer
+responsibilities. Native v3.0 threshold, hard floors, poly-depletion cap,
+mobility modes, lambda, output modulation and impact-ionization formulas
+are retained; no v3.3 continuation is substituted. The stable saturation
+root is shared with v3.3, and conjugate drain smoothing preserves exact
+zero current and nonzero sub-ulp drain biases. The native Newton
+linearization is a reference observable, not a second derivative law.
+
+The independent executable witnesses cover 108 base OPs and 648
+perturbations over both polarities, all three mobility selectors,
+temperature, forward/reverse operation, and short-channel behavior.
+Direct pinned C load witnesses additionally compare internal mobility,
+inversion charge, substrate current, and substrate-current derivatives.
+The Taylor test exercises exact one-sided mode guards at zero VDS and
+higher-order current/derivative consistency. Charge storage, junction,
+noise, NQS, prepared-kernel assembly and source dispatch remain separate
+physical qualification stages.
