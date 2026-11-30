@@ -9,7 +9,8 @@ use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::model_card::{parse_model_card, set_numeric_model_parameter};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -114,6 +115,117 @@ fn model_name(target: &SweepTarget) -> Result<(&str, &str, &str)> {
     Ok((family, model, parameter))
 }
 
+type TargetKey = [String; 3];
+
+fn target_key(target: &SweepTarget) -> Result<TargetKey> {
+    let (family, model, parameter) = model_name(target)?;
+    Ok([family, model, parameter].map(str::to_ascii_uppercase))
+}
+
+fn targets(plan: Option<&AnalysisPlan>, budget: &WorkBudget) -> Result<Vec<SweepTarget>> {
+    let mut keys = BTreeSet::new();
+    let mut targets = Vec::new();
+    for target in captured_sweep_targets(plan) {
+        if matches!(target, SweepTarget::ModelParameter { .. }) {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            let key = target_key(target)?;
+            budget.charge(Resource::EmittedBytes, key.iter().map(String::len).sum())?;
+            if keys.insert(key) {
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                targets.push(target.clone());
+            }
+        }
+    }
+    Ok(targets)
+}
+
+// Measure the existing bounded analysis plan without allocating a second
+// serialized copy of it for each candidate.
+#[derive(Default)]
+struct ByteCount(usize);
+
+impl Write for ByteCount {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(data.len())
+            .ok_or_else(|| io::Error::other("analysis plan size overflow"))?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn copy_plan(plan: &AnalysisPlan, budget: &WorkBudget) -> Result<AnalysisPlan> {
+    budget.charge(Resource::GeneratedNodes, plan.entries.len())?;
+    let mut count = ByteCount::default();
+    serde_json::to_writer(&mut count, plan)?;
+    budget.charge(Resource::EmittedBytes, count.0)?;
+    Ok(plan.clone())
+}
+
+/// The row index is derived from original declaration location, never
+/// from the generated native model alias.
+type LocationKey = (usize, usize, usize, usize);
+
+fn location_key(origin: &crate::OriginLine) -> Result<LocationKey> {
+    let location = origin
+        .linked
+        .context("missing admitted source row location")?;
+    Ok((
+        location.visit,
+        location.scope,
+        origin.line,
+        origin.last_line,
+    ))
+}
+
+fn root_model_rows(
+    expansion: &LinkedExpansion,
+    budget: &WorkBudget,
+) -> Result<BTreeMap<LocationKey, usize>> {
+    let mut rows = BTreeMap::new();
+    let mut depth = 0usize;
+    for (row, (statement, origin)) in expansion
+        .statements
+        .iter()
+        .zip(&expansion.origins)
+        .enumerate()
+        .skip(1)
+    {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        match super::analysis_plan::command(&statement.text).as_str() {
+            ".SUBCKT" => {
+                depth += 1;
+                budget.check_depth(depth)?;
+            }
+            ".ENDS" => {
+                depth = depth
+                    .checked_sub(1)
+                    .context("unmatched source subcircuit")?
+            }
+            ".MODEL" if depth == 0 => {
+                let key = location_key(origin)?;
+                ensure!(
+                    key.1 == 0,
+                    "root model declaration has non-root source identity"
+                );
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                ensure!(
+                    rows.insert(key, row).is_none(),
+                    "ambiguous root model source row"
+                );
+            }
+            _ => {}
+        }
+    }
+    ensure!(depth == 0, "unclosed source subcircuit");
+    Ok(rows)
+}
+
 pub(super) struct RecipeInput {
     origin: PathBuf,
     format: InputFormat,
@@ -132,26 +244,17 @@ impl RecipeInput {
         model_target: ModelTarget,
         budget: &WorkBudget,
     ) -> Result<Option<Self>> {
-        let mut targets = Vec::new();
-        for target in captured_sweep_targets(plan) {
-            if matches!(target, SweepTarget::ModelParameter { .. }) && !targets.contains(target) {
-                budget.charge(Resource::GeneratedNodes, 1)?;
-                targets.push(target.clone());
-            }
-        }
+        let targets = targets(plan, budget)?;
         if targets.is_empty() {
             return Ok(None);
         }
         let plan = plan.context("missing captured source plan")?;
-        // Bound plan copying by its serialized size, which is already bounded
-        // by the admitted source and the analysis capture work budget.
-        budget.charge(Resource::EmittedBytes, serde_json::to_vec(plan)?.len())?;
         Ok(Some(Self {
             origin: origin.to_owned(),
             format,
             model_target,
             expansion: copy_expansion(expansion, budget)?,
-            plan: plan.clone(),
+            plan: copy_plan(plan, budget)?,
             targets,
         }))
     }
@@ -161,6 +264,28 @@ impl RecipeInput {
         nominal: &PreparedBundle,
         budget: &WorkBudget,
     ) -> Result<ModelSweepRecipe> {
+        let mut selected = BTreeMap::new();
+        for (index, declaration) in nominal.model_selections.iter().enumerate() {
+            if declaration.scope.is_empty() {
+                let key = [
+                    declaration.card.family.to_ascii_uppercase(),
+                    declaration.card.name.to_ascii_uppercase(),
+                ];
+                budget.charge(Resource::EmittedBytes, key.iter().map(String::len).sum())?;
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                ensure!(
+                    selected.insert(key, (index, declaration)).is_none(),
+                    "ambiguous root source model declaration"
+                );
+            }
+        }
+        let rows = root_model_rows(&self.expansion, budget)?;
+        budget.charge(Resource::GeneratedNodes, nominal.model_bindings.len())?;
+        let bound = nominal
+            .model_bindings
+            .iter()
+            .map(|binding| binding.selection)
+            .collect::<BTreeSet<_>>();
         let mut bindings = Vec::new();
         for target in self.targets {
             let (family, model, parameter) = model_name(&target)?;
@@ -171,38 +296,21 @@ impl RecipeInput {
                     && !parameter.is_empty(),
                 "invalid model sweep parameter {parameter:?}"
             );
-            let mut selected =
-                nominal
-                    .model_selections
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, selection)| {
-                        selection.scope.is_empty()
-                            && selection.card.family.eq_ignore_ascii_case(family)
-                            && selection.card.name.eq_ignore_ascii_case(model)
-                    });
-            let (selection, declaration) = selected
-                .next()
+            let [family_key, model_key, _] = target_key(&target)?;
+            let &(selection, declaration) = selected
+                .get(&[family_key, model_key])
                 .with_context(|| format!("unknown root source model {family} {model} in sweep"))?;
-            ensure!(
-                selected.next().is_none(),
-                "ambiguous root source model {family} {model} in sweep"
-            );
             let location = declaration
                 .linked
                 .context("swept model lacks admitted declaration identity")?;
-            let mut rows = self
-                .expansion
-                .origins
-                .iter()
-                .enumerate()
-                .filter(|(_, origin)| {
-                    origin.linked == Some(location)
-                        && origin.line == declaration.card.source_line
-                        && origin.last_line == declaration.last_line
-                });
-            let (row, _) = rows.next().context("missing swept source model row")?;
-            ensure!(rows.next().is_none(), "ambiguous swept source model row");
+            let row = *rows
+                .get(&(
+                    location.visit,
+                    location.scope,
+                    declaration.card.source_line,
+                    declaration.last_line,
+                ))
+                .context("missing swept source model row")?;
             let statement = &self.expansion.statements[row].text;
             let positional = declaration
                 .card
@@ -230,10 +338,7 @@ impl RecipeInput {
                 );
             }
             ensure!(
-                nominal
-                    .model_bindings
-                    .iter()
-                    .any(|binding| binding.selection == selection),
+                bound.contains(&selection),
                 "swept source model {model} has no bound declaration"
             );
             budget.charge(Resource::GeneratedNodes, 1)?;
@@ -257,8 +362,98 @@ impl RecipeInput {
 
 impl ModelSweepRecipe {
     /// Bound source targets in analysis declaration order.
+    #[must_use = "the ordered bindings identify candidate coordinates"]
     pub fn bindings(&self) -> &[ModelSweepBinding] {
         &self.bindings
+    }
+
+    /// Find a source model target, ignoring the source language's identifier
+    /// case. Multiple analysis declarations can share the same binding.
+    #[must_use = "the binding index identifies the source coordinate"]
+    pub fn binding_index(&self, target: &SweepTarget) -> Option<usize> {
+        let (family, model, parameter) = model_name(target).ok()?;
+        self.bindings.iter().position(|binding| {
+            model_name(&binding.target).is_ok_and(|(f, m, p)| {
+                f.eq_ignore_ascii_case(family)
+                    && m.eq_ignore_ascii_case(model)
+                    && p.eq_ignore_ascii_case(parameter)
+            })
+        })
+    }
+
+    fn validate_snapshot(&self, budget: &WorkBudget) -> Result<BTreeSet<usize>> {
+        ensure!(
+            matches!(
+                self.format,
+                InputFormat::PspiceDeck | InputFormat::LtspiceDeck | InputFormat::LtspiceSchematic
+            ),
+            "invalid mixed model sweep source format"
+        );
+        let language = self.expansion.context.language;
+        let dialect = match language {
+            model_normalize_ngspice::linked_source::SourceDialect::Pspice => {
+                crate::analysis_plan::AnalysisDialect::Pspice
+            }
+            model_normalize_ngspice::linked_source::SourceDialect::Ltspice => {
+                crate::analysis_plan::AnalysisDialect::Ltspice
+            }
+            _ => anyhow::bail!("invalid mixed model sweep source dialect"),
+        };
+        ensure!(
+            self.plan.dialect == dialect && self.plan.kind == crate::analysis_plan::PlanKind::Deck,
+            "model sweep source plan identity mismatch"
+        );
+        self.expansion.graph.validate()?;
+        ensure!(
+            !self.expansion.statements.is_empty()
+                && self.expansion.statements.len() == self.expansion.origins.len(),
+            "invalid model sweep source snapshot"
+        );
+        ensure!(
+            self.expansion.statements[0].context == self.expansion.context,
+            "model sweep title context mismatch"
+        );
+        for (statement, origin) in self
+            .expansion
+            .statements
+            .iter()
+            .zip(&self.expansion.origins)
+        {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            let location = origin.linked.context("missing source row location")?;
+            let visit = self
+                .expansion
+                .graph
+                .visits
+                .get(location.visit)
+                .context("invalid source row visit")?;
+            ensure!(
+                location.scope < self.expansion.graph.scopes.len()
+                    && statement.context.language == visit.dialect
+                    && statement.context.separator == visit.separator
+                    && statement.source == crate::display_path(&origin.source)
+                    && statement.first_line == origin.line
+                    && statement.last_line == origin.last_line
+                    && origin.last_line >= origin.line,
+                "model sweep source row provenance mismatch"
+            );
+        }
+        let expected = targets(Some(&self.plan), budget)?
+            .iter()
+            .map(target_key)
+            .collect::<Result<BTreeSet<_>>>()?;
+        let actual = self
+            .bindings
+            .iter()
+            .map(|binding| target_key(&binding.target))
+            .collect::<Result<BTreeSet<_>>>()?;
+        ensure!(
+            !expected.is_empty() && expected == actual && actual.len() == self.bindings.len(),
+            "model sweep binding table does not match the source plan"
+        );
+        Ok(root_model_rows(&self.expansion, budget)?
+            .into_values()
+            .collect())
     }
 
     /// Prepare a model candidate from the admitted snapshot.
@@ -286,16 +481,18 @@ impl ModelSweepRecipe {
             "mixed model sweep requires native power contract"
         );
         ensure!(
+            options.device_config.is_none() && options.statistical_sample.is_none(),
+            "SIMetrix-only configuration is not valid for this source sweep"
+        );
+        ensure!(
             !coordinates.is_empty(),
             "missing model sweep candidate coordinate"
         );
         let budget = WorkBudget::new(options.work, cancellation.clone());
-        self.expansion.graph.validate()?;
-        ensure!(
-            self.expansion.statements.len() == self.expansion.origins.len(),
-            "invalid model sweep source snapshot"
-        );
+        // Snapshot metadata was serialized alongside the electrical artifact.
+        // Validate it before interpreting any candidate binding.
         let mut expansion = copy_expansion(&self.expansion, &budget)?;
+        let root_rows = self.validate_snapshot(&budget)?;
         let mut assigned = BTreeSet::new();
         for coordinate in coordinates {
             budget.charge(Resource::GeneratedNodes, 1)?;
@@ -305,6 +502,10 @@ impl ModelSweepRecipe {
                 .context("invalid model sweep binding index")?;
             let (family, model, parameter) = model_name(&binding.target)?;
             ensure!(
+                root_rows.contains(&binding.row),
+                "model sweep target is not a root model declaration"
+            );
+            ensure!(
                 assigned.insert((binding.row, parameter.to_ascii_lowercase())),
                 "duplicate model sweep setter"
             );
@@ -312,17 +513,6 @@ impl ModelSweepRecipe {
                 .statements
                 .get_mut(binding.row)
                 .context("invalid model sweep source row")?;
-            let origin = expansion
-                .origins
-                .get(binding.row)
-                .context("invalid model sweep origin")?;
-            let location = origin
-                .linked
-                .context("missing model sweep declaration location")?;
-            ensure!(
-                location.scope == 0 && location.visit < expansion.graph.visits.len(),
-                "model sweep target is not a root declaration"
-            );
             let names = binding
                 .positional
                 .iter()
@@ -339,16 +529,12 @@ impl ModelSweepRecipe {
             budget.charge(Resource::EmittedBytes, updated.len())?;
             statement.text = updated;
         }
-        budget.charge(
-            Resource::EmittedBytes,
-            serde_json::to_vec(&self.plan)?.len(),
-        )?;
         let mut bundle = prepare_expansion(
             &self.origin,
             self.format,
             expansion,
             options,
-            Some(self.plan.clone()),
+            Some(copy_plan(&self.plan, &budget)?),
             &budget,
         )?;
         bundle.model_target = options.model_target;

@@ -788,6 +788,54 @@ pub fn parse_spice_constant(raw: &str) -> Result<f64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numeric_model_setters_preserve_source_grammar_and_order() -> anyhow::Result<()> {
+        for (source, field, positional, expected) in [
+            (
+                ".model m D(IS={base * 2} N=1)",
+                "IS",
+                &[][..],
+                ".model m D(IS=3 N=1)",
+            ),
+            (
+                ".model m NMOS(RG 2 KP=1m)",
+                "rg",
+                &["RG"][..],
+                ".model m NMOS(RG 3 KP=1m)",
+            ),
+            (
+                ".model m D(LEVEL=1 IS=1p LEVEL=2)",
+                "level",
+                &[][..],
+                ".model m D(LEVEL=1 IS=1p LEVEL=3)",
+            ),
+            (
+                ".model m NMOS(VTO=.7)",
+                "RG",
+                &[][..],
+                ".model m NMOS(VTO=.7 RG=3)",
+            ),
+            (
+                ".model m D IS={abs(x)}",
+                "N",
+                &[][..],
+                ".model m D IS={abs(x)} N=3",
+            ),
+            (".model m D", "IS", &[][..], ".model m D IS=3"),
+        ] {
+            assert_eq!(
+                super::set_numeric_model_parameter(source, field, 3., positional)?,
+                expected
+            );
+        }
+        assert!(super::set_numeric_model_parameter(".model m D(OFF)", "OFF", 3., &[]).is_err());
+        assert!(super::set_numeric_model_parameter(".model m D", "a=b", 3., &[]).is_err());
+        assert!(
+            super::set_numeric_model_parameter(".model m D", "IS", f64::INFINITY, &[]).is_err()
+        );
+        Ok(())
+    }
+
     use super::*;
 
     #[test]

@@ -35,7 +35,7 @@ mod analysis;
 mod bsim4_catalog;
 mod hierarchy;
 mod ltspice;
-pub(crate) mod model_sweep;
+pub mod model_sweep;
 mod models;
 mod mos;
 mod projection;

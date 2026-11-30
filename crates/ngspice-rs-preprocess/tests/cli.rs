@@ -289,3 +289,87 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(primary.contains("prepared_bsim3_v1"));
     Ok(())
 }
+
+#[test]
+fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<()> {
+    use ngspice_rs_preprocess::analysis_plan::sweep::SweepTarget;
+    use ngspice_rs_preprocess::{Cancellation, ModelSweepCoordinate, ModelSweepRecipe, Options};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("input.cir");
+    let child = dir.path().join("model.lib");
+    let output = dir.path().join("bundle");
+    fs::write(
+        &child,
+        "*#HSPICE\n.model dmod D(IS=1p N=1.2)\nD1 a 0 dmod\n",
+    )?;
+    fs::write(
+        &root,
+        "Mixed sweeps\n.inc model.lib\nV1 a 0 0.6\n.step D dmod(IS) LIST 1p 2p\n.step D dmod(N) LIST 1.2 1.5\n.op\n.end\n",
+    )?;
+    let result = run("ltspice-deck", &root, &output, &[])?;
+    assert!(result.status.success(), "{result:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
+    assert_eq!(manifest["version"], 18);
+    let recipe: ModelSweepRecipe = serde_json::from_value(manifest["model_sweep_recipe"].clone())?;
+    assert_eq!(recipe.bindings().len(), 2);
+    let target = |parameter: &str| SweepTarget::ModelParameter {
+        family: Some("d".into()),
+        model: "DMOD".into(),
+        parameter: parameter.into(),
+    };
+    let is = recipe
+        .binding_index(&target("is"))
+        .context("missing IS binding")?;
+    let n = recipe
+        .binding_index(&target("n"))
+        .context("missing N binding")?;
+    fs::remove_file(root)?;
+    fs::remove_file(child)?;
+    let coordinates = [
+        ModelSweepCoordinate {
+            binding: n,
+            value: 1.5,
+        },
+        ModelSweepCoordinate {
+            binding: is,
+            value: 2e-12,
+        },
+    ];
+    let candidate =
+        recipe.prepare_candidate(&coordinates, &Options::default(), &Cancellation::default())?;
+    let selected = &candidate.model_selections[recipe.bindings()[is].selection];
+    for (name, expected) in [("IS", 2e-12), ("N", 1.5)] {
+        let field = selected
+            .card
+            .parameters
+            .iter()
+            .find(|field| field.name.eq_ignore_ascii_case(name))
+            .context("missing source field")?;
+        assert_eq!(
+            model_normalize_ngspice::model_card::parse_spice_constant(
+                field
+                    .expression
+                    .as_deref()
+                    .context("missing candidate value")?
+            )?,
+            expected
+        );
+    }
+    let mut invalid = manifest["model_sweep_recipe"].clone();
+    invalid["bindings"][is]["row"] = serde_json::json!(0);
+    let invalid: ModelSweepRecipe = serde_json::from_value(invalid)?;
+    assert!(
+        invalid
+            .prepare_candidate(&coordinates, &Options::default(), &Cancellation::default())
+            .is_err()
+    );
+    let mut limited = Options::default();
+    limited.work.generated_nodes = 1;
+    assert!(
+        recipe
+            .prepare_candidate(&coordinates, &limited, &Cancellation::default())
+            .is_err()
+    );
+    Ok(())
+}

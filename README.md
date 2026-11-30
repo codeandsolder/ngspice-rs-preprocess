@@ -252,7 +252,7 @@ For a consumer implementing prepared-model ABI v6, explicitly select
 `--model-target prepared-solver-v1`. The HSPICE v3.3 level-49/53 QS
 CAPMOD=3 path then emits non-native `prepared_bsim3_v1` model anchors and
 mandatory typed occurrence recipes in `PreparedBundle::bsim3` (manifest
-v17). The default `native-ngspice` target continues to reject these cards.
+v18). The default `native-ngspice` target continues to reject these cards.
 Recipes retain the source expressions, lexical model alternatives, and
 elaboration order; `HspiceBsim3Deck::compile_candidate` resolves them
 against the current simulation parameter snapshot and produces the physical
@@ -297,7 +297,7 @@ manifest's `model_selections` list records original projected card text,
 source identity, lexical scope, dialect, declared and effective version,
 and selection origin. Model selections retain the admitted physical line
 span, including continuations. The mixed-deck occurrence binder additionally
-publishes `model_bindings` in manifest v17. Each binding indexes
+publishes `model_bindings` in manifest v18. Each binding indexes
 `model_selections`, records the enclosing electrical instance path and
 identifies the unique specialized model alias. Its kind distinguishes a
 native model, a projected MOS network, and a prepared BSIM3 recipe candidate.
@@ -306,6 +306,20 @@ field directly on the native alias: a physical projection may require
 candidate re-preparation. Unreferenced prepared declarations retain their
 source selection but have no model binding. A new source model mapping alias
 requires an explicit `LETTER`.
+Mixed PSpice and LTspice root decks with foreign model resources can also
+carry `model_sweep_recipe`, an immutable admitted-source recipe in manifest
+v18. Explicit `.STEP` model-parameter targets are bound by source family,
+name, lexical root declaration and physical location, not by the generated
+native alias. `ModelSweepRecipe::binding_index` resolves an analysis target;
+`prepare_candidate` applies the supplied coordinates to a fresh copy of the
+original source snapshot and repeats physical selection, lowering and
+occurrence binding. The recipe is self-contained after admission and does
+not reread include files. The consumer must schedule the source analysis
+plan and use the returned candidate bundle, rather than modifying the
+nominal electrical deck. Multiple axes can be applied together. Root
+parameter and temperature sweeps affecting static physical decisions still
+require additional candidate preparation support. This producer contract
+is not an implementation of the solver's sweep scheduler.
 The analysis plan records consumed model options with the
 `model_selection` disposition; native option emission skips them.
 Selected SIMetrix level-1 diodes are emitted as
