@@ -103,7 +103,7 @@ impl JunctionState {
         circuit_nominal_k: f64,
     ) -> Result<Self, ModelError> {
         let revision = Revision::from_bound(source)?;
-        let read = |name: &str| -> Result<Option<f64>, ModelError> {
+        let lookup = |name: &str| -> Result<Option<f64>, ModelError> {
             let slot = source
                 .variant()
                 .parameter(ParameterScope::Model, name)
@@ -115,9 +115,9 @@ impl JunctionState {
                 Some(_) => Err(ModelError::WrongModelScope),
             }
         };
-        let real = |name, default| Ok::<_, ModelError>(read(name)?.unwrap_or(default));
+        let real = |name, default| Ok::<_, ModelError>(lookup(name)?.unwrap_or(default));
         let nominal_temperature_k =
-            read("tnom")?.map_or(circuit_nominal_k, |celsius| celsius + 273.15);
+            lookup("tnom")?.map_or(circuit_nominal_k, |celsius| celsius + 273.15);
         if !nominal_temperature_k.is_finite() || nominal_temperature_k <= 0. {
             return Err(ModelError::InvalidNominalTemperature);
         }
