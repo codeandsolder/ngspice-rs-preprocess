@@ -277,7 +277,7 @@ fn model_scope_resolution_and_unsupported_physics_are_explicit() -> Result<()> {
         ".model A AKO:B D(IS=1e-12)\n.model B AKO:A D(IS=1e-12)\n",
         ".model A AKO:MISSING D(IS=1e-12)\n",
         ".model A D(IS=1e-12)\n.model B AKO:A NPN(BF=80)\n",
-        ".model A NPN(LEVEL=2)\n",
+        ".model A NPN(LEVEL={gain})\n",
         ".model A D(IS=1e-12 DEV=5%)\n",
         ".distribution foo\n",
         "U1 INV(1) 0 a b D0\n",
@@ -288,6 +288,10 @@ fn model_scope_resolution_and_unsupported_physics_are_explicit() -> Result<()> {
             "{body}"
         );
     }
+    fs::write(&path, b".model A NPN(LEVEL=2)\n")?;
+    let prepared = prepare_source(&path, InputFormat::PspiceLibrary)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    assert!(text.contains("pspice_mextram50412p1_npn"), "{text}");
     fs::write(&path,b".model base D(IS=1e-12)\n.subckt CELL a b\n.model base D(IS=2e-12)\n.model child AKO:base D(N=2)\nD1 a b child\n.ends CELL\n.model global_child AKO:base D(N=3)\n")?;
     let prepared = prepare_source(&path, InputFormat::PspiceLibrary)?;
     let text = std::str::from_utf8(&prepared.primary.bytes)?;
