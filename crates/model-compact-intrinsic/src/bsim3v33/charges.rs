@@ -94,8 +94,13 @@ pub struct ChargeEvaluation {
     pub qbs: f64,
     /// Drain junction charge (C `CKTstate0[here->BSIM3qbd]`).
     pub qbd: f64,
-    /// Inversion charge for the noise model (C `here->BSIM3qinv`).
+    /// Intrinsic mobile channel charge before depletion/accumulation terms
+    /// are folded in (C `here->BSIM3qinv` and NQS equilibrium charge).
     pub qinv: f64,
+    // Gate, conducting drain, and bulk derivatives of the mobile charge,
+    // retained independently of the much larger gate/depletion terms.
+    pub(super) qinv_gradient: [f64; 3],
+    pub(super) qsrc_gradient: [f64; 3],
 }
 
 impl ChargeEvaluation {
@@ -177,10 +182,12 @@ struct ChannelCharge {
     cbdb: f64,
     cbsb: f64,
     qinv: f64,
+    qinv_gradient: [f64; 3],
+    qsrc_gradient: [f64; 3],
 }
 
 impl ChannelCharge {
-    fn differentiated(gate: Jet, bulk: Jet, drain: Jet, source: Jet, qinv: f64) -> Self {
+    fn differentiated(gate: Jet, bulk: Jet, drain: Jet, source: Jet, channel: Jet) -> Self {
         let [cggb, cgdb, cgb] = gate.gradient;
         let [cdgb, cddb, cdb] = drain.gradient;
         let [cbgb, cbdb, cbb] = bulk.gradient;
@@ -198,7 +205,9 @@ impl ChannelCharge {
             cbgb,
             cbdb,
             cbsb: -(cbgb + cbdb + cbb),
-            qinv,
+            qinv: channel.value,
+            qinv_gradient: channel.gradient,
+            qsrc_gradient: source.gradient,
         }
     }
 }
@@ -283,6 +292,8 @@ impl ChargeModel<'_> {
             qbs,
             qbd,
             qinv: channel.qinv,
+            qinv_gradient: channel.qinv_gradient,
+            qsrc_gradient: channel.qsrc_gradient,
         };
         for (name, value) in [
             ("qgate", result.qgate),
@@ -308,6 +319,12 @@ impl ChargeModel<'_> {
             ("qgdo", result.qgdo),
             ("qgso", result.qgso),
             ("qinv", result.qinv),
+            ("dqinv/dvg", result.qinv_gradient[0]),
+            ("dqinv/dvd", result.qinv_gradient[1]),
+            ("dqinv/dvb", result.qinv_gradient[2]),
+            ("dqsrc/dvg", result.qsrc_gradient[0]),
+            ("dqsrc/dvd", result.qsrc_gradient[1]),
+            ("dqsrc/dvb", result.qsrc_gradient[2]),
         ] {
             if !value.is_finite() {
                 return Err(Error::Numerical {
@@ -586,172 +603,52 @@ impl ChargeModel<'_> {
             dvdseff_cv_dvb = 0.0;
         }
 
-        // Gate charge and its derivatives.
-        let t0 = abulk_cv * vdseff_cv;
-        let t1 = vgdp;
-        let t2 = 12.0 * (0.5f64.mul_add(-t0, t1) + 1.0e-20);
-        let t3 = t0 / t2;
-        let t4 = (12.0 * t3).mul_add(-t3, 1.0);
-        let t5 = abulk_cv * (6.0 * t0 * 4.0f64.mul_add(t1, -t0) / (t2 * t2) - 0.5);
-        let t6 = t5 * vdseff_cv / abulk_cv;
-
-        let qgate = cox_wl_cen * t0.mul_add(-(0.5 - t3), t1);
-        let qinoi = qgate;
-        let qov_cox = qgate / coxeff;
-        let mut cgg1 = cox_wl_cen * t5.mul_add(dvdseff_cv_dvg, t4 * dvgdp_dvg);
-        let cgd1 = qov_cox.mul_add(
-            dcoxeff_dvd,
-            cgg1.mul_add(dvgsteff_dvd, cox_wl_cen * t5 * dvdseff_cv_dvd),
-        );
-        let cgb1 = qov_cox.mul_add(
-            dcoxeff_dvb,
-            cgg1.mul_add(
-                dvgsteff_dvb,
-                cox_wl_cen * t6.mul_add(dabulk_cv_dvb, t5 * dvdseff_cv_dvb),
-            ),
-        );
-        cgg1 = qov_cox.mul_add(dcoxeff_dvg, cgg1 * dvgsteff_dvg);
-
-        // Bulk charge and its derivatives.
-        let t7 = 1.0 - abulk_cv;
-        let t8 = t2 * t2;
-        let t9 = 12.0 * t7 * t0 * t0 / (t8 * abulk_cv);
-        let t10 = t9 * dvgdp_dvg;
-        let t11 = -t7 * t5 / abulk_cv;
-        let t12 = -f64::mul_add(vdseff_cv, 0.5 - t0 / t2, t9 * t1 / abulk_cv);
-
-        let qbulk = cox_wl_cen * t7 * 0.5f64.mul_add(vdseff_cv, -(t0 * vdseff_cv / t2));
-        let qov_cox = qbulk / coxeff;
-        let mut cbg1 = cox_wl_cen * t11.mul_add(dvdseff_cv_dvg, t10);
-        let cbd1 = qov_cox.mul_add(
-            dcoxeff_dvd,
-            cbg1.mul_add(dvgsteff_dvd, cox_wl_cen * t11 * dvdseff_cv_dvd),
-        );
-        let cbb1 = qov_cox.mul_add(
-            dcoxeff_dvb,
-            cbg1.mul_add(
-                dvgsteff_dvb,
-                cox_wl_cen * t12.mul_add(dabulk_cv_dvb, t11 * dvdseff_cv_dvb),
-            ),
-        );
-        cbg1 = qov_cox.mul_add(dcoxeff_dvg, cbg1 * dvgsteff_dvg);
-
-        // Source charge partition (XPART: > 0.5 = 0/100, < 0.5 = 40/60).
-        let xpart = m.values.xpart.value;
-        let (qsrc, csg, csd, mut csb);
-        if xpart > 0.5 {
-            let qsrc0 = -cox_wl_cen * (t1 / 2.0 + t0 / 4.0 - 0.5 * t0 * t0 / t2);
-            let qov_cox = qsrc0 / coxeff;
-            let t2 = t2 + t2;
-            let t3 = t2 * t2;
-            let t7p = -(0.25 - 12.0 * t0 * 4.0f64.mul_add(t1, -t0) / t3);
-            let t4p = -(0.5 + 24.0 * t0 * t0 / t3) * dvgdp_dvg;
-            let t5p = t7p * abulk_cv;
-            let t6p = t7p * vdseff_cv;
-            let csg0 = cox_wl_cen * t5p.mul_add(dvdseff_cv_dvg, t4p);
-            let csd0 = qov_cox.mul_add(
-                dcoxeff_dvd,
-                csg0.mul_add(dvgsteff_dvd, cox_wl_cen * t5p * dvdseff_cv_dvd),
-            );
-            let csb0 = qov_cox.mul_add(
-                dcoxeff_dvb,
-                csg0.mul_add(
-                    dvgsteff_dvb,
-                    cox_wl_cen * t6p.mul_add(dabulk_cv_dvb, t5p * dvdseff_cv_dvb),
-                ),
-            );
-            let csg1 = qov_cox.mul_add(dcoxeff_dvg, csg0 * dvgsteff_dvg);
-            qsrc = qsrc0;
-            csg = csg1;
-            csd = csd0;
-            csb = csb0;
-        } else if xpart < 0.5 {
-            // 40/60 partition, C's default (`b3set.c` xpart = 0).
-            let t2 = t2 / 12.0;
-            let t3 = 0.5 * cox_wl_cen / (t2 * t2);
-            let t4 = f64::mul_add(
-                t1,
-                f64::mul_add(t1, t1 - 4.0 * t0 / 3.0, 2.0 * t0 * t0 / 3.0),
-                -(2.0 * t0 * t0 * t0 / 15.0),
-            );
-            let qsrc0 = -t3 * t4;
-            let qov_cox = qsrc0 / coxeff;
-            let t8 = (0.4 * t0).mul_add(t0, 4.0 / 3.0 * t1 * (t1 - t0));
-            let t5 = t3.mul_add(
-                -f64::mul_add(
-                    t1,
-                    3.0f64.mul_add(t1, -(8.0 * t0 / 3.0)),
-                    2.0 * t0 * t0 / 3.0,
-                ),
-                -2.0 * qsrc0 / t2,
-            );
-            let t6 = abulk_cv * t3.mul_add(t8, qsrc0 / t2);
-            let t7 = t6 * vdseff_cv / abulk_cv;
-            let csg0 = t6.mul_add(dvdseff_cv_dvg, t5 * dvgdp_dvg);
-            let csd0 =
-                qov_cox.mul_add(dcoxeff_dvd, t6.mul_add(dvdseff_cv_dvd, csg0 * dvgsteff_dvd));
-            let csb0 = qov_cox.mul_add(
-                dcoxeff_dvb,
-                t7.mul_add(
-                    dabulk_cv_dvb,
-                    t6.mul_add(dvdseff_cv_dvb, csg0 * dvgsteff_dvb),
-                ),
-            );
-            let csg1 = qov_cox.mul_add(dcoxeff_dvg, csg0 * dvgsteff_dvg);
-            qsrc = qsrc0;
-            csg = csg1;
-            csd = csd0;
-            csb = csb0;
-        } else {
-            let qsrc0 = -0.5 * qgate;
-            qsrc = qsrc0;
-            csg = -0.5 * cgg1;
-            csd = -0.5 * cgd1;
-            csb = -0.5 * cgb1;
-        }
-
-        // Fold the accumulation/subthreshold charges into gate and bulk.
-        let qgate = qgate + qac0 + qsub0 - qbulk;
-        let qbulk = qbulk - (qac0 + qsub0);
-        let qdrn = -(qgate + qbulk + qsrc);
-
-        let cbg = cbg1 - dqac0_dvg - dqsub0_dvg;
-        let cbd = cbd1 - dqsub0_dvd;
-        let mut cbb = cbb1 - dqac0_dvb - dqsub0_dvb;
-
-        let cgg = cgg1 - cbg;
-        let cgd = cgd1 - cbd;
-        let mut cgb = cgb1 - cbb;
-        cgb *= cv.d_vbseff_dvb;
-        cbb *= cv.d_vbseff_dvb;
-        csb *= cv.d_vbseff_dvb;
-
-        let cggb = cgg;
-        let cgsb = -(cgg + cgd + cgb);
-        let cgdb = cgd;
-        let cdgb = -(cgg + cbg + csg);
-        let cdsb = cgg + cgd + cgb + cbg + cbd + cbb + csg + csd + csb;
-        let cddb = -(cgd + cbd + csd);
-        let cbgb = cbg;
-        let cbsb = -(cbg + cbd + cbb);
-        let cbdb = cbd;
-
-        ChannelCharge {
-            qgate,
-            qbulk,
-            qdrn,
+        // Differentiate the same partitioned mobile-charge law as CAPMOD=2,
+        // with CTM's inversion thickness and VgDP instead of its oxide and
+        // overdrive. Keeping the mobile charge independent of depletion is
+        // essential when its value is orders of magnitude smaller.
+        let body_slope = cv.d_vbseff_dvb;
+        let overdrive = Jet {
+            value: vgdp,
+            gradient: [dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb * body_slope]
+                .map(|gradient| gradient * dvgdp_dvg),
+        };
+        let abulk = Jet {
+            value: abulk_cv,
+            gradient: [0., 0., dabulk_cv_dvb * body_slope],
+        };
+        let drain = Jet {
+            value: vdseff_cv,
+            gradient: [
+                dvdseff_cv_dvg * dvgsteff_dvg,
+                dvdseff_cv_dvg.mul_add(dvgsteff_dvd, dvdseff_cv_dvd),
+                dvdseff_cv_dvg.mul_add(dvgsteff_dvb, dvdseff_cv_dvb) * body_slope,
+            ],
+        };
+        let oxide = Jet {
+            value: cox_wl_cen,
+            gradient: [dcoxeff_dvg, dcoxeff_dvd, dcoxeff_dvb * body_slope]
+                .map(|gradient| gradient * (cox_wl / cox)),
+        };
+        let depletion = Jet {
+            value: qac0 + qsub0,
+            gradient: [
+                dqac0_dvg + dqsub0_dvg,
+                dqsub0_dvd,
+                (dqac0_dvb + dqsub0_dvb) * body_slope,
+            ],
+        };
+        let [gate, bulk, source, mobile] =
+            earlier::channel(overdrive, abulk, drain, 1e-20, m.values.xpart.value);
+        let total = mobile * oxide;
+        let qsrc = source * oxide;
+        ChannelCharge::differentiated(
+            gate * oxide + depletion,
+            bulk * oxide - depletion,
+            total - qsrc,
             qsrc,
-            cggb,
-            cgdb,
-            cgsb,
-            cdgb,
-            cddb,
-            cdsb,
-            cbgb,
-            cbdb,
-            cbsb,
-            qinv: -qinoi,
-        }
+            total,
+        )
     }
 }
 

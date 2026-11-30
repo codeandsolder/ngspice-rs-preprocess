@@ -47,9 +47,9 @@ impl Relaxation {
     ) -> Result<Self> {
         let setup = model.setup();
         let sign = f64::from(setup.polarity);
-        let intrinsic = intrinsic_capacitance(charge, 1., orientation);
-        let q = -(charge.qgate + charge.qbulk);
-        let gradient = std::array::from_fn(|j| -(intrinsic[1][j] + intrinsic[3][j]));
+        let q = charge.qinv;
+        let [gate, drain, bulk] = charge.qinv_gradient;
+        let gradient = oriented_gradient(orientation, drain, gate, bulk);
         let drift = setup.tconst * q;
         let rate = drift.abs() + 16. * setup.u0temp * model.temperature.vtm / setup.leff_cv.powi(2);
         if !rate.is_finite() || rate <= 0. {
@@ -60,11 +60,9 @@ impl Relaxation {
         let (fraction, fraction_gradient) = partition(
             model.model.values.xpart.value,
             cox_wl,
-            q,
-            gradient,
-            charge.qdrn,
-            intrinsic[orientation[0]],
+            charge,
             sign,
+            orientation,
         );
         let [high, low] = orientation;
         let mut partition = [0., -1., 0., 0.];
@@ -87,29 +85,30 @@ impl Relaxation {
 fn partition(
     xpart: f64,
     cox_wl: f64,
-    q: f64,
-    q_gradient: [f64; 4],
-    drain: f64,
-    drain_gradient: [f64; 4],
+    charge: &ChargeEvaluation,
     sign: f64,
+    orientation: [usize; 2],
 ) -> (f64, [f64; 4]) {
-    if q.abs() <= 1e-5 * cox_wl {
-        let fraction = if xpart < 0.5 {
-            0.4
-        } else if xpart > 0.5 {
-            0.
-        } else {
-            0.5
-        };
-        (fraction, [0.; 4])
+    let small_charge_partition = if xpart < 0.5 {
+        0.4
+    } else if xpart > 0.5 {
+        0.
     } else {
-        let fraction = drain / q;
-        (
-            fraction,
-            std::array::from_fn(|j| {
-                sign * (-fraction).mul_add(q_gradient[j], drain_gradient[j]) / q
-            }),
-        )
+        // The symmetric law assigns exactly half the mobile charge to each
+        // end for all bias, including in the small-charge limit.
+        return (0.5, [0.; 4]);
+    };
+    let q = charge.qinv;
+    if q.abs() <= 1e-5 * cox_wl {
+        (small_charge_partition, [0.; 4])
+    } else {
+        let fraction = charge.qdrn / q;
+        let [gate, drain, bulk] = std::array::from_fn(|j| {
+            let q_gradient = charge.qinv_gradient[j];
+            let drain_gradient = q_gradient - charge.qsrc_gradient[j];
+            sign * (-fraction).mul_add(q_gradient, drain_gradient) / q
+        });
+        (fraction, oriented_gradient(orientation, drain, gate, bulk))
     }
 }
 

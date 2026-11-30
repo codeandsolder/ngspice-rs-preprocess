@@ -64,13 +64,20 @@ fn smooth_drain(saturation: Jet, drain: Jet) -> Jet {
 /// Channel charge per oxide capacitance in the linear region (and the
 /// smoothed CAPMOD=2 regime). The partition polynomials are evaluated in
 /// normalized coordinates, avoiding cubic powers of tiny overdrive voltages.
-fn channel(overdrive: Jet, abulk: Jet, drain: Jet, epsilon: f64, xpart: f64) -> [Jet; 3] {
+pub(super) fn channel(
+    overdrive: Jet,
+    abulk: Jet,
+    drain: Jet,
+    epsilon: f64,
+    xpart: f64,
+) -> [Jet; 4] {
     let drop = abulk * drain;
     let mean = overdrive - drop * 0.5 + epsilon;
     let ratio = drop / mean;
     let correction = drain * ratio / 12.;
     let gate = overdrive - drain * 0.5 + correction;
     let bulk = (Jet::constant(1.) - abulk) * (drain * 0.5 - correction);
+    let mobile = -(overdrive - drop * 0.5 + drop * ratio / 12.);
     let source = if xpart > 0.5 {
         -(overdrive * 0.5 + drop * 0.25 - drop * ratio / 24.)
     } else if xpart < 0.5 {
@@ -79,12 +86,12 @@ fn channel(overdrive: Jet, abulk: Jet, drain: Jet, epsilon: f64, xpart: f64) -> 
             - ratio * ratio * ratio * (2. / 15.);
         -mean * polynomial * 0.5
     } else {
-        -(gate + bulk) * 0.5
+        mobile * 0.5
     };
-    [gate, bulk, source]
+    [gate, bulk, source, mobile]
 }
 
-fn saturated(overdrive: Jet, saturation: Jet, xpart: f64) -> [Jet; 3] {
+fn saturated(overdrive: Jet, saturation: Jet, xpart: f64) -> [Jet; 4] {
     let gate = overdrive - saturation / 3.;
     let bulk = (saturation - overdrive) / 3.;
     let source = overdrive
@@ -95,7 +102,7 @@ fn saturated(overdrive: Jet, saturation: Jet, xpart: f64) -> [Jet; 3] {
         } else {
             -1. / 3.
         };
-    [gate, bulk, source]
+    [gate, bulk, source, overdrive * (-2. / 3.)]
 }
 
 impl ChargeModel<'_> {
@@ -140,14 +147,14 @@ impl ChargeModel<'_> {
                 -qgate,
                 Jet::constant(0.),
                 Jet::constant(0.),
-                0.,
+                Jet::constant(0.),
             );
         }
         let abulk = self.bulk_factor(dc);
         let saturation = overdrive / abulk;
         let vds = Jet::coordinate(dc.vds, 1);
         let xpart = self.model.values.xpart.value;
-        let [g_channel, b_channel, source] = if vds.value >= saturation.value {
+        let [g_channel, _, source, mobile] = if vds.value >= saturation.value {
             saturated(overdrive, saturation, xpart)
         } else {
             channel(overdrive, abulk, vds, 0., xpart)
@@ -155,10 +162,10 @@ impl ChargeModel<'_> {
         // CAPMOD=0 uses a hard threshold rather than the independent
         // accumulation/depletion term of the later models.
         let qgate = (g_channel + g - (flatband + cv.phi) - overdrive) * cox;
-        let total = -(g_channel + b_channel) * cox;
+        let total = mobile * cox;
         let qbulk = -qgate - total;
         let qsrc = source * cox;
-        ChannelCharge::differentiated(qgate, qbulk, total - qsrc, qsrc, total.value)
+        ChannelCharge::differentiated(qgate, qbulk, total - qsrc, qsrc, total)
     }
 
     pub(super) fn capmod_one_two(
@@ -202,22 +209,23 @@ impl ChargeModel<'_> {
         let saturation = overdrive / abulk;
         let drain = Jet::coordinate(dc.vds, 1);
         let xpart = self.model.values.xpart.value;
-        let [g_channel, b_channel, source] = if capmod == 1 && drain.value > saturation.value {
-            saturated(overdrive, saturation, xpart)
-        } else {
-            let effective = if capmod == 2 {
-                smooth_drain(saturation, drain)
+        let [g_channel, b_channel, source, mobile] =
+            if capmod == 1 && drain.value > saturation.value {
+                saturated(overdrive, saturation, xpart)
             } else {
-                drain
+                let effective = if capmod == 2 {
+                    smooth_drain(saturation, drain)
+                } else {
+                    drain
+                };
+                channel(overdrive, abulk, effective, 1e-20, xpart)
             };
-            channel(overdrive, abulk, effective, 1e-20, xpart)
-        };
         let cox = self.oxide_area();
         let qgate = (qbase + g_channel) * cox;
         let qbulk = (b_channel - qbase) * cox;
         let qsrc = source * cox;
-        let qinv = -(g_channel + b_channel).value * cox;
-        ChannelCharge::differentiated(qgate, qbulk, -(qgate + qbulk + qsrc), qsrc, qinv)
+        let channel = mobile * cox;
+        ChannelCharge::differentiated(qgate, qbulk, channel - qsrc, qsrc, channel)
     }
 }
 

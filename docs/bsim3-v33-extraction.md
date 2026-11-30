@@ -106,7 +106,15 @@ same sign convention as the existing DC/AC fixture, not intrinsic C asks.
 
 The native `b3ld.c` charge-deficit equation uses
 `qcheq = -(qbulk + qgate)` from the mode-selected intrinsic charge before
-overlap adjustment. In model-normalized coordinates, with `z = qdef * 1e-9`,
+overlap adjustment. Evaluate this quantity and its independent voltage
+derivatives directly from the mobile-channel law, before adding the
+mutually cancelling depletion and accumulation charges. This preserves
+weak-inversion values and derivatives even when the channel charge is
+many orders of magnitude smaller than the gate and bulk charges. CTM
+uses the same differentiated partition polynomials as CAPMOD=2 with its
+own thickness and overdrive; the differentiated denominator includes the
+native regularization term. Both mobile-terminal gradients come from the
+partition law. No conservation tolerance is weakened. In model-normalized coordinates, with `z = qdef * 1e-9`,
 the state residual is `rate*z + d(z-qcheq)/dt`, where
 `rate = abs(tconst*qcheq) + 16*u0temp*vtm/leffCV^2`. The terminal relaxation
 currents are `rate*z` times drain and source partition fractions and minus

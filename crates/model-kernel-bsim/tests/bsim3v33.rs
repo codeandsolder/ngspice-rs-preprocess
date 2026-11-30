@@ -1845,3 +1845,83 @@ fn nqs_dynamic_admission_rejects_disabled_storage() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn nqs_weak_inversion_preserves_mobile_charge_and_gauge() -> TestResult {
+    for (polarity, sign) in [(MosPolarity::Nmos, 1.), (MosPolarity::Pmos, -1.)] {
+        for capmod in 0..=3 {
+            for xpart in [0., 0.5, 1.] {
+                // The default threshold, unlike the usual 0.6 V witness
+                // model, exercises very small mobile charge under depletion.
+                let source = BoundParameters::bind(
+                    ModelVariant::Bsim3V33,
+                    ParameterScope::Model,
+                    [
+                        ("capmod", Integer(capmod)),
+                        ("nqsmod", Integer(1)),
+                        ("xpart", Real(xpart)),
+                    ],
+                )?;
+                let mut context = ModelSetup::new(
+                    ModelDefaults::prepare(
+                        &source,
+                        polarity,
+                        300.15,
+                        SelectedVersion::select(None)?,
+                    )?,
+                    300.15,
+                )?;
+                let (compiled, candidate) = artifact(
+                    &mut context,
+                    &instance_geometry([0., 0.], 2., [1e-6, 10e-6])?,
+                    1e-12,
+                    [44; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                for drain in [-0.1_f64, 0.1, -0.8, 0.8] {
+                    for gate in [-0.8, 0.2, 0.7, 1.1, 1.6, 2.4] {
+                        let bias = [drain, gate, 0., drain.min(0.) - 0.4, 0.].map(|v| sign * v);
+                        let point = sample(&compiled, &candidate, &bias)?;
+                        let norm: f64 = point.capacitance[20..24].iter().map(|v| v.abs()).sum();
+                        // Differentiate the state storage at zero deficit so
+                        // the finite difference also retains tiny channel charge.
+                        for col in 0..4 {
+                            let mut plus = bias;
+                            let mut minus = bias;
+                            let step = 1e-5;
+                            plus[col] += step;
+                            minus[col] -= step;
+                            let numerical = (sample(&compiled, &candidate, &plus)?.charge[4]
+                                - sample(&compiled, &candidate, &minus)?.charge[4])
+                                / (2. * step);
+                            close(
+                                &format!(
+                                    "mobile charge derivative {polarity:?} capmod={capmod} xpart={xpart} bias={bias:?} col={col} norm={norm:e}"
+                                ),
+                                point.capacitance[20 + col],
+                                numerical,
+                                3e-4,
+                                norm * 1e-7,
+                            );
+                        }
+                        let mut shifted = bias;
+                        for v in &mut shifted[..4] {
+                            *v += 0.4;
+                        }
+                        close(
+                            "mobile charge gauge",
+                            sample(&compiled, &candidate, &shifted)?.charge[4],
+                            point.charge[4],
+                            1e-10,
+                            0.,
+                        );
+                        let mut loaded = bias;
+                        loaded[4] = -sign * 1.8e-6;
+                        sample(&compiled, &candidate, &loaded)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

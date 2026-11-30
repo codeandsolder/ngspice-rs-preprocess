@@ -94,9 +94,10 @@ impl PreparedInstance {
         let d = &point.dc;
         let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
         let mut result = self.conductive_terminal(&point.dc, 1.);
-        result.storage = point.charge.as_ref().map(|charge| {
-            terminal_storage(charge, d.mode, bias.vgs - bias.vbs, sign, m, [high, low])
-        });
+        result.storage = point
+            .charge
+            .as_ref()
+            .map(|charge| terminal_storage(charge, bias.vgs - bias.vbs, sign, m, [high, low]));
         if result
             .current
             .iter()
@@ -170,25 +171,21 @@ impl PreparedInstance {
 
 fn terminal_storage(
     c: &ChargeEvaluation,
-    mode: i8,
     vgb: f64,
     sign: f64,
     m: f64,
     [high, low]: [usize; 2],
 ) -> TerminalStorage {
-    let overlap = c.with_overlap(mode, vgb);
-    let mut result = TerminalStorage {
-        charge: [
-            overlap.qd,
-            overlap.qg,
-            -(overlap.qd + overlap.qg + overlap.qb),
-            overlap.qb,
-        ]
-        .map(|q| sign * m * q),
-        capacitance: [[0.; 4]; 4],
-    };
-    result.capacitance = intrinsic_capacitance(c, m, [high, low]);
-    add_extrinsic_capacitance(c, m, &mut result.capacitance);
+    let mut result = extrinsic_storage(c, vgb, sign, m);
+    for (row, charge) in [(high, c.qdrn), (1, c.qgate), (low, c.qsrc), (3, c.qbulk)] {
+        result.charge[row] = (sign * m).mul_add(charge, result.charge[row]);
+    }
+    let intrinsic = intrinsic_capacitance(c, m, [high, low]);
+    for (row, intrinsic_row) in result.capacitance.iter_mut().zip(intrinsic) {
+        for (value, derivative) in row.iter_mut().zip(intrinsic_row) {
+            *value += derivative;
+        }
+    }
     result
 }
 
@@ -200,8 +197,9 @@ pub(super) fn intrinsic_capacitance(
 ) -> [[f64; 4]; 4] {
     let mut capacitance = [[0.; 4]; 4];
     // Native channel derivatives are oriented to the conducting drain;
-    // derive the fourth column and fourth row from conservation, then
-    // permute the two channel terminals together for reverse mode.
+    // derive each reference derivative by gauge invariance. The mobile
+    // source derivative comes directly from the partition law, not from
+    // cancellation of the much larger gate and bulk derivatives.
     for (row, gate, drain, source) in [
         (1, c.cggb, c.cgdb, c.cgsb),
         (high, c.cdgb, c.cddb, c.cdsb),
@@ -214,10 +212,8 @@ pub(super) fn intrinsic_capacitance(
         gradient[3] = -(gradient[1] + gradient[high] + gradient[low]);
         capacitance[row] = gradient;
     }
-    for column in 0..4 {
-        capacitance[low][column] =
-            -(capacitance[high][column] + capacitance[1][column] + capacitance[3][column]);
-    }
+    let [gate, drain, bulk] = c.qsrc_gradient;
+    capacitance[low] = oriented_gradient([high, low], drain, gate, bulk).map(|v| m * v);
     capacitance
 }
 
