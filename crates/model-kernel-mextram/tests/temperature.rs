@@ -7,7 +7,7 @@ use model_kernel_mextram::{
     Resistances, Substrate, Temperature, TemperatureCoefficients, Thermal,
 };
 
-const WIDTH: usize = 42;
+const WIDTH: usize = 43;
 
 fn custom(polarity: Polarity) -> Model {
     Model {
@@ -154,6 +154,7 @@ fn flatten<S: Scalar>(prepared: &Prepared, temperature: Temperature<S>) -> [S; W
         S::constant(prepared.thermal_capacitance()),
         resistance.scrcv,
         resistance.ihc,
+        transport.vgzeb,
     ]
 }
 

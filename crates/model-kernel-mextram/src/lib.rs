@@ -6,17 +6,25 @@
 #![forbid(unsafe_code)]
 
 mod depletion;
+mod device;
 mod epilayer;
+mod high_field;
+mod intrinsic;
 mod math;
 mod parameters;
+mod reverse;
 mod temperature;
 
 pub use depletion::{Depletion, JunctionBias};
+pub use device::{Device, DevicePoint, Layout, MAX_ROWS, Node, ThermalMode};
 pub use epilayer::{CollectorBias, Epilayer};
+pub use high_field::HighField;
+pub use intrinsic::{BaseBias, Intrinsic};
 pub use parameters::{
     Avalanche, BaseTransport, Charge, CollectorTransport, Junctions, Model, Noise, Polarity,
     Resistances, ReverseGain, Substrate, TemperatureCoefficients, Thermal,
 };
+pub use reverse::{Reverse, ReverseBias, SubstrateBias};
 pub use temperature::{
     JunctionState, NoiseState, Prepared, ResistanceState, StorageState, SubstrateState,
     Temperature, TransportState,

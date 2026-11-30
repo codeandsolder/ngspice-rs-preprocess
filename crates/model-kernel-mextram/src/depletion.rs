@@ -28,6 +28,8 @@ pub struct Depletion<S> {
     pub substrate_collector: S,
     /// Partial derivative holding temperature constant, for base crowding.
     pub bulk_emitter_slope: S,
+    /// Field coordinate E0EB for emitter-base tunneling.
+    pub emitter_field: S,
 }
 
 struct JunctionLaw<S> {
@@ -37,7 +39,7 @@ struct JunctionLaw<S> {
 }
 
 impl<S: Scalar> JunctionLaw<S> {
-    fn evaluate(&self, voltage: S, width: S, modulation: S) -> (S, S) {
+    fn evaluate(&self, voltage: S, width: S, modulation: S) -> (S, S, S) {
         let cap = self.diffusion * (S::constant(1.) - self.ceiling.powf(-self.grading.recip()));
         let (limited, weight) = smooth_min(voltage, cap, width);
         let log_base = (-limited / self.diffusion).ln_1p();
@@ -49,7 +51,7 @@ impl<S: Scalar> JunctionLaw<S> {
         let slope = modulation
             * (log_base.scale(-self.grading).exp() * weight
                 + self.ceiling * (S::constant(1.) - weight));
-        (normalized, slope)
+        (normalized, slope, log_power.exp())
     }
 }
 
@@ -73,16 +75,17 @@ impl Prepared {
             ceiling: S::constant(3.),
         };
         let unity = S::constant(1.);
-        let (emitter_voltage, emitter_slope) =
+        let (emitter_voltage, emitter_slope, emitter_field) =
             emitter.evaluate(bias.bulk_emitter, junction.vde.scale(0.1), unity);
-        let (sidewall, _) = emitter.evaluate(bias.sidewall_emitter, junction.vde.scale(0.1), unity);
+        let (sidewall, _, _) =
+            emitter.evaluate(bias.sidewall_emitter, junction.vde.scale(0.1), unity);
         let variable = unity - junction.xp;
         let collector = JunctionLaw {
             diffusion: junction.vdc,
             grading: nominal.pc,
             ceiling: (S::constant(2.) - junction.xp) / variable,
         };
-        let (intrinsic, _) = collector.evaluate(
+        let (intrinsic, _, _) = collector.evaluate(
             epilayer.charge_voltage,
             epilayer.charge_smoothing_width,
             epilayer.capacitance_ratio.powf(nominal.mc),
@@ -90,7 +93,7 @@ impl Prepared {
         let constant_fraction_voltage = junction.xp * bias.base_contact;
         let collector_voltage = variable * intrinsic + constant_fraction_voltage;
         let extrinsic_charge = |voltage: S| {
-            let (storage, _) = collector.evaluate(voltage, junction.vdc.scale(0.1), unity);
+            let (storage, _, _) = collector.evaluate(voltage, junction.vdc.scale(0.1), unity);
             junction.cjc.scale(1. - nominal.xcjc) * (variable * storage + junction.xp * voltage)
         };
         let substrate = JunctionLaw {
@@ -98,7 +101,7 @@ impl Prepared {
             grading: model.substrate.ps,
             ceiling: S::constant(2.),
         };
-        let (substrate_voltage, _) =
+        let (substrate_voltage, _, _) =
             substrate.evaluate(bias.substrate_collector, junction.vds.scale(0.1), unity);
         let bulk_cap = junction.cje.scale(1. - nominal.xcje);
         let point = Depletion {
@@ -112,6 +115,7 @@ impl Prepared {
             external_collector: extrinsic_charge(bias.external_collector).scale(model.base.xext),
             substrate_collector: junction.cjs * substrate_voltage,
             bulk_emitter_slope: bulk_cap * emitter_slope,
+            emitter_field,
         };
         if [
             point.emitter_voltage,
@@ -123,6 +127,7 @@ impl Prepared {
             point.external_collector,
             point.substrate_collector,
             point.bulk_emitter_slope,
+            point.emitter_field,
         ]
         .into_iter()
         .all(Scalar::is_finite)

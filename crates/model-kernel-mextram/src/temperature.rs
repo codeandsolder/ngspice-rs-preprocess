@@ -31,7 +31,7 @@ state! {
 }
 state! {
     /// Temperature-scaled intrinsic and nonideal transport coefficients.
-    TransportState { is, ik, bf, bri, ibf, ibr, vef, ver, izeb, nzeb, bn, deg }
+    TransportState { is, ik, bf, bri, ibf, ibr, vef, ver, izeb, nzeb, vgzeb, bn, deg }
 }
 state! {
     /// Temperature- and multiplicity-scaled ohmic elements and epilayer data.
@@ -312,7 +312,7 @@ impl Prepared {
             .powf(j.pc)
             .scale(1. - j.xp)
             .offset(j.xp);
-        let (izeb, nzeb) = self.tunneling(law, junction.vde);
+        let (izeb, nzeb, vgzeb) = self.tunneling(law, junction.vde);
         let bn = match self.model.polarity {
             Polarity::Npn => 1.23e8,
             Polarity::Pnp => 2.04e8,
@@ -340,12 +340,13 @@ impl Prepared {
             ver: law.power(b.ver, t.aqbo) * junction.vde.scale(j.vde.recip()).powf(j.pe),
             izeb,
             nzeb,
+            vgzeb,
             bn: avalanche_scale.scale(bn),
             deg: law.power(b.deg, t.aqbo),
         }
     }
 
-    fn tunneling<S: Scalar>(&self, law: &Law<S>, vde: S) -> (S, S) {
+    fn tunneling<S: Scalar>(&self, law: &Law<S>, vde: S) -> (S, S, S) {
         let t = self.model.temperature;
         let b = self.model.base;
         let reference = self.reference;
@@ -368,7 +369,7 @@ impl Prepared {
         let nzeb = nzeb.scale(b.nzeb);
         let log_iz =
             ratio.ln().scale(-0.5) + voltage_ratio.ln().scale(2. - pe) + S::constant(b.nzeb) - nzeb;
-        (scaled_exp(b.izeb * self.multiplicity, log_iz), nzeb)
+        (scaled_exp(b.izeb * self.multiplicity, log_iz), nzeb, energy)
     }
 
     fn resistance<S: Scalar>(&self, law: &Law<S>) -> ResistanceState<S> {
