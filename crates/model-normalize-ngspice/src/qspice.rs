@@ -4,6 +4,7 @@ mod bindings;
 /// Source-only declarations and unresolved module dependency metadata.
 pub mod external_module;
 mod numeric;
+mod passive;
 mod sources;
 use crate::{
     lexical::{Edit, Statement, apply_budgeted_edits, remove_spans, statements, tokens},
@@ -12,7 +13,7 @@ use crate::{
     parameter_scope::declarations::Declarations,
     waveform::{PreparedWaveform, WaveformSpec},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::{
     borrow::Cow,
@@ -286,109 +287,6 @@ fn literal(field: &[u8]) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn assignment(text: &[u8], fields: &[Range<usize>], index: usize) -> Option<Range<usize>> {
-    if index + 2 >= fields.len() || text[fields[index + 1].clone()] != *b"=" {
-        return None;
-    }
-    Some(fields[index].start..fields[index + 2].end)
-}
-
-fn lower_passive(
-    statement: &Statement,
-    origin: &SourceOrigin,
-    fields: &[Range<usize>],
-    edits: &mut Vec<Edit>,
-    input: &[u8],
-    inductor_damping_disabled: bool,
-) -> Result<()> {
-    let text = &statement.text;
-    let designator = text[0].to_ascii_lowercase();
-    if fields.get(3..5).is_some_and(|pair| {
-        text[pair[1].clone()] == *b"="
-            && [b"r".as_slice(), b"c", b"l", b"q", b"flux"]
-                .iter()
-                .any(|key| text[pair[0].clone()].eq_ignore_ascii_case(key))
-    }) {
-        return Err(reject(
-            origin,
-            Feature::ModelLaw,
-            "behavioral resistance/reactance requires a qualified Norton, Thevenin, charge or flux law",
-        ));
-    }
-    if designator == b'r' {
-        return Ok(());
-    }
-    let mut parallel = false;
-    let mut series = false;
-    let mut removed = Vec::new();
-    let mut index = 4;
-    while index < fields.len() {
-        let key = &text[fields[index].clone()];
-        if designator == b'l'
-            && [b"q".as_slice(), b"qser", b"frequency"]
-                .iter()
-                .any(|name| key.eq_ignore_ascii_case(name))
-        {
-            return Err(reject(
-                origin,
-                Feature::PassiveParasitics,
-                "frequency-derived inductor losses require a qualified physical law",
-            ));
-        }
-        if let Some(span) = assignment(text, fields, index) {
-            let value = &text[fields[index + 2].clone()];
-            let is_parallel = key.eq_ignore_ascii_case(b"rpar");
-            let is_series = key.eq_ignore_ascii_case(b"rser");
-            if key.eq_ignore_ascii_case(b"ic")
-                || key.eq_ignore_ascii_case(b"cpar")
-                || key.eq_ignore_ascii_case(b"lser")
-            {
-                return Err(reject(
-                    origin,
-                    Feature::PassiveParasitics,
-                    "initial condition or additional parasitic requires a qualified device contract",
-                ));
-            }
-            if is_parallel || is_series {
-                let seen = if is_parallel {
-                    &mut parallel
-                } else {
-                    &mut series
-                };
-                ensure!(
-                    !*seen,
-                    "{}:{}: duplicate passive resistance assignment",
-                    origin.path.display(),
-                    origin.line
-                );
-                *seen = true;
-                // A zero parallel resistance disables QSPICE's implicit shunt;
-                // a zero series resistance denotes an ideal series branch.
-                if literal(value) != Some(0.0) {
-                    return Err(reject(
-                        origin,
-                        Feature::PassiveParasitics,
-                        "nonzero or symbolic Rpar/Rser requires a qualified physical device representation",
-                    ));
-                }
-                removed.push(span);
-            }
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    if designator == b'l' && !parallel && !inductor_damping_disabled {
-        return Err(reject(
-            origin,
-            Feature::PassiveParasitics,
-            "implicit inductor Rpar depends on analysis; specify Rpar=0 or .option LFT=0 for an ideal inductor",
-        ));
-    }
-    remove_spans(statement, input, &removed, edits);
-    Ok(())
-}
-
 fn check_recovery(
     model: &ModelCard,
     statement: &Statement,
@@ -523,7 +421,6 @@ fn lower_statement(
     fields: &[Range<usize>],
     edits: &mut Vec<Edit>,
     input: &[u8],
-    inductor_damping_disabled: bool,
 ) -> Result<()> {
     let text = &statement.text;
     let Some(first) = fields.first() else {
@@ -543,14 +440,6 @@ fn lower_statement(
             Feature::Directive,
             "analysis or output directive needs source-specific qualification",
         )),
-        [b'r' | b'l' | b'c', ..] => lower_passive(
-            statement,
-            origin,
-            fields,
-            edits,
-            input,
-            inductor_damping_disabled,
-        ),
         [b'b', ..]
             if fields.get(3..5).is_some_and(|pair| {
                 text[pair[0].clone()].eq_ignore_ascii_case(b"r") && text[pair[1].clone()] == *b"="
@@ -676,15 +565,25 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             continue;
         }
         bindings::rewrite(&statement, origin, &declarations, &fields, &mut edits, body)?;
-        lower_statement(
-            &statement,
-            origin,
-            &fields,
-            &mut edits,
-            body,
-            settings.inductor_damping_disabled(),
-        )
-        .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
+        if fields.first().is_some_and(|field| {
+            matches!(
+                statement.text[field.start].to_ascii_lowercase(),
+                b'r' | b'c' | b'l'
+            )
+        }) {
+            passive::rewrite(
+                &statement,
+                origin,
+                &fields,
+                &declarations,
+                settings.inductor_damping_disabled(),
+                body,
+                &mut edits,
+            )?;
+            continue;
+        }
+        lower_statement(&statement, origin, &fields, &mut edits, body)
+            .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
     }
     let final_body = apply_budgeted_edits(body, edits, budget)?.or(lowered);
     if let Some(body) = &final_body {

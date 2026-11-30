@@ -33,9 +33,14 @@ Do not run the placeholder deck as a stand-alone reference.
   library sections are not expanded. This includes conditional search paths.
 - Known unsupported specialized/digital/compiled device classes are
   diagnosed. External code is never implicitly executed by this adapter.
-- Nonzero or symbolic passive series/shunt parasitics, initial conditions,
-  implicit inductor shunt, and nonlinear passive laws require the corresponding
-  native physical contracts. Explicit root `.option LFT=0` disables the
+- Explicit linear capacitor/inductor parasitics are lowered to physical
+  network contracts: capacitor Rpar shunts primary storage inside Rser;
+  inductor Rpar and Cpar span external terminals. Occurrence parameters,
+  multiplicity, TC/TC1/TC2 and TNOM/TREF remain scalar-bound. Capacitor
+  current identifies the external terminal. Native discrete-network checks
+  verify electrical loading, not simulator-release parity. Inductor current
+  conventions, noise policy, initial conditions and omitted or frequency-derived
+  damping still need direct reference qualification. Explicit root `.option LFT=0` disables the
   omitted inductor shunt (equivalent to explicit `Rpar=0` only when no
   shunt was written). Constant zero expressions are equivalent. Positive LFT
   is admissible only when every inductor has an explicit supported shunt

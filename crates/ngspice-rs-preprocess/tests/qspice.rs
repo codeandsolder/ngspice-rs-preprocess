@@ -71,7 +71,7 @@ fn diagnostics_preserve_original_resource_and_line() -> Result<()> {
     for (content, feature) in [
         (&b"* comment\nL1 a b 1u\n"[..], Feature::PassiveParasitics),
         (
-            &b"* comment\nL1 a b 1u Rpar=1k\n"[..],
+            &b"* comment\nL1 a b 1u Rpar=1k Rser=\n"[..],
             Feature::PassiveParasitics,
         ),
         (
@@ -254,16 +254,13 @@ fn damping_option_does_not_override_written_shunt_or_timing_scope() -> Result<()
         );
     }
     fs::write(&root, "Title\nL1 a 0 1m Rpar=1k\n.option LFT=0\n.end\n")?;
-    let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
-        .err()
-        .context("explicit nonzero shunt was discarded")?;
-    assert_eq!(
-        error
-            .downcast_ref::<Unsupported>()
-            .context("missing diagnostic")?
-            .feature,
-        Feature::PassiveParasitics
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(
+        text.contains("pn_rparallel=1k"),
+        "explicit shunt lost: {text}"
     );
+    ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
     fs::write(
         &root,
         "Title\nL1 a 0 1m\n.option LFT=0 MAXSTEP=1u\n.tran 1m\n.end\n",
@@ -875,6 +872,158 @@ fn boolean_xor_is_not_mistaken_for_exponentiation_or_node_identity() -> Result<(
             .downcast_ref::<Unsupported>()
             .with_context(|| format!("{error:#}"))?;
         assert_eq!(diagnostic.feature, Feature::ExpressionLaw);
+        assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, parameter_scope::ModelLibrary, source_statements,
+        statement_comma_field_spans, statement_token_spans,
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=2u Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let statements = source_statements(
+        &bundle.primary.bytes,
+        RootKind::Deck,
+        &model_preprocess_command::WorkBudget::default(),
+    )?;
+    for (name, expected) in [
+        (
+            "C1",
+            vec![
+                ("pn_rseries", 17.),
+                ("pn_rstorage_shunt", 113.),
+                ("m", 2.),
+                ("pn_storage_tnom", 27.),
+            ],
+        ),
+        (
+            "L1",
+            vec![
+                ("pn_rseries", 17.),
+                ("pn_rparallel", 113.),
+                ("pn_cparallel", 3e-9),
+                ("m", 2.),
+                ("temp", 77.),
+                ("pn_storage_tnom", 27.),
+            ],
+        ),
+        ("C2", vec![("pn_rseries", 17.)]),
+        ("L2", vec![("pn_rseries", 0.), ("m", 2.)]),
+        ("C3", vec![("pn_rseries", 0.), ("m", 0.)]),
+        ("C4", vec![("pn_rseries", 17.)]),
+        ("L3", vec![("pn_rparallel", 113.)]),
+    ] {
+        let card = statements
+            .iter()
+            .find(|card| card.text.starts_with(format!("{name} ").as_bytes()))
+            .with_context(|| format!("missing {name}: {text}"))?;
+        let fields = statement_token_spans(std::str::from_utf8(&card.text)?)?;
+        for (key, value) in expected {
+            let index = fields
+                .iter()
+                .position(|span| card.text[span.clone()].eq_ignore_ascii_case(key.as_bytes()))
+                .with_context(|| format!("missing {key}: {text}"))?;
+            let scalar = std::str::from_utf8(&card.text[fields[index + 2].clone()])?;
+            let actual = library.evaluate_scalar(
+                1,
+                scalar,
+                &[
+                    (1, "loss", 17.),
+                    (1, "shunt", 113.),
+                    (1, "copies", 2.),
+                    (1, "alpha", 0.01),
+                    (1, "beta", 0.0001),
+                    (1, "nominal", 27.),
+                ],
+            )?;
+            ensure!(
+                (actual - value).abs() <= 1e-14 * value.abs().max(1e-20),
+                "{name} {key}: {actual} != {value}"
+            );
+        }
+        if matches!(name, "C1" | "L1") {
+            let index = fields
+                .iter()
+                .position(|span| card.text[span.clone()] == *b"pn_storage_tc")
+                .context("missing polynomial")?;
+            let raw = &card.text[fields[index + 2].clone()];
+            let raw = raw
+                .strip_prefix(b"(")
+                .and_then(|value| value.strip_suffix(b")"))
+                .context("unparenthesized coefficient vector")?;
+            let coefficients = statement_comma_field_spans(std::str::from_utf8(raw)?)?;
+            ensure!(coefficients.len() == 2, "{raw:?}");
+            for (span, expected) in coefficients.into_iter().zip([0.01, 0.0001]) {
+                let actual = library.evaluate_scalar(
+                    1,
+                    std::str::from_utf8(&raw[span])?,
+                    &[(1, "alpha", 0.01), (1, "beta", 0.0001)],
+                )?;
+                ensure!(
+                    (actual - expected).abs() < 1e-15,
+                    "thermal coefficient: {actual}"
+                );
+            }
+        }
+        let card = std::str::from_utf8(&card.text)?;
+        if name.starts_with('C') {
+            ensure!(
+                card.contains("pn_report_dc=1") && card.contains("pn_control=1"),
+                "missing capacitor terminal-current identity: {card}"
+            );
+            ensure!(
+                !card.contains("pn_rparallel="),
+                "wrong capacitor topology: {card}"
+            );
+        }
+        if name.starts_with('L') {
+            ensure!(
+                !card.contains("pn_rstorage_shunt="),
+                "wrong winding topology: {card}"
+            );
+        }
+    }
+    ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
+    let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
+        bail!("missing source map");
+    };
+    assert_eq!(lines.len(), text.lines().count());
+    Ok(())
+}
+
+#[test]
+fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for card in [
+        "C1 a 0 1u Rpar= Rser=10",
+        "C1 a 0 1u Rpar=3 RPAR=4",
+        "C1 a 0 1u TC= Rpar=2",
+        "L1 a 0 1m Rpar=0 TC=1m noiseless",
+        "C1 a 0 1u TC=1m TC1=.02",
+        "L1 a 0 1m Rpar=0 IC=1",
+        "C1 a 0 1u Rpar=2 W=1u",
+        "L1 a 0 1m Rpar=0 Q=10",
+    ] {
+        fs::write(&root, format!("Physical network\n{card}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .with_context(|| format!("accepted {card}"))?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .with_context(|| format!("{card}: {error:#}"))?;
+        assert_eq!(diagnostic.feature, Feature::PassiveParasitics, "{card}");
         assert_eq!(diagnostic.line, 2);
     }
     Ok(())
