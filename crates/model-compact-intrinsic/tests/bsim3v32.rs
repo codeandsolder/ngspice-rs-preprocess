@@ -417,3 +417,90 @@ fn first_family_and_last_revision_are_independent() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_setup_reapplies_omitted_density_defaults_but_retains_given_storage() -> TestResult {
+    use ParameterValue::{Real, Text};
+    use model_compact_intrinsic::{bsim3v32::OccurrenceState, bsim3v33::ModelSetup};
+    let rows = include_str!("fixtures/bsim3v32-setup.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 448);
+    let variant = ModelVariant::Bsim3V32;
+    for sequence in rows.chunks_exact(7) {
+        let header = sequence[0].split_whitespace().collect::<Vec<_>>();
+        let mut fields = vec![
+            ("version", Text(header[0].into())),
+            ("tcj", Real(0.001)),
+            ("tcjsw", Real(0.002)),
+            ("tcjswg", Real(0.003)),
+        ];
+        let mask: u8 = header[1].parse()?;
+        for (index, field) in [
+            ("cj", Real(1e-3)),
+            ("cjsw", Real(2e-10)),
+            ("cjswg", Real(3e-10)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if mask & (1 << index) != 0 {
+                fields.push(field);
+            }
+        }
+        if header[2] == "1" {
+            fields.push(("tnom", Real(27.)));
+        }
+        let source = BoundParameters::bind(variant, ParameterScope::Model, fields)?;
+        let mut setup: Option<ModelSetup> = None;
+        let mut occurrences = [(10e-12, 0.), (0., 12e-6), (0., 3e-6)]
+            .into_iter()
+            .map(|(area, perimeter)| {
+                OccurrenceState::from_bound(BoundParameters::bind(
+                    variant,
+                    ParameterScope::Instance,
+                    [
+                        ("l", Real(5e-6)),
+                        ("w", Real(5e-6)),
+                        ("ad", Real(area)),
+                        ("as", Real(area)),
+                        ("pd", Real(perimeter)),
+                        ("ps", Real(perimeter)),
+                        ("nrd", Real(0.)),
+                        ("nrs", Real(0.)),
+                    ],
+                )?)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for row in sequence {
+            let values = row.split_whitespace().collect::<Vec<_>>();
+            let temp = values[4].parse::<f64>()? + 273.15;
+            let nominal = values[5].parse::<f64>()? + 273.15;
+            let defaults = ModelDefaults::prepare_v32(&source, MosPolarity::Nmos, nominal)?;
+            let mut next = if let Some(previous) = &setup {
+                // A failed or speculative candidate cannot advance accepted state.
+                let saved = previous.clone();
+                let _ = previous.candidate_at_temperature(390.15)?;
+                assert_eq!(*previous, saved);
+                previous.next_v32_setup(defaults, temp)?
+            } else {
+                ModelSetup::new(defaults, temp)?
+            };
+            for (occurrence, expected) in occurrences.iter_mut().zip(&values[6..]) {
+                *occurrence = occurrence.next_setup(next.defaults())?;
+                let prepared = next.prepare_v32_instance(occurrence)?;
+                let actual = prepared.setup().junctions()[0]
+                    .evaluate(-0.1)?
+                    .capacitance_f;
+                let reference: f64 = expected.parse()?;
+                assert!(
+                    (actual - reference).abs() <= 2e-12 * reference.abs(),
+                    "{row}: {actual:.17e} != {reference:.17e}"
+                );
+            }
+            setup = Some(next);
+        }
+    }
+    Ok(())
+}
