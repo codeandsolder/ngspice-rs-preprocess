@@ -222,11 +222,7 @@ impl HspiceMosModel {
     /// Duplicate, nonliteral or unsupported structural selectors.
     pub fn hspice_mos_junction(&self) -> Result<HspiceMosJunctionSelection> {
         let bsim3 = self.hspice_bsim3_defaults();
-        let default_acm = if let Some(defaults) = bsim3 {
-            f64::from(defaults.acm)
-        } else {
-            12.
-        };
+        let default_acm = bsim3.map_or(12., |defaults| f64::from(defaults.acm));
         let acm = one(&self.parameters, "ACM")?
             .map(parse_spice_constant)
             .transpose()?

@@ -107,7 +107,7 @@ impl HspiceBsim3Junctions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct JunctionGeometry {
+pub struct JunctionGeometry {
     width_multiplier: f64,
     width_offset_m: f64,
     heavy_diffusion_m: f64,
@@ -172,7 +172,7 @@ impl JunctionGeometry {
     }
 }
 
-pub(super) struct Coefficients<'a, F> {
+pub struct Coefficients<'a, F> {
     pub(super) selection: &'a HspiceMosModel,
     pub(super) evaluate: F,
 }
