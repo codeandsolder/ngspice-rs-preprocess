@@ -20,7 +20,7 @@ struct Bias {
 }
 
 impl Bias {
-    const fn new(input: LegacyBsimBias, c: &Bsim2Coefficients) -> Self {
+    fn new(input: LegacyBsimBias, c: &Bsim2Coefficients) -> Self {
         let [vdd, vgg, vbb] = c.voltage_anchors;
         Self {
             drain: Jet::coordinate(input.vds, 0).min(2. * vdd),

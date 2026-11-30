@@ -175,6 +175,7 @@ dependencies = [
 name = "model-compact-intrinsic"
 version = "0.1.0"
 dependencies = [
+ "model-kernel-api",
  "tempfile",
 ]
 

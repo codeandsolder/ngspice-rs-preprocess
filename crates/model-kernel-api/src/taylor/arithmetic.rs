@@ -42,6 +42,9 @@ pub trait Scalar:
     fn powf(self, exponent: f64) -> Self;
     #[must_use = "scalar operations return a new value"]
     fn mul_add(self, multiplier: Self, addend: Self) -> Self;
+    /// Coefficientwise midpoint, without overflowing or prematurely underflowing.
+    #[must_use = "scalar operations return a new value"]
+    fn midpoint(self, other: Self) -> Self;
     #[must_use = "scalar operations return a new value"]
     fn abs(self) -> Self;
     #[must_use = "scalar operations return a new value"]
@@ -116,6 +119,10 @@ impl Scalar for f64 {
     fn compare(self, boundary: f64) -> Option<Ordering> {
         self.partial_cmp(&boundary)
     }
+    fn compare_to(self, rhs: Self) -> Option<Ordering> {
+        // A scalar has no higher coefficients to inspect at equality.
+        self.partial_cmp(&rhs)
+    }
     fn is_zero(self) -> bool {
         self == 0.
     }
@@ -142,6 +149,9 @@ impl Scalar for f64 {
     }
     fn mul_add(self, multiplier: Self, addend: Self) -> Self {
         self.mul_add(multiplier, addend)
+    }
+    fn midpoint(self, other: Self) -> Self {
+        Self::midpoint(self, other)
     }
     fn abs(self) -> Self {
         self.abs()
@@ -573,6 +583,16 @@ impl Scalar for Series {
             (self.exp() - self.exprel()) / self
         }
     }
+    fn midpoint(mut self, other: Self) -> Self {
+        self.order = self.order.max(other.order);
+        for (lhs, rhs) in self.coefficients[..=self.order]
+            .iter_mut()
+            .zip(other.coefficients)
+        {
+            *lhs = f64::midpoint(*lhs, rhs);
+        }
+        self
+    }
     fn into_series(self) -> Series {
         self
     }
@@ -588,6 +608,22 @@ impl Scalar for Series {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn midpoint_preserves_extreme_coefficients_and_broadcast_order() -> Result<()> {
+        let tiny = f64::from_bits(1);
+        let a = Series::from_coefficients([f64::MAX, tiny, -tiny])?;
+        let b = Series::from_coefficients([f64::MAX, tiny, -tiny, f64::MAX])?;
+        let midpoint = a.midpoint(b);
+        assert_eq!(midpoint.order(), 3);
+        for (index, expected) in [f64::MAX, tiny, -tiny, f64::MAX.midpoint(0.)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(midpoint.coefficient(index).to_bits(), expected.to_bits());
+        }
+        Ok(())
+    }
 
     #[test]
     fn full_order_exp_and_geometric_series() -> Result<()> {

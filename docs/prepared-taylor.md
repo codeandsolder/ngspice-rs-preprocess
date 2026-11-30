@@ -2,7 +2,7 @@
 
 The immutable descriptor declares `TaylorCapability::Computed { max_order }`
 or `Unavailable`. There is no ordinary-point compatibility fallback. The
-SIMetrix level-1 diode and native VDMOS artifacts support degrees 0–64;
+SIMetrix level-1 diode, native VDMOS and quasi-static BSIM3 v3.3 artifacts support degrees 0–64;
 other families must opt in with their own exact constitutive implementation.
 
 ## Coefficient contract
@@ -99,3 +99,23 @@ This preserves higher temperature derivatives through grading exponent one
 instead of differentiating a fixed cubic approximation. Linear coordinate
 maps use compact scalar incidence coefficients; only nonlinear physical
 partials are series-valued.
+
+### BSIM3 v3.3
+
+The prepared BSIM3 producer supports CAPMOD 0–3, the supported XPART
+partitions, all mobility selectors, both polarities and series-node layouts.
+The DC, channel charge, overlap and prepared junction equations are shared
+with scalar evaluation. Taylor coefficients of local partial derivatives
+are propagated through the same constitutive equations, with physical
+one-sided derivatives where the reference Newton or AC stamps use a special
+convention. Static-only modes, disabled XPART and NQS do not advertise
+Taylor capability. External series resistors contribute linear current and
+constant conductance, not stored charge.
+
+Executed guard sites include electrostatics and transport (1–24), the
+charge-overdrive branches (80–82), earlier charge laws (100–107), charge
+thickness (120–124), overlap (150–151) and drain/source junction continuations
+(160–166). Analytically equivalent numerical rearrangements are not separate
+physical surfaces. Near a guard, series reconstruction must remain on the
+selected local branch; a valid Taylor series does not guarantee a large
+convergence radius, especially near pinch-off at zero drain bias.
