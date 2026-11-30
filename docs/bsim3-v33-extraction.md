@@ -122,3 +122,18 @@ the gate response using the unfiltered bulk response. This must not be
 substituted by the transient charge-deficit equation alone. The fixture is a
 first independent AC witness; the augmented state implementation and separate
 transient trajectory qualification remain outstanding.
+
+The first-order augmented evaluator uses physical signed deficit coordinates
+(`1e-9 C` per unit), one state per instance and multiplicity on the entire
+residual, including the state row. All 48 CAPMOD/XPART/polarity/orientation
+combinations pass independent finite differences and conservation checks.
+The 192 AC cases pass after correcting two measured native stamp defects:
+the already documented CTM raw charge derivative discrepancy, and the
+opposite imaginary body-transconductance signs in `b3acld.c`'s drain/body
+and source/body entries. The latter violates voltage-reference invariance;
+the correction uses native `@m1[gmbs]` and the relaxation pole measured from
+complex `v(m1#charge)`, independently of the Rust model. Raw AC witnesses
+are preserved. The correction generator records native pole, drain fraction,
+body transconductance and independent dQ/dV minus raw capacitance.
+The transient generator additionally captures 672 samples across 96 native
+ramps, including the internal charge node and all four terminal currents.

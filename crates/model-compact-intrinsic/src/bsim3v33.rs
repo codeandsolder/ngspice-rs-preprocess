@@ -13,6 +13,7 @@ mod dc;
 mod defaults;
 mod defaults_data;
 mod noise;
+mod nqs;
 mod setup;
 mod size_data;
 mod temperature;
@@ -23,6 +24,7 @@ pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
 pub use defaults::{ModelDefaults, ModelWarning, OverlapDefaults, SelectedVersion};
 pub use noise::NoiseDensities;
+pub use nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 pub use setup::{
     InstanceSetup, JunctionGeometry, ModelSetup, OccurrenceModifiers, OccurrencePreparation,
     size_dependent_names,
@@ -260,6 +262,10 @@ impl PreparedInstance {
     /// # Errors
     /// Nonfinite input/output or failure of a declared physical law.
     pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<Point> {
+        self.evaluate_with_charge(bias, gmin, self.charge_mode().available())
+    }
+
+    fn evaluate_with_charge(&self, bias: Bias, gmin: f64, include_charge: bool) -> Result<Point> {
         if ![bias.vbs, bias.vgs, bias.vds, gmin]
             .into_iter()
             .all(f64::is_finite)
@@ -280,7 +286,7 @@ impl PreparedInstance {
             setup: &self.setup,
         }
         .evaluate(bias, gmin, junctions)?;
-        let charge = if self.charge_mode().available() {
+        let charge = if include_charge {
             Some(
                 charges::ChargeModel {
                     model: &self.model,
