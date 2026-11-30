@@ -113,3 +113,20 @@ combinations and 1,704 outputs:
 ```sh
 uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_material.py /path/to/ngspice
 ```
+
+## Size-dependent electrostatics
+
+`Bsim4ModelDefaults::prepare_electrostatics` composes material and thermal
+stages with native depletion, derived NDEP, given-bit dependent K1/K2 and
+VFB/VTH0, short-channel and zero-bias flatband factors, overlap capacitance,
+and polarity/release-specific gate-tunneling constants. Native size-level
+electrostatics are kept separate from occurrence-local layout stress and
+source modifiers. The 4.5.0 lateral depletion length follows its original
+silicon expression; 4.6.4 and 4.7.0 account for oxide permittivity and
+custom material.
+
+Regenerate the 86 independent C witnesses (3,196 outputs) with:
+
+```sh
+uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_electrostatics.py /path/to/ngspice
+```
