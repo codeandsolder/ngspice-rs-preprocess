@@ -8,9 +8,9 @@
 mod size;
 mod size_data;
 
-pub use crate::bsim3_noise::NoiseDensities;
 pub use crate::bsim3_common::nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 pub use crate::bsim3_common::terminal::{TerminalPoint, TerminalStorage};
+pub use crate::bsim3_noise::NoiseDensities;
 
 pub use size::{
     Bsim3V0Bias, Bsim3V0BodyWarning, Bsim3V0ChannelPoint, Bsim3V0ChargePoint, Bsim3V0Diffusion,
