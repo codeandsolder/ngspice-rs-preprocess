@@ -604,10 +604,10 @@ fn symbolic_waveforms_bind_per_instance_and_preserve_bias() -> Result<()> {
                     _ => bail!("unknown symbol {name}"),
                 })
             })?;
-            let Forcing::PiecewiseLinear { knots, repeat } = bound.forcing else {
+            let Forcing::PiecewiseLinear { ref knots, repeat } = bound.forcing else {
                 bail!("unexpected forcing");
             };
-            ensure!(bound.startup.abs() < 1e-15);
+            ensure!(bound.startup()?.abs() < 1e-15);
             if declaration.source == "Vlocal" {
                 ensure!((bound.dc - bias).abs() < 1e-15);
                 assert!(repeat.is_none());

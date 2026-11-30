@@ -44,8 +44,9 @@ struct GateDrain {
     threshold: f64,
 }
 
+/// Qualified absolute-geometry `SIMetrix` level-17 physical model.
 #[derive(Clone, Debug)]
-pub(super) struct RawLevel17Mos {
+pub struct Level17Mos {
     polarity: Polarity,
     core: Vec<(&'static str, f64)>,
     nominal_temperature: Option<f64>,
@@ -125,10 +126,11 @@ fn scalar(
     name: &str,
     default: f64,
     domain: Domain,
+    evaluate: &mut impl FnMut(&str) -> Result<f64>,
 ) -> Result<f64> {
     let value = fields
         .remove(name)
-        .map_or(Ok(default), |raw| parse_spice_constant(&raw))?;
+        .map_or(Ok(default), |raw| evaluate(&raw))?;
     ensure!(domain.contains(value), "invalid level 17 {name}={value}");
     Ok(value)
 }
@@ -170,18 +172,16 @@ fn selected_level(card: &ModelCard) -> Result<Option<f64>> {
         .transpose()
 }
 
-fn raw_level17_model(statement: &str) -> Result<Option<(String, RawLevel17Mos)>> {
+fn raw_level17_model(statement: &str) -> Result<Option<(String, Level17Mos)>> {
     let Some((name, family)) = model_header(statement) else {
         return Ok(None);
     };
-    let polarity = match family.as_str() {
-        "NMOS" => Polarity::N,
-        "PMOS" => Polarity::P,
-        _ => return Ok(None),
-    };
+    if !matches!(family.as_str(), "NMOS" | "PMOS") {
+        return Ok(None);
+    }
     let normalized = normalized_statement(statement);
     let active = model_preprocess_simplis::active_statement_prefix(&normalized).trim();
-    let mut card = parse_model_card(active, 1, &["LEVEL", "VLEVEL"])?;
+    let card = parse_model_card(active, 1, &["LEVEL", "VLEVEL"])?;
     let legacy = card.parameters.iter().any(|field| {
         ["CGDMAX", "CGDMIN", "XG1CGD", "XG2CGD", "VTCGD"]
             .iter()
@@ -191,45 +191,82 @@ fn raw_level17_model(statement: &str) -> Result<Option<(String, RawLevel17Mos)>>
     if !(matches!(candidate, Some(17.)) || matches!(candidate, Some(7.)) && legacy) {
         return Ok(None);
     }
-    let (soa_limits, parameters) = card
-        .parameters
-        .into_iter()
-        .partition(|field| field.name.to_ascii_uppercase().starts_with("LIMIT("));
-    card.parameters = parameters;
-    let mut fields = model_fields(card)?;
-    fields.remove("LEVEL");
-    let core = CORE_FIELDS
-        .iter()
-        .map(|f| Ok((f.name, scalar(&mut fields, f.name, f.default, f.domain)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let nominal_temperature = fields
-        .remove("TNOM")
-        .map(|raw| parse_spice_constant(&raw))
-        .transpose()?;
-    ensure!(
-        nominal_temperature.is_none_or(|t| t > -273.15),
-        "invalid level 17 TNOM"
-    );
-    let rd = scalar(&mut fields, "RD", 0., Domain::Nonnegative)?;
-    let rg = scalar(&mut fields, "RG", 0., Domain::Nonnegative)?;
-    let tc1rd = scalar(&mut fields, "TC1RD", 0., Domain::Any)?;
-    let tc2rd = scalar(&mut fields, "TC2RD", 0., Domain::Any)?;
-    let cgd = GateDrain {
-        min: scalar(&mut fields, "CGDMIN", 0., Domain::Nonnegative)?,
-        max: scalar(&mut fields, "CGDMAX", 0., Domain::Nonnegative)?,
-        gradient_min: scalar(&mut fields, "XG1CGD", 1., Domain::Any)?,
-        gradient_max: scalar(&mut fields, "XG2CGD", 1., Domain::Any)?,
-        threshold: scalar(&mut fields, "VTCGD", 0., Domain::Any)?,
-    };
-    ensure!(
-        fields.is_empty(),
-        "unsupported level 17 parameters: {:?}",
-        fields.keys().collect::<Vec<_>>()
-    );
-
     Ok(Some((
         name,
-        RawLevel17Mos {
+        Level17Mos::from_selected_card(card, "", parse_spice_constant)?,
+    )))
+}
+
+impl Level17Mos {
+    /// Prepare a model selected by the source dialect, not its emitted native level.
+    /// The caller resolves scalar fields in the declaration's lexical context.
+    ///
+    /// # Errors
+    /// Invalid polarity, unsupported fields, or unresolved/invalid coefficients.
+    pub fn from_selected_card(
+        mut card: ModelCard,
+        native_name: &str,
+        mut evaluate: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<Self> {
+        let polarity = match card.family.to_ascii_uppercase().as_str() {
+            "NMOS" => Polarity::N,
+            "PMOS" => Polarity::P,
+            _ => bail!("level 17 requires MOS polarity"),
+        };
+        let (soa_limits, parameters) = card
+            .parameters
+            .into_iter()
+            .partition(|field| field.name.to_ascii_uppercase().starts_with("LIMIT("));
+        card.parameters = parameters;
+        let mut fields = model_fields(card)?;
+        fields.remove("LEVEL");
+        let core = CORE_FIELDS
+            .iter()
+            .map(|f| {
+                Ok((
+                    f.name,
+                    scalar(&mut fields, f.name, f.default, f.domain, &mut evaluate)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let nominal_temperature = fields
+            .remove("TNOM")
+            .map(|raw| evaluate(&raw))
+            .transpose()?;
+        ensure!(
+            nominal_temperature.is_none_or(|t| t > -273.15),
+            "invalid level 17 TNOM"
+        );
+        let rd = scalar(&mut fields, "RD", 0., Domain::Nonnegative, &mut evaluate)?;
+        let rg = scalar(&mut fields, "RG", 0., Domain::Nonnegative, &mut evaluate)?;
+        let tc1rd = scalar(&mut fields, "TC1RD", 0., Domain::Any, &mut evaluate)?;
+        let tc2rd = scalar(&mut fields, "TC2RD", 0., Domain::Any, &mut evaluate)?;
+        let cgd = GateDrain {
+            min: scalar(
+                &mut fields,
+                "CGDMIN",
+                0.,
+                Domain::Nonnegative,
+                &mut evaluate,
+            )?,
+            max: scalar(
+                &mut fields,
+                "CGDMAX",
+                0.,
+                Domain::Nonnegative,
+                &mut evaluate,
+            )?,
+            gradient_min: scalar(&mut fields, "XG1CGD", 1., Domain::Any, &mut evaluate)?,
+            gradient_max: scalar(&mut fields, "XG2CGD", 1., Domain::Any, &mut evaluate)?,
+            threshold: scalar(&mut fields, "VTCGD", 0., Domain::Any, &mut evaluate)?,
+        };
+        ensure!(
+            fields.is_empty(),
+            "unsupported level 17 parameters: {:?}",
+            fields.keys().collect::<Vec<_>>()
+        );
+
+        Ok(Self {
             polarity,
             core,
             nominal_temperature,
@@ -239,11 +276,37 @@ fn raw_level17_model(statement: &str) -> Result<Option<(String, RawLevel17Mos)>>
             tc2rd,
             cgd,
             soa_limits,
-            native_name: String::new(),
-            resistance_name: String::new(),
+            native_name: native_name.to_owned(),
+            resistance_name: format!("{native_name}_RD"),
             lexical: false,
-        },
-    )))
+        })
+    }
+
+    /// Emit the intrinsic channel and extrinsic resistance model declarations.
+    ///
+    /// # Errors
+    /// Invalid advisory SOA metadata.
+    pub fn declarations(&self, source_name: &str) -> Result<String> {
+        emit_level17_core_model(source_name, self)
+    }
+
+    /// Lower an occurrence using the caller's bound scalar context and a unique stem.
+    ///
+    /// # Errors
+    /// Invalid terminals, unsupported instance fields, or unresolved coefficients.
+    pub fn lower_occurrence(
+        &self,
+        statement: &str,
+        stem: &str,
+        evaluate: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<Translation> {
+        let tokens = statement_tokens(statement)?;
+        ensure!(
+            tokens.len() >= 6 && tokens[0].starts_with(['M', 'm']),
+            "invalid level 17 occurrence"
+        );
+        lower_bound_instance(statement, &tokens, self, stem, evaluate)
+    }
 }
 
 fn write_scalar(output: &mut String, name: &str, value: f64) -> Result<()> {
@@ -251,7 +314,7 @@ fn write_scalar(output: &mut String, name: &str, value: f64) -> Result<()> {
     write_number(output, value)
 }
 
-pub(super) fn emit_level17_core_model(name: &str, model: &RawLevel17Mos) -> Result<String> {
+pub(super) fn emit_level17_core_model(name: &str, model: &Level17Mos) -> Result<String> {
     let mut output = String::new();
     for limit in &model.soa_limits {
         let value = limit
@@ -327,7 +390,7 @@ struct Instance {
 }
 
 impl Instance {
-    fn parse(tail: &str) -> Result<Self> {
+    fn parse(tail: &str, mut evaluate: impl FnMut(&str) -> Result<f64>) -> Result<Self> {
         let mut result = Self::default();
         let mut seen = std::collections::BTreeSet::new();
         for field in instance_fields(tail, 3)? {
@@ -338,7 +401,7 @@ impl Instance {
             );
             match name.as_str() {
                 "M" | "TEMP" => {
-                    let value = parse_spice_constant(
+                    let value = evaluate(
                         &field
                             .expression
                             .context("missing level 17 instance value")?,
@@ -357,13 +420,9 @@ impl Instance {
                 }
                 "IC" => {
                     let raw = field.expression.context("missing level 17 IC")?;
-                    let values = raw
-                        .trim()
-                        .trim_start_matches('(')
-                        .trim_end_matches(')')
-                        .split(|c: char| c == ',' || c.is_ascii_whitespace())
-                        .filter(|v| !v.is_empty())
-                        .map(parse_spice_constant)
+                    let values = model_normalize_ngspice::model_card::instance_vector_fields(&raw)?
+                        .into_iter()
+                        .map(&mut evaluate)
                         .collect::<Result<Vec<_>>>()?;
                     ensure!(
                         (1..=3).contains(&values.len()),
@@ -427,15 +486,30 @@ pub(super) fn translate_level17_mos(
     let Some(model) = scope.lookup(&tokens[5].to_ascii_uppercase()) else {
         return Ok(None);
     };
-    let instance = Instance::parse(instance_tail(&normalized))?;
-    for node in &tokens[1..5] {
-        validate_node(node)?;
-    }
     let stem = format!(
         "{}I_{}",
         scope.prefix,
         super::escaped_device_stem(&name.to_ascii_uppercase())
     );
+    Ok(Some(model.lower_occurrence(
+        &normalized,
+        &stem,
+        parse_spice_constant,
+    )?))
+}
+
+fn lower_bound_instance(
+    statement: &str,
+    tokens: &[String],
+    model: &Level17Mos,
+    stem: &str,
+    evaluate: impl FnMut(&str) -> Result<f64>,
+) -> Result<Translation> {
+    let name = &tokens[0];
+    let instance = Instance::parse(instance_tail(statement), evaluate)?;
+    for node in &tokens[1..5] {
+        validate_node(node)?;
+    }
     let drain = if model.rd == 0. {
         tokens[1].clone()
     } else {
@@ -501,10 +575,10 @@ pub(super) fn translate_level17_mos(
         write_number(&mut output, instance.multiplier.unwrap_or(1.))?;
         output.push_str("'\n");
     }
-    Ok(Some(Translation {
+    Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::SimetrixMosfetLevel17,
-    }))
+    })
 }
 
 /// Electrical model lookup in the source lexical scope. Non-level-17
@@ -514,7 +588,7 @@ pub(super) struct Scope<'a> {
     prefix: &'a str,
     path: String,
     parent: Option<&'a Self>,
-    declarations: BTreeMap<String, Option<RawLevel17Mos>>,
+    declarations: BTreeMap<String, Option<Level17Mos>>,
 }
 
 impl<'a> Scope<'a> {
@@ -593,7 +667,7 @@ impl<'a> Scope<'a> {
         Ok(result)
     }
 
-    fn bind(&self, name: &str, statement: &str) -> Result<Option<RawLevel17Mos>> {
+    fn bind(&self, name: &str, statement: &str) -> Result<Option<Level17Mos>> {
         let Some((_, mut model)) = raw_level17_model(statement)? else {
             return Ok(None);
         };
@@ -608,14 +682,14 @@ impl<'a> Scope<'a> {
         Ok(Some(model))
     }
 
-    fn lookup(&self, name: &str) -> Option<&RawLevel17Mos> {
+    fn lookup(&self, name: &str) -> Option<&Level17Mos> {
         self.declarations.get(name).map_or_else(
             || self.parent.and_then(|parent| parent.lookup(name)),
             Option::as_ref,
         )
     }
 
-    pub(super) fn declared(&self, name: &str) -> Option<&RawLevel17Mos> {
+    pub(super) fn declared(&self, name: &str) -> Option<&Level17Mos> {
         self.declarations.get(name).and_then(Option::as_ref)
     }
 

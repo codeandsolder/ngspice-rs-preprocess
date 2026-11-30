@@ -4,7 +4,7 @@ The native Berkeley v3.3 constitutive equations and setup stages are being moved
 
 `ModelSetup` owns the model check state and prepares immutable occurrences that share the defaulted model and temperature tables. The combined physical point evaluates DC and charge at the same normalized intrinsic bias. No numerical history, node numbering, limiting or load matrix is part of this producer module. Native quasi-static CAPMOD 0–3 and native ACM 0 use this physical producer; the separately selected HSPICE junction policy composes the same channel. The prepared producer is the sole BSIM3 constitutive implementation; the consumer owns solver state and integration.
 
-The common model-kernel ABI assembles the physical residual and charge, source/drain exchange and explicit series branches. Native consumer migration, NQS and older revision implementations remain distinct work; source families retain their exact qualified identities.
+The common model-kernel ABI assembles the physical residual and charge, source/drain exchange and explicit series branches. Native consumer binding of the augmented NQS law and older revision implementations remain distinct work; source families retain their exact qualified identities.
 
 Terminal assembly now gives physical D/G/S/B currents, stored charges and conservative analytic Jacobians, including source/drain exchange and multiplicity. A finite-difference terminal witness exposed a native CTM derivative bug: for negative `T0`, `VdseffCV = VdsatCV * T4`, and the body derivative must contain `dT0_dVb * (T4 - T5)`, not the original `dT0_dVb * (1 - T5)`. The corrected term leaves charge and DC unchanged. Native witnesses compare charge and the six unaffected intrinsic capacitance entries; the affected body/source columns are checked against the constitutive law independently. Other native derivative discrepancies near the body-bias smoothing clamp still require qualification before common ABI admission. The native oracle writes a real deck file, avoiding ngspice's stdin title consumption; verifies the applied intrinsic bias when no series nodes intervene.
 
@@ -12,7 +12,7 @@ The body-potential clamp now selects its exact algebraic branch instead of a can
 
 ## Common quasi-static ABI
 
-`model_kernel_bsim::bsim3v33::artifact` uses the common ABI v6 electrical F/Q/J interface. It shares the existing BSIM series-node layout and two-terminal stamping helper. The artifact captures the occurrence's prior model-check state; a successful reference preparation commits the context only after descriptor validation. Candidate preparation reuses immutable defaults, recomputes temperature state, and binds only explicitly supplied numeric instance fields. Omitted values remain omitted. A series-conductance zero crossing requires rebinding the artifact, rather than silently changing its row count. Compilation explicitly selects a required storage capability; unsupported selectors and NQS may retain valid DC. Noise capability is unavailable for undefined noise selectors. Native solver limiting, initialization and history stay in the consumer.
+`model_kernel_bsim::bsim3v33::artifact` uses the common ABI v6 generalized F/Q/J interface. It shares the existing BSIM series-node layout and two-terminal stamping helper. The artifact captures the occurrence's prior model-check state; a successful reference preparation commits the context only after descriptor validation. Candidate preparation reuses immutable defaults, recomputes temperature state, and binds only explicitly supplied numeric instance fields. Omitted values remain omitted. A series-conductance zero crossing requires rebinding the artifact, rather than silently changing its row count. Compilation explicitly selects a required storage capability; unsupported selectors may retain valid DC, while dynamic NQS admission adds the internal coordinate only when required. Noise capability is unavailable for undefined noise selectors. Native solver limiting, initialization and history stay in the consumer.
 
 Four artifact tests verify A/B/A candidate isolation, layout edits, both polarities/directions across all four series shapes, and all six noise-mode generator/parallel/frequency laws. Independent fixtures contain 256 actual native DC/AC terminal excitation witnesses and 64 intrinsic charge derivative matrices from separate native OP perturbations. The latter record both native AC C and independently differentiated stored Q. Native AC residuals at the measured native coordinates are compared with the explicitly derived correction from dQ/dV minus the original AC C; every physical C entry is also compared directly to the independent derivative. This exposes upstream derivative discrepancies instead of tuning the AC tolerance to absorb them. The generator is in `.github/scripts/generate_bsim3v33_oracle.py`; provide the ngspice 47 binary as its first argument, and for the C-V companion supply the first fixture as its second argument. Native solver consumer migration, transient/noise references and other charge modes/revisions are separate remaining qualification work.
 
@@ -38,10 +38,10 @@ second evaluation to recover observations.
 ### Static-only capability
 
 The native DC equations are valid independently of unsupported
-CAPMOD selectors, disabled XPART and NQS storage laws. Compilation requires an explicit
+CAPMOD selectors, disabled XPART and NQS storage requirements. Compilation requires an explicit
 `ChargeRequirement`: `QuasiStatic` rejects those selectors transactionally;
 `StaticAllowed` publishes the same DC law with `Capability::Unavailable`
-for charge and noise. The native observation and terminal sample represent
+for charge and noise in non-quasi-static or unavailable modes. `Dynamic` admits the qualified NQS law with its separate layout and AC policy. The native observation and terminal sample represent
 missing storage with `None`; unavailable ABI buffers remain NaN, not fabricated
 zero capacitance. Mode selectors are structural and immutable across numeric
 candidate preparation. The shared DC/junction evaluation is still performed
@@ -64,8 +64,9 @@ effective-body coordinate. Earlier BSIM1/2 kernels use the same
 differentiator. CAPMOD 0/1/2 select constant, abrupt, and smooth overlap
 laws respectively, and all four charge laws share terminal/junction assembly.
 Negative XPART disables the storage law (explicit static-only capability);
-unsupported CAPMOD and NQS selectors remain static-only or rejected when
-quasi-static storage is required.
+unsupported CAPMOD selectors remain static-only or rejected when
+storage is required. NQS is a distinct dynamic admission, never substituted
+for quasi-static storage.
 
 Independent finite differences exercise 2,160 operating points across all
 nine CAPMOD/XPART combinations, both polarities and signed drain biases,
@@ -91,17 +92,103 @@ Native CAPMOD 0–2 transient qualification compares 504 ramp samples against
 physical F + Jq·dV/dt. All 1,728 independent noise spectra (six NOIMOD values,
 three CAPMOD values, three XPART regimes, two temperatures, both polarities,
 four signed drain biases and two frequencies) pass. All four series layouts
-are covered for each native quasi-static CAPMOD. The complete BSIM3 artifact
-suite passes 14 tests.
+are covered for each native quasi-static CAPMOD. The BSIM3 artifact suite retains the independent quasi-static tests alongside
+the NQS qualification below.
+
+### NQS qualification witnesses
+
+`bsim3v33-nqs-ac-ngspice47.txt` is generated independently with
+`.github/scripts/generate_bsim3v33_nqs_oracle.py`, using the native ngspice-47
+executable. The matrix contains all four NQSMOD/ACNQSMOD combinations,
+NMOS/PMOS, forward/inverse drain bias, four independent terminal excitations,
+and 1 MHz, 1 GHz and 1 THz frequencies. These are supply currents with the
+same sign convention as the existing DC/AC fixture, not intrinsic C asks.
+
+The native `b3ld.c` charge-deficit equation uses
+`qcheq = -(qbulk + qgate)` from the mode-selected intrinsic charge before
+overlap adjustment. Evaluate this quantity and its independent voltage
+derivatives directly from the mobile-channel law, before adding the
+mutually cancelling depletion and accumulation charges. This preserves
+weak-inversion values and derivatives even when the channel charge is
+many orders of magnitude smaller than the gate and bulk charges. CTM
+uses the same differentiated partition polynomials as CAPMOD=2 with its
+own thickness and overdrive; the differentiated denominator includes the
+native regularization term. Both mobile-terminal gradients come from the
+partition law. No conservation tolerance is weakened. In model-normalized coordinates, with `z = qdef * 1e-9`,
+the state residual is `rate*z + d(z-qcheq)/dt`, where
+`rate = abs(tconst*qcheq) + 16*u0temp*vtm/leffCV^2`. The terminal relaxation
+currents are `rate*z` times drain and source partition fractions and minus
+that current at the gate. The source/drain fractions sum to one; use the
+intrinsic drain fraction in forward mode and intrinsic source fraction in
+inverse mode. Native small-charge fallback is selected at
+`abs(qcheq) <= 1e-5*CoxWL` (XPART below/equal/above 0.5 selects 0.4/0.5/0).
+When transient NQS is enabled, terminal stored charge retains overlap and
+junction storage rather than duplicating the equilibrating channel charge.
+
+`b3acld.c` with ACNQSMOD enabled instead filters channel conductances and
+intrinsic drain/source charge response by `1/(1+j*omega/rate)` and reconstructs
+the gate response using the unfiltered bulk response. This must not be
+substituted by the transient charge-deficit equation alone. The raw native AC fixture is kept distinct from the physically conservative
+comparison described below.
+
+The first-order augmented evaluator uses physical signed deficit coordinates
+(`1e-9 C` per unit), one state per instance and multiplicity on the entire
+residual, including the state row. All 48 CAPMOD/XPART/polarity/orientation
+combinations pass independent finite differences and conservation checks.
+The 192 AC cases pass after correcting two measured native stamp defects:
+the already documented CTM raw charge derivative discrepancy, and the
+opposite imaginary body-transconductance signs in `b3acld.c`'s drain/body
+and source/body entries. The latter violates voltage-reference invariance;
+the correction uses native `@m1[gmbs]` and the relaxation pole measured from
+complex `v(m1#charge)`, independently of the Rust model. Raw AC witnesses
+are preserved. The correction generator records native pole, drain fraction,
+body transconductance and independent dQ/dV minus raw capacitance.
+The transient generator additionally captures 672 samples across 96 native
+ramps, including the internal charge node and all four terminal currents.
+
+### Prepared NQS admission and solver boundary
+
+`ChargeRequirement::Dynamic` admits CAPMOD 0–3, nonnegative XPART and both
+NQS selectors. `ChargeMode::available` denotes the existing quasi-static
+contract; `dynamic_available`, `transient_nqs`, and `ac_nqs` describe the
+new distinct capabilities. The ordinary `StaticAllowed` compilation still
+makes unported analyses explicitly unavailable. An NQSMOD=1 dynamic artifact
+appends exactly one hidden `Internal` equation named `charge_deficit` after
+all series nodes. `Bsim3V33Metadata::deficit_row` reports its ordinal; it is
+not a voltage node, is scaled by 1e-9 C/unit, and starts at zero at DC.
+The output includes the state row's residual and storage and cross-derivatives;
+electrical KCL and charge conservation exclude that row, but electrical
+reference invariance includes it. Typed observations retain the same native
+DC/equilibrium charge evaluation, not a second point or the terminal history.
+
+The shared optional `ac::AcKernel` contract accepts frequency in rad/s and
+fills the complete complex matrix (including series nodes and hidden state).
+For NQSMOD=1/ACNQSMOD=0 this is the augmented G+jωC linearization at zero
+deficit; elimination produces the independently qualified relaxation response.
+For ACNQSMOD=1, use the frequency-specific channel response and pin the
+otherwise present deficit row independently (real diagonal = multiplicity).
+For ACNQSMOD-only occurrences the transient F/Q/J remains genuinely QS.
+The conductive branch is scaled directly at AC rather than subtracting nearly
+identical channel conductances at high frequency. Native series branches
+remain instantaneous and separate. The prepared-lane and standalone AC
+paths use the same validated interface without candidate re-preparation.
+
+Independent trapezoid integration of the augmented state passes all 672
+native transient samples (96 ramps, capmod 0–3, xpart 0/0.5/1, 0/85 °C,
+both polarities and conduction modes). Terminal current comparisons use
+F + dQ/dV·dV/dt and the independently integrated deficit, not the measured
+native state as input. All 32 combinations of series topology, polarity and
+NQS selectors also pass full prepared Jacobian checks and complex AC state
+elimination checks in both directions. Noise and higher-order Taylor are
+not declared for NQS; no substitution of frequency-domain capacitance for
+history is permitted. Solver binding, exact Taylor state coefficients, and
+associated lifecycle/integration tests are separately tracked work.
 
 ### Exact physical time series
 
 The prepared ABI exposes degrees 0–64 for every supported quasi-static
 CAPMOD. DC electrostatics, geometry, transport, junctions and storage use the
-same scalar abstraction as the ordinary point. The physical derivative path
-uses direct bulk charge slopes and conservative terminal redistribution,
-including the epsilon-regularized CAPMOD 3 partition; the reference Newton
-and AC derivative conventions are retained in ordinary points. The smoothed
+same scalar abstraction as the ordinary point. The physical derivative path uses direct bulk and mobile charge slopes and conservative terminal redistribution, including the shared epsilon-regularized partition. The reference Newton DC conventions are retained in ordinary points. The smoothed
 drain-voltage difference and SCBE correction use cancellation-resistant
 expressions in the physical germ. The ABI checks conservation and finiteness
 at every degree and returns only executed physical guard sites. NQS and
@@ -113,7 +200,7 @@ both polarities, all split series layouts and multiple candidate temperatures.
 See [prepared Taylor evaluation](prepared-taylor.md) for the coefficient and
 guard contracts.
 
-Scalar release throughput was measured against the pre-refactor producer
+Before the NQS reconciliation, scalar release throughput was measured against the pre-refactor producer
 on 663,552 terminal evaluations (five interleaved pairs pinned to one CPU).
 Median instructions were 6.436 billion before and 6.704 billion after
 (+4.15%); median task-clock was 1230.32 ms and 1327.65 ms (+7.91%). The

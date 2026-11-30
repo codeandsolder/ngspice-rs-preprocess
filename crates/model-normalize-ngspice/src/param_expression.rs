@@ -9,7 +9,9 @@ use crate::native_scalar::{BinaryOp, ConditionalChain, Function, UnaryOp};
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 mod rational;
-pub(crate) use rational::coefficients as rational_coefficients;
+pub(crate) use rational::{
+    MAX_DEGREE as MAX_RATIONAL_DEGREE, coefficients as rational_coefficients,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
@@ -186,6 +188,21 @@ fn percent_literal(raw: &str, start: usize, percent: usize) -> Result<(String, u
         format!("{whole}.{fraction}e-2")
     };
     Ok((number, end))
+}
+
+/// Parse an entire runtime numeric field, including the percent suffix,
+/// without admitting an expression or a free parameter.
+pub(crate) fn parse_ltspice_numeric_field(raw: &str) -> Result<f64> {
+    let (sign, number) = raw.strip_prefix('-').map_or_else(
+        || (1., raw.strip_prefix('+').unwrap_or(raw)),
+        |number| (-1., number),
+    );
+    let Some(percent) = number.find('%') else {
+        return parse_spice_constant(raw);
+    };
+    let (lowered, end) = percent_literal(number, 0, percent)?;
+    ensure!(end == number.len(), "invalid numeric percent field {raw}");
+    Ok(sign * parse_spice_constant(&lowered)?)
 }
 
 fn single_token(

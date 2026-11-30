@@ -13,6 +13,7 @@ description = "Unified SPICE source preparation interface"
 workspace = true
 
 [dependencies]
+model-prepare-mos.workspace = true
 model-analysis-plan.workspace = true
 model-statistics.workspace = true
 anyhow = "1"

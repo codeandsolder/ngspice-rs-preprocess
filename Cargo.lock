@@ -223,6 +223,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-kernel-mextram"
+version = "0.1.0"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
 dependencies = [
@@ -236,10 +243,25 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "model-kernel-ekv",
+ "model-kernel-mextram",
  "model-preprocess-command",
  "regex",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "model-prepare-mos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "model-compact-intrinsic",
+ "model-kernel-api",
+ "model-kernel-bsim",
+ "model-normalize-ngspice",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -274,6 +296,7 @@ dependencies = [
  "model-kernel-bsim",
  "model-kernel-diode",
  "model-normalize-ngspice",
+ "model-prepare-mos",
  "model-preprocess-command",
  "serde",
  "serde_json",
@@ -316,6 +339,7 @@ dependencies = [
  "model-import-ltspice",
  "model-kernel-diode",
  "model-normalize-ngspice",
+ "model-prepare-mos",
  "model-preprocess-command",
  "model-preprocess-simplis",
  "model-statistics",

@@ -630,3 +630,169 @@ fn executed_guard_trace_is_one_sided_and_reusable_across_tiles() -> Result<()> {
     assert!(buffer.point().guards.records().is_empty());
     Ok(())
 }
+
+#[derive(Clone, Copy, Debug)]
+enum AcProbe {
+    Correct,
+    Unavailable,
+    Zero,
+    Incomplete,
+    Nonconserving,
+    Nongauge,
+}
+
+impl Kernel for AcProbe {
+    type Prepared = f64;
+
+    fn prepare(&self, values: &[f64], ambient: f64) -> Result<f64> {
+        Linear.prepare(values, ambient)
+    }
+
+    fn evaluate(&self, prepared: &f64, x: &[f64], out: &mut Point<'_>) -> Result<()> {
+        Linear.evaluate(prepared, x, out)
+    }
+}
+
+impl model_kernel_api::ac::AcKernel for AcProbe {
+    fn ac_capability(&self) -> Capability {
+        match self {
+            Self::Unavailable => Capability::Unavailable,
+            Self::Zero => Capability::Zero,
+            _ => Capability::Computed,
+        }
+    }
+
+    fn evaluate_ac(
+        &self,
+        g: &f64,
+        _: &[f64],
+        omega: f64,
+        out: &mut model_kernel_api::ac::AcPoint<'_>,
+    ) -> Result<()> {
+        // A frequency response unlike G+jωC, including a thermal row.
+        if matches!(self, Self::Unavailable | Self::Zero) {
+            return Err(Error::Unsupported("must not execute"));
+        }
+        if matches!(self, Self::Incomplete) {
+            return Ok(());
+        }
+        let h = g / (1. + omega * omega);
+        out.real
+            .copy_from_slice(&[h, -h, 0., -h, h, 0., 0., 0., 1.]);
+        out.imaginary.copy_from_slice(&[
+            -h * omega,
+            h * omega,
+            0.,
+            h * omega,
+            -h * omega,
+            0.,
+            0.,
+            0.,
+            omega,
+        ]);
+        if matches!(self, Self::Nonconserving) {
+            out.imaginary[0] += 1.;
+        }
+        if matches!(self, Self::Nongauge) {
+            out.real[6] += 1.;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn frequency_domain_contract_preserves_identity_capability_and_lane_ownership() -> Result<()> {
+    use model_kernel_api::ac::AcPoint;
+    let artifact = Artifact::new(descriptor(), AcProbe::Correct)?;
+    let foreign = Artifact::new(descriptor(), AcProbe::Correct)?;
+    let candidate = artifact.prepare(&[2.], 300.)?;
+    let x = [2., 1., 310.];
+    let mut real = [0.; 9];
+    let mut imaginary = [0.; 9];
+    let mut out = AcPoint {
+        real: &mut real,
+        imaginary: &mut imaginary,
+    };
+    assert_eq!(
+        foreign.evaluate_ac(&candidate, &x, 2., &mut out),
+        Err(Error::ForeignArtifact)
+    );
+    assert!(matches!(
+        artifact.evaluate_ac(&candidate, &x[..2], 2., &mut out),
+        Err(Error::Shape(_))
+    ));
+    assert!(matches!(
+        artifact.evaluate_ac(&candidate, &x, f64::INFINITY, &mut out),
+        Err(Error::Domain(_))
+    ));
+    assert!(matches!(
+        artifact.evaluate_ac(&candidate, &x, -1., &mut out),
+        Err(Error::Domain(_))
+    ));
+    assert!(matches!(
+        artifact.evaluate_ac(&candidate, &[f64::NAN, 1., 310.], 2., &mut out),
+        Err(Error::Domain(_))
+    ));
+    assert!(matches!(
+        artifact.evaluate_ac(
+            &candidate,
+            &x,
+            2.,
+            &mut AcPoint {
+                real: &mut [0.; 8],
+                imaginary: &mut [0.; 9]
+            }
+        ),
+        Err(Error::Shape(_))
+    ));
+    artifact.evaluate_ac(&candidate, &x, 2., &mut out)?;
+    let expected_real = real;
+    let expected_imaginary = imaginary;
+    let tile = PreparedTile::from_prepared(&artifact, vec![candidate])?;
+    let mut out = AcPoint {
+        real: &mut real,
+        imaginary: &mut imaginary,
+    };
+    assert!(matches!(
+        tile.evaluate_lane_ac(1, &x, 2., &mut out),
+        Err(Error::Shape(_))
+    ));
+    tile.evaluate_lane_ac(0, &x, 2., &mut out)?;
+    assert_eq!(real, expected_real);
+    assert_eq!(imaginary, expected_imaginary);
+    for (probe, expected) in [
+        (
+            AcProbe::Unavailable,
+            Err(Error::Unsupported("frequency-domain admittance")),
+        ),
+        (AcProbe::Zero, Ok(())),
+        (
+            AcProbe::Incomplete,
+            Err(Error::Domain("incomplete AC admittance".into())),
+        ),
+        (AcProbe::Nonconserving, Err(Error::Conservation)),
+        (AcProbe::Nongauge, Err(Error::Conservation)),
+    ] {
+        let model = Artifact::new(descriptor(), probe)?;
+        let prepared = model.prepare(&[2.], 300.)?;
+        real.fill(42.);
+        imaginary.fill(42.);
+        assert_eq!(
+            model.evaluate_ac(
+                &prepared,
+                &x,
+                2.,
+                &mut AcPoint {
+                    real: &mut real,
+                    imaginary: &mut imaginary
+                }
+            ),
+            expected
+        );
+        if matches!(probe, AcProbe::Zero) {
+            assert_eq!(real, [0.; 9]);
+            assert_eq!(imaginary, [0.; 9]);
+        }
+    }
+    Ok(())
+}

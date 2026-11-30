@@ -11,14 +11,14 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared};
 use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_policy};
-use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+use model_normalize_ngspice::model_card::parse_spice_constant;
+use model_prepare_mos::{
+    HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
+};
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
     DialectContext, ScopedStatement,
-    model_mapping::{
-        DeviceConfiguration, HspiceBsim3Junctions, HspiceBsim3OccurrenceOptions,
-        HspiceJunctionSourceOptions, MappingTable,
-    },
+    model_mapping::{DeviceConfiguration, MappingTable},
 };
 
 fn junctions(card: &str) -> Result<HspiceBsim3Junctions> {
@@ -41,6 +41,7 @@ fn junctions(card: &str) -> Result<HspiceBsim3Junctions> {
     mapping
         .select_card(&source[1], &[], &WorkBudget::default())?
         .context("selected model")?
+        .hspice_mos_model()?
         .bind_hspice_bsim3_junctions(
             HspiceJunctionSourceOptions {
                 nominal_temperature_k: 300.15,
@@ -403,4 +404,16 @@ fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
         Err(model_kernel_api::Error::Unsupported(_))
     ));
     Ok(())
+}
+
+fn instance_fields(
+    input: &str,
+    vector_width: usize,
+) -> Result<Vec<model_prepare_mos::MosParameter>> {
+    Ok(
+        model_normalize_ngspice::model_card::instance_fields(input, vector_width)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    )
 }

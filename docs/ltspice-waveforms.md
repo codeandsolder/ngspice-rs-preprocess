@@ -1,0 +1,147 @@
+# LTspice independent-source data resources
+
+PWL data can be declared with inline coordinate groups or `FILE=path` (quote
+paths containing spaces). A sequence may combine both, without resetting
+the previous time when reading a subsequent group. For example:
+
+```spice
+Vdrive out 0 PWL TIME_SCALE_FACTOR=2 VALUE_SCALE_FACTOR=3 FILE="wave data.txt" (+1u 0)
+```
+
+Data paths are resolved relative to the simulation root, not to the location
+of an included source card. This distinction was verified with conflicting
+same-named sample files at the root and include directory in LTspice 24.0.12.
+The source session captures each canonical resource once. Circuit text and
+raw data share that original snapshot, but the optional circuit transformation
+does not run on the data view. Both original and transformed retained bytes
+are charged to the request's admitted-byte budget, and each resource reference
+consumes a source visit.
+
+The file grammar accepts numeric coordinate pairs delimited by whitespace,
+commas or parentheses, including multiple pairs per line and engineering
+suffixes (including percent). A leading plus on a time field denotes a
+relative coordinate. Semicolon and asterisk terminate the coordinate stream;
+they do not start a comment whose following lines resume the sequence.
+Incomplete pairs and nonnumeric data are diagnostic. LTspice 24.0.12 rejects
+a UTF-8 BOM, headers, NaN and out-of-order time coordinates. A duplicate
+time uses the same averaging law as inline PWL.
+
+The normalizer retains the original device, explicit DC bias and occurrence
+scope. It lowers closed data to a self-contained native waveform when exactly
+representable; otherwise it emits mandatory prepared waveform metadata.
+Relative time accumulation, parameter-dependent scales and inline expressions
+are bound together with the existing PWL contract. The file is not reopened
+during simulation. Native provenance contains a `source_graph.data_sources`
+entry for each reference, with canonical data path and circuit source origin.
+
+Structured repeat and trigger declarations require typed execution;
+the native placeholder is not an executable equivalent.
+
+## Analysis-dependent EXP timing
+
+LTspice 24.0.12 synthetic voltage and current source tests distinguish omitted
+rise delay from explicit zero and establish an integration cap dependent
+time scale, delta = maximum transient step / 1000:
+
+| Maximum step | Default time constant |
+|---:|---:|
+| 1 ns | 1 ps |
+| 10 ns | 10 ps |
+| 20 ns | 20 ps |
+| 100 ns | 100 ps |
+
+With no explicit integration cap, the bound LTspice transient policy sets
+the maximum step to Tstop/1024; the plotting interval is irrelevant.
+Omitted rise delay is delta, explicit zero is zero, omitted or zero rise
+and fall time constants use delta, and omitted or zero fall delay uses
+rise delay + delta. Explicit signed delays remain independent transitions.
+Negative time constants remain diagnostic pending qualification.
+
+Occurrence binding produces a numeric deferred exponential law, with no
+source-expression evaluation during simulation. The consumer calls
+`ResolvedWaveform::bind_transient` with the actual analysis maximum step;
+the resulting concrete exponential has an independently computed startup.
+DC-only evaluation instead uses zero default timing, including the exact
+zero-time-constant limit (a transition strictly after its delay). Explicit
+DC bias remains independent of transient startup. For example, with a 20 ns
+cap, EXP(1 3 -10p 0 1u 20n) has 1.786938680574733 V at time zero,
+whereas its DC-only value is 3 V. With explicit DC 7, transient startup
+is unchanged. Manifest v17 requires a consumer that understands deferred
+timing; the placeholder source is not a valid transient substitute.
+
+
+## Structured repeat programs
+
+`REPEAT FOR count ... ENDREPEAT` and `REPEAT FOREVER ... ENDREPEAT`
+are parsed as nested coordinate sections. Repeat counts and coordinate
+expressions bind in the actual occurrence, and file-backed groups use the
+same admitted snapshot and relative-time rules as inline groups. Finite
+counts truncate toward zero and must be positive. The compiler shares each
+repeated body; it never allocates a point list proportional to the repeat
+count. The `PwlProgram` provides logical knot indexing, time lower-bound
+queries, neighboring sided intervals and evaluation. Event queries are
+fallible: invalid references or indistinguishable floating-point event times
+are diagnosed rather than silently skipping a transition.
+
+Repeat collisions differ from ordinary flat PWL averaging. Independent
+LTspice 24.0.12 synthetic traces show that an open repeat frame retains its
+logical start index before coalescing; nested closure translates that
+frame's current suffix using its current predecessor, then coalesces
+adjacent equal coordinates across the accumulated stream. A child sharing
+its enclosing frame's logical start has a zero placement origin, including
+when earlier duplicate coalescing has made the two indices equal. Cumulative
+logical indices and a coalesced-prefix boundary limit normalization to the
+changed suffix. The untranslated
+copy preserves the first ordinate of each duplicate group, whereas the
+original preserves the last; a coincident boundary at nonzero repeat
+origin can materialize a second pass. This affects earlier coordinates
+when nested closure changes outer logical indices. Unbounded sections
+terminate following syntax, including the vendor's nested unbounded
+boundary case where only the first two passes remain. Zero-duration
+repeats and finite suffixes have separately measured behavior. See
+`tests/fixtures/ltspice/repeat-witnesses.tsv`,
+`repeat-random-witnesses.tsv` and `repeat-holdout-witnesses.tsv` in the
+preprocessor crate: 56 targeted, 35 randomized and 57 holdout/minimized
+independent reference decks, evaluated with both event sides at the
+recorded sampling times. A separate nested count of 1e9 times 1000 represents
+2,001,000,000,001 logical knots in fewer than 32 stored nodes.
+
+The shared LTspice decimal literal conversion requires separate
+qualification ([#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137)).
+For example, the vendor converts `0.3` differently from correctly rounded
+binary64 parsing, affecting coincident relative/absolute coordinates.
+Until that conversion is qualified, ambiguous decreasing coordinates remain
+diagnostic; no arbitrary time tolerance is applied.
+
+## Runtime trigger control
+
+`TRIGGER expression` and `TRIGGER=expression` wrap any of the prepared
+LTspice PWL, repeated PWL, PULSE, SINE and EXP forcing laws. The control
+is a scoped runtime function call: its emitted definition participates
+in ordinary expression, intrinsic, macro and current-read normalization,
+with no artificial electrical device. Occurrence parameter binding
+resolves the waveform coefficients independently of the runtime control.
+
+A numerical control is enabled strictly when greater than 0.5. Initially
+enabled sources start their local clock at zero; a disabled source holds
+its right-sided time-zero forcing (including nonzero sine phase and
+negative timing offsets). A falling transition resets the clock and a
+later rising transition restarts it. This is neither pause/resume nor a
+one-shot latch. A standalone DC analysis honors explicit source DC
+independently of trigger state, whereas transient startup uses the bound
+waveform's local time-zero value.
+
+`Forcing::Triggered` carries a numeric inner waveform and its
+`TriggerControl`. `TriggerClock::transition` is a pure, copyable state
+transition: the solver supplies the localized transition time and the
+control value on the selected side. A disabled clock returns no elapsed
+time, so the solver holds the startup value with zero derivative and no
+scheduled waveform events. A running clock supplies elapsed time; local
+events translate by its origin. Rejected trials retain the previous
+accepted clock. Threshold localization, nonlinear electrical control
+binding, accepted-step history and rescheduling belong to the consumer.
+In the vendor's sampled-clock implementation, decreasing the integration
+cap from 0.1 s to 0.0001 s moves the inferred first restart origin from
+1.007 s to 1.00505 s for a linear threshold crossing at 1.005 s.
+This independently establishes the limiting physical event, rather than
+requiring reproduction of the vendor's finite-step timing error.

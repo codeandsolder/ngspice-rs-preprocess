@@ -1,14 +1,15 @@
 use anyhow::{Context, Result};
 use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
 use model_kernel_api::{Capability, PointBuffer};
-use model_normalize_ngspice::model_card::{instance_fields, parse_spice_constant};
+use model_normalize_ngspice::model_card::parse_spice_constant;
+use model_prepare_mos::{
+    HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model, HspiceBsim3OccurrenceOptions,
+    HspiceJunctionSourceOptions,
+};
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
     DialectContext, ScopedStatement,
-    model_mapping::{
-        DeviceConfiguration, HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model,
-        HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions, MappingTable, ModelSelection,
-    },
+    model_mapping::{DeviceConfiguration, MappingTable, ModelSelection},
 };
 
 fn selection(card: &str) -> Result<ModelSelection> {
@@ -58,7 +59,9 @@ const fn options(scale: f64, temperature: f64) -> HspiceBsim3CompileOptions {
 }
 
 fn model(card: &str) -> Result<HspiceBsim3Model> {
-    selection(card)?.bind_hspice_bsim3_model(source_options(), parse_spice_constant)
+    selection(card)?
+        .hspice_mos_model()?
+        .bind_hspice_bsim3_model(source_options(), parse_spice_constant)
 }
 
 fn compile(
@@ -239,15 +242,18 @@ fn model_and_instance_evaluators_do_not_share_scope_or_repeat_coefficients() -> 
         ".model m NMOS LEVEL=53 VERSION=3.3 ACM=10 VTH0={same} JS={density} TREF={nominal} RSH=20",
     )?;
     let mut counts = std::collections::BTreeMap::new();
-    let mut model = source.bind_hspice_bsim3_model(source_options(), |raw| {
-        *counts.entry(raw.to_owned()).or_insert(0) += 1;
-        match raw {
-            "{same}" => Ok(0.61),
-            "{density}" => Ok(1e-4),
-            "{nominal}" => Ok(27.),
-            _ => parse_spice_constant(raw),
-        }
-    })?;
+    let mut model =
+        source
+            .hspice_mos_model()?
+            .bind_hspice_bsim3_model(source_options(), |raw| {
+                *counts.entry(raw.to_owned()).or_insert(0) += 1;
+                match raw {
+                    "{same}" => Ok(0.61),
+                    "{density}" => Ok(1e-4),
+                    "{nominal}" => Ok(27.),
+                    _ => parse_spice_constant(raw),
+                }
+            })?;
     assert!(counts.values().all(|count| *count == 1));
     close(
         model.defaults().get("vth0").context("threshold")?,
@@ -538,4 +544,16 @@ fn binunit_zero_scales_threshold_aliases_before_binding() -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn instance_fields(
+    input: &str,
+    vector_width: usize,
+) -> Result<Vec<model_prepare_mos::MosParameter>> {
+    Ok(
+        model_normalize_ngspice::model_card::instance_fields(input, vector_width)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    )
 }

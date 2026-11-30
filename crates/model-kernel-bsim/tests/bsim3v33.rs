@@ -1574,3 +1574,639 @@ fn earlier_charge_models_match_native_noise() -> TestResult {
     assert_eq!(count, 1728);
     Ok(())
 }
+
+struct NqsCorrection {
+    key: [f64; 7],
+    rate: f64,
+    drain_fraction: f64,
+    gmbs: f64,
+    delta: [f64; 4],
+}
+
+impl NqsCorrection {
+    fn parse(line: &str) -> TestResult<Self> {
+        let fields = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [key @ .., rate, drain_fraction, gmbs, d, g, s, b] = fields.as_slice() else {
+            return Err("invalid NQS correction witness".into());
+        };
+        Ok(Self {
+            key: key.try_into()?,
+            rate: *rate,
+            drain_fraction: *drain_fraction,
+            gmbs: *gmbs,
+            delta: [*d, *g, *s, *b],
+        })
+    }
+
+    fn ac_delta(&self, nqs: bool, acnqs: bool, omega: f64) -> [[f64; 2]; 4] {
+        let x = omega / self.rate;
+        let h_real = 1. / (1. + x * x);
+        let h_imag = -x * h_real;
+        let [d, g, s, b] = self.delta;
+        if acnqs {
+            let filtered = |delta| [-omega * h_imag * delta, omega * h_real * delta];
+            let [dr, di] = filtered(d);
+            let [sr, si] = filtered(s);
+            // Native b3acld.c reverses the imaginary body transconductance
+            // sign in both drain/source stamps. Restore the gauge-invariant
+            // channel gradient using the independent native gmbs observation.
+            let body = if self.key[6] == 3. {
+                2. * self.gmbs * h_imag * (self.key[0] * (self.key[2] - self.key[4])).signum()
+            } else {
+                0.
+            };
+            [
+                [dr, di + body],
+                [-dr - sr, -di - si - omega * b],
+                [sr, si - body],
+                [0., omega * b],
+            ]
+        } else if nqs {
+            let equilibrium_delta = -(g + b);
+            [self.drain_fraction, -1., 1. - self.drain_fraction, 0.].map(|p| {
+                let gain = p * self.rate * equilibrium_delta;
+                [gain * x * x * h_real, -gain * h_imag]
+            })
+        } else {
+            self.delta.map(|v| [0., omega * v])
+        }
+    }
+}
+
+#[test]
+fn native_nqs_ac_witnesses() -> TestResult {
+    let corrections = include_str!("fixtures/bsim3v33-nqs-correction-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(NqsCorrection::parse)
+        .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(corrections.len(), 16);
+    let mut count = 0;
+    for line in include_str!("fixtures/bsim3v33-nqs-ac-ngspice47.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [
+            nqs,
+            acnqs,
+            sign,
+            temp,
+            drain,
+            gate,
+            source,
+            bulk,
+            excitation,
+            frequency,
+            rest @ ..,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid NQS AC witness".into());
+        };
+        let polarity = if *sign > 0. {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let mut context = model_with_parameters(
+            polarity,
+            1,
+            3,
+            [
+                ("nqsmod", Integer(*nqs as i32)),
+                ("acnqsmod", Integer(*acnqs as i32)),
+            ],
+        )?
+        .at_temperature(*temp + 273.15)?;
+        let physical = context.prepare_instance(&instance([0., 0.], 2.)?)?;
+        let voltage = [*drain, *gate, *source, *bulk];
+        let omega = std::f64::consts::TAU * frequency;
+        let correction = corrections
+            .iter()
+            .find(|c| c.key == [*sign, *temp, *drain, *gate, *source, *bulk, *excitation])
+            .ok_or("missing independent charge correction")?;
+        if *nqs == 1. {
+            let augmented = physical.nqs_point(voltage, 0., 1e-12)?;
+            close(
+                "native relaxation pole",
+                augmented.conductance[4][4] / augmented.capacitance[4][4],
+                correction.rate,
+                1e-6,
+                1e-6,
+            );
+            close(
+                "native physical drain partition",
+                augmented.conductance[0][4] / augmented.conductance[4][4],
+                correction.drain_fraction,
+                1e-6,
+                1e-10,
+            );
+        }
+        let response = physical.ac_admittance(voltage, omega, 1e-12)?;
+        let delta = correction.ac_delta(*nqs == 1., *acnqs == 1., omega);
+        for (row, expected) in rest.chunks_exact(2).enumerate() {
+            for (part, actual) in [
+                response.real[row][*excitation as usize],
+                response.imaginary[row][*excitation as usize],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                close(
+                    &format!(
+                        "NQS {nqs}/{acnqs}, sign {sign}, Vd {drain}, f {frequency}, excitation {excitation}, row {row}, part {part}"
+                    ),
+                    actual,
+                    -expected[part] + delta[row][part],
+                    1e-6,
+                    1e-11,
+                );
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(count, 192);
+    Ok(())
+}
+
+#[test]
+fn augmented_nqs_derivatives_conserve_and_match_finite_differences() -> TestResult {
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for capmod in 0..=3 {
+            for xpart in [0., 0.5, 1.] {
+                let mut context = model_with_parameters(
+                    polarity,
+                    1,
+                    capmod,
+                    [("nqsmod", Integer(1)), ("xpart", Real(xpart))],
+                )?;
+                let physical = context.prepare_instance(&instance([0., 0.], 2.)?)?;
+                for drain in [-0.8_f64, 0.8] {
+                    let voltage = [drain, 1.8, 0., drain.min(0.) - 0.35].map(|v| sign * v);
+                    let state = -sign * 1.8e-6;
+                    let point = physical.nqs_point(voltage, state, 1e-12)?;
+                    for (values, derivatives, abs) in [
+                        (&point.current, &point.conductance, 1e-13),
+                        (&point.charge, &point.capacitance, 1e-23),
+                    ] {
+                        close(
+                            "terminal conservation",
+                            values[..4].iter().sum(),
+                            0.,
+                            0.,
+                            abs,
+                        );
+                        for col in 0..5 {
+                            let sum: f64 = derivatives[..4].iter().map(|row| row[col]).sum();
+                            let norm: f64 = derivatives[..4].iter().map(|row| row[col].abs()).sum();
+                            close("Jacobian conservation", sum, 0., 0., 1e-12 * norm + abs);
+                        }
+                        for row in derivatives {
+                            let sum: f64 = row[..4].iter().sum();
+                            let norm: f64 = row[..4].iter().map(|v| v.abs()).sum();
+                            close("reference invariance", sum, 0., 0., 1e-12 * norm + abs);
+                        }
+                    }
+                    for col in 0..5 {
+                        let (mut plus, mut minus) = (voltage, voltage);
+                        let step = if col == 4 { 1e-9 } else { 1e-5 };
+                        let (mut zp, mut zm) = (state, state);
+                        if col == 4 {
+                            zp += step;
+                            zm -= step;
+                        } else {
+                            plus[col] += step;
+                            minus[col] -= step;
+                        }
+                        let p = physical.nqs_point(plus, zp, 1e-12)?;
+                        let m = physical.nqs_point(minus, zm, 1e-12)?;
+                        for row in 0..5 {
+                            close(
+                                "augmented dF",
+                                point.conductance[row][col],
+                                (p.current[row] - m.current[row]) / (2. * step),
+                                2e-5,
+                                1e-10,
+                            );
+                            close(
+                                "augmented dQ",
+                                point.capacitance[row][col],
+                                (p.charge[row] - m.charge[row]) / (2. * step),
+                                2e-5,
+                                1e-21,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct NqsTransient {
+    capmod: i32,
+    xpart: f64,
+    acnqs: i32,
+    sign: f64,
+    temperature: f64,
+    time: f64,
+    voltage: [f64; 4],
+    rate: [f64; 4],
+    state: f64,
+    supply: [f64; 4],
+}
+
+impl NqsTransient {
+    fn parse(fields: &[f64]) -> TestResult<Self> {
+        let [
+            capmod,
+            xpart,
+            acnqs,
+            sign,
+            temperature,
+            time,
+            d,
+            g,
+            s,
+            b,
+            dr,
+            gr,
+            sr,
+            br,
+            state,
+            id,
+            ig,
+            is,
+            ib,
+        ] = *fields
+        else {
+            return Err("invalid NQS transient fixture".into());
+        };
+        Ok(Self {
+            capmod: capmod as i32,
+            xpart,
+            acnqs: acnqs as i32,
+            sign,
+            temperature,
+            time,
+            voltage: [d, g, s, b],
+            rate: [dr, gr, sr, br],
+            state,
+            supply: [id, ig, is, ib],
+        })
+    }
+
+    fn prepare(&self) -> TestResult<model_compact_intrinsic::bsim3v33::PreparedInstance> {
+        let polarity = if self.sign > 0. {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let mut context = model_with_parameters(
+            polarity,
+            1,
+            self.capmod,
+            [
+                ("nqsmod", Integer(1)),
+                ("acnqsmod", Integer(self.acnqs)),
+                ("xpart", Real(self.xpart)),
+            ],
+        )?
+        .at_temperature(self.temperature + 273.15)?;
+        Ok(context.prepare_instance(&instance([0., 0.], 2.)?)?)
+    }
+
+    fn voltage_at(&self, time: f64) -> [f64; 4] {
+        std::array::from_fn(|i| self.rate[i].mul_add(time - self.time, self.voltage[i]))
+    }
+
+    fn check(
+        &self,
+        physical: &model_compact_intrinsic::bsim3v33::PreparedInstance,
+        state: f64,
+    ) -> TestResult {
+        close(
+            &format!("native state trajectory {self:?}"),
+            state,
+            self.state,
+            4e-4,
+            2e-10,
+        );
+        let point = physical.nqs_point(self.voltage, state, 1e-12)?;
+        for (row, reference) in self.supply.into_iter().enumerate() {
+            let current = point.capacitance[row][..4]
+                .iter()
+                .zip(self.rate)
+                .fold(point.current[row], |sum, (cap, rate)| {
+                    cap.mul_add(rate, sum)
+                });
+            close(
+                &format!("native NQS current {self:?} row={row}"),
+                current,
+                -reference,
+                4e-4,
+                2e-9,
+            );
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn native_nqs_transient_state_trajectories() -> TestResult {
+    let rows = witness_rows(include_str!(
+        "fixtures/bsim3v33-nqs-transient-ngspice47.txt"
+    ))
+    .map(|fields| NqsTransient::parse(&fields?))
+    .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(rows.len(), 672);
+    for ramp in rows.chunks_exact(7) {
+        let initial = &ramp[0];
+        let physical = initial.prepare()?;
+        let mut time = 0.;
+        let mut state = 0.;
+        let first = physical.nqs_point(initial.voltage_at(0.), 0., 1e-12)?;
+        let mut previous_q = first.charge[4];
+        let mut previous_f = first.current[4];
+        for witness in ramp {
+            while time < witness.time {
+                let next = (time + 0.25e-12_f64).min(witness.time);
+                let half_step = (next - time) * 0.5;
+                let point = physical.nqs_point(initial.voltage_at(next), 0., 1e-12)?;
+                let g = point.conductance[4][4];
+                let c = point.capacitance[4][4];
+                // F/Q are affine in the deficit coordinate. Integrate the
+                // constitutive state independently using a trapezoid step.
+                state =
+                    (previous_q - point.charge[4] - half_step * previous_f) / (c + half_step * g);
+                previous_q = c.mul_add(state, point.charge[4]);
+                previous_f = g * state;
+                time = next;
+            }
+            witness.check(&physical, state)?;
+        }
+    }
+    Ok(())
+}
+
+fn artifact_ac(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    omega: f64,
+) -> TestResult<(Vec<f64>, Vec<f64>)> {
+    let n = voltage.len();
+    let mut real = vec![0.; n * n];
+    let mut imaginary = vec![0.; n * n];
+    artifact.evaluate_ac(
+        candidate,
+        voltage,
+        omega,
+        &mut model_kernel_api::ac::AcPoint {
+            real: &mut real,
+            imaginary: &mut imaginary,
+        },
+    )?;
+    Ok((real, imaginary))
+}
+
+fn compare_nqs_abi_ac(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    physical: &model_compact_intrinsic::bsim3v33::PreparedInstance,
+    omega: f64,
+) -> TestResult {
+    let metadata = artifact.metadata(candidate)?;
+    let rows = metadata.intrinsic_rows;
+    let [drain, _, source, _] = rows;
+    let series = physical.setup();
+    let expected = physical.ac_admittance(rows.map(|r| voltage[r]), omega, 1e-12)?;
+    let (real, imaginary) = artifact_ac(artifact, candidate, voltage, omega)?;
+    let n = voltage.len();
+    let entry = |r, c| -> [f64; 2] { [real[r * n + c], imaginary[r * n + c]] };
+    for (i, row) in rows.into_iter().enumerate() {
+        for (j, col) in rows.into_iter().enumerate() {
+            let [mut re, mut im] = entry(row, col);
+            if let Some(state) = metadata.deficit_row {
+                let [a, b] = entry(row, state);
+                let [c, d] = entry(state, col);
+                let [e, f] = entry(state, state);
+                let den = e.mul_add(e, f * f);
+                let p = a.mul_add(c, -b * d);
+                let q = a.mul_add(d, b * c);
+                re -= p.mul_add(e, q * f) / den;
+                im -= q.mul_add(e, -p * f) / den;
+            }
+            // The two series branches are separate physical contributions.
+            if i == j && row == drain && drain != 0 {
+                re -= series.multiplier * series.drain_conductance;
+            }
+            if i == j && row == source && source != 2 {
+                re -= series.multiplier * series.source_conductance;
+            }
+            close("prepared AC real", re, expected.real[i][j], 1e-10, 1e-12);
+            close(
+                "prepared AC imaginary",
+                im,
+                expected.imaginary[i][j],
+                1e-10,
+                1e-12,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_nqs_modes_have_exact_state_layout_and_frequency_contract() -> TestResult {
+    use model_kernel_api::{Binding, EquationKind};
+    for (nqs, acnqs) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+            let sign = if polarity == MosPolarity::Nmos {
+                1.
+            } else {
+                -1.
+            };
+            for squares in [[0., 0.], [2., 0.], [0., 3.], [2., 3.]] {
+                let mut context = model_with_parameters(
+                    polarity,
+                    1,
+                    3,
+                    [("nqsmod", Integer(nqs)), ("acnqsmod", Integer(acnqs))],
+                )?;
+                let template = instance(squares, 2.)?;
+                let physical = context.clone().prepare_instance(&template)?;
+                let (compiled, candidate) = artifact(
+                    &mut context,
+                    &template,
+                    1e-12,
+                    [43; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                let meta = compiled.metadata(&candidate)?;
+                assert_eq!(compiled.descriptor().charge, Capability::Computed);
+                assert_eq!(compiled.ac_capability(), Capability::Computed);
+                assert_eq!(meta.charge_mode.transient_nqs(), nqs == 1);
+                assert_eq!(meta.charge_mode.ac_nqs(), acnqs == 1);
+                let series_width = 4 + usize::from(squares[0] > 0.) + usize::from(squares[1] > 0.);
+                assert_eq!(meta.deficit_row, (nqs == 1).then_some(series_width));
+                assert_eq!(
+                    compiled.descriptor().equations.len(),
+                    series_width + usize::from(nqs == 1)
+                );
+                if let Some(row) = meta.deficit_row {
+                    assert_eq!(
+                        compiled.descriptor().equations[row].kind,
+                        EquationKind::Internal
+                    );
+                    assert_eq!(
+                        compiled.descriptor().equations[row].binding,
+                        Binding::Hidden
+                    );
+                }
+                for drain in [-0.8_f64, 0.8] {
+                    let mut voltage = vec![drain, 1.8, 0., drain.min(0.) - 0.35];
+                    if squares[0] > 0. {
+                        voltage.push(drain - 0.01);
+                    }
+                    if squares[1] > 0. {
+                        voltage.push(0.01);
+                    }
+                    for v in &mut voltage {
+                        *v *= sign;
+                    }
+                    if nqs == 1 {
+                        voltage.push(-sign * 1.8e-6);
+                    }
+                    jacobian(&compiled, &candidate, &voltage)?;
+                    if let Some(row) = meta.deficit_row {
+                        voltage[row] = 0.;
+                    }
+                    for omega in [0., 1e6, 1e10, 1e14] {
+                        compare_nqs_abi_ac(&compiled, &candidate, &voltage, &physical, omega)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nqs_dynamic_admission_rejects_disabled_storage() -> TestResult {
+    for (capmod, xpart) in [(4, 0.), (3, -1.)] {
+        let mut context = model_with_parameters(
+            MosPolarity::Nmos,
+            1,
+            capmod,
+            [("nqsmod", Integer(1)), ("xpart", Real(xpart))],
+        )?;
+        let before = context.clone();
+        assert!(
+            artifact(
+                &mut context,
+                &instance([0., 0.], 1.)?,
+                1e-12,
+                [42; 16],
+                ChargeRequirement::Dynamic
+            )
+            .is_err()
+        );
+        assert_eq!(context, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn nqs_weak_inversion_preserves_mobile_charge_and_gauge() -> TestResult {
+    for (polarity, sign) in [(MosPolarity::Nmos, 1.), (MosPolarity::Pmos, -1.)] {
+        for capmod in 0..=3 {
+            for xpart in [0., 0.5, 1.] {
+                // The default threshold, unlike the usual 0.6 V witness
+                // model, exercises very small mobile charge under depletion.
+                let source = BoundParameters::bind(
+                    ModelVariant::Bsim3V33,
+                    ParameterScope::Model,
+                    [
+                        ("capmod", Integer(capmod)),
+                        ("nqsmod", Integer(1)),
+                        ("xpart", Real(xpart)),
+                    ],
+                )?;
+                let mut context = ModelSetup::new(
+                    ModelDefaults::prepare(
+                        &source,
+                        polarity,
+                        300.15,
+                        SelectedVersion::select(None)?,
+                    )?,
+                    300.15,
+                )?;
+                let (compiled, candidate) = artifact(
+                    &mut context,
+                    &instance_geometry([0., 0.], 2., [1e-6, 10e-6])?,
+                    1e-12,
+                    [44; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                for drain in [-0.1_f64, 0.1, -0.8, 0.8] {
+                    for gate in [-0.8, 0.2, 0.7, 1.1, 1.6, 2.4] {
+                        let bias = [drain, gate, 0., drain.min(0.) - 0.4, 0.].map(|v| sign * v);
+                        let point = sample(&compiled, &candidate, &bias)?;
+                        let norm: f64 = point.capacitance[20..24].iter().map(|v| v.abs()).sum();
+                        // Differentiate the state storage at zero deficit so
+                        // the finite difference also retains tiny channel charge.
+                        for col in 0..4 {
+                            let mut plus = bias;
+                            let mut minus = bias;
+                            let step = 1e-5;
+                            plus[col] += step;
+                            minus[col] -= step;
+                            let numerical = (sample(&compiled, &candidate, &plus)?.charge[4]
+                                - sample(&compiled, &candidate, &minus)?.charge[4])
+                                / (2. * step);
+                            close(
+                                &format!(
+                                    "mobile charge derivative {polarity:?} capmod={capmod} xpart={xpart} bias={bias:?} col={col} norm={norm:e}"
+                                ),
+                                point.capacitance[20 + col],
+                                numerical,
+                                3e-4,
+                                norm * 1e-7,
+                            );
+                        }
+                        let mut shifted = bias;
+                        for v in &mut shifted[..4] {
+                            *v += 0.4;
+                        }
+                        close(
+                            "mobile charge gauge",
+                            sample(&compiled, &candidate, &shifted)?.charge[4],
+                            point.charge[4],
+                            1e-10,
+                            0.,
+                        );
+                        let mut loaded = bias;
+                        loaded[4] = -sign * 1.8e-6;
+                        sample(&compiled, &candidate, &loaded)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

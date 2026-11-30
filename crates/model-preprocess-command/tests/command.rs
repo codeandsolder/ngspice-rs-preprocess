@@ -241,3 +241,53 @@ fn virtual_and_removed_sources_resolve_to_admitted_snapshots() -> Result<()> {
     assert_eq!(fs::read(dir.path().join("calls"))?, b"xx");
     Ok(())
 }
+
+#[test]
+fn raw_data_and_circuit_views_share_original_without_transforming_data() -> Result<()> {
+    use model_preprocess_command::{Resource, WorkBudget, WorkLimits};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("wave.txt");
+    fs::write(&path, b"0 1\n")?;
+    let token = Cancellation::default();
+    let budget = WorkBudget::new(
+        WorkLimits {
+            input_bytes: 4,
+            admitted_bytes: 8,
+            sources: 1,
+            ..WorkLimits::default()
+        },
+        token.clone(),
+    );
+    let mut session = SourceSession::with_budget(
+        settings("printf x >> calls; printf deck"),
+        token,
+        budget.clone(),
+    );
+    let raw = session.load_data(&path)?;
+    assert_eq!(&*raw.bytes, b"0 1\n");
+    assert!(!dir.path().join("calls").exists());
+    fs::write(&path, b"changed")?;
+    let deck = session.load(&path)?;
+    assert_eq!(&*deck.bytes, b"deck");
+    fs::remove_file(&path)?;
+    assert!(Arc::ptr_eq(&raw.bytes, &session.load_data(&path)?.bytes));
+    assert!(Arc::ptr_eq(&deck.bytes, &session.load(&path)?.bytes));
+    assert_eq!(fs::read(dir.path().join("calls"))?, b"x");
+    assert_eq!(budget.remaining(Resource::InputBytes)?, 0);
+    assert_eq!(budget.remaining(Resource::AdmittedBytes)?, 0);
+    assert_eq!(budget.remaining(Resource::Sources)?, 0);
+    Ok(())
+}
+
+#[test]
+fn original_data_survives_failed_circuit_transformation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("wave.txt");
+    fs::write(&path, b"0 2\n")?;
+    let mut session = SourceSession::new(settings("exit 7"), Cancellation::default());
+    assert!(session.load(&path).is_err());
+    fs::write(&path, b"changed")?;
+    assert_eq!(&*session.load_data(&path)?.bytes, b"0 2\n");
+    assert!(session.load(&path).is_err());
+    Ok(())
+}

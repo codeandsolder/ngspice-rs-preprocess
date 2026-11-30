@@ -40,7 +40,12 @@ fn branch<S: Scalar>(
     }
 }
 
-fn oriented_gradient<S: Scalar>([high, low]: [usize; 2], drain: S, gate: S, bulk: S) -> [S; 4] {
+pub(super) fn oriented_gradient<S: Scalar>(
+    [high, low]: [usize; 2],
+    drain: S,
+    gate: S,
+    bulk: S,
+) -> [S; 4] {
     let mut result = [S::constant(0.); 4];
     result[high] = drain;
     result[1] = gate;
@@ -59,7 +64,12 @@ fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> B
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-fn assemble_current<S: Scalar>(d: &DcEvaluation<S>, sign: f64, m: f64) -> TerminalPoint<S> {
+fn assemble_current<S: Scalar>(
+    d: &DcEvaluation<S>,
+    sign: f64,
+    m: f64,
+    channel_scale: f64,
+) -> TerminalPoint<S> {
     let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
     let mut result = TerminalPoint {
         current: [S::constant(0.); 4],
@@ -67,7 +77,11 @@ fn assemble_current<S: Scalar>(d: &DcEvaluation<S>, sign: f64, m: f64) -> Termin
         storage: None,
     };
     for (end, current, derivative) in [
-        (low, d.ids, [d.gds, d.gm, d.gmbs]),
+        (
+            low,
+            d.ids.scale(channel_scale),
+            [d.gds, d.gm, d.gmbs].map(|v| v.scale(channel_scale)),
+        ),
         (3, d.isub, [d.gbds, d.gbgs, d.gbbs]),
     ] {
         branch(
@@ -119,25 +133,41 @@ impl PreparedInstance {
         voltage: [f64; 4],
         gmin: f64,
     ) -> Result<(TerminalPoint, Point)> {
+        let bias = self.normalized_bias(voltage);
+        let point = self.evaluate(bias, gmin)?;
+        let result = self.terminal_from_sample(bias, &point)?;
+        Ok((result, point))
+    }
+
+    pub(super) fn normalized_bias(&self, voltage: [f64; 4]) -> Bias {
+        terminal_bias(voltage, f64::from(self.setup().polarity))
+    }
+
+    pub(super) fn terminal_from_sample(&self, bias: Bias, point: &Point) -> Result<TerminalPoint> {
         let sign = f64::from(self.setup().polarity);
         let m = self.setup().multiplier;
-        let bias = terminal_bias(voltage, sign);
-        let point = self.evaluate(bias, gmin)?;
-        let d = &point.dc;
-        let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
-        let mut result = assemble_current(d, sign, m);
-        result.storage = point.charge.as_ref().map(|charge| {
-            terminal_storage::<f64, false>(
-                charge,
-                d.mode,
-                bias.vgs - bias.vbs,
-                sign,
-                m,
-                [high, low],
-            )
-        });
+        let orientation = if point.dc.mode >= 0 { [0, 2] } else { [2, 0] };
+        let mut result = self.conductive_terminal(&point.dc, 1.);
+        result.storage = point
+            .charge
+            .as_ref()
+            .map(|charge| terminal_storage(charge, bias.vgs - bias.vbs, sign, m, orientation));
         validate_terminal(&result)?;
-        Ok((result, point))
+        Ok(result)
+    }
+
+    // ACNQS scales only channel transport, never junction/substrate branches.
+    pub(super) fn conductive_terminal(
+        &self,
+        dc: &DcEvaluation,
+        channel_scale: f64,
+    ) -> TerminalPoint {
+        assemble_current(
+            dc,
+            f64::from(self.setup().polarity),
+            self.setup().multiplier,
+            channel_scale,
+        )
     }
 
     /// Evaluate the exact one-sided quasi-static physical terminal germ.
@@ -162,10 +192,9 @@ impl PreparedInstance {
         }
         .evaluate_law::<Series, true>(&dc, bias, junctions, guards)?;
         let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
-        let mut result = assemble_current(&dc, sign, m);
-        result.storage = Some(terminal_storage::<Series, true>(
+        let mut result = assemble_current(&dc, sign, m, 1.);
+        result.storage = Some(terminal_storage(
             &charge,
-            dc.mode,
             bias.vgs - bias.vbs,
             sign,
             m,
@@ -197,75 +226,75 @@ fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     Ok(())
 }
 
-fn terminal_storage<S: Scalar, const PHYSICAL: bool>(
+fn terminal_storage<S: Scalar>(
     c: &ChargeEvaluation<S>,
-    mode: i8,
     vgb: S,
     sign: f64,
     m: f64,
     [high, low]: [usize; 2],
 ) -> TerminalStorage<S> {
-    let overlap = c.with_overlap(mode, vgb);
-    let mut result = TerminalStorage {
-        charge: [
-            overlap.qd,
-            overlap.qg,
-            -(overlap.qd + overlap.qg + overlap.qb),
-            overlap.qb,
-        ]
-        .map(|q| q.scale(sign * m)),
-        capacitance: [[S::constant(0.); 4]; 4],
-    };
-    // Native channel derivatives are oriented to the conducting drain;
-    // derive the fourth column and fourth row from conservation, then
-    // permute the two channel terminals together for reverse mode.
-    for (i, (row, gate, drain, source)) in [
-        (1, c.cggb, c.cgdb, c.cgsb),
-        (high, c.cdgb, c.cddb, c.cdsb),
-        (3, c.cbgb, c.cbdb, c.cbsb),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut gradient = [S::constant(0.); 4];
-        gradient[1] = gate.scale(m);
-        gradient[high] = drain.scale(m);
-        if PHYSICAL {
-            gradient[3] = c.body_partials[i].scale(m);
-            gradient[low] = -(gradient[1] + gradient[high] + gradient[3]);
-        } else {
-            gradient[low] = source.scale(m);
-            gradient[3] = -(gradient[1] + gradient[high] + gradient[low]);
+    let mut result = extrinsic_storage(c, vgb, sign, m);
+    for (row, charge) in [(high, c.qdrn), (1, c.qgate), (low, c.qsrc), (3, c.qbulk)] {
+        result.charge[row] = charge.mul_add(S::constant(sign * m), result.charge[row]);
+    }
+    let intrinsic = intrinsic_capacitance(c, m, [high, low]);
+    for (row, intrinsic_row) in result.capacitance.iter_mut().zip(intrinsic) {
+        for (value, derivative) in row.iter_mut().zip(intrinsic_row) {
+            *value = *value + derivative;
         }
-        result.capacitance[row] = gradient;
     }
-    for column in 0..4 {
-        result.capacitance[low][column] = -(result.capacitance[high][column]
-            + result.capacitance[1][column]
-            + result.capacitance[3][column]);
+    result
+}
+
+/// Mode-oriented intrinsic derivatives, retaining independent mobile partials.
+pub(super) fn intrinsic_capacitance<S: Scalar>(
+    c: &ChargeEvaluation<S>,
+    m: f64,
+    [high, low]: [usize; 2],
+) -> [[S; 4]; 4] {
+    let mut matrix = [[S::constant(0.); 4]; 4];
+    for (row, gate, drain, bulk) in [
+        (1, c.cggb, c.cgdb, c.body_partials[0]),
+        (high, c.cdgb, c.cddb, c.body_partials[1]),
+        (3, c.cbgb, c.cbdb, c.body_partials[2]),
+    ] {
+        matrix[row] = oriented_gradient([high, low], drain.scale(m), gate.scale(m), bulk.scale(m));
     }
-    if PHYSICAL {
-        // Close the dependent row from its independent partials. Computing
-        // the corner by summing a nearly cancelling column can otherwise
-        // leave a large relative error in a small source-charge row.
-        result.capacitance[low][low] = -(result.capacitance[low][1]
-            + result.capacitance[low][high]
-            + result.capacitance[low][3]);
-    }
-    for (a, b, capacitance) in [
+    let [gate, drain, bulk] = c.qsrc_gradient;
+    matrix[low] = oriented_gradient([high, low], drain.scale(m), gate.scale(m), bulk.scale(m));
+    matrix
+}
+
+/// Storage of the instantaneous overlap and junction branches alone.
+pub(super) fn extrinsic_storage<S: Scalar>(
+    c: &ChargeEvaluation<S>,
+    vgb: S,
+    sign: f64,
+    m: f64,
+) -> TerminalStorage<S> {
+    let qgb = c.cgbo * vgb;
+    let qg = c.qgdo + c.qgso + qgb;
+    let qd = -c.qgdo - c.qbd;
+    let qb = -qgb + c.qbd + c.qbs;
+    let qs = -c.qgso - c.qbs;
+    let mut capacitance = [[S::constant(0.); 4]; 4];
+    for (a, b, cap) in [
         (1, 0, c.cgdo),
         (1, 2, c.cgso),
         (1, 3, c.cgbo),
         (3, 0, c.capbd),
         (3, 2, c.capbs),
     ] {
-        let derivative = capacitance.scale(m);
-        result.capacitance[a][a] = result.capacitance[a][a] + derivative;
-        result.capacitance[b][b] = result.capacitance[b][b] + derivative;
-        result.capacitance[a][b] = result.capacitance[a][b] - derivative;
-        result.capacitance[b][a] = result.capacitance[b][a] - derivative;
+        let derivative = cap.scale(m);
+        capacitance[a][a] = capacitance[a][a] + derivative;
+        capacitance[b][b] = capacitance[b][b] + derivative;
+        capacitance[a][b] = capacitance[a][b] - derivative;
+        capacitance[b][a] = capacitance[b][a] - derivative;
     }
-    result
+    TerminalStorage {
+        charge: [qd, qg, qs, qb].map(|q| q.scale(sign * m)),
+        capacitance,
+    }
 }
 
 #[cfg(test)]
@@ -311,7 +340,7 @@ mod tests {
             GMIN,
             &mut GuardRecorder::disabled(),
         )?;
-        Ok(assemble_current(&dc, sign, instance.setup().multiplier))
+        Ok(assemble_current(&dc, sign, instance.setup().multiplier, 1.))
     }
 
     fn physical_storage<S: Scalar>(
@@ -329,9 +358,8 @@ mod tests {
         }
         .evaluate_law::<S, true>(&dc, bias, junctions, &mut guards)?;
         let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
-        Ok(terminal_storage::<S, true>(
+        Ok(terminal_storage::<S>(
             &charge,
-            dc.mode,
             bias.vgs - bias.vbs,
             sign,
             instance.setup().multiplier,
@@ -761,7 +789,7 @@ mod tests {
                                 GMIN,
                                 &mut GuardRecorder::new(&mut trace),
                             )?;
-                            let p = assemble_current(&dc, sign, instance.setup().multiplier);
+                            let p = assemble_current(&dc, sign, instance.setup().multiplier, 1.);
                             let context = format!(
                                 "case={case} {polarity:?} MOBMOD={mobmod} v={voltage:?} rates={rates:?}"
                             );

@@ -10,13 +10,19 @@ use super::{
 };
 use crate::{normalized_statement, parse_numeric, statement_tokens};
 use anyhow::{Context, Result, bail, ensure};
+use model_normalize_ngspice::{
+    MappedNormalization, NormalizationPass, NormalizedModel, linked_source::SourceDialect,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
     LinkedPreprocessedNetlist, active_statement_prefix, capacitor_charge_assignments,
     parameter_assignments, simetrix_constant, validate_simetrix_parameter_name,
 };
 use model_statistics::{Function, Invocation, PREPARED_PREFIX, Realization};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 const LNCOSH_NAME: &str = "sr_simetrix_lncosh";
 const TEMP_NAME: &str = "sr_simetrix_analysis_temp";
@@ -54,6 +60,16 @@ impl<'a> Builtins<'a> {
             lncosh_name: super::pwls::scope_prefix(scopes(), None, LNCOSH_NAME, budget)?,
             temp_name: super::pwls::scope_prefix(scopes(), None, TEMP_NAME, budget)?,
         })
+    }
+    fn lncosh_definition(&self) -> String {
+        format!(
+            ".func {}(x) {{abs(x)<0.01 ? x*x*(0.5-x*x/12+x*x*x*x/45) : abs(x)+ln(1+exp(-2*abs(x)))-ln(2)}}",
+            self.lncosh_name
+        )
+    }
+
+    fn temperature_definition(&self, temperature: f64) -> String {
+        format!(".param {}={temperature}", self.temp_name)
     }
 }
 
@@ -358,6 +374,8 @@ impl Builtins<'_> {
             _ => {
                 if let Some((prefix, expression)) = behavioral_rhs(active) {
                     let expression = self.expression(expression, ExpressionContext::Behavioral)?;
+                    let expression =
+                        lower_simetrix_behavioral_expression(&expression, self.budget)?;
                     Ok(format!("{prefix}{expression}"))
                 } else {
                     self.braced_regions(active)
@@ -441,7 +459,7 @@ pub(super) fn behavioral_rhs(statement: &str) -> Option<(&str, &str)> {
     Some((&statement[..offset], value))
 }
 
-fn root_temperature(items: &[Item]) -> Result<f64> {
+fn root_temperature(items: &[Item], default: f64) -> Result<f64> {
     let mut temp: Option<f64> = None;
     for item in items {
         let Item::Statement(statement) = item else {
@@ -478,7 +496,7 @@ fn root_temperature(items: &[Item]) -> Result<f64> {
             temp = Some(value);
         }
     }
-    Ok(temp.unwrap_or(27.0))
+    Ok(temp.unwrap_or(default))
 }
 
 #[derive(Clone, Debug)]
@@ -645,7 +663,7 @@ pub fn lower_simetrix_linked_runtime(
     for items in &libraries {
         collect_model_temperatures(items, &mut globals)?;
     }
-    let temp = root_temperature(&root)?;
+    let temp = root_temperature(&root, 27.0)?;
     let mut builtins = Builtins::new(&root, &libraries, realization, budget)?;
     lower_scope(&mut root, &globals, &mut builtins)?;
     for items in &mut libraries {
@@ -653,10 +671,7 @@ pub fn lower_simetrix_linked_runtime(
     }
     let mut prelude = Vec::new();
     if builtins.static_temp {
-        prelude.push(Item::Statement(format!(
-            ".param {}={temp}",
-            builtins.temp_name
-        )));
+        prelude.push(Item::Statement(builtins.temperature_definition(temp)));
     }
     // .OPTIONS is stripped by native translation, so materialize its
     // temperature as a native .TEMP card too.
@@ -664,7 +679,7 @@ pub fn lower_simetrix_linked_runtime(
         prelude.push(Item::Statement(format!(".temp {temp}")));
     }
     if builtins.lncosh {
-        prelude.push(Item::Statement(format!(".func {}(x) {{abs(x)<0.01 ? x*x*(0.5-x*x/12+x*x*x*x/45) : abs(x)+ln(1+exp(-2*abs(x)))-ln(2)}}", builtins.lncosh_name)));
+        prelude.push(Item::Statement(builtins.lncosh_definition()));
     }
     prelude.append(&mut root);
     linked.root_bytes = render_items(&prelude, budget)?;
@@ -672,6 +687,91 @@ pub fn lower_simetrix_linked_runtime(
         library.bytes = render_items(&items, budget)?;
     }
     Ok(())
+}
+
+/// Project runtime built-ins only in `SIMetrix` source rows.
+///
+/// The root owns the nominal analysis temperature. Generated declarations
+/// retain the first source occurrence which requires them, and helper
+/// functions retain their native intrinsic identity through later binding.
+///
+/// # Errors
+/// Inconsistent row map, unsupported runtime expression or root temperature,
+/// invalid source, or exhausted work budget.
+pub fn project_simetrix_occurrence_rows(
+    input: &[u8],
+    dialects: &[SourceDialect],
+    default_temperature: Option<f64>,
+    budget: &WorkBudget,
+) -> Result<MappedNormalization> {
+    let source = std::str::from_utf8(input)?;
+    ensure!(
+        source.lines().count() == dialects.len() && !dialects.is_empty(),
+        "inconsistent SIMetrix occurrence row map"
+    );
+    let items = parse_deck_items(input, budget)?;
+    let mut builtins = Builtins::new(&items, &[], None, budget)?;
+    let mut rows = Vec::new();
+    let mut temperature_origin = None;
+    let mut lncosh_origin = None;
+    let mut changed = false;
+    for (index, (row, language)) in source.lines().zip(dialects).enumerate() {
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(Resource::ScannedBytes, row.len())?;
+        let mapped = if index > 0 && *language == SourceDialect::Simetrix {
+            let mapped = builtins.statement(row)?;
+            if builtins.static_temp && temperature_origin.is_none() {
+                temperature_origin = Some(index + 1);
+            }
+            if builtins.lncosh && lncosh_origin.is_none() {
+                lncosh_origin = Some(index + 1);
+            }
+            changed |= mapped != row;
+            mapped
+        } else {
+            row.to_owned()
+        };
+        ensure!(
+            !mapped.contains('\n'),
+            "SIMetrix runtime row must remain logical"
+        );
+        budget.charge(Resource::EmittedBytes, mapped.len().saturating_add(1))?;
+        rows.push((mapped, index + 1));
+    }
+    let mut prelude = Vec::new();
+    let mut native_functions = BTreeSet::new();
+    if let Some(origin) = temperature_origin {
+        let default_temperature = default_temperature.context(
+            "SIMetrix static temperature requires binding to each analysis temperature coordinate",
+        )?;
+        let temp = root_temperature(&items, default_temperature)?;
+        prelude.push((builtins.temperature_definition(temp), origin));
+    }
+    if let Some(origin) = lncosh_origin {
+        native_functions.insert(builtins.lncosh_name.to_ascii_uppercase());
+        prelude.push((builtins.lncosh_definition(), origin));
+    }
+    budget.charge(Resource::GeneratedNodes, prelude.len())?;
+    rows.splice(1..1, prelude);
+    let mut output = String::new();
+    let mut input_lines = Vec::new();
+    for (row, origin) in rows {
+        append_format_budgeted(&mut output, budget, format_args!("{row}\n"))?;
+        input_lines.push(origin);
+    }
+    Ok(MappedNormalization {
+        model: NormalizedModel {
+            bytes: output.into_bytes(),
+            passes: if changed {
+                vec![NormalizationPass::SimetrixIntrinsics]
+            } else {
+                Vec::new()
+            },
+        },
+        input_lines,
+        native_functions,
+        waveforms: Vec::new(),
+    })
 }
 
 #[cfg(test)]

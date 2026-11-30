@@ -9,30 +9,18 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::bjt_card::{BjtThermalConvention, ClassicBjtFamily};
+use model_normalize_ngspice::linked_source::LinkedLocation;
 use model_normalize_ngspice::model_card::{
     ModelCard, ModelParameter, parse_model_card, parse_parameter_fields, parse_spice_constant,
 };
+use model_normalize_ngspice::pspice::{PhysicalKind, PhysicalProjection};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
 
 use super::{DialectContext, OpaqueSource, ScopedStatement};
 
-mod bsim3_device;
-mod bsim3_junction;
-mod bsim4_occurrence;
-mod mos_linear_reverse;
-pub use bsim3_device::{
-    HspiceBsim3Artifact, HspiceBsim3BinCandidate, HspiceBsim3CandidateContext,
-    HspiceBsim3CompileOptions, HspiceBsim3Deck, HspiceBsim3Model, HspiceBsim3OccurrenceRecipe,
-    MosBinAxis,
-};
-pub use bsim3_junction::{
-    HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
-    HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
-};
-pub use bsim4_occurrence::{
-    Bsim4PhysicalOccurrenceInput, Bsim4SeriesInput, HspiceBsim4Occurrence,
-    HspiceBsim4PhysicalPolicy,
+use model_prepare_mos::{
+    Bsim3JunctionKind, Bsim3Release, Bsim4Release, HspiceMosKind, HspiceMosModel, SourcePolarity,
 };
 
 /// Explicit consumer capability for source-selected physical model artifacts.
@@ -52,6 +40,18 @@ pub enum ModelTarget {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Device {
+    NativeDiode,
+    Jfet1,
+    LtspiceDiode,
+    LtspiceVoltageSwitch,
+    NativeCapacitor,
+    NativeInductor,
+    PspiceNonlinearCapacitor,
+    PspiceNonlinearInductor,
+    NativeVoltageSwitch,
+    NativeCurrentSwitch,
+    PspiceContinuousVoltageSwitch,
+    PspiceContinuousCurrentSwitch,
     Diode1,
     Diode3,
     Resistor,
@@ -59,6 +59,8 @@ pub enum Device {
     Mos1,
     Mos2,
     Mos3,
+    PspiceEkv26,
+    PspiceMextram50412p1,
     Mos17,
     Bsim3Pspice,
     Bsim3Berkeley,
@@ -79,10 +81,18 @@ pub enum Device {
 impl Device {
     const fn letter(self) -> char {
         match self {
-            Self::Diode1 | Self::Diode3 => 'D',
+            Self::NativeDiode | Self::LtspiceDiode | Self::Diode1 | Self::Diode3 => 'D',
+            Self::Jfet1 => 'J',
+            Self::NativeCapacitor | Self::PspiceNonlinearCapacitor => 'C',
+            Self::NativeInductor | Self::PspiceNonlinearInductor => 'L',
+            Self::NativeVoltageSwitch
+            | Self::LtspiceVoltageSwitch
+            | Self::PspiceContinuousVoltageSwitch => 'S',
+            Self::NativeCurrentSwitch | Self::PspiceContinuousCurrentSwitch => 'W',
             Self::Resistor | Self::HspiceResistor => 'R',
             Self::GummelPoonLegacy
             | Self::GummelPoonNative
+            | Self::PspiceMextram50412p1
             | Self::Vbic
             | Self::VbicThermal
             | Self::Hicum211 => 'Q',
@@ -116,14 +126,17 @@ impl Device {
     #[must_use = "the returned level identifies the source-model variant"]
     pub const fn source_level(self) -> u16 {
         match self {
-            Self::Diode1
+            Self::NativeDiode
+            | Self::Diode1
             | Self::Resistor
             | Self::Mos1
+            | Self::Jfet1
             | Self::GummelPoonLegacy
             | Self::GummelPoonNative => 1,
-            Self::HspiceResistor | Self::Mos2 => 2,
+            Self::HspiceResistor | Self::Mos2 | Self::PspiceMextram50412p1 => 2,
             Self::Diode3 | Self::Mos3 => 3,
             Self::Vbic => 4,
+            Self::PspiceEkv26 => 5,
             Self::Bsim3Pspice => 7,
             Self::Bsim3Berkeley | Self::Hicum211 => 8,
             Self::Bsim4 => 14,
@@ -135,7 +148,18 @@ impl Device {
             Self::VbicThermal => 1004,
             // A PSP alias carries the implementation identity itself;
             // no invented canonical source level is assigned.
-            Self::Psp103N | Self::Psp103P => 0,
+            Self::Psp103N
+            | Self::LtspiceDiode
+            | Self::LtspiceVoltageSwitch
+            | Self::Psp103P
+            | Self::NativeCapacitor
+            | Self::NativeInductor
+            | Self::PspiceNonlinearCapacitor
+            | Self::PspiceNonlinearInductor
+            | Self::NativeVoltageSwitch
+            | Self::NativeCurrentSwitch
+            | Self::PspiceContinuousVoltageSwitch
+            | Self::PspiceContinuousCurrentSwitch => 0,
         }
     }
 }
@@ -173,6 +197,8 @@ pub enum SelectionOrigin {
     DeviceConfiguration,
     HspicePreset,
     StandaloneHspice,
+    StandalonePspice,
+    StandaloneLtspice,
     NetlistMap,
     LegacyMos17Signature,
 }
@@ -192,6 +218,8 @@ pub struct Mapping {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ModelSelection {
     pub source: String,
+    /// Declaration identity in the combined source graph, when available.
+    pub linked: Option<LinkedLocation>,
     pub scope: Vec<String>,
     pub context: DialectContext,
     pub original: String,
@@ -228,29 +256,6 @@ fn one<'a>(fields: &'a [ModelParameter], name: &str) -> Result<Option<&'a str>> 
         .as_deref()
         .map(Some)
         .with_context(|| format!("{name} requires a value"))
-}
-
-/// Resolve one coefficient across all of its source aliases. Presence is
-/// distinct from an explicit zero and duplicate aliases are errors.
-fn finite_coefficient(
-    fields: &[ModelParameter],
-    names: &[&str],
-    mut evaluate: impl FnMut(&str) -> Result<f64>,
-) -> Result<Option<f64>> {
-    let mut selected = None;
-    for name in names {
-        if let Some(raw) = one(fields, name)? {
-            ensure!(
-                selected.is_none(),
-                "duplicate coefficient aliases {names:?}"
-            );
-            let value =
-                evaluate(raw).with_context(|| format!("model or occurrence coefficient {name}"))?;
-            ensure!(value.is_finite(), "nonfinite coefficient {name}");
-            selected = Some(value);
-        }
-    }
-    Ok(selected)
 }
 
 fn required<'a>(fields: &'a [ModelParameter], name: &str) -> Result<&'a str> {
@@ -349,6 +354,7 @@ fn builtin(key: &ModelKey) -> Option<Device> {
     match (key.model_type.as_str(), level) {
         ("D", 0 | 1) => Some(Device::Diode1),
         ("D", 3) => Some(Device::Diode3),
+        ("NJF" | "PJF", 0 | 1) => Some(Device::Jfet1),
         ("R" | "RES", 0 | 1) => Some(Device::Resistor),
         ("R" | "RES", 2) => Some(Device::HspiceResistor),
         ("NMOS" | "PMOS", 0 | 1) => Some(Device::Mos1),
@@ -373,7 +379,7 @@ fn builtin(key: &ModelKey) -> Option<Device> {
 fn known_family(name: &str) -> bool {
     matches!(
         name,
-        "D" | "R" | "RES" | "NMOS" | "PMOS" | "NPN" | "PNP" | "LPNP" | "HICUM_211"
+        "D" | "R" | "RES" | "NMOS" | "PMOS" | "NPN" | "PNP" | "LPNP" | "HICUM_211" | "NJF" | "PJF"
     )
 }
 
@@ -636,10 +642,12 @@ impl MappingTable {
                 Some("4.5" | "4.50" | "4.5.0" | "4.64" | "4.6.4" | "4.7" | "4.70" | "4.7.0")
             );
         let mut prepared_bsim3 = false;
-        if let Some(defaults) = selection.hspice_bsim3_defaults() {
-            let junction = selection
-                .hspice_mos_junction()?
-                .context("missing BSIM3 junction selection")?;
+        if selection.is_hspice_bsim3() {
+            let model = selection.hspice_mos_model()?;
+            let defaults = model
+                .hspice_bsim3_defaults()
+                .context("missing BSIM3 source defaults")?;
+            let junction = model.hspice_mos_junction()?;
             prepared_bsim3 = target == ModelTarget::PreparedSolverV1
                 && selection.effective_version.as_deref() == Some("3.3");
             ensure!(
@@ -675,6 +683,9 @@ impl MappingTable {
 
     fn positional_fields(&self, family: &str) -> Vec<&'static str> {
         let mut fields = vec!["LEVEL", "VERSION", "VLEVEL"];
+        if matches!(family, "NJF" | "PJF") {
+            fields.push("XTI");
+        }
         if family == "D"
             || self
                 .family_mappings(family)
@@ -763,6 +774,7 @@ impl MappingTable {
         )?;
         Ok(Some(ModelSelection {
             source: line.source.clone(),
+            linked: None,
             scope: scope.to_vec(),
             context: line.context,
             original: line.text.clone(),
@@ -808,6 +820,10 @@ fn resolve_version(device: Device, version: Option<&str>) -> Result<Option<Strin
             Some("4.7" | "4.70" | "4.7.0") => "4.70",
             Some(other) => bail!("unsupported BSIM4 source VERSION={other}"),
         },
+        Device::Jfet1 => {
+            ensure!(version.is_none(), "unqualified JFET source VERSION");
+            return Ok(None);
+        }
         Device::GummelPoonLegacy | Device::GummelPoonNative => {
             ensure!(
                 version.is_none(),
@@ -846,115 +862,198 @@ pub struct MappedSource {
     pub selections: Vec<ModelSelection>,
 }
 
-/// The source junction/series-resistance selector, not a native ACM number.
-///
-/// Berkeley variants share a junction law but retain distinct extrinsic
-/// resistance geometry. Do not equate these with ngspice ACM=10–13.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HspiceMosJunctionMode {
-    HspiceExplicit,
-    HspiceWidthNormalized,
-    HspiceIsolated,
-    HspiceStacked,
-    BerkeleyExplicit,
-    BerkeleyWidthNormalized,
-    BerkeleyIsolated,
-    BerkeleyStacked,
-}
-
-/// The selected structural junction mode before occurrence preparation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HspiceMosJunctionSelection {
-    pub mode: HspiceMosJunctionMode,
-    /// Automatic area and perimeter calculation applies only to BSIM3 ACM12.
-    pub automatic_bsim3_geometry: bool,
-}
-
-/// Source defaults for BSIM3 levels 49 and 53. These differ from the native
-/// defaults even when the channel release has the same version number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HspiceBsim3Defaults {
-    pub acm: u8,
-    pub capmod: u8,
-    pub xpart: u8,
-}
-
-impl HspiceBsim3Defaults {
-    /// Both source levels use zero default bottom saturation-current density.
-    pub const JUNCTION_CURRENT_DENSITY: f64 = 0.;
-    /// Source defaults differ from Berkeley for both capacitance densities.
-    pub const BOTTOM_CAPACITANCE_DENSITY: f64 = 5.79e-4;
-    pub const SIDEWALL_CAPACITANCE_DENSITY: f64 = 0.;
-    pub const SIDEWALL_CURRENT_DENSITY: f64 = 0.;
-}
-
 impl ModelSelection {
-    /// Defaults of the source model, before explicit or occurrence-dependent
-    /// parameters are applied. This is not a native lowering qualification.
-    #[must_use = "source defaults must be applied before explicit parameters"]
-    pub const fn hspice_bsim3_defaults(&self) -> Option<HspiceBsim3Defaults> {
-        // HSPICE MOSFET Models Manual X-2005.09, pp. 403, 414–415.
-        match self.mapping.device {
-            Device::Bsim3HspiceJunction => Some(HspiceBsim3Defaults {
-                acm: 0,
-                capmod: 0,
-                xpart: 1,
-            }),
-            Device::Bsim3HspiceBerkeleyJunction => Some(HspiceBsim3Defaults {
-                acm: 10,
-                capmod: 3,
-                xpart: 0,
-            }),
-            _ => None,
-        }
+    /// Whether this selection uses the HSPICE BSIM3 source preparation laws.
+    #[must_use = "the selected family determines whether MOS preparation is required"]
+    pub const fn is_hspice_bsim3(&self) -> bool {
+        matches!(
+            self.mapping.device,
+            Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction
+        )
     }
 
-    /// Select the source-specific ACM and CALCACM interpretation.
-    ///
-    /// The caller must be processing an HSPICE model. Literal structural
-    /// selectors must be known before choosing the electrical implementation.
+    /// Project the selected electrical identity and ordered expressions onto
+    /// the transport recipe. Source aliases must already be elaborated.
     ///
     /// # Errors
-    /// Duplicate, nonliteral or unsupported structural selectors.
-    pub fn hspice_mos_junction(&self) -> Result<Option<HspiceMosJunctionSelection>> {
-        let bsim3 = self.hspice_bsim3_defaults();
-        let default_acm = if let Some(defaults) = bsim3 {
-            f64::from(defaults.acm)
-        } else if self.mapping.device == Device::Bsim4 && self.mapping.key.level == 54 {
-            12.
-        } else {
-            return Ok(None);
+    /// Unsupported model kind, polarity or exact release.
+    pub fn hspice_mos_model(&self) -> Result<HspiceMosModel> {
+        let kind = match self.mapping.device {
+            Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction => {
+                let release = match self.effective_version.as_deref() {
+                    Some("3.24") => Bsim3Release::V324,
+                    Some("3.3") => Bsim3Release::V33,
+                    _ => bail!("unqualified BSIM3 source revision"),
+                };
+                let junction = if self.mapping.device == Device::Bsim3HspiceJunction {
+                    Bsim3JunctionKind::Hspice
+                } else {
+                    Bsim3JunctionKind::Berkeley
+                };
+                HspiceMosKind::Bsim3 { junction, release }
+            }
+            Device::Bsim4 if self.mapping.key.level == 54 && self.declared_version.is_some() => {
+                let release = match self.effective_version.as_deref() {
+                    Some("4.5") => Bsim4Release::V450,
+                    Some("4.64") => Bsim4Release::V464,
+                    Some("4.70") => Bsim4Release::V470,
+                    _ => bail!("unqualified BSIM4 source revision"),
+                };
+                HspiceMosKind::Bsim4 { release }
+            }
+            _ => bail!("not a qualified HSPICE MOS source model"),
         };
-        let acm = one(&self.card.parameters, "ACM")?
-            .map(parse_spice_constant)
-            .transpose()?
-            .unwrap_or(default_acm);
-        let mode = match acm {
-            0. => HspiceMosJunctionMode::HspiceExplicit,
-            1. => HspiceMosJunctionMode::HspiceWidthNormalized,
-            2. => HspiceMosJunctionMode::HspiceIsolated,
-            3. => HspiceMosJunctionMode::HspiceStacked,
-            10. => HspiceMosJunctionMode::BerkeleyExplicit,
-            11. => HspiceMosJunctionMode::BerkeleyWidthNormalized,
-            12. => HspiceMosJunctionMode::BerkeleyIsolated,
-            13. => HspiceMosJunctionMode::BerkeleyStacked,
-            _ => bail!("unsupported HSPICE ACM selector {acm}"),
+        let polarity = match self.card.family.to_ascii_lowercase().as_str() {
+            "nmos" => SourcePolarity::Nmos,
+            "pmos" => SourcePolarity::Pmos,
+            _ => bail!("HSPICE MOS source model must select NMOS or PMOS"),
         };
-        let calculate = match one(&self.card.parameters, "CALCACM")?
-            .map(parse_spice_constant)
-            .transpose()?
+        Ok(HspiceMosModel {
+            kind,
+            polarity,
+            parameters: self.card.parameters.iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Retain the actual qualified model selected by the `PSpice` frontend.
+    ///
+    /// The physical card is already lowered by that frontend; do not
+    /// reinterpret its native spelling using `SIMetrix` mappings.
+    ///
+    /// # Errors
+    /// Invalid source model selector or a non-`PSpice` source context.
+    pub fn from_pspice(
+        line: &ScopedStatement,
+        projection: PhysicalProjection,
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        let PhysicalProjection {
+            mut declaration,
+            scope,
+            source_level,
+            kind,
+        } = projection;
+        ensure!(
+            line.context.language == super::SourceDialect::Pspice,
+            "PSpice physical selection has a foreign lexical context"
+        );
+        let device = match kind {
+            PhysicalKind::Diode => Device::NativeDiode,
+            PhysicalKind::Mos1 => Device::Mos1,
+            PhysicalKind::Mos2 => Device::Mos2,
+            PhysicalKind::Mos3 => Device::Mos3,
+            PhysicalKind::Ekv26 => Device::PspiceEkv26,
+            PhysicalKind::Mextram50412p1 => Device::PspiceMextram50412p1,
+            PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
+            PhysicalKind::Bsim4V450 => Device::Bsim4,
+            PhysicalKind::Resistor => Device::Resistor,
+            PhysicalKind::Capacitor => Device::NativeCapacitor,
+            PhysicalKind::Inductor => Device::NativeInductor,
+            PhysicalKind::NonlinearCapacitor => Device::PspiceNonlinearCapacitor,
+            PhysicalKind::NonlinearInductor => Device::PspiceNonlinearInductor,
+            PhysicalKind::ThresholdVoltageSwitch => Device::NativeVoltageSwitch,
+            PhysicalKind::ThresholdCurrentSwitch => Device::NativeCurrentSwitch,
+            PhysicalKind::ContinuousVoltageSwitch => Device::PspiceContinuousVoltageSwitch,
+            PhysicalKind::ContinuousCurrentSwitch => Device::PspiceContinuousCurrentSwitch,
+        };
+        let declared_level = one(&declaration.parameters, "LEVEL")?
+            .map(unsigned_level)
+            .transpose()?;
+        let declared_version = one(&declaration.parameters, "VERSION")?.map(str::to_owned);
+        declaration.source_line = line.first_line;
+        let key = ModelKey::new(&declaration.family, source_level)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            line.source.len().saturating_add(line.text.len()),
+        )?;
+        Ok(Self {
+            source: line.source.clone(),
+            linked: None,
+            scope,
+            context: line.context,
+            original: line.text.clone(),
+            card: declaration,
+            last_line: line.last_line,
+            declared_level,
+            declared_version,
+            effective_version: kind.version().map(str::to_owned),
+            mapping: Mapping {
+                key,
+                device,
+                letter: device.letter(),
+                origin: SelectionOrigin::StandalonePspice,
+                source: None,
+            },
+        })
+    }
+
+    /// Select a model whose physical dispatch belongs to the standalone
+    /// `LTspice` frontend. Ordered symbolic setters are retained for the
+    /// consumer (in particular the diode's deferred LEVEL dispatch).
+    ///
+    /// # Errors
+    /// Unsupported source family or malformed declaration.
+    pub fn from_ltspice(
+        line: &ScopedStatement,
+        scope: &[String],
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        use model_normalize_ngspice::ltspice::ModelKind;
+        ensure!(
+            line.context.language == super::SourceDialect::Ltspice,
+            "LTspice selection requires LTspice source"
+        );
+        let card = parse_model_card(&line.text, line.first_line, &[])?;
+        let device = match ModelKind::classify(&card.family)
+            .context("unqualified LTspice physical model family")?
         {
-            Some(0.) => false,
-            Some(1.) => true,
-            None => bsim3.is_none(),
-            Some(value) => bail!("invalid HSPICE CALCACM selector {value}"),
+            ModelKind::Diode => Device::LtspiceDiode,
+            ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
+            ModelKind::Resistor => Device::Resistor,
+            ModelKind::Capacitor => Device::NativeCapacitor,
+            ModelKind::Inductor => Device::NativeInductor,
         };
-        Ok(Some(HspiceMosJunctionSelection {
-            mode,
-            automatic_bsim3_geometry: bsim3.is_some()
-                && mode == HspiceMosJunctionMode::BerkeleyIsolated
-                && calculate,
-        }))
+        // The entire ordered source declaration, not a guessed integer
+        // LEVEL, identifies deferred LTspice dispatch. Retain the scalar
+        // summary only when the last setter is a closed integer.
+        let declared_level = card
+            .parameters
+            .iter()
+            .rev()
+            .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
+            .and_then(|field| field.expression.as_deref())
+            .and_then(|value| unsigned_level(value).ok());
+        let declared_version = card
+            .parameters
+            .iter()
+            .rev()
+            .find(|field| field.name.eq_ignore_ascii_case("VERSION"))
+            .and_then(|field| field.expression.clone());
+        let key = ModelKey::new(&card.family, declared_level.unwrap_or(0))?;
+        super::identity::charge_scope_copy(scope, budget)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            line.source.len().saturating_add(line.text.len()),
+        )?;
+        Ok(Self {
+            source: line.source.clone(),
+            linked: None,
+            scope: scope.to_vec(),
+            context: line.context,
+            original: line.text.clone(),
+            card,
+            last_line: line.last_line,
+            declared_level,
+            declared_version,
+            effective_version: None,
+            mapping: Mapping {
+                key,
+                device,
+                letter: device.letter(),
+                origin: SelectionOrigin::StandaloneLtspice,
+                source: None,
+            },
+        })
     }
 
     /// Canonical model card for the existing electrical lowering stage.
@@ -967,9 +1066,16 @@ impl ModelSelection {
     /// Unsupported device family, version or access letter.
     pub fn lower(&self) -> Result<String> {
         use Device::{
-            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Mos1, Mos2,
-            Mos3, Mos17, Resistor, Vbic,
+            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Jfet1, Mos1,
+            Mos2, Mos3, Mos17,
         };
+        ensure!(
+            !matches!(
+                self.mapping.origin,
+                SelectionOrigin::StandalonePspice | SelectionOrigin::StandaloneLtspice
+            ),
+            "standalone foreign model selection is lowered by its physical frontend"
+        );
         let device = self.mapping.device;
         ensure!(
             self.mapping.letter == device.letter(),
@@ -978,46 +1084,14 @@ impl ModelSelection {
             self.card.name
         );
         let original_family = self.card.family.to_ascii_uppercase();
-        let (family, level) = match device {
-            Diode1 => (model_kernel_diode::MODEL_FAMILY, 1),
-            Diode3 => ("D", device.source_level()),
-            Resistor => ("R", 0),
-            Mos1 | Mos2 | Mos3 | Mos17 | Bsim3Berkeley | Bsim4 => {
-                ensure!(
-                    matches!(original_family.as_str(), "NMOS" | "PMOS"),
-                    "mapped MOS type {} does not specify polarity",
-                    self.card.family
-                );
-                (original_family.as_str(), device.source_level())
-            }
-            GummelPoonLegacy => (
-                self.classic_bjt_family(BjtThermalConvention::Legacy)?,
-                device.source_level(),
-            ),
-            GummelPoonNative => (
-                self.classic_bjt_family(BjtThermalConvention::Ngspice)?,
-                device.source_level(),
-            ),
-            Vbic => {
-                ensure!(
-                    matches!(original_family.as_str(), "NPN" | "PNP"),
-                    "mapped BJT type {} does not specify polarity",
-                    self.card.family
-                );
-                (original_family.as_str(), device.source_level())
-            }
-            _ => bail!(
-                "source model {} selects {device:?}, which has no qualified native lowering",
-                self.card.name
-            ),
-        };
+        let (family, level) = self.native_family(&original_family)?;
         self.validate_native_variant()?;
         // Unchanged cards retain their original spelling, including
         // vendor-specific fields interpreted by downstream lowerers.
         let needs_level = self.declared_level.is_some()
             || matches!(
                 device,
-                Diode1 | Diode3 | GummelPoonLegacy | GummelPoonNative
+                Diode1 | Diode3 | Jfet1 | GummelPoonLegacy | GummelPoonNative
             )
             || self.mapping.origin != SelectionOrigin::Builtin;
         let native_version = self.effective_version.as_deref();
@@ -1061,6 +1135,55 @@ impl ModelSelection {
         }
         out.push(')');
         Ok(out)
+    }
+
+    fn native_family<'a>(&self, original_family: &'a str) -> Result<(&'a str, u16)> {
+        use Device::{
+            Bsim3Berkeley, Bsim4, Diode1, Diode3, GummelPoonLegacy, GummelPoonNative, Jfet1, Mos1,
+            Mos2, Mos3, Mos17, Resistor, Vbic,
+        };
+        let device = self.mapping.device;
+        Ok(match device {
+            Diode1 => (model_kernel_diode::MODEL_FAMILY, 1),
+            Diode3 => ("D", device.source_level()),
+            Resistor => ("R", 0),
+            Jfet1 => {
+                ensure!(
+                    matches!(original_family, "NJF" | "PJF"),
+                    "mapped JFET type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, 1)
+            }
+            Mos1 | Mos2 | Mos3 | Mos17 | Bsim3Berkeley | Bsim4 => {
+                ensure!(
+                    matches!(original_family, "NMOS" | "PMOS"),
+                    "mapped MOS type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, device.source_level())
+            }
+            GummelPoonLegacy => (
+                self.classic_bjt_family(BjtThermalConvention::Legacy)?,
+                device.source_level(),
+            ),
+            GummelPoonNative => (
+                self.classic_bjt_family(BjtThermalConvention::Ngspice)?,
+                device.source_level(),
+            ),
+            Vbic => {
+                ensure!(
+                    matches!(original_family, "NPN" | "PNP"),
+                    "mapped BJT type {} does not specify polarity",
+                    self.card.family
+                );
+                (original_family, device.source_level())
+            }
+            _ => bail!(
+                "source model {} selects {device:?}, which has no qualified native lowering",
+                self.card.name
+            ),
+        })
     }
 
     fn classic_bjt_family(&self, thermal: BjtThermalConvention) -> Result<&'static str> {

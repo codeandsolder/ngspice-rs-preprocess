@@ -13,6 +13,7 @@ mod dc;
 mod defaults;
 mod defaults_data;
 mod noise;
+mod nqs;
 mod setup;
 mod size_data;
 mod temperature;
@@ -23,6 +24,7 @@ pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
 pub use defaults::{ModelDefaults, ModelWarning, OverlapDefaults, SelectedVersion};
 pub use noise::NoiseDensities;
+pub use nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 pub use setup::{
     InstanceSetup, JunctionGeometry, ModelSetup, OccurrenceModifiers, OccurrencePreparation,
     size_dependent_names,
@@ -182,8 +184,37 @@ impl ChargeMode {
         matches!(self, Self::QuasiStatic)
     }
 
+    /// Whether a qualified dynamic law exists, including augmented NQS.
+    #[must_use = "dynamic admission depends on the physical charge law"]
+    pub const fn dynamic_available(self) -> bool {
+        matches!(self, Self::QuasiStatic | Self::NonQuasiStatic { .. })
+    }
+
+    /// Whether the transient law requires a local charge-deficit coordinate.
+    #[must_use = "transient NQS changes the equation layout"]
+    pub const fn transient_nqs(self) -> bool {
+        matches!(self, Self::NonQuasiStatic { nqs_mod: 1, .. })
+    }
+
+    /// Whether frequency-dependent channel admittance replaces the ordinary
+    /// equilibrium F/Q linearization in AC analysis.
+    #[must_use = "ACNQS requires a distinct frequency-dependent law"]
+    pub const fn ac_nqs(self) -> bool {
+        matches!(self, Self::NonQuasiStatic { acnqs_mod: 1, .. })
+    }
+
     /// # Errors
-    /// The requested storage mode has not been qualified.
+    /// The requested dynamic law is unavailable.
+    pub fn require_dynamic(self) -> Result<()> {
+        if self.dynamic_available() {
+            Ok(())
+        } else {
+            self.require()
+        }
+    }
+
+    /// # Errors
+    /// The selected mode does not provide the quasi-static-only contract.
     pub fn require(self) -> Result<()> {
         match self {
             Self::QuasiStatic => Ok(()),
@@ -196,7 +227,7 @@ impl ChargeMode {
                 "b3ld.c (charge computation bypass)",
             )),
             Self::NonQuasiStatic { .. } => Err(Error::unsupported(
-                "BSIM3 NQS charge model (nqsMod/acnqsMod)",
+                "BSIM3 NQS requires explicit dynamic admission (nqsMod/acnqsMod)",
                 "src/spicelib/devices/bsim3/b3ld.c (NQS charge partition and qdef)",
             )),
         }
@@ -228,13 +259,13 @@ impl PreparedInstance {
         let cap_mod = self.model.values.capmod.value;
         if !(0..=3).contains(&cap_mod) {
             ChargeMode::CapMod(cap_mod)
+        } else if self.model.values.xpart.value < 0. {
+            ChargeMode::DisabledPartition
         } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
             ChargeMode::NonQuasiStatic {
                 nqs_mod: self.setup.nqs_mod,
                 acnqs_mod: self.setup.acnqs_mod,
             }
-        } else if self.model.values.xpart.value < 0. {
-            ChargeMode::DisabledPartition
         } else {
             ChargeMode::QuasiStatic
         }
@@ -261,9 +292,13 @@ impl PreparedInstance {
     /// # Errors
     /// Nonfinite input/output or failure of a declared physical law.
     pub fn evaluate(&self, bias: Bias, gmin: f64) -> Result<Point> {
+        self.evaluate_with_charge(bias, gmin, self.charge_mode().available())
+    }
+
+    fn evaluate_with_charge(&self, bias: Bias, gmin: f64, include_charge: bool) -> Result<Point> {
         let (dc, junctions) =
             self.evaluate_dc::<f64, false>(bias, gmin, &mut GuardRecorder::disabled())?;
-        let charge = if self.charge_mode().available() {
+        let charge = if include_charge {
             Some(
                 charges::ChargeModel {
                     model: &self.model,
@@ -282,8 +317,7 @@ impl PreparedInstance {
         Ok(Point { dc, charge })
     }
 
-    /// Common mode-selected DC and junction evaluation. The physical germ
-    /// path uses exactly the prepared occurrence's temperature and geometry.
+    /// Common mode-selected DC and junction evaluation.
     fn evaluate_dc<S: Scalar, const PHYSICAL: bool>(
         &self,
         bias: Bias<S>,

@@ -1,4 +1,4 @@
-//! Native quasi-static BSIM3 v3.3 physical artifact.
+//! Native BSIM3 v3.3 physical artifact.
 //!
 //! The physical model owns neither circuit node IDs nor Newton/history
 //! policy. Candidate slots preserve the explicitly given occurrence
@@ -14,8 +14,9 @@ use model_compact_intrinsic::{
     },
 };
 use model_kernel_api::{
-    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, ObservedKernel,
-    ObservedNoiseKernel, Parameter, Point, Prepared, Result,
+    ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
+    ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result,
+    ac::{AcKernel, AcPoint},
     noise::Sink,
     taylor::{
         GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
@@ -35,6 +36,7 @@ pub struct Bsim3V33Kernel {
     real_names: Vec<&'static str>,
     layout: Layout,
     charge_mode: ChargeMode,
+    dynamic: bool,
 }
 
 /// Temperature- and candidate-specific physical data.
@@ -60,6 +62,8 @@ pub struct Bsim3V33Metadata {
     pub vcrit: f64,
     /// Whether the resolved device has a qualified storage law.
     pub charge_mode: ChargeMode,
+    /// Hidden, signed charge-deficit coordinate, if transient NQS is admitted.
+    pub deficit_row: Option<usize>,
 }
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
@@ -110,6 +114,8 @@ pub enum ChargeRequirement {
     QuasiStatic,
     /// Accept a qualified DC-only artifact with unavailable storage/noise.
     StaticAllowed,
+    /// Admit any qualified physical dynamic law, including NQS.
+    Dynamic,
 }
 
 /// Compile a native v3.3 occurrence for the requested capability.
@@ -181,9 +187,12 @@ fn compile(
     let mut next = context.clone();
     let reference = prepare_physical(&mut next, template, junctions.as_deref())?;
     let charge_mode = reference.charge_mode();
-    if requirement == ChargeRequirement::QuasiStatic {
-        charge_mode.require()?;
+    match requirement {
+        ChargeRequirement::QuasiStatic => charge_mode.require()?,
+        ChargeRequirement::Dynamic => charge_mode.require_dynamic()?,
+        ChargeRequirement::StaticAllowed => (),
     }
+    let dynamic = requirement == ChargeRequirement::Dynamic;
     let layout = layout_for(&reference);
     let mut parameters = Vec::new();
     let mut real_names = Vec::new();
@@ -202,6 +211,14 @@ fn compile(
         default: gmin,
         changes_topology: false,
     });
+    let mut equations = layout.equations();
+    if dynamic && charge_mode.transient_nqs() {
+        equations.push(Equation {
+            name: "charge_deficit".into(),
+            kind: EquationKind::Internal,
+            binding: Binding::Hidden,
+        });
+    }
     let descriptor = Descriptor {
         family: "bsim3v33".into(),
         fingerprint,
@@ -213,9 +230,9 @@ fn compile(
         } else {
             TaylorCapability::Unavailable
         },
-        equations: layout.equations(),
+        equations,
         parameters,
-        charge: if charge_mode.available() {
+        charge: if charge_mode.available() || dynamic {
             Capability::Computed
         } else {
             Capability::Unavailable
@@ -237,6 +254,7 @@ fn compile(
             real_names,
             layout,
             charge_mode,
+            dynamic,
         },
         Bsim3V33Prepared {
             physical: reference,
@@ -271,6 +289,14 @@ impl Bsim3V33Kernel {
             original.chain(replacements),
         )
         .map_err(|error| Error::Domain(error.to_string()))
+    }
+
+    const fn deficit_row(&self) -> Option<usize> {
+        if self.dynamic && self.charge_mode.transient_nqs() {
+            Some(self.layout.width)
+        } else {
+            None
+        }
     }
 
     const fn rows(&self) -> [usize; 4] {
@@ -490,6 +516,7 @@ impl ObservedKernel for Bsim3V33Kernel {
             vth0: setup.vth0,
             vcrit: prepared.physical.critical_voltage(),
             charge_mode: self.charge_mode,
+            deficit_row: self.deficit_row(),
         }
     }
 
@@ -500,29 +527,69 @@ impl ObservedKernel for Bsim3V33Kernel {
         out: &mut Point<'_>,
     ) -> Result<Self::Observations> {
         let rows = self.rows();
-        let (physical, observation) = prepared
-            .physical
-            .terminal_point_observed(rows.map(|row| coordinates[row]), prepared.gmin)
-            .map_err(|error| physical_error(&error))?;
+        let voltage = rows.map(|row| coordinates[row]);
+        let width = coordinates.len();
         out.current.fill(0.);
         out.conductance.fill(0.);
-        let width = self.layout.width;
-        for (i, row) in rows.into_iter().enumerate() {
-            out.current[row] = physical.current[i];
-            for (j, column) in rows.into_iter().enumerate() {
-                out.conductance[row * width + column] = physical.conductance[i][j];
-            }
-        }
-        if let Some(storage) = physical.storage {
+        let observation = if let Some(deficit) = self.deficit_row() {
+            let (point, observation) = prepared
+                .physical
+                .nqs_point_observed(voltage, coordinates[deficit], prepared.gmin)
+                .map_err(|error| physical_error(&error))?;
             out.charge.fill(0.);
             out.capacitance.fill(0.);
-            for (i, row) in rows.into_iter().enumerate() {
-                out.charge[row] = storage.charge[i];
-                for (j, column) in rows.into_iter().enumerate() {
-                    out.capacitance[row * width + column] = storage.capacitance[i][j];
-                }
+            let [d, g, s, b] = rows;
+            let augmented = [d, g, s, b, deficit];
+            scatter(
+                out.current,
+                out.conductance,
+                width,
+                augmented,
+                point.current,
+                point.conductance,
+            );
+            scatter(
+                out.charge,
+                out.capacitance,
+                width,
+                augmented,
+                point.charge,
+                point.capacitance,
+            );
+            observation
+        } else {
+            let (point, observation) = if self.dynamic {
+                prepared
+                    .physical
+                    .dynamic_terminal_point_observed(voltage, prepared.gmin)
+            } else {
+                prepared
+                    .physical
+                    .terminal_point_observed(voltage, prepared.gmin)
             }
-        }
+            .map_err(|error| physical_error(&error))?;
+            scatter(
+                out.current,
+                out.conductance,
+                width,
+                rows,
+                point.current,
+                point.conductance,
+            );
+            if let Some(storage) = point.storage {
+                out.charge.fill(0.);
+                out.capacitance.fill(0.);
+                scatter(
+                    out.charge,
+                    out.capacitance,
+                    width,
+                    rows,
+                    storage.charge,
+                    storage.capacitance,
+                );
+            }
+            observation
+        };
         let setup = prepared.physical.setup();
         for (external, inner, conductance) in [
             (0, self.layout.drain, setup.drain_conductance),
@@ -539,5 +606,107 @@ impl ObservedKernel for Bsim3V33Kernel {
             );
         }
         Ok(observation)
+    }
+}
+
+fn scatter<const N: usize>(
+    residual: &mut [f64],
+    matrix: &mut [f64],
+    width: usize,
+    rows: [usize; N],
+    values: [f64; N],
+    derivatives: [[f64; N]; N],
+) {
+    for (i, row) in rows.into_iter().enumerate() {
+        residual[row] = values[i];
+        for (j, column) in rows.into_iter().enumerate() {
+            matrix[row * width + column] = derivatives[i][j];
+        }
+    }
+}
+
+impl AcKernel for Bsim3V33Kernel {
+    fn ac_capability(&self) -> Capability {
+        if self.dynamic || self.charge_mode.available() {
+            Capability::Computed
+        } else {
+            Capability::Unavailable
+        }
+    }
+
+    fn evaluate_ac(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        omega: f64,
+        out: &mut AcPoint<'_>,
+    ) -> Result<()> {
+        let rows = self.rows();
+        let voltage = rows.map(|r| coordinates[r]);
+        let width = coordinates.len();
+        out.real.fill(0.);
+        out.imaginary.fill(0.);
+        if let Some(deficit) = self.deficit_row() {
+            // The AC constitutive point is the DC equilibrium (zero deficit),
+            // not the solver's finite-tolerance numerical approximation.
+            if self.charge_mode.ac_nqs() {
+                // The native ACNQS law eliminates the transient state; the
+                // reserved coordinate is pinned at its equilibrium value.
+                out.real[deficit * width + deficit] = prepared.physical.setup().multiplier;
+                self.scatter_ac(prepared, voltage, omega, width, out)?;
+            } else {
+                let point = prepared
+                    .physical
+                    .nqs_point(voltage, 0., prepared.gmin)
+                    .map_err(|error| physical_error(&error))?;
+                let [d, g, s, b] = rows;
+                let augmented = [d, g, s, b, deficit];
+                for (i, row) in augmented.into_iter().enumerate() {
+                    for (j, col) in augmented.into_iter().enumerate() {
+                        out.real[row * width + col] = point.conductance[i][j];
+                        out.imaginary[row * width + col] = omega * point.capacitance[i][j];
+                    }
+                }
+            }
+        } else {
+            self.scatter_ac(prepared, voltage, omega, width, out)?;
+        }
+        let setup = prepared.physical.setup();
+        for (a, b, g) in [
+            (0, self.layout.drain, setup.drain_conductance),
+            (2, self.layout.source, setup.source_conductance),
+        ] {
+            if a != b {
+                let g = g * setup.multiplier;
+                for (row, col, value) in [(a, a, g), (b, b, g), (a, b, -g), (b, a, -g)] {
+                    out.real[row * width + col] += value;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Bsim3V33Kernel {
+    fn scatter_ac(
+        &self,
+        prepared: &Bsim3V33Prepared,
+        voltage: [f64; 4],
+        omega: f64,
+        width: usize,
+        out: &mut AcPoint<'_>,
+    ) -> Result<()> {
+        let response = prepared
+            .physical
+            .ac_admittance(voltage, omega, prepared.gmin)
+            .map_err(|error| physical_error(&error))?;
+        let rows = self.rows();
+        for (i, row) in rows.into_iter().enumerate() {
+            for (j, col) in rows.into_iter().enumerate() {
+                out.real[row * width + col] = response.real[i][j];
+                out.imaginary[row * width + col] = response.imaginary[i][j];
+            }
+        }
+        Ok(())
     }
 }

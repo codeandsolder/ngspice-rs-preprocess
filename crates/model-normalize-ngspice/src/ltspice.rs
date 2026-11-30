@@ -14,11 +14,38 @@ pub mod transient;
 use crate::{
     IdentifierAllocator, MappedNormalization, NormalizationPass, SourceDialects, expression_start,
     lexical::{self, Edit},
-    linked_source::SourceDialect,
+    linked_source::{DataResources, SourceDialect},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Capture file-backed waveform data before specialization or replay.
+///
+/// Returns equivalent inline source and records
+/// each admitted data reference in the original lexical graph.
+///
+/// # Errors
+/// Invalid waveform syntax, unavailable data, or exhausted request budget.
+pub fn admit_waveform_data(
+    text: &str,
+    root: &std::path::Path,
+    reference: &crate::linked_source::SourceOrigin,
+    session: &mut model_preprocess_command::SourceSession,
+    visits: &mut Vec<crate::linked_source::DataSourceVisit>,
+) -> Result<Option<String>> {
+    let budget = session.budget().clone();
+    sources::inline_files(
+        text,
+        &mut |requested| {
+            let (source, visit) =
+                crate::linked_source::admit_ltspice_data(root, reference, requested, session)?;
+            visits.push(visit);
+            Ok(source)
+        },
+        &budget,
+    )
+}
 
 const HELPERS: &[(&[u8], &str)] = &[
     (b"if", "(c,a,b) {ternary_fcn(c>0.5,a,b)}"),
@@ -139,6 +166,42 @@ fn reject_shadowed_helpers(statement: &lexical::Statement) -> Result<()> {
     Ok(())
 }
 
+/// Physical dispatch owned by the `LTspice` frontend.
+///
+/// The diode kind deliberately defers constitutive-family selection until
+/// the consumer resolves all ordered, possibly symbolic setters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModelKind {
+    Diode,
+    VoltageSwitch,
+    Resistor,
+    Capacitor,
+    Inductor,
+}
+
+impl ModelKind {
+    /// Select a source family with an existing qualified physical path.
+    #[must_use = "the source family determines the physical dispatch"]
+    pub fn classify(family: &str) -> Option<Self> {
+        match family.to_ascii_uppercase().as_str() {
+            "D" => Some(Self::Diode),
+            "SW" => Some(Self::VoltageSwitch),
+            "R" | "RES" => Some(Self::Resistor),
+            "C" | "CAP" => Some(Self::Capacitor),
+            "L" | "IND" => Some(Self::Inductor),
+            _ => None,
+        }
+    }
+
+    const fn replacement(self) -> Option<(&'static [u8], NormalizationPass)> {
+        match self {
+            Self::VoltageSwitch => Some((b"ltspice_switch", NormalizationPass::LtspiceSwitch)),
+            Self::Diode => Some((b"ltspice_diode", NormalizationPass::LtspiceDiode)),
+            _ => None,
+        }
+    }
+}
+
 /// Preserve source model identity without changing ordered setters, names
 /// or lexical scope. The consumer resolves diode LEVEL and selects its
 /// constitutive family per occurrence, not per source spelling.
@@ -149,14 +212,7 @@ fn select_model(
     let mut selected = None;
     for model in crate::model_card::parse_model_cards(&statement.text)? {
         let family = model.family.to_ascii_lowercase();
-        let selection = match family.as_str() {
-            "sw" => Some((
-                b"ltspice_switch".as_slice(),
-                NormalizationPass::LtspiceSwitch,
-            )),
-            "d" => Some((b"ltspice_diode".as_slice(), NormalizationPass::LtspiceDiode)),
-            _ => None,
-        };
+        let selection = ModelKind::classify(&family).and_then(ModelKind::replacement);
         if let Some((replacement, pass)) = selection {
             let spans = lexical::tokens(&statement.text)?;
             let span = spans.get(2).context("missing model family")?;
@@ -225,13 +281,13 @@ impl Helper {
     fn base(self) -> Vec<u8> {
         match self {
             Self::Fixed(index) => {
-                let mut base = b"__lt_intrinsic_".to_vec();
+                let mut base = b"lt_intrinsic_".to_vec();
                 base.extend_from_slice(HELPERS[index].0);
                 base
             }
             Self::Table(points, static_phase) => {
                 let phase = if static_phase { "param" } else { "runtime" };
-                format!("__lt_table_{phase}_{points}").into_bytes()
+                format!("lt_table_{phase}_{points}").into_bytes()
             }
         }
     }
@@ -416,8 +472,9 @@ fn normalize_sources(
     title: usize,
     title_lines: usize,
     dialects: SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
     budget: &WorkBudget,
-) -> Result<()> {
+) -> Result<Vec<usize>> {
     let artifact = if kind == crate::linked_source::RootKind::Deck {
         "deck.cir"
     } else {
@@ -428,6 +485,7 @@ fn normalize_sources(
         artifact,
         &input.input_lines[title_lines..],
         dialects,
+        resources,
         budget,
     )? {
         input.model.bytes.truncate(title);
@@ -435,12 +493,14 @@ fn normalize_sources(
         input.input_lines.truncate(title_lines);
         input.input_lines.extend(lowered.origins);
         input.waveforms.extend(lowered.waveforms);
+        let waveform_origins = lowered.waveform_origins;
         input
             .model
             .passes
             .push(NormalizationPass::LtspiceSourceWaveforms);
+        return Ok(waveform_origins);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Apply documented source-specific rewrites to a linked and normalized
@@ -449,11 +509,22 @@ fn normalize_sources(
 /// # Errors
 /// Malformed statements, conflicting flags, or ambiguous intrinsic definitions.
 pub(crate) fn normalize(
+    input: MappedNormalization,
+    kind: crate::linked_source::RootKind,
+    dialects: SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
+    budget: &WorkBudget,
+) -> Result<MappedNormalization> {
+    Ok(normalize_with_origins(input, kind, dialects, resources, budget)?.0)
+}
+
+fn normalize_with_origins(
     mut input: MappedNormalization,
     kind: crate::linked_source::RootKind,
     dialects: SourceDialects<'_>,
+    resources: Option<&mut DataResources<'_>>,
     budget: &WorkBudget,
-) -> Result<MappedNormalization> {
+) -> Result<(MappedNormalization, Vec<usize>)> {
     let title = if kind == crate::linked_source::RootKind::Deck {
         input
             .model
@@ -466,7 +537,15 @@ pub(crate) fn normalize(
         0
     };
     let title_lines = usize::from(title != 0);
-    normalize_sources(&mut input, kind, title, title_lines, dialects, budget)?;
+    let waveform_origins = normalize_sources(
+        &mut input,
+        kind,
+        title,
+        title_lines,
+        dialects,
+        resources,
+        budget,
+    )?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
@@ -525,7 +604,87 @@ pub(crate) fn normalize(
             input.model.passes.push(NormalizationPass::LtspiceOperators);
         }
     }
-    Ok(input)
+    Ok((input, waveform_origins))
+}
+
+/// Prebinding projection for already admitted logical deck rows.
+/// Shared `LTspice` parasitic, expression and waveform lowering runs once.
+/// Waveform metadata is keyed by its original one-based input row.
+#[derive(Debug)]
+pub struct OccurrenceProjection {
+    pub mapped: MappedNormalization,
+    pub waveforms: BTreeMap<usize, crate::waveform::PreparedWaveform>,
+}
+
+/// Project `LTspice` resources in a mixed deck before hierarchy specialization.
+///
+/// # Errors
+/// Invalid row map, unsupported physical syntax or exhausted work budget.
+pub fn project_rows(
+    bytes: &[u8],
+    dialects: &[SourceDialect],
+    budget: &WorkBudget,
+) -> Result<OccurrenceProjection> {
+    use crate::{NormalizedModel, linked_source::RootKind};
+    let count = bytes.split_inclusive(|byte| *byte == b'\n').count();
+    ensure!(
+        count == dialects.len() && count != 0,
+        "LTspice projection row map mismatch"
+    );
+    budget.charge(Resource::GeneratedNodes, count)?;
+    budget.charge(Resource::EmittedBytes, bytes.len())?;
+    let title = bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .next()
+        .context("missing deck title")?;
+    let body = &bytes[title.len()..];
+    let sources = SourceDialects::Rows(dialects);
+    let mut inserted = Vec::new();
+    let series = crate::series::rewrite(body, &mut inserted, sources, 1, false, None, budget)?;
+    let mut mapped = MappedNormalization {
+        model: NormalizedModel {
+            bytes: title.to_vec(),
+            passes: Vec::new(),
+        },
+        input_lines: vec![1],
+        native_functions: BTreeSet::new(),
+        waveforms: Vec::new(),
+    };
+    if let Some(series) = series {
+        mapped.model.bytes.extend_from_slice(&series.bytes);
+        if series.ltspice {
+            mapped
+                .model
+                .passes
+                .push(NormalizationPass::LtspiceSeriesParasitics);
+        }
+        if series.native {
+            mapped
+                .model
+                .passes
+                .push(NormalizationPass::LtspiceInductorRser);
+        }
+    } else {
+        mapped.model.bytes.extend_from_slice(body);
+    }
+    let origins = crate::expanded_line_origins(body, &inserted, budget)?;
+    mapped.input_lines.extend(
+        origins
+            .unwrap_or_else(|| (1..count).collect())
+            .into_iter()
+            .map(|line| line + 1),
+    );
+    let (mut mapped, waveform_origins) =
+        normalize_with_origins(mapped, RootKind::Deck, sources, None, budget)?;
+    ensure!(
+        mapped.waveforms.len() == waveform_origins.len(),
+        "LTspice waveform origin mismatch"
+    );
+    let waveforms = waveform_origins
+        .into_iter()
+        .zip(std::mem::take(&mut mapped.waveforms))
+        .collect::<BTreeMap<_, _>>();
+    Ok(OccurrenceProjection { mapped, waveforms })
 }
 
 fn apply_plan(
@@ -569,6 +728,9 @@ fn apply_plan(
                 .saturating_add(7),
         )?;
         budget.charge(Resource::GeneratedNodes, 1)?;
+        input
+            .native_functions
+            .insert(std::str::from_utf8(identifier)?.to_ascii_uppercase());
         output.extend_from_slice(b".func ");
         output.extend_from_slice(identifier);
         output.extend_from_slice(definition.as_bytes());

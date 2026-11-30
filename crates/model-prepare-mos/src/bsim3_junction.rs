@@ -5,7 +5,8 @@
 //! HSPICE MOSFET Models Manual X-2005.09, pp. 402–404 and 423–425.
 
 use super::{
-    HspiceBsim3Defaults, HspiceMosJunctionMode, ModelSelection, finite_coefficient,
+    Bsim3Release, HspiceBsim3Defaults, HspiceMosJunctionMode, HspiceMosKind, HspiceMosModel,
+    finite_coefficient,
     mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
 };
 
@@ -106,7 +107,7 @@ impl HspiceBsim3Junctions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct JunctionGeometry {
+pub struct JunctionGeometry {
     width_multiplier: f64,
     width_offset_m: f64,
     heavy_diffusion_m: f64,
@@ -171,14 +172,14 @@ impl JunctionGeometry {
     }
 }
 
-pub(super) struct Coefficients<'a, F> {
-    pub(super) selection: &'a ModelSelection,
+pub struct Coefficients<'a, F> {
+    pub(super) selection: &'a HspiceMosModel,
     pub(super) evaluate: F,
 }
 
 impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     pub(super) fn optional(&mut self, names: &[&str]) -> Result<Option<f64>> {
-        finite_coefficient(&self.selection.card.parameters, names, &mut self.evaluate)
+        finite_coefficient(&self.selection.parameters, names, &mut self.evaluate)
     }
 
     pub(super) fn real(&mut self, names: &[&str], default: f64) -> Result<f64> {
@@ -349,7 +350,7 @@ impl HspiceMosJunctionMode {
     }
 }
 
-impl ModelSelection {
+impl HspiceMosModel {
     /// Bind the selected source junction law with an occurrence-aware scalar
     /// evaluator. ACM selects the constitutive law and resistance policy;
     /// the caller does not repeat that decision. Model SCALM overrides the
@@ -367,12 +368,10 @@ impl ModelSelection {
         self.hspice_bsim3_defaults()
             .context("not an HSPICE BSIM3 model")?;
         ensure!(
-            matches!(self.effective_version.as_deref(), Some("3.24" | "3.3")),
+            matches!(self.kind, HspiceMosKind::Bsim3 { .. }),
             "unqualified BSIM3 junction revision"
         );
-        let selected = self
-            .hspice_mos_junction()?
-            .context("missing BSIM3 junction selector")?;
+        let selected = self.hspice_mos_junction()?;
         let mut c = Coefficients {
             selection: self,
             evaluate,
@@ -417,7 +416,13 @@ impl ModelSelection {
         Ok(HspiceBsim3Junctions {
             law,
             geometry: c.geometry(scale, ldif)?,
-            variant: if self.effective_version.as_deref() == Some("3.3") {
+            variant: if matches!(
+                self.kind,
+                HspiceMosKind::Bsim3 {
+                    release: Bsim3Release::V33,
+                    ..
+                }
+            ) {
                 model_compact_intrinsic::ModelVariant::Bsim3V33
             } else {
                 model_compact_intrinsic::ModelVariant::Bsim3V32

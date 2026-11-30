@@ -81,19 +81,20 @@ fn smooth_drain<S: Scalar>(saturation: Jet<S>, drain: Jet<S>) -> Jet<S> {
 /// Channel charge per oxide capacitance in the linear region (and the
 /// smoothed CAPMOD=2 regime). The partition polynomials are evaluated in
 /// normalized coordinates, avoiding cubic powers of tiny overdrive voltages.
-fn channel<S: Scalar>(
+pub(super) fn channel<S: Scalar>(
     overdrive: Jet<S>,
     abulk: Jet<S>,
     drain: Jet<S>,
     epsilon: f64,
     xpart: f64,
-) -> [Jet<S>; 3] {
+) -> [Jet<S>; 4] {
     let drop = abulk * drain;
     let mean = overdrive - drop * 0.5 + epsilon;
     let ratio = drop / mean;
     let correction = drain * ratio / 12.;
     let gate = overdrive - drain * 0.5 + correction;
     let bulk = (Jet::constant(1.) - abulk) * (drain * 0.5 - correction);
+    let mobile = -(overdrive - drop * 0.5 + drop * ratio / 12.);
     let source = if xpart > 0.5 {
         -(overdrive * 0.5 + drop * 0.25 - drop * ratio / 24.)
     } else if xpart < 0.5 {
@@ -102,12 +103,12 @@ fn channel<S: Scalar>(
             - ratio * ratio * ratio * (2. / 15.);
         -mean * polynomial * 0.5
     } else {
-        -(gate + bulk) * 0.5
+        mobile * 0.5
     };
-    [gate, bulk, source]
+    [gate, bulk, source, mobile]
 }
 
-fn saturated<S: Scalar>(overdrive: Jet<S>, saturation: Jet<S>, xpart: f64) -> [Jet<S>; 3] {
+fn saturated<S: Scalar>(overdrive: Jet<S>, saturation: Jet<S>, xpart: f64) -> [Jet<S>; 4] {
     let gate = overdrive - saturation / 3.;
     let bulk = (saturation - overdrive) / 3.;
     let source = overdrive
@@ -118,7 +119,7 @@ fn saturated<S: Scalar>(overdrive: Jet<S>, saturation: Jet<S>, xpart: f64) -> [J
         } else {
             -1. / 3.
         };
-    [gate, bulk, source]
+    [gate, bulk, source, overdrive * (-2. / 3.)]
 }
 
 impl ChargeModel<'_> {
@@ -243,11 +244,11 @@ impl ChargeModel<'_> {
                     bulk: -qgate,
                     drain: Jet::constant(0.),
                     source: Jet::constant(0.),
-                    inversion: S::constant(0.),
+                    inversion: Jet::constant(0.),
                 };
             }
             let saturation = overdrive / abulk;
-            let [g_channel, b_channel, source] = if guards.select(
+            let [g_channel, _, source, mobile] = if guards.select(
                 102,
                 GuardPredicate::Less,
                 drain.value,
@@ -261,7 +262,7 @@ impl ChargeModel<'_> {
             // CAPMOD=0 uses a hard threshold rather than the independent
             // accumulation/depletion term of the later models.
             let qgate = (g_channel + g - (flatband + phi) - overdrive) * cox;
-            let total = -(g_channel + b_channel) * cox;
+            let total = mobile * cox;
             let qbulk = -qgate - total;
             let qsrc = source * cox;
             return EarlierCharge {
@@ -269,7 +270,7 @@ impl ChargeModel<'_> {
                 bulk: qbulk,
                 drain: total - qsrc,
                 source: qsrc,
-                inversion: total.value,
+                inversion: total,
             };
         }
         let qbase = if capmod == 1 {
@@ -298,7 +299,7 @@ impl ChargeModel<'_> {
             sub - drop
         };
         let saturation = overdrive / abulk;
-        let [g_channel, b_channel, source] = if capmod == 1
+        let [g_channel, b_channel, source, mobile] = if capmod == 1
             && guards.select(
                 106,
                 GuardPredicate::Greater,
@@ -318,11 +319,11 @@ impl ChargeModel<'_> {
         let qgate = (qbase + g_channel) * cox;
         let qbulk = (b_channel - qbase) * cox;
         let qsrc = source * cox;
-        let qinv = (-(g_channel + b_channel).value).scale(cox);
+        let qinv = mobile * cox;
         EarlierCharge {
             gate: qgate,
             bulk: qbulk,
-            drain: -(qgate + qbulk + qsrc),
+            drain: qinv - qsrc,
             source: qsrc,
             inversion: qinv,
         }
@@ -345,7 +346,7 @@ struct EarlierCharge<S> {
     bulk: Jet<S>,
     drain: Jet<S>,
     source: Jet<S>,
-    inversion: S,
+    inversion: Jet<S>,
 }
 
 impl<S: Scalar> EarlierCharge<S> {
@@ -498,7 +499,10 @@ mod tests {
                                     assert_close(sample(*actual, time), expected);
                                 }
                             }
-                            assert_close(sample(series.inversion, time), point.inversion);
+                            assert_close(
+                                sample(series.inversion.value, time),
+                                point.inversion.value,
+                            );
                         }
                     }
                 }

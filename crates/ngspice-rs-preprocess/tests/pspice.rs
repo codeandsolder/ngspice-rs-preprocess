@@ -277,7 +277,7 @@ fn model_scope_resolution_and_unsupported_physics_are_explicit() -> Result<()> {
         ".model A AKO:B D(IS=1e-12)\n.model B AKO:A D(IS=1e-12)\n",
         ".model A AKO:MISSING D(IS=1e-12)\n",
         ".model A D(IS=1e-12)\n.model B AKO:A NPN(BF=80)\n",
-        ".model A NPN(LEVEL=2)\n",
+        ".model A NPN(LEVEL={gain})\n",
         ".model A D(IS=1e-12 DEV=5%)\n",
         ".distribution foo\n",
         "U1 INV(1) 0 a b D0\n",
@@ -288,6 +288,10 @@ fn model_scope_resolution_and_unsupported_physics_are_explicit() -> Result<()> {
             "{body}"
         );
     }
+    fs::write(&path, b".model A NPN(LEVEL=2)\n")?;
+    let prepared = prepare_source(&path, InputFormat::PspiceLibrary)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    assert!(text.contains("pspice_mextram50412p1_npn"), "{text}");
     fs::write(&path,b".model base D(IS=1e-12)\n.subckt CELL a b\n.model base D(IS=2e-12)\n.model child AKO:base D(N=2)\nD1 a b child\n.ends CELL\n.model global_child AKO:base D(N=3)\n")?;
     let prepared = prepare_source(&path, InputFormat::PspiceLibrary)?;
     let text = std::str::from_utf8(&prepared.primary.bytes)?;
@@ -610,7 +614,7 @@ quit
     let emitted = std::str::from_utf8(&prepared.primary.bytes)?;
     assert_eq!(lines.len(), emitted.lines().count());
     for (text, origin) in emitted.lines().zip(lines) {
-        if text.starts_with(".param __ps_passive_") {
+        if text.starts_with(".param ps_passive_") {
             assert!(
                 std::str::from_utf8(source)?
                     .lines()
@@ -752,7 +756,7 @@ X2 l 0 cell a=0 base=4
         assert_eq!(declaration.scope.first().map(String::as_str), scope);
         assert_eq!(declaration.mode.as_deref(), Some("2"));
     }
-    assert!(!text.contains("__ps_passive_"), "{text}");
+    assert!(!text.contains("ps_passive_"), "{text}");
     Ok(())
 }
 
@@ -979,5 +983,30 @@ fn ekv_level_five_preserves_dialect_and_polarity() -> Result<()> {
     assert!(text.contains(".model base pspice_ekv26_nmos("), "{text}");
     assert!(text.contains(".model child pspice_ekv26_nmos("), "{text}");
     assert!(text.contains(".model p pspice_ekv26_pmos("), "{text}");
+    Ok(())
+}
+
+#[test]
+fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("mextram.cir");
+    fs::write(&path, b"MEXTRAM source\nQ1 c b e base 2\nQ2 c b e [sub] child 3\nQ3 c b e p\n.model base NPN(LEVEL=2 BF=180)\n.model child AKO:base NPN(IS=30a)\n.model p PNP(LEVEL=2 EXPHI=1)\n.model classic NPN(LEVEL=1)\n.end\n")?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    assert!(
+        text.contains(".model base pspice_mextram50412p1_npn("),
+        "{text}"
+    );
+    assert!(
+        text.contains(".model child pspice_mextram50412p1_npn("),
+        "{text}"
+    );
+    assert!(
+        text.contains(".model p pspice_mextram50412p1_pnp("),
+        "{text}"
+    );
+    assert!(text.contains(".model classic NPN("), "{text}");
+    assert!(text.contains("Q1 c b e base area=2"), "{text}");
+    assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
     Ok(())
 }
