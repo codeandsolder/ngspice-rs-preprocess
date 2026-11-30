@@ -177,6 +177,9 @@ impl Card<'_> {
                 self.remove(self.fields[index].start..value.end);
                 self.physical = true;
             }
+            b"capacitance" | b"inductance" => {
+                return Err(self.error("duplicate or misplaced primary storage assignment"));
+            }
             b"ic" | b"lser" | b"q" | b"qser" | b"frequency" | b"noiseless" | b"noisy" => {
                 return Err(self.error("source-specific initial condition, frequency-derived loss or noise policy requires a qualified physical law"));
             }
@@ -269,13 +272,26 @@ impl Card<'_> {
         if !self.additions.is_empty() {
             let suffix = format!(" {}", self.additions.join(" "));
             self.budget.charge(Resource::EmittedBytes, suffix.len())?;
-            let end = self
-                .statement
-                .source_ranges(main.end - 1..main.end)
-                .pop()
-                .context("missing storage source anchor")?
-                .end;
-            edits.push((end..end, suffix.into_bytes()));
+            if self.primary_index == 5 {
+                // The named primary is replaced in the first physical range.
+                // Attach generated fields there too: the value's continuation
+                // may otherwise be commented out as wholly consumed.
+                let span = self.fields[3].start..main.end;
+                let (_, replacement) = self
+                    .replacements
+                    .iter_mut()
+                    .find(|(range, _)| *range == span)
+                    .context("missing named storage replacement")?;
+                replacement.extend_from_slice(suffix.as_bytes());
+            } else {
+                let end = self
+                    .statement
+                    .source_ranges(main.end - 1..main.end)
+                    .pop()
+                    .context("missing storage source anchor")?
+                    .end;
+                edits.push((end..end, suffix.into_bytes()));
+            }
         }
         lexical::replace_spans(self.statement, input, &self.replacements, edits);
         Ok(())

@@ -122,3 +122,21 @@ Grammar and interface references: [device declaration](https://spicelib.readthed
 [typed parameter ordering](https://forum.qorvo.com/t/how-to-use-netlist-passed-parameter-in-c-code/14892),
 [output electrical behavior](https://forum.qorvo.com/t/dll-block-not-working-when-co-simulated-with-spice-element/19033),
 [instance state and edge scheduling](https://forum.qorvo.com/t/beginner-tutorial-for-qspice-community-sharing/25421/3).
+
+### Explicit passive-network reference checks
+
+Run the cross-solver example with the accepted prepared-solver executable
+and a native ngspice executable:
+
+```sh
+cargo run -p ngspice-rs-preprocess --example qspice_passive_reference -- /path/to/spice-rs /path/to/ngspice
+```
+
+The example prepares the actual source decks, compares DC and AC terminal
+solutions with independently written discrete circuits, verifies original
+capacitor reporting and controlling-current identities, includes coupled
+windings and exact zero-copy removal, and checks both transient solutions
+against an analytic RC law. Temporary decks and rawfiles are scoped to
+temporary directories. This is native electrical qualification only, not
+QSPICE binary parity. Source `.noise` admission and release-specific noise,
+damping, startup and inductor-current conventions remain unqualified.
