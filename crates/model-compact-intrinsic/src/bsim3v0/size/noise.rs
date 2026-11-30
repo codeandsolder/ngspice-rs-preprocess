@@ -1,6 +1,6 @@
 //! Native v3.0 noise generators (b3v0noi.c), before circuit transfer functions.
 use super::{Bsim3V0Bias, Bsim3V0ChannelPoint, Bsim3V0InstanceSetup, Bsim3V0ModelSetup};
-use crate::{ModelError, bsim3_common::noise::NoiseDensities};
+use crate::{ModelError, bsim3_noise::NoiseDensities};
 use model_kernel_api::taylor::GuardRecorder;
 
 const NOISE_CHARGE: f64 = 1.602_176_620_8e-19;

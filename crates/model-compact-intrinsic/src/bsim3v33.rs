@@ -31,7 +31,9 @@ pub use setup::{
 };
 pub use temperature::TemperatureModel;
 
-use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
+use crate::{
+    BoundParameters, Bsim3Revision, ModelError, ModelVariant, ParameterScope, ParameterValue,
+};
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 use std::sync::Arc;
 
@@ -247,6 +249,19 @@ impl PreparedInstance {
         &self.setup
     }
 
+    /// The physical release used for this occurrence.
+    #[must_use = "physical revision is part of the model identity"]
+    pub fn revision(&self) -> Bsim3Revision {
+        self.model.revision()
+    }
+
+    /// Native instance L ask. v3.2 applies LMLT again on readback;
+    /// the actual drawn geometry is `setup().length`.
+    #[must_use = "native readback is distinct from effective geometry"]
+    pub fn reported_length(&self) -> f64 {
+        self.model.scale_length(self.setup.length)
+    }
+
     /// Critical junction voltage used by native trial limiting, in volts.
     #[must_use = "the critical voltage is needed to limit trial junction voltages"]
     pub fn critical_voltage(&self) -> f64 {
@@ -280,9 +295,16 @@ impl PreparedInstance {
     /// The selected model supplies a known channel/flicker noise law.
     #[must_use = "noise capability is determined by the selected model"]
     pub fn noise_available(&self) -> bool {
-        self.charge_mode().available()
+        let mode = self.charge_mode();
+        (mode.available()
+            || (matches!(self.revision(), Bsim3Revision::V32(_)) && mode.dynamic_available()))
             && self.junction_noise_compatible
-            && (1..=6).contains(&self.model.values.noimod.value)
+            && (1..=if self.model.revision() == Bsim3Revision::V33 {
+                6
+            } else {
+                4
+            })
+                .contains(&self.model.values.noimod.value)
     }
 
     /// Evaluate the native physical current and charge equations. Voltages
@@ -354,14 +376,15 @@ impl PreparedInstance {
     /// # Errors
     /// Unsupported noise law or nonfinite physical result.
     pub fn noise(&self, bias: Bias, gmin: f64) -> Result<NoiseDensities> {
-        self.charge_mode().require()?;
         if !self.noise_available() {
             return Err(Error::unsupported(
                 "BSIM3 noise is not qualified for this physical policy",
                 "BSIM3 noise preparation",
             ));
         }
-        let point = self.evaluate(bias, gmin)?;
+        // The native noise law consumes the equilibrium inversion charge,
+        // before any NQS terminal partition or relaxation-state correction.
+        let point = self.evaluate_with_charge(bias, gmin, true)?;
         let charge = point
             .charge
             .ok_or_else(|| Error::Domain("missing qualified BSIM3 charge sample".into()))?;

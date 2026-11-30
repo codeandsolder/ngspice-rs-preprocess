@@ -4,8 +4,41 @@
 //! constitutive routines. Binding alone is not proof of complete device support.
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
+/// Exact v3.2/v3.3 physical release used by the shared prepared kernel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bsim3Revision {
+    V32(bsim3v32::Revision),
+    V33,
+}
+
+impl Bsim3Revision {
+    /// Exact physical artifact family identity; source schema identity is
+    /// broader than the selected constitutive release.
+    #[must_use = "physical revision is part of the artifact identity"]
+    pub const fn artifact_family(self) -> &'static str {
+        match self {
+            Self::V32(bsim3v32::Revision::V320) => "bsim3v320",
+            Self::V32(bsim3v32::Revision::V322) => "bsim3v322",
+            Self::V32(bsim3v32::Revision::V323) => "bsim3v323",
+            Self::V32(bsim3v32::Revision::V324) => "bsim3v324",
+            Self::V33 => "bsim3v33",
+        }
+    }
+
+    /// Source parameter schema corresponding to this physical release.
+    #[must_use = "the schema is required for native parameter binding"]
+    pub const fn variant(self) -> ModelVariant {
+        match self {
+            Self::V32(_) => ModelVariant::Bsim3V32,
+            Self::V33 => ModelVariant::Bsim3V33,
+        }
+    }
+}
+
 mod bsim3_common;
+pub mod bsim3_noise;
 pub mod bsim3v0;
+pub mod bsim3v32;
 pub mod bsim3v33;
 mod bsim4_occurrence;
 mod catalog;
@@ -41,8 +74,8 @@ pub use mos_junction::{
     MosJunctionSaturation, MosLinearReverseGeometry, MosLinearReverseJunction,
     MosLinearReverseModel, MosLinearReverseTemperature, MosSaturationFallback, MosSeriesResistance,
     MosSeriesResistanceRule, MosSidewallLengths, MosSidewallRule, PreparedBsim3Junction,
-    PreparedBsim4Junction, PreparedBsim4PhysicalJunction, PreparedMosJunction,
-    PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
+    PreparedBsim3JunctionModel, PreparedBsim4Junction, PreparedBsim4PhysicalJunction,
+    PreparedMosJunction, PreparedMosLinearReverseJunction, PreparedMosLinearReverseLaw,
     mos_abrupt_junction_area_capacitance, mos_resistance_at_temperature, prepare_mos_diffusion,
 };
 
@@ -380,11 +413,15 @@ impl ModelVariant {
             4 => Ok(Self::Bsim1),
             5 => Ok(Self::Bsim2),
             8 | 49 => match version {
-                None | Some("default") => Ok(Self::Bsim3V33),
+                None => Ok(Self::Bsim3V33),
+                // inpdomod.c applies its default-substring test after the
+                // historical family prefixes, so it takes precedence.
+                Some(ver) if ver.contains("default") || ver.starts_with("3.3") => {
+                    Ok(Self::Bsim3V33)
+                }
                 Some(ver) if ver.starts_with("3.0") => Ok(Self::Bsim3V0),
                 Some(ver) if ver.starts_with("3.1") => Ok(Self::Bsim3V1),
                 Some(ver) if ver.starts_with("3.2") => Ok(Self::Bsim3V32),
-                Some(ver) if ver.starts_with("3.3") => Ok(Self::Bsim3V33),
                 Some(ver) => Err(ModelError::UnknownBsim3Version(ver.to_owned())),
             },
             68 => Ok(Self::HiSim2),

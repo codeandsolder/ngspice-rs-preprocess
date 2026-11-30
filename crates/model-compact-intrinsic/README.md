@@ -12,10 +12,7 @@ The crate binds **source-defined model and instance parameters** and implements 
 **BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** are implemented.
 HiSIM-HV1/HV2 additionally have source-derived **instance defaults, binning,
 metallurgical channel geometry and leading temperature-dependent bandgap,
-thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws.
-`ModelVariant::KERNEL_STATUS` explicitly advertises `NotImplemented`. Downstream
-must not substitute generic MOS laws for these devices or interpret successfully
-bound parameters as physical model support.
+thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws. BSIM3 v3.2.x and v3.3 have shared, release-selected physical preparation and constitutive laws; the v3.2 qualification covers all four physical revisions, including their distinct setup and temperature histories. A recognized source schema is not itself a capability declaration; downstream must use the actual prepared kernel's advertised capabilities rather than substitute generic MOS laws.
 
 The HiSIM/SOI parameter names, types, alias identities and terminal positions come
 from the ngspice reference checkout, commit
@@ -42,8 +39,7 @@ numerically validated.
 | BSIM3 v33 | 8/49, 3.3.x/default | `bsim3/b3.c` | 429 | 19 |
 
 Legacy BSIM input-only catalog facts use ngspice reference revision
-`fa6c2a236507fd440c671de237cad4f49a4e6b68`. These are distinct schemas, not prepared numerical kernels. BSIM1/2 additionally implement the immutable physical preparation described in the linked document. Native BSIM3 v3.3 remains owned by the
-existing solver until coordinated extraction and numerical acceptance.
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`. The schemas are distinct from the numerical implementation. BSIM1/2 and BSIM3 v3.2.x/v3.3 additionally provide independently qualified physical preparation, with generalized artifacts in [model-kernel-bsim](../model-kernel-bsim/). See [v3.2 qualification](../../docs/bsim3-v32-qualification.md) for the precise revision and mode boundary.
 See [legacy BSIM preparation and ownership](../../docs/legacy-bsim.md)
 for the audit, supported-mode boundary and reproducible generator.
 

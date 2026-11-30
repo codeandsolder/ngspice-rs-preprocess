@@ -1,0 +1,21 @@
+BSIM32 temperature sequence
+vD d 0 0.1
+vG g 0 0.8
+vS s 0 0
+vB b 0 -0.1
+m1 d g s b mm w=10u l=1u ad=10p as=10p pd=12u ps=12u
+.model mm nmos level=8 version=3.2 tnom=27 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=.001 tcjsw=.002 tcjswg=.003
+.control
+set numdgt=16
+set temp=27
+ac lin 1 1k 1k
+print @mm[cj] @mm[cjsw] @mm[cjswg] @m1[capbd] @m1[capbs]
+set temp=77
+ac lin 1 1k 1k
+print @mm[cj] @mm[cjsw] @mm[cjswg] @m1[capbd] @m1[capbs]
+set temp=27
+ac lin 1 1k 1k
+print @mm[cj] @mm[cjsw] @mm[cjswg] @m1[capbd] @m1[capbs]
+quit
+.endc
+.end

@@ -1,6 +1,5 @@
 //! Shared Berkeley bulk BSIM3 arithmetic.
 pub mod charge;
-pub mod noise;
 pub mod nqs;
 pub mod terminal;
 

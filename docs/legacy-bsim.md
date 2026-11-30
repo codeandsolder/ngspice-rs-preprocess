@@ -30,9 +30,7 @@ are not inputs. BSIM1/2 IC uses a real vector as confirmed by their
 instance setters. The BSIM3 revisions differ even in the type and presence
 of the version setter: absent in v0, real in v1, and string in v32/v33.
 Source dispatch precedes applying the ordered setter stream. The selector
-recognizes the upstream 3.x version prefixes and an absent or literal
-`default`, rather than accepting arbitrary strings containing `default`.
-No unknown revision is silently mapped to the newest kernel.
+recognizes the upstream 3.x version prefixes and native `default` substring precedence. Inside the selected v3.2 family, the final setter follows the release-specific setup rules; an unknown pre-3.2 physical placeholder is rejected. No missing physical implementation is substituted.
 
 All four BSIM3 revisions declare NQS selectors; v33 adds separate
 `acnqsmod` model and instance control. The corresponding charge node,
@@ -54,12 +52,7 @@ Existing v3.3 numerical evidence includes `c_bsim3_dc_reference`,
 BSIM3 unit and integration suites. Native BSIM4 remains a separate,
 extensively tested 4.8.x device and is not an alias for BSIM3.
 
-The catalogs are an input schema only. BSIM3 v3.3 now additionally has immutable common-ABI physical preparation and native CAPMOD 0–3 storage laws (see [BSIM3 v3.3 extraction](bsim3-v33-extraction.md)). BSIM1 and BSIM2 additionally have immutable model and size-dependent instance preparation (see below). BSIM1 and BSIM2 have distinct constitutive laws in a shared generalized physical artifact in `model-kernel-bsim`. Neither is registered in the consuming solver yet. In particular the
-new v33 input metadata does not transfer ownership of the existing
-working solver implementation. The producer should eventually own
-immutable physical preparation, while the consuming solver continues
-to own topology, Newton limiting, sparse stamping, integration history,
-and analysis orchestration.
+The catalogs themselves describe input schemas. The current producer has shared immutable common-ABI physical preparation for v3.3 and all four v3.2.x releases, as well as distinct BSIM1 and BSIM2 constitutive laws. See [BSIM3 v3.3 extraction](bsim3-v33-extraction.md) and [BSIM3 v3.2 qualification](bsim3-v32-qualification.md). Native v3.3 has been integrated into the consumer; v3.2.x consumer integration is tracked separately. The producer owns immutable physical preparation and constitutive evaluation, while the consuming solver owns topology, Newton limiting, sparse stamping, integration history, and analysis orchestration.
 
 ## Migration sequence and acceptance
 

@@ -49,3 +49,20 @@ conservative physical equations. The consumer must bind the hidden
 state and perform integration, rather than substitute a terminal
 capacitance approximation. See the [revision audit](../../docs/legacy-bsim.md)
 for independent native witnesses and historical C stamp defects.
+
+## Native BSIM3
+
+The shared prepared BSIM3 kernel supports the distinct 3.2, 3.2.2, 3.2.3,
+3.2.4 and 3.3 physical releases. The exact selected release is part of the
+artifact descriptor and metadata. Native v3.2 preparation requires a staged
+`OccurrenceState`; accepted model-temperature and occurrence-setup history
+are not advanced by repeated numerical candidate preparation. All four CAPMOD
+selectors and native QS/NQS modes use conservative current and charge
+Jacobians and the shared physical Taylor contract. The v3.2 noise modes 1–4
+are qualified at equilibrium; source-specific v3.3 noise modes 5–6 and
+ACNQSMOD are not interpreted as v3.2 selectors.
+
+See [v3.2 qualification](../../docs/bsim3-v32-qualification.md) and
+[v3.3 extraction](../../docs/bsim3-v33-extraction.md) for precise support
+boundaries and independent native reference evidence. The circuit consumer
+owns source selection, topology, accepted setup events and integration.
