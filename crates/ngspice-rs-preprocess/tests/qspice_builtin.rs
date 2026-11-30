@@ -318,19 +318,24 @@ fn ideal_transformer_turns_bind_at_each_occurrence() -> Result<()> {
         bail!("expected one transformer");
     };
     let recipe = declaration.ideal_transformer_recipe(&budget)?;
-    assert_eq!(recipe.declaration.instance, "×T");
+    assert_eq!(recipe.declaration().instance, "×T");
     for (n, expected) in [(2., [2500., 2000., -1250.]), (4., [2500., 4000., -1250.])] {
-        let turns = recipe.resolve_turns(
+        let turns = recipe.resolve_windings(
             &mut |name: &str| {
                 assert_eq!(name, "n");
                 Ok(n)
             },
             &budget,
         )?;
-        assert_eq!(turns, expected);
+        assert_eq!(turns.len(), expected.len());
+        for (index, (winding, expected)) in turns.iter().zip(expected).enumerate() {
+            assert_eq!(winding.turns, expected);
+            assert_eq!(winding.terminals.positive, ["a", "c", "e"][index]);
+            assert_eq!(winding.terminals.negative, ["b", "d", "f"][index]);
+        }
     }
     let invalid = recipe
-        .resolve_turns(&mut |_: &str| Ok(0.), &budget)
+        .resolve_windings(&mut |_: &str| Ok(0.), &budget)
         .err()
         .context("zero occurrence turns accepted")?;
     let diagnostic = invalid
