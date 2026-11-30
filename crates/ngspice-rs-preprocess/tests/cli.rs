@@ -374,3 +374,42 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn prepared_bsim4_target_serializes_exact_source_recipe() -> Result<()> {
+    use model_prepare_mos::{Bsim4Release, HspiceMosDeck, HspiceMosKind};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.cir");
+    let output = dir.path().join("bundle");
+    fs::write(&source, b"* source BSIM4\n.model n nmos level=54 version=4.5 acm=10\nM1 d g 0 0 n L=1u W=5u AD=0 RDC=4\n.end\n")?;
+    let execution = run(
+        "hspice-deck",
+        &source,
+        &output,
+        &["--model-target", "prepared-solver-v1"],
+    )?;
+    assert!(execution.status.success(), "{execution:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
+    assert_eq!(manifest["version"], 19);
+    let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim4"].clone())?;
+    assert_eq!(recipe.occurrence_order.len(), 1);
+    let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
+        serde_json::from_value(manifest["model_bindings"].clone())?;
+    assert_eq!(bindings.len(), 1);
+    let binding = &bindings[0];
+    assert_eq!(
+        binding.kind,
+        ngspice_rs_preprocess::ModelBindingKind::PreparedBsim4
+    );
+    assert_eq!(
+        recipe.models[&binding.alias].kind,
+        HspiceMosKind::Bsim4 {
+            release: Bsim4Release::V450
+        }
+    );
+    let text = fs::read_to_string(output.join("deck.cir"))?;
+    assert!(text.contains("prepared_bsim4_v1"));
+    assert!(!text.to_ascii_lowercase().contains("level=14"));
+    Ok(())
+}

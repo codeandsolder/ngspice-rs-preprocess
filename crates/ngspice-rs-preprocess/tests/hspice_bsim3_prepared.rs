@@ -270,3 +270,46 @@ fn prepared_bsim4_source_reselects_exact_releases_without_native_substitution() 
     }
     Ok(())
 }
+
+#[test]
+fn prepared_bsim4_nested_scope_keeps_source_dimensions_and_temperature() -> Result<()> {
+    use model_prepare_mos::{Bsim4Release, HspiceMosKind};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("nested.cir");
+    fs::write(&root, b"* nested BSIM4 source scope\n.option parhier=local scale=1u scalm=1u\n.subckt cell d g s params: width=3 vt=.5\n.model n nmos level=54 version=4.6.4 acm=12 vth0={vt} lmlt=-2 wmlt=2\nM1 d g s s n L=1 W={width} NF=2 DTEMP=15\n.ends cell\nX1 a g 0 cell width=3 vt=.5 m=2\nX2 b g 0 cell width=6 vt=.8 m=3\n.end\n")?;
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    assert_eq!(bundle.bsim4.occurrences.len(), 2);
+    assert_eq!(bundle.bsim4.models.len(), 2);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let bound = bundle
+        .bsim4
+        .bind_bsim4_candidate(context(), |raw| library.evaluate_scalar(0, raw, &[]))?;
+    for (anchor, (width, threshold, multiplier)) in bundle
+        .bsim4
+        .occurrence_order
+        .iter()
+        .zip([(3e-6, 0.5, 2.), (6e-6, 0.8, 3.)])
+    {
+        let (_, occurrence) = &bound[anchor];
+        assert_eq!(
+            occurrence.model.kind,
+            HspiceMosKind::Bsim4 {
+                release: Bsim4Release::V464
+            }
+        );
+        assert!((occurrence.drawn_geometry_m[1] - width).abs() < 1e-18);
+        assert!((occurrence.channel_geometry_m[1] - 2. * width).abs() < 1e-18);
+        assert!((occurrence.channel_geometry_m[0] - 1e-6).abs() < 1e-18);
+        assert!((occurrence.operating_temperature_k - 340.15).abs() < 1e-10);
+        assert!((occurrence.multiplier - multiplier).abs() < 1e-12);
+        let raw = occurrence
+            .model
+            .parameters
+            .iter()
+            .find(|field| field.name == "vth0")
+            .and_then(|field| field.expression.as_deref())
+            .context("missing bound threshold")?;
+        assert!((raw.parse::<f64>()? - threshold).abs() < 1e-12);
+    }
+    Ok(())
+}

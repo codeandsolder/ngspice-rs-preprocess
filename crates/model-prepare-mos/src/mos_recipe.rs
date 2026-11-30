@@ -45,11 +45,11 @@ impl MosBinAxis {
     }
 }
 
-pub(super) fn scalar(fields: &[MosParameter], names: &[&str], default: f64) -> Result<f64> {
+pub fn scalar(fields: &[MosParameter], names: &[&str], default: f64) -> Result<f64> {
     Ok(finite_coefficient(fields, names, parse_spice_constant)?.unwrap_or(default))
 }
 
-pub(super) fn integer(value: f64, name: &str) -> Result<i32> {
+pub fn integer(value: f64, name: &str) -> Result<i32> {
     ensure!(
         value.fract() == 0. && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX),
         "invalid integer HSPICE MOS parameter {name}: {value}"
@@ -62,7 +62,7 @@ pub(super) fn integer(value: f64, name: &str) -> Result<i32> {
     Ok(converted)
 }
 
-pub(super) fn evaluated_fields(
+pub fn evaluated_fields(
     fields: &[MosParameter],
     mut evaluate: impl FnMut(&str) -> Result<f64>,
 ) -> Result<Vec<MosParameter>> {
@@ -93,11 +93,7 @@ pub(super) fn evaluated_fields(
     Ok(resolved)
 }
 
-pub(super) fn bin_axis(
-    fields: &[MosParameter],
-    scale: f64,
-    names: [&str; 4],
-) -> Result<MosBinAxis> {
+pub fn bin_axis(fields: &[MosParameter], scale: f64, names: [&str; 4]) -> Result<MosBinAxis> {
     let [min, max, bias, reference] = names;
     let bias = scalar(fields, &[bias], 0.)? * scale;
     let reference = finite_coefficient(fields, &[reference], parse_spice_constant)?
@@ -187,6 +183,14 @@ impl HspiceMosDeck {
                 ensure!(
                     recipe.anchor == *anchor && seen.insert(anchor),
                     "inconsistent MOS occurrence identity"
+                );
+                ensure!(
+                    !recipe.candidates.is_empty()
+                        && recipe
+                            .candidates
+                            .iter()
+                            .all(|candidate| self.models.contains_key(&candidate.model)),
+                    "missing MOS candidate model"
                 );
                 Ok((anchor.as_str(), recipe))
             })

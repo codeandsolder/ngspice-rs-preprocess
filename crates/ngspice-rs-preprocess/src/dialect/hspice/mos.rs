@@ -187,6 +187,9 @@ fn physical_source_model_field(name: &str) -> bool {
             | "CBD"
             | "CBS"
             | "PHP"
+            | "PHIB"
+            | "PHS"
+            | "PHD"
             | "PB"
             | "PHA"
             | "PHI"
@@ -914,6 +917,37 @@ impl<'a> NativeProjection<'a> {
     }
 }
 
+fn project_model_declaration(
+    row: &mut String,
+    selection: &ModelSelection,
+    context: &FinishContext<'_>,
+    native: &NativeProjection<'_>,
+) -> Result<()> {
+    let budget = context.budget;
+    if source_bsim3(selection) || source_bsim4(selection, context.target) {
+        let card = parse_model_card(row, 0, &[])?;
+        let family = if source_bsim3(selection) {
+            "BSIM3"
+        } else {
+            "BSIM4"
+        };
+        *row = format!("* prepared {family} source declaration {}", card.name);
+    } else if simetrix_mos(selection) {
+        native.lower_declaration(row, selection)?;
+    } else if selection.context.language == SourceDialect::Hspice
+        && selection.mapping.device == Device::Bsim4
+    {
+        let mut card = parse_model_card(row, 0, &[])?;
+        card.parameters.retain(|field: &ModelParameter| {
+            !SOURCE_ONLY_FIELDS
+                .iter()
+                .any(|name| field.name.eq_ignore_ascii_case(name))
+        });
+        *row = super::models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))?;
+    }
+    Ok(())
+}
+
 pub(super) fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
@@ -1003,26 +1037,7 @@ pub(super) fn finish(
         } else if command == ".MODEL"
             && let Some(selection) = selections.get(declaration)
         {
-            if source_bsim3(selection) {
-                let card = parse_model_card(row, 0, &[])?;
-                *row = format!("* prepared BSIM3 source declaration {}", card.name);
-            } else if source_bsim4(selection, context.target) {
-                let card = parse_model_card(row, 0, &[])?;
-                *row = format!("* prepared BSIM4 source declaration {}", card.name);
-            } else if simetrix_mos(selection) {
-                native.lower_declaration(row, selection)?;
-            } else if selection.context.language == SourceDialect::Hspice
-                && selection.mapping.device == Device::Bsim4
-            {
-                let mut card = parse_model_card(row, 0, &[])?;
-                card.parameters.retain(|field: &ModelParameter| {
-                    !SOURCE_ONLY_FIELDS
-                        .iter()
-                        .any(|name| field.name.eq_ignore_ascii_case(name))
-                });
-                *row =
-                    super::models::render(&card, &card.name, budget, |value| Ok(value.to_owned()))?;
-            }
+            project_model_declaration(row, selection, context, &native)?;
         }
     }
     if let Some(context) = candidate_context {

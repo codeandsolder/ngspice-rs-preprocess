@@ -4,7 +4,10 @@
 //! Berkeley release. The selected model, physical dimensions and junction
 //! policy are inputs to the exact channel artifact.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use model_compact_intrinsic::{
@@ -13,9 +16,10 @@ use model_compact_intrinsic::{
 use model_normalize_ngspice::model_card::{instance_vector_fields, parse_spice_constant};
 
 use super::{
-    Bsim4PhysicalOccurrenceInput, HspiceBsim3CompileOptions, HspiceBsim4PhysicalPolicy,
-    HspiceJunctionSourceOptions, HspiceMosCandidateContext, HspiceMosDeck, HspiceMosJunctionMode,
-    HspiceMosKind, HspiceMosModel, MosBinAxis, MosParameter, finite_coefficient,
+    Bsim4PhysicalOccurrenceInput, Bsim4Release, HspiceBsim3CompileOptions,
+    HspiceBsim4PhysicalPolicy, HspiceJunctionSourceOptions, HspiceMosCandidateContext,
+    HspiceMosDeck, HspiceMosJunctionMode, HspiceMosKind, HspiceMosModel, MosBinAxis, MosParameter,
+    finite_coefficient,
     mos_recipe::{bin_axis, evaluated_fields, scalar},
 };
 
@@ -23,7 +27,7 @@ use super::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundBsim4Occurrence {
     /// Resolved source coefficients, retaining the exact revision and polarity.
-    pub model: HspiceMosModel,
+    pub model: Arc<HspiceMosModel>,
     /// Resolved occurrence coefficients in source units, including startup flags.
     pub fields: Vec<MosParameter>,
     /// Drawn dimensions before lithography.
@@ -74,7 +78,7 @@ impl BoundBsim4Occurrence {
 }
 
 struct SelectedModel {
-    model: HspiceMosModel,
+    model: Arc<HspiceMosModel>,
     scale: f64,
     bins: [MosBinAxis; 2],
     lithography: [f64; 2],
@@ -86,14 +90,34 @@ impl SelectedModel {
         options: HspiceJunctionSourceOptions,
         evaluate: &mut impl FnMut(&str) -> Result<f64>,
     ) -> Result<Self> {
-        ensure!(
-            matches!(model.kind, HspiceMosKind::Bsim4 { .. }),
-            "not an HSPICE BSIM4 model"
-        );
+        let HspiceMosKind::Bsim4 { release } = model.kind else {
+            anyhow::bail!("not an HSPICE BSIM4 model");
+        };
         let mut model = model.clone();
         model.parameters = evaluated_fields(&model.parameters, evaluate)?;
         model.hspice_mos_junction()?;
         let fields = &model.parameters;
+        for field in fields {
+            if field.name == "version" {
+                let raw = field
+                    .expression
+                    .as_deref()
+                    .context("missing BSIM4 version")?
+                    .trim_matches(['\'', '"']);
+                let matches_release = match release {
+                    Bsim4Release::V450 => matches!(raw, "4.5" | "4.50" | "4.5.0"),
+                    Bsim4Release::V464 => matches!(raw, "4.64" | "4.6.4"),
+                    Bsim4Release::V470 => matches!(raw, "4.7" | "4.70" | "4.7.0"),
+                };
+                ensure!(matches_release, "BSIM4 version contradicts typed release");
+            } else if field.name == "level" {
+                let raw = field.expression.as_deref().context("missing BSIM4 level")?;
+                ensure!(
+                    matches!(parse_spice_constant(raw)?, 54.),
+                    "BSIM4 source level contradicts typed release"
+                );
+            }
+        }
         let scale = positive(scalar(fields, &["scalm"], options.model_scale)?, "SCALM")?;
         let lithography = ["lmlt", "wmlt"].map(|name| scalar(fields, &[name], 1.));
         let [l, w] = lithography;
@@ -103,7 +127,7 @@ impl SelectedModel {
             bin_axis(fields, scale, ["wmin", "wmax", "xw", "xwref"])?,
         ];
         Ok(Self {
-            model,
+            model: Arc::new(model),
             scale,
             bins,
             lithography: [reset(l?), reset(w?)],
@@ -121,8 +145,11 @@ fn positive(value: f64, name: &str) -> Result<f64> {
 }
 
 fn flag(value: f64, name: &str) -> Result<bool> {
-    ensure!(value == 0. || value == 1., "invalid BSIM4 {name} selector");
-    Ok(value == 1.)
+    match value {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => anyhow::bail!("invalid BSIM4 {name} selector"),
+    }
 }
 
 fn evaluate_occurrence(
@@ -134,7 +161,7 @@ fn evaluate_occurrence(
     for field in fields {
         let mut name = field.name.to_ascii_lowercase();
         if name == "delvt0" {
-            name = "delvto".to_owned();
+            "delvto".clone_into(&mut name);
         }
         ensure!(
             seen.insert(name.clone()),
@@ -200,6 +227,10 @@ impl Occurrence {
             length("w", options.occurrence.default_width_m)?,
         ];
         let fingers = positive(scalar(&fields, &["nf"], 1.)?, "NF")?;
+        ensure!(
+            fingers >= 1. && fingers.trunc() <= f64::from(i32::MAX),
+            "invalid BSIM4 finger count"
+        );
         let multiplier = positive(scalar(&fields, &["m"], 1.)?, "M")?;
         let per_finger = flag(
             scalar(&fields, &["wnflag"], f64::from(u8::from(wnflag)))?,
@@ -243,12 +274,12 @@ impl Occurrence {
                 | HspiceMosJunctionMode::BerkeleyWidthNormalized
                 | HspiceMosJunctionMode::BerkeleyStacked
         );
-        let geometry = |name: &str, factor, default| -> Result<Option<f64>> {
+        let geometry = |name: &str, factor: f64, default: Option<f64>| -> Result<Option<f64>> {
             let value = finite_coefficient(&self.fields, &[name], parse_spice_constant)?
                 .map(|v| v * factor)
                 .or(if explicit { default } else { None });
             ensure!(
-                value.is_none_or(f64::is_finite),
+                value.is_none_or(|value| value.is_finite() && value >= 0.),
                 "nonrepresentable BSIM4 geometry {name}"
             );
             Ok(value)
@@ -275,6 +306,14 @@ impl Occurrence {
         } else {
             [false; 2]
         };
+        ensure!(
+            options
+                .occurrence
+                .default_squares
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.),
+            "invalid BSIM4 default squares"
+        );
         let policy = selected.model.bind_hspice_bsim4_physical_policy(
             &self.fields,
             source,
@@ -286,7 +325,7 @@ impl Occurrence {
             positive(self.drawn[1] * selected.lithography[1], "scaled width")?,
         ];
         Ok(BoundBsim4Occurrence {
-            model: selected.model.clone(),
+            model: Arc::clone(&selected.model),
             fields: self.fields,
             drawn_geometry_m: self.drawn,
             channel_geometry_m,
