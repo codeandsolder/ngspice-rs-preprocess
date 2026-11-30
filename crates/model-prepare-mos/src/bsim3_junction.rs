@@ -5,8 +5,7 @@
 //! HSPICE MOSFET Models Manual X-2005.09, pp. 402–404 and 423–425.
 
 use super::{
-    Bsim3Release, HspiceBsim3Defaults, HspiceMosJunctionMode, HspiceMosKind, HspiceMosModel,
-    finite_coefficient,
+    HspiceBsim3Defaults, HspiceMosJunctionMode, HspiceMosKind, HspiceMosModel, finite_coefficient,
     mos_linear_reverse::{BottomCapacitanceDefault, LinearReverseDefaults},
 };
 
@@ -367,10 +366,9 @@ impl HspiceMosModel {
     ) -> Result<HspiceBsim3Junctions> {
         self.hspice_bsim3_defaults()
             .context("not an HSPICE BSIM3 model")?;
-        ensure!(
-            matches!(self.kind, HspiceMosKind::Bsim3 { .. }),
-            "unqualified BSIM3 junction revision"
-        );
+        let HspiceMosKind::Bsim3 { release, .. } = self.kind else {
+            bail!("unqualified BSIM3 junction revision");
+        };
         let selected = self.hspice_mos_junction()?;
         let mut c = Coefficients {
             selection: self,
@@ -416,17 +414,7 @@ impl HspiceMosModel {
         Ok(HspiceBsim3Junctions {
             law,
             geometry: c.geometry(scale, ldif)?,
-            variant: if matches!(
-                self.kind,
-                HspiceMosKind::Bsim3 {
-                    release: Bsim3Release::V33,
-                    ..
-                }
-            ) {
-                model_compact_intrinsic::ModelVariant::Bsim3V33
-            } else {
-                model_compact_intrinsic::ModelVariant::Bsim3V32
-            },
+            variant: release.revision().variant(),
         })
     }
 }

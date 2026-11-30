@@ -28,25 +28,25 @@ use model_kernel_api::{
 
 use super::{Layout, SeriesNodes, branch, noise::emit};
 
-/// Native occurrence source and accepted geometry setup. v3.3 has no
-/// mutable LMLT setup state; v3.2 uses an explicitly staged occurrence.
+/// Physical occurrence inputs and native setup history. Direct inputs
+/// have already resolved geometry; native v3.2 has an explicit setup pass.
 #[derive(Clone, Debug)]
 enum OccurrenceTemplate {
-    V33(BoundParameters),
+    Direct(BoundParameters),
     V32(OccurrenceState),
 }
 
 impl OccurrenceTemplate {
     fn source(&self) -> &BoundParameters {
         match self {
-            Self::V33(source) => source,
+            Self::Direct(source) => source,
             Self::V32(state) => state.source(),
         }
     }
 
     fn with_candidate(&self, source: BoundParameters) -> Result<Self> {
         match self {
-            Self::V33(_) => Ok(Self::V33(source)),
+            Self::Direct(_) => Ok(Self::Direct(source)),
             Self::V32(state) => state
                 .with_candidate_source(source)
                 .map(Self::V32)
@@ -60,7 +60,7 @@ impl OccurrenceTemplate {
         junctions: Option<&dyn OccurrencePreparation>,
     ) -> model_compact_intrinsic::bsim3v33::Result<PreparedInstance> {
         match self {
-            Self::V33(source) => {
+            Self::Direct(source) => {
                 if let Some(policy) = junctions {
                     context.prepare_instance_with_policy(source, policy)
                 } else {
@@ -226,7 +226,7 @@ pub fn artifact(
 ) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
-        OccurrenceTemplate::V33(template.clone()),
+        OccurrenceTemplate::Direct(template.clone()),
         gmin,
         fingerprint,
         None,
@@ -260,7 +260,9 @@ pub fn artifact_v32(
     )
 }
 
-/// Compile a v3.3 channel with an independently selected junction policy.
+/// Compile an exact physical channel with an independently selected junction policy.
+/// The context must be constructed for that policy, and instance geometry
+/// must already include the source-specific dimensional transforms.
 /// Both reference and edited candidates run the same preparation law.
 ///
 /// # Errors
@@ -275,7 +277,7 @@ pub fn artifact_with_policy(
 ) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
-        OccurrenceTemplate::V33(template.clone()),
+        OccurrenceTemplate::Direct(template.clone()),
         gmin,
         fingerprint,
         Some(junctions),

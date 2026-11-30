@@ -153,10 +153,10 @@ fn explicit_and_default_source_modes_preserve_version_identity() -> Result<()> {
     );
     assert_eq!(level49.defaults().polarity, -1);
     for card in [
-        ".model m NMOS LEVEL=49 VERSION=3.3",
-        ".model m NMOS LEVEL=53 VERSION=3.24",
-        ".model m NMOS LEVEL=53 VERSION=3.3 CAPMOD=2",
-        ".model m NMOS LEVEL=53 VERSION=3.3 NQSMOD=1",
+        ".model m NMOS LEVEL=53 VERSION=3.2.3",
+        ".model m NMOS LEVEL=53 VERSION=3.24 ACNQSMOD=1",
+        ".model m NMOS LEVEL=53 VERSION=3.3 CAPMOD=4",
+        ".model m NMOS LEVEL=53 VERSION=3.3 NQSMOD=2",
         ".model m NMOS LEVEL=53 VERSION=3.3 VTH0=0.5 VTHO=0.6",
         ".model m NMOS LEVEL=53 VERSION=3.3 TNOM=27 TREF=25",
         ".model m NMOS LEVEL=53 VERSION=3.3 UNKNOWN=1",
@@ -191,15 +191,17 @@ fn bin_coordinates_use_drawn_si_geometry_before_lithography() -> Result<()> {
 
 #[test]
 fn physical_source_scale_and_local_temperature_are_invariant() -> Result<()> {
-    for acm in [0, 1, 2, 3, 10, 11, 12, 13] {
-        for family in ["NMOS", "PMOS"] {
-            check_scaled(acm, family)?;
+    for version in ["3.24", "3.3"] {
+        for acm in [0, 1, 2, 3, 10, 11, 12, 13] {
+            for family in ["NMOS", "PMOS"] {
+                check_scaled(version, acm, family)?;
+            }
         }
     }
     Ok(())
 }
 
-fn check_scaled(acm: i32, family: &str) -> Result<()> {
+fn check_scaled(version: &str, acm: i32, family: &str) -> Result<()> {
     let polarity = if family == "NMOS" { 1. } else { -1. };
     let (js, cj) = if acm == 1 {
         (2e-8, 2e-10)
@@ -208,7 +210,7 @@ fn check_scaled(acm: i32, family: &str) -> Result<()> {
     };
     let density_scale = if acm == 1 { 1e-6 } else { 1e-12 };
     let prefix = format!(
-        ".model m {family} LEVEL=53 VERSION=3.3 ACM={acm} CALCACM={} TNOM=27 VTH0={} K1=0.5 K2=-0.02 LMLT=0.8 WMLT=1.5 RSH=45 RD=90 RS=60 RDC=3 RSC=5 TRD=0.002 TRS=0.001",
+        ".model m {family} LEVEL=53 VERSION={version} ACM={acm} CALCACM={} TNOM=27 VTH0={} K1=0.5 K2=-0.02 LMLT=0.8 WMLT=1.5 RSH=45 RD=90 RS=60 RDC=3 RSC=5 TRD=0.002 TRS=0.001",
         i32::from(acm == 12),
         0.6 * polarity
     );
@@ -296,7 +298,7 @@ fn model_and_instance_evaluators_do_not_share_scope_or_repeat_coefficients() -> 
     );
     for bad in [
         "L=1u W=5u NF=2",
-        "L=1u W=5u NQSMOD=1",
+        "L=1u W=5u NQSMOD=2",
         "L=1u W=5u DELVTO=0.1 DELVT0=0.2",
         "L=1u W=5u DTEMP=-500",
     ] {
@@ -557,3 +559,66 @@ fn instance_fields(
             .collect(),
     )
 }
+
+#[test]
+fn exact_releases_source_defaults_and_charge_modes() -> Result<()> {
+    for (version, family_name, variant) in [
+        ("3.2.4", "bsim3v324", ModelVariant::Bsim3V32),
+        ("3.3", "bsim3v33", ModelVariant::Bsim3V33),
+    ] {
+        for (level, default_capmod, default_xpart) in [(49, 0., 1.), (53, 3., 0.)] {
+            let prefix = format!(".model m NMOS LEVEL={level} VERSION={version}");
+            let defaults = model(&prefix)?;
+            assert_eq!(defaults.defaults().get("capmod"), Some(default_capmod));
+            assert_eq!(defaults.defaults().get("xpart"), Some(default_xpart));
+            for capmod in 0..4 {
+                for nqs in 0..2 {
+                    let mut source = model(&format!("{prefix} CAPMOD={capmod} NQSMOD={nqs}"))?;
+                    let compiled = compile(
+                        &mut source,
+                        "L=1u W=5u NRD=0 NRS=0 IC=(0.2,0.9,-0.1)",
+                        options(1., 300.15),
+                    )?;
+                    let descriptor = compiled.artifact.descriptor();
+                    assert_eq!(descriptor.family, family_name);
+                    assert_eq!(compiled.instance.variant(), variant);
+                    assert_eq!(descriptor.charge, Capability::Computed);
+                    assert_eq!(descriptor.noise, Capability::Unavailable);
+                    let metadata = compiled.artifact.metadata(&compiled.prepared)?;
+                    assert_eq!(metadata.deficit_row, (nqs == 1).then_some(4));
+                    assert!(!metadata.charge_mode.ac_nqs());
+                    let mut voltage = vec![0.4, 1.4, 0., -0.25];
+                    if nqs == 1 {
+                        voltage.push(0.);
+                    }
+                    assert!(
+                        sample(&compiled, 300.15, &voltage)?
+                            .iter()
+                            .all(|v| v.is_finite())
+                    );
+                    // An occurrence override can disable the selected model NQS law.
+                    let override_qs = compile(
+                        &mut source,
+                        "L=1u W=5u NRD=0 NRS=0 NQSMOD=0",
+                        options(1., 300.15),
+                    )?;
+                    assert!(
+                        override_qs
+                            .artifact
+                            .metadata(&override_qs.prepared)?
+                            .charge_mode
+                            .available()
+                    );
+                }
+            }
+        }
+    }
+    let mut invalid = model(".model m NMOS LEVEL=53 VERSION=3.24 XPART=-1")?;
+    assert!(compile(&mut invalid, "L=1u W=5u", options(1., 300.15)).is_err());
+    let mut old = model(".model m NMOS LEVEL=53 VERSION=3.24")?;
+    assert!(compile(&mut old, "L=1u W=5u ACNQSMOD=0", options(1., 300.15)).is_err());
+    Ok(())
+}
+
+#[path = "bsim3_device/v324.rs"]
+mod v324;
