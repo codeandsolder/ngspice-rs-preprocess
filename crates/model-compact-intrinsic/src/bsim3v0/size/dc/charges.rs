@@ -55,10 +55,6 @@ fn flatband_drop<S: Scalar>(
     }
 }
 
-fn conservative<S: Scalar>(drain: Jet<S>, gate: Jet<S>, bulk: Jet<S>) -> [Jet<S>; 4] {
-    [drain, gate, -(drain + gate + bulk), bulk]
-}
-
 impl Bsim3V0InstanceSetup {
     fn intrinsic_charge<S: Scalar>(
         &self,
@@ -161,9 +157,9 @@ impl Bsim3V0InstanceSetup {
         let source = source * cox_area;
         let drain = mobile * cox_area - source;
         let terminals = if state.reverse {
-            conservative(source, gate, bulk)
+            [source, gate, drain, bulk]
         } else {
-            conservative(drain, gate, bulk)
+            [drain, gate, source, bulk]
         };
         (terminals, mobile * cox_area)
     }
@@ -198,7 +194,7 @@ impl Bsim3V0InstanceSetup {
         );
         let qgs = overlap(gate, self.thermal.cgso, self.binned.cgsl, 47, guards);
         let qgb = (gate - bulk) * self.thermal.cgbo;
-        conservative(-qgd, qgd + qgs + qgb, -qgb)
+        [-qgd, qgd + qgs + qgb, -qgs, -qgb]
     }
 
     fn charges_from_state<S: Scalar>(

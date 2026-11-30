@@ -1,6 +1,10 @@
 //! Native BSIM3 v3.0 prepared-kernel binding. The physical law lives in
 //! model-compact-intrinsic; this layer only binds coordinates and candidates.
-use super::{Layout, SeriesNodes, domain, noise::emit};
+use super::{
+    Layout, SeriesNodes, domain,
+    noise::emit,
+    taylor::{complete_terminal_storage, stamp_taylor_output},
+};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
     bsim3v0::{
@@ -179,17 +183,17 @@ pub fn artifact(
     )
 }
 
-// Fixed-capacity assembly avoids allocation in both scalar and Taylor evaluation.
-struct LocalPoint<S: Scalar> {
-    current: [S; MAX_WIDTH],
-    charge: [S; MAX_WIDTH],
-    conductance: [S; MAX_WIDTH * MAX_WIDTH],
-    capacitance: [S; MAX_WIDTH * MAX_WIDTH],
+// Scalar-only fixed-capacity assembly avoids heap allocation.
+struct LocalPoint {
+    current: [f64; MAX_WIDTH],
+    charge: [f64; MAX_WIDTH],
+    conductance: [f64; MAX_WIDTH * MAX_WIDTH],
+    capacitance: [f64; MAX_WIDTH * MAX_WIDTH],
     width: usize,
 }
-impl<S: Scalar> LocalPoint<S> {
+impl LocalPoint {
     fn new(width: usize) -> Self {
-        let zero = S::constant(0.);
+        let zero = 0.;
         Self {
             current: [zero; MAX_WIDTH],
             charge: [zero; MAX_WIDTH],
@@ -202,10 +206,10 @@ impl<S: Scalar> LocalPoint<S> {
     fn scatter<const N: usize>(
         &mut self,
         rows: [usize; N],
-        current: [S; N],
-        charge: [S; N],
-        conductance: [[S; N]; N],
-        capacitance: [[S; N]; N],
+        current: [f64; N],
+        charge: [f64; N],
+        conductance: [[f64; N]; N],
+        capacitance: [[f64; N]; N],
     ) {
         for (i, row) in rows.into_iter().enumerate() {
             self.current[row] = current[i];
@@ -217,14 +221,14 @@ impl<S: Scalar> LocalPoint<S> {
         }
     }
 
-    fn branch(&mut self, coordinates: &[S], a: usize, b: usize, g: f64) {
+    fn branch(&mut self, coordinates: &[f64], a: usize, b: usize, g: f64) {
         if a == b || g == 0. {
             return;
         }
-        let derivative = S::constant(g);
-        let value = (coordinates[a] - coordinates[b]).scale(g);
-        self.current[a] = self.current[a] + value;
-        self.current[b] = self.current[b] - value;
+        let derivative = g;
+        let value = (coordinates[a] - coordinates[b]) * g;
+        self.current[a] += value;
+        self.current[b] -= value;
         for (row, column, delta) in [
             (a, a, derivative),
             (b, b, derivative),
@@ -232,7 +236,7 @@ impl<S: Scalar> LocalPoint<S> {
             (b, a, -derivative),
         ] {
             let index = row * self.width + column;
-            self.conductance[index] = self.conductance[index] + delta;
+            self.conductance[index] += delta;
         }
     }
 }
@@ -252,12 +256,12 @@ impl Bsim3V0Kernel {
         self.layout.width + self.nqs as usize
     }
 
-    fn assemble<S: Scalar>(
+    fn assemble(
         &self,
         prepared: &Bsim3V0Prepared,
-        coordinates: &[S],
+        coordinates: &[f64],
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<(LocalPoint<S>, Bsim3V0TerminalSample<S>)> {
+    ) -> Result<(LocalPoint, Bsim3V0TerminalSample)> {
         let width = self.width();
         if coordinates.len() != width {
             return Err(Error::Shape("BSIM3v0 coordinates"));
@@ -306,6 +310,11 @@ impl Bsim3V0Kernel {
         ] {
             point.branch(coordinates, a, b, m * g);
         }
+        complete_terminal_storage(
+            &mut point.charge[..width],
+            &mut point.capacitance[..width * width],
+            rows,
+        );
         Ok((point, sample))
     }
 }
@@ -358,27 +367,76 @@ impl Kernel for Bsim3V0Kernel {
         out: &mut TaylorPoint<'_>,
     ) -> Result<()> {
         let width = self.width();
-        let mut coordinates = [Series::constant(0.); MAX_WIDTH];
-        for (row, value) in coordinates[..width].iter_mut().enumerate() {
-            *value = input.coordinate(width, row)?;
+        let [drain, gate, source, bulk] = self.rows();
+        let deficit = self.deficit_row();
+        let rows = [drain, gate, source, bulk, deficit.unwrap_or(0)];
+        let rows = &rows[..4 + usize::from(deficit.is_some())];
+        let voltage = [
+            input.coordinate(width, drain)?,
+            input.coordinate(width, gate)?,
+            input.coordinate(width, source)?,
+            input.coordinate(width, bulk)?,
+        ];
+        let vectors = width * (input.order + 1);
+        let matrices = vectors * width;
+        if out.current.len() != vectors
+            || out.charge.len() != vectors
+            || out.conductance.len() != matrices
+            || out.capacitance.len() != matrices
+        {
+            return Err(Error::Shape("BSIM3v0 Taylor point"));
         }
-        let (point, _) = self.assemble(
-            prepared,
-            &coordinates[..width],
-            &mut GuardRecorder::new(out.guards),
-        )?;
-        let square = width * width;
+        let mut guards = GuardRecorder::new(out.guards);
+        let physical = if let Some(deficit) = deficit {
+            prepared
+                .physical
+                .nqs_taylor(&voltage, &input.coordinate(width, deficit)?, &mut guards)
+                .map_err(|error| domain(&error))?
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_sample(voltage, &mut guards)
+                .map_err(|error| domain(&error))?
+                .terminal;
+            let storage = terminal
+                .storage
+                .ok_or(Error::Unsupported("BSIM3v0 storage"))?;
+            let pad =
+                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
+            let pad_matrix = |v: [[Series; 4]; 4]| {
+                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
+            };
+            model_compact_intrinsic::bsim3v0::NqsPoint {
+                current: pad(terminal.current),
+                charge: pad(storage.charge),
+                conductance: pad_matrix(terminal.conductance),
+                capacitance: pad_matrix(storage.capacitance),
+            }
+        };
+        let m = prepared.physical.multiplier;
+        let series_branch = |a, b, conductance| -> Result<(usize, usize, Series, f64)> {
+            let g = m * conductance;
+            Ok((
+                a,
+                b,
+                (input.coordinate(width, a)? - input.coordinate(width, b)?).scale(g),
+                g,
+            ))
+        };
+        let branches = [
+            series_branch(0, drain, prepared.physical.drain.series_conductance)?,
+            series_branch(2, source, prepared.physical.source.series_conductance)?,
+            series_branch(3, drain, prepared.gmin)?,
+            series_branch(3, source, prepared.gmin)?,
+        ];
+        stamp_taylor_output(out, rows, width, input.order, &physical, &branches);
         for degree in 0..=input.order {
-            for row in 0..width {
-                out.current[degree * width + row] = point.current[row].coefficient(degree);
-                out.charge[degree * width + row] = point.charge[row].coefficient(degree);
-            }
-            for index in 0..square {
-                out.conductance[degree * square + index] =
-                    point.conductance[index].coefficient(degree);
-                out.capacitance[degree * square + index] =
-                    point.capacitance[index].coefficient(degree);
-            }
+            let square = width * width;
+            complete_terminal_storage(
+                &mut out.charge[degree * width..(degree + 1) * width],
+                &mut out.capacitance[degree * square..(degree + 1) * square],
+                self.rows(),
+            );
         }
         Ok(())
     }

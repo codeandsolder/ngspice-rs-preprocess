@@ -69,7 +69,34 @@ impl Bsim3V0InstanceSetup {
             return Err(ModelError::InvalidPhysicalParameter("BSIM3v0 NQS state"));
         }
         let sample = self.terminal_sample(voltage, guards)?;
-        let relaxation = self.relaxation(&sample, guards)?;
+        let point = self.nqs_from_sample(&sample, deficit, guards)?;
+        Ok((point, sample))
+    }
+
+    /// Evaluate only the augmented physical germ, without returning the
+    /// terminal observations through an additional large series frame.
+    /// # Errors
+    /// Disabled NQS or nonrepresentable physical equations.
+    pub fn nqs_taylor(
+        &self,
+        voltage: &[model_kernel_api::taylor::arithmetic::Series; 4],
+        deficit: &model_kernel_api::taylor::arithmetic::Series,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<NqsPoint<model_kernel_api::taylor::arithmetic::Series>, ModelError> {
+        if !self.nqs_enabled() || !deficit.is_finite() {
+            return Err(ModelError::InvalidPhysicalParameter("BSIM3v0 NQS state"));
+        }
+        let sample = self.terminal_sample(*voltage, guards)?;
+        self.nqs_from_sample(&sample, *deficit, guards)
+    }
+
+    fn nqs_from_sample<S: Scalar>(
+        &self,
+        sample: &Bsim3V0TerminalSample<S>,
+        deficit: S,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<NqsPoint<S>, ModelError> {
+        let relaxation = self.relaxation(sample, guards)?;
         let storage = sample
             .terminal
             .storage
@@ -94,7 +121,7 @@ impl Bsim3V0InstanceSetup {
                 "BSIM3v0 NQS equations",
             ));
         }
-        Ok((point, sample))
+        Ok(point)
     }
 
     /// Intrinsic physical small-signal admittance at DC equilibrium.

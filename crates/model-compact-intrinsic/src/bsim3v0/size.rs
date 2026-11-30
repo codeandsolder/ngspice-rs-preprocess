@@ -529,7 +529,7 @@ impl Bsim3V0ModelSetup {
 
 impl Bsim3V0InstanceSetup {
     /// Size-binned threshold parameter in the original polarity convention.
-    #[must_use]
+    #[must_use = "the prepared threshold is required for physical trial limiting"]
     pub const fn threshold_parameter(&self) -> f64 {
         self.binned.vth0
     }

@@ -1,0 +1,97 @@
+//! Shared coefficient-wise BSIM terminal stamping.
+use super::branch;
+use model_kernel_api::taylor::{TaylorPoint, arithmetic::Series};
+
+// Borrow the already evaluated germ rather than introduce another by-value
+// return frame around the large constitutive series in a debug build.
+pub(super) fn stamp_taylor_output(
+    out: &mut TaylorPoint<'_>,
+    rows: &[usize],
+    width: usize,
+    order: usize,
+    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
+    series: &[(usize, usize, Series, f64)],
+) {
+    out.current.fill(0.);
+    out.conductance.fill(0.);
+    out.charge.fill(0.);
+    out.capacitance.fill(0.);
+    for degree in 0..=order {
+        let row_offset = degree * width;
+        let matrix_offset = row_offset * width;
+        let current = &mut out.current[row_offset..row_offset + width];
+        let charge = &mut out.charge[row_offset..row_offset + width];
+        let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
+        let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
+        for (i, &row) in rows.iter().enumerate() {
+            current[row] = physical.current[i].coefficient(degree);
+            charge[row] = physical.charge[i].coefficient(degree);
+            for (j, &column) in rows.iter().enumerate() {
+                conductance[row * width + column] = physical.conductance[i][j].coefficient(degree);
+                capacitance[row * width + column] = physical.capacitance[i][j].coefficient(degree);
+            }
+        }
+        for &(external, inner, ref value, g) in series {
+            branch(
+                current,
+                conductance,
+                external,
+                inner,
+                value.coefficient(degree),
+                if degree == 0 { g } else { 0. },
+            );
+        }
+    }
+}
+
+/// Complete the exact charge-conservation and reference-invariance
+/// constraints using a well-scaled dependent row and column. The nine
+/// remaining four-terminal partials are independent. Choosing the largest
+/// coefficient as the common pivot bounds rounding error relative to both
+/// its row and its column, even when a high-order coefficient nearly
+/// cancels in a particular terminal. The external series nodes have no
+/// storage; the independent NQS equation is not part of electrical KCL.
+pub(super) fn complete_terminal_storage(
+    charge: &mut [f64],
+    capacitance: &mut [f64],
+    rows: [usize; 4],
+) {
+    let width = charge.len();
+    let mut dependent_charge = rows[0];
+    let mut pivot = (rows[0], rows[0]);
+    for row in rows {
+        if charge[row].abs() > charge[dependent_charge].abs() {
+            dependent_charge = row;
+        }
+        for col in rows {
+            if capacitance[row * width + col].abs() > capacitance[pivot.0 * width + pivot.1].abs() {
+                pivot = (row, col);
+            }
+        }
+    }
+    charge[dependent_charge] = -rows
+        .iter()
+        .filter(|&&r| r != dependent_charge)
+        .map(|&r| charge[r])
+        .sum::<f64>();
+    let (dependent_row, dependent_col) = pivot;
+    for row in rows.into_iter().filter(|&r| r != dependent_row) {
+        capacitance[row * width + dependent_col] = -rows
+            .iter()
+            .filter(|&&c| c != dependent_col)
+            .map(|&c| capacitance[row * width + c])
+            .sum::<f64>();
+    }
+    for col in rows.into_iter().filter(|&c| c != dependent_col) {
+        capacitance[dependent_row * width + col] = -rows
+            .iter()
+            .filter(|&&r| r != dependent_row)
+            .map(|&r| capacitance[r * width + col])
+            .sum::<f64>();
+    }
+    capacitance[dependent_row * width + dependent_col] = -rows
+        .iter()
+        .filter(|&&c| c != dependent_col)
+        .map(|&c| capacitance[dependent_row * width + c])
+        .sum::<f64>();
+}

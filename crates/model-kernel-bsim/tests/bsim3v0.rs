@@ -6,7 +6,7 @@ use model_kernel_api::{
     Artifact, Capability, EquationKind, PointBuffer, Prepared,
     ac::AcPoint,
     noise::{Sink, Source},
-    taylor::{TaylorBuffer, TaylorInput},
+    taylor::{MAX_ORDER, TaylorBuffer, TaylorInput},
 };
 use model_kernel_bsim::bsim3v0::{Bsim3V0Kernel, artifact, source_model};
 
@@ -38,7 +38,7 @@ fn native_revision_dispatch_and_ordered_source_binding() -> TestResult {
             ],
             300.15,
             0.,
-            [0; 16],
+            [1; 16],
         )?;
         assert_eq!(artifact.descriptor().family, "bsim3v0");
         let meta = artifact.metadata(&prepared)?;
@@ -115,16 +115,19 @@ fn check_derivatives(
         .map(|row| f64::from(u32::try_from(row).unwrap_or_default() + 1) * 1e-4)
         .collect();
     germ.extend(&slope);
-    let mut buffer = TaylorBuffer::new(width, 1)?;
+    germ.resize(width * (MAX_ORDER + 1), 0.);
+    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
     let out = &mut buffer.point();
-    artifact.evaluate_taylor(
-        prepared,
-        TaylorInput {
-            order: 1,
-            coefficients: &germ,
-        },
-        out,
-    )?;
+    artifact
+        .evaluate_taylor(
+            prepared,
+            TaylorInput {
+                order: MAX_ORDER,
+                coefficients: &germ,
+            },
+            out,
+        )
+        .map_err(|error| format!("Taylor germ {coordinates:?}: {error}"))?;
     for row in 0..width {
         close(out.current[row], base.f[row], 1e-13, 1e-24);
         close(out.charge[row], base.q[row], 1e-13, 1e-27);
@@ -140,6 +143,27 @@ fn check_derivatives(
             .sum();
         close(out.current[width + row], df, 1e-10, 1e-19);
         close(out.charge[width + row], dq, 1e-10, 1e-26);
+    }
+    for t in [-0.5_f64, 0.5] {
+        let shifted: Vec<_> = coordinates
+            .iter()
+            .zip(&slope)
+            .map(|(&v, &dv)| dv.mul_add(t, v))
+            .collect();
+        let expected = sample(artifact, prepared, &shifted)?;
+        for (series, scalar, stride, absolute) in [
+            (&*out.current, &expected.f, width, 1e-20),
+            (&*out.charge, &expected.q, width, 1e-26),
+            (&*out.conductance, &expected.df, width * width, 1e-16),
+            (&*out.capacitance, &expected.dq, width * width, 1e-24),
+        ] {
+            for (slot, &value) in scalar.iter().enumerate() {
+                let evaluated = (0..=MAX_ORDER).rev().fold(0., |acc: f64, degree| {
+                    acc.mul_add(t, series[degree * stride + slot])
+                });
+                close(evaluated, value, 2e-9, absolute);
+            }
+        }
     }
     let equilibrium = artifact.metadata(prepared)?.deficit_row.map_or_else(
         || coordinates.to_vec(),
@@ -209,7 +233,7 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
                 ("nrs", Real(squares[1])),
                 ("nqsmod", Integer(nqs)),
             ];
-            let (artifact, prepared) = artifact(&model, &template, 300.15, 1e-12, [0; 16])?;
+            let (artifact, prepared) = artifact(&model, &template, 300.15, 1e-12, [1; 16])?;
             let metadata = artifact.metadata(&prepared)?;
             assert_eq!(artifact.descriptor().charge, Capability::Computed);
             let mut coordinates = vec![0.; artifact.descriptor().equations.len()];
