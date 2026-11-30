@@ -18,6 +18,7 @@ mod bsim4;
 mod bsim4_layout;
 mod linear_reverse;
 mod temperature;
+pub use berkeley::NativeBsim3Acm;
 pub use berkeley::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3KneeReference, ForwardKnee,
     PreparedBsim3Junction, PreparedBsim3JunctionModel,

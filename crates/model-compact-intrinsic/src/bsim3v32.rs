@@ -19,16 +19,22 @@ pub enum Revision {
 }
 
 impl Revision {
-    /// Resolve documented release spellings, not arbitrary version prefixes.
+    /// Resolve the native b3v32set.c VERSION dispatch. The compact
+    /// release spellings 3.22/3.23/3.24 are prefix matches; the dotted
+    /// spellings 3.2.2/3.2.3/3.2.4 are exact matches. Other 3.2 prefixes
+    /// select the original 3.2 law. This does not admit pre-3.2 releases.
     ///
     /// # Errors
-    /// The release is not one of the four physical modes.
+    /// The value would select the native pre-3.2 placeholder.
     pub fn select(version: &str) -> Result<Self, ModelError> {
         match version {
-            "3.2" | "3.20" | "3.2.0" => Ok(Self::V320),
-            "3.22" | "3.2.2" => Ok(Self::V322),
-            "3.23" | "3.2.3" => Ok(Self::V323),
-            "3.24" | "3.2.4" => Ok(Self::V324),
+            "3.2.4" => Ok(Self::V324),
+            "3.2.3" => Ok(Self::V323),
+            "3.2.2" => Ok(Self::V322),
+            value if value.starts_with("3.24") => Ok(Self::V324),
+            value if value.starts_with("3.23") => Ok(Self::V323),
+            value if value.starts_with("3.22") => Ok(Self::V322),
+            value if value.starts_with("3.2") => Ok(Self::V320),
             _ => Err(ModelError::UnknownBsim3Version(version.to_owned())),
         }
     }
@@ -63,13 +69,14 @@ impl Revision {
 
 /// Native occurrence state across accepted device setup passes.
 ///
-/// In v3.2,
-/// LMLT mutates the drawn length at every setup, not every temperature pass
-/// or Newton load. Retaining the source separately allows a deck reset.
+/// In v3.2, LMLT mutates an explicitly given length at every setup, not
+/// every temperature pass or Newton load. Omitted L resets to its 5 µm
+/// default before each setup. Retaining the source separately allows a reset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OccurrenceState {
     source: std::sync::Arc<BoundParameters>,
     length: f64,
+    length_given: bool,
     setup_done: bool,
 }
 
@@ -87,14 +94,15 @@ impl OccurrenceState {
             .parameter(ParameterScope::Instance, "l")
             .ok_or_else(|| ModelError::UnknownParameter("l".to_owned()))?
             .slot;
-        let length = match source.get_slot(length_slot) {
-            Some(ParameterValue::Real(value)) => *value,
-            None => 5e-6,
+        let (length, length_given) = match source.get_slot(length_slot) {
+            Some(ParameterValue::Real(value)) => (*value, true),
+            None => (5e-6, false),
             _ => return Err(ModelError::WrongModelScope),
         };
         Ok(Self {
             source: std::sync::Arc::new(source),
             length,
+            length_given,
             setup_done: false,
         })
     }
@@ -128,7 +136,7 @@ impl OccurrenceState {
         if !matches!(model.revision(), crate::Bsim3Revision::V32(_)) {
             return Err(ModelError::WrongModelScope);
         }
-        let length = model.scale_length(self.length);
+        let length = model.scale_length(if self.length_given { self.length } else { 5e-6 });
         if !length.is_finite() || length <= 0. {
             return Err(ModelError::InvalidPhysicalParameter(
                 "BSIM3 v3.2 drawn length",
@@ -137,6 +145,7 @@ impl OccurrenceState {
         Ok(Self {
             source: std::sync::Arc::clone(&self.source),
             length,
+            length_given: self.length_given,
             setup_done: true,
         })
     }

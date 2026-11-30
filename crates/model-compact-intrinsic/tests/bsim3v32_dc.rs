@@ -322,3 +322,45 @@ fn native_setup_history_is_separate_from_temperature_and_candidate_preparation()
     close(reset.length(), 7.2e-7, 1e-14, 0., "reset", "LMLT");
     Ok(())
 }
+
+#[test]
+fn omitted_length_resets_before_each_native_setup() -> TestResult {
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V32,
+        ParameterScope::Model,
+        [("version", Text("3.2.4".to_owned())), ("lmlt", Real(1.2))],
+    )?;
+    let defaults = ModelDefaults::prepare_v32(&source, MosPolarity::Nmos, 300.15)?;
+    let mut setup = ModelSetup::new(defaults, 300.15)?;
+    let mut omitted = OccurrenceState::from_bound(BoundParameters::bind(
+        ModelVariant::Bsim3V32,
+        ParameterScope::Instance,
+        [("w", Real(2e-6))],
+    )?)?;
+    let mut given = OccurrenceState::from_bound(BoundParameters::bind(
+        ModelVariant::Bsim3V32,
+        ParameterScope::Instance,
+        [("w", Real(2e-6)), ("l", Real(5e-6))],
+    )?)?;
+    for native_given in [7.2e-6, 8.64e-6, 1.0368e-5] {
+        omitted = omitted.next_setup(setup.defaults())?;
+        given = given.next_setup(setup.defaults())?;
+        close(
+            setup.prepare_v32_instance(&omitted)?.reported_length(),
+            7.2e-6,
+            1e-14,
+            0.,
+            "default LMLT sequence",
+            "L",
+        );
+        close(
+            setup.prepare_v32_instance(&given)?.reported_length(),
+            native_given,
+            1e-14,
+            0.,
+            "explicit LMLT sequence",
+            "L",
+        );
+    }
+    Ok(())
+}

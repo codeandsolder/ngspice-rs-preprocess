@@ -99,13 +99,22 @@ fn close(actual: f64, expected: f64) {
 #[test]
 fn exact_revisions_and_last_assignment() -> TestResult {
     for (aliases, revision) in [
-        (&["3.2", "3.20", "3.2.0"][..], Revision::V320),
+        (
+            &["3.2", "3.20", "3.2.0", "3.2.1", "3.2.5", "3.21", "3.2.4.0"][..],
+            Revision::V320,
+        ),
         (&["3.22", "3.2.2"][..], Revision::V322),
         (&["3.23", "3.2.3"][..], Revision::V323),
-        (&["3.24", "3.2.4"][..], Revision::V324),
+        (&["3.24", "3.2.4", "3.24garbage"][..], Revision::V324),
     ] {
         for alias in aliases {
             assert_eq!(Revision::select(alias)?, revision);
+            for level in [8, 49] {
+                assert_eq!(
+                    ModelVariant::from_level_version(level, Some(alias))?,
+                    ModelVariant::Bsim3V32
+                );
+            }
             let bound = BoundParameters::bind(
                 ModelVariant::Bsim3V32,
                 ParameterScope::Model,
@@ -117,7 +126,7 @@ fn exact_revisions_and_last_assignment() -> TestResult {
             assert_eq!(Revision::from_bound(&bound)?, revision);
         }
     }
-    for version in ["3.2.1", "3.2.5", "3.24garbage", "3.3.0", "3.0", ""] {
+    for version in ["3.3.0", "3.0", ""] {
         assert!(Revision::select(version).is_err());
     }
     let bound = BoundParameters::bind(ModelVariant::Bsim3V32, ParameterScope::Model, [])?;

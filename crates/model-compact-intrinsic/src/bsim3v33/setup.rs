@@ -30,6 +30,7 @@ use crate::{
     MosSeriesResistanceRule, MosSidewallRule, ParameterScope, ParameterValue,
     PreparedBsim3Junction, PreparedBsim3JunctionModel, PreparedMosJunction,
     bsim3v32::{JunctionPreparation, OccurrenceState},
+    mos_junction::NativeBsim3Acm,
 };
 use std::sync::Arc;
 
@@ -397,7 +398,7 @@ impl InstanceInputs {
         let source_area = if given("as") { real("as")? } else { 0.0 };
         let drain_perimeter = if given("pd") { real("pd")? } else { 0.0 };
         let source_perimeter = if given("ps") { real("ps")? } else { 0.0 };
-        let default_squares = 1.0; // ACM has already been rejected.
+        let default_squares = if model.values.acm.value == 0 { 1. } else { 0. };
         let drain_squares = if given("nrd") {
             real("nrd")?
         } else {
@@ -696,7 +697,9 @@ impl AdjustedSize {
                     "src/spicelib/devices/bsim3/b3check.c",
                 ));
             }
-            if native_junctions && (model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0)
+            if native_junctions
+                && model.values.acm.value == 0
+                && (model.values.cjsw.value > 0.0 || model.values.cjswg.value > 0.0)
             {
                 if drain_perimeter < weff {
                     diagnostics.push(Diagnostic::warning(
@@ -1275,14 +1278,14 @@ impl ModelChecks {
 
     fn prepare(&mut self, model: &ModelDefaults, warnings: &mut Vec<Diagnostic>) -> Result<()> {
         let acm = model.values.acm.value;
-        if acm != 0 {
+        if acm != 0 && model.revision() == Bsim3Revision::V33 {
             return Err(Error::unsupported(
                 format!("model BSIM3 ACM={acm}: the ACM source/drain geometry model is not ported"),
                 "src/spicelib/devices/bsim3/b3set.c (ACM_SourceDrainResistances), b3temp.c",
             ));
         }
         let calcacm_value = self.calcacm;
-        if calcacm_value > 0 {
+        if calcacm_value > 0 && acm != 12 {
             warnings.push(Diagnostic::warning(
                 format!("Warning: CALCACM = {calcacm_value} is wrong. Set back to 0."),
                 "src/spicelib/devices/bsim3/b3check.c",
@@ -1603,6 +1606,90 @@ struct NativeV32Occurrence {
     length: f64,
 }
 
+impl NativeV32Occurrence {
+    fn junctions(
+        self,
+        model: &ModelDefaults,
+        temperature: &TemperatureModel,
+        instance: &BoundParameters,
+        inputs: &InstanceInputs,
+        effective_width: f64,
+        calcacm: i32,
+    ) -> Result<[PreparedMosJunction; 2]> {
+        let v = &model.values;
+        let mode = NativeBsim3Acm::select(v.acm.value, calcacm)?;
+        let [drain, source] = [
+            (inputs.drain_area, inputs.drain_perimeter, inputs.drain_squares, v.rd.value, v.rdc.value, ["ad", "pd", "nrd"], !matches!(inputs.geo, 0 | 2)),
+            (inputs.source_area, inputs.source_perimeter, inputs.source_squares, v.rs.value, v.rsc.value, ["as", "ps", "nrs"], !matches!(inputs.geo, 0 | 1)),
+        ].map(|(area, perimeter, squares, resistance, contact, names, shared)| -> Result<PreparedMosJunction> {
+            let present = |name, value| instance_value(instance, name).is_some().then_some(value);
+            let occurrence = if mode.is_some() {
+                MosJunctionOccurrence {
+                    dimensions: MosDiffusionDimensions {
+                        width_m: inputs.width,
+                        width_multiplier: v.wmlt.value,
+                        width_offset_m: v.xw.value,
+                        heavy_diffusion_m: v.hdif.value,
+                    },
+                    terminal: MosDiffusionTerminal {
+                        area_m2: present(names[0], area),
+                        perimeter_m: present(names[1], perimeter),
+                        shared,
+                    },
+                    gate_width_m: effective_width,
+                    series: MosSeriesResistance {
+                        terminal_resistance: resistance,
+                        sheet_resistance_ohm_per_square: v.rsh.value,
+                        contact_resistance_ohm: contact,
+                        squares: present(names[2], squares),
+                        default_squares: 0.,
+                        light_path_m: v.ld.value + v.ldif.value,
+                    },
+                    resistance_temperature_per_k: 0.,
+                    operating_temperature_k: temperature.temp,
+                }
+            } else {
+                MosJunctionOccurrence {
+                    dimensions: MosDiffusionDimensions {
+                        width_m: inputs.width,
+                        width_multiplier: 1.,
+                        width_offset_m: 0.,
+                        heavy_diffusion_m: 0.,
+                    },
+                    terminal: MosDiffusionTerminal {
+                        area_m2: Some(area),
+                        perimeter_m: Some(perimeter),
+                        shared: false,
+                    },
+                    gate_width_m: effective_width,
+                    series: MosSeriesResistance {
+                        terminal_resistance: 0.,
+                        sheet_resistance_ohm_per_square: (v.rsh.value * squares).max(0.),
+                        contact_resistance_ohm: 0.,
+                        squares: Some(1.),
+                        default_squares: 1.,
+                        light_path_m: 0.,
+                    },
+                    resistance_temperature_per_k: 0.,
+                    operating_temperature_k: temperature.temp,
+                }
+            };
+            let prepared = if let Some(mode) = mode {
+                self.junction.prepare_native_acm(mode, occurrence)?
+            } else {
+                self.junction.prepare(Bsim3JunctionRules {
+                    diffusion: MosDiffusionRule::ExplicitPhysical,
+                    sidewall: MosSidewallRule::SplitPerimeter,
+                    resistance: MosSeriesResistanceRule::SheetOnly,
+                    knee_reference: Bsim3KneeReference::Resolved,
+                }, occurrence)?
+            };
+            Ok(PreparedMosJunction::BerkeleyBsim3(prepared))
+        });
+        Ok([drain?, source?])
+    }
+}
+
 impl InstanceSetup {
     /// Actual prepared drain/source junction laws (no solver regularization).
     #[must_use = "the returned junction laws identify the physical preparation"]
@@ -1696,6 +1783,11 @@ impl InstanceSetup {
             leff_cv,
             weff_cv,
         } = geometry;
+        let v32_junctions = v32
+            .map(|context| {
+                context.junctions(model, temperature, instance, &inputs, weff, checks.calcacm)
+            })
+            .transpose()?;
         let InstanceInputs {
             length,
             width,
@@ -1735,50 +1827,8 @@ impl InstanceSetup {
                     temperature_k: temperature.temp,
                 },
             )?
-        } else if let Some(context) = v32 {
-            let prepare_terminal =
-                |area: f64, perimeter: f64, squares: f64| -> Result<PreparedMosJunction> {
-                    // Native ACM=0 multiplies RSH by the occurrence's squares
-                    // then clamps the resulting terminal resistance at zero.
-                    let occurrence = MosJunctionOccurrence {
-                        dimensions: MosDiffusionDimensions {
-                            width_m: width,
-                            width_multiplier: 1.,
-                            width_offset_m: 0.,
-                            heavy_diffusion_m: 0.,
-                        },
-                        terminal: MosDiffusionTerminal {
-                            area_m2: Some(area),
-                            perimeter_m: Some(perimeter),
-                            shared: false,
-                        },
-                        gate_width_m: weff,
-                        series: MosSeriesResistance {
-                            terminal_resistance: 0.,
-                            sheet_resistance_ohm_per_square: (model.values.rsh.value * squares)
-                                .max(0.),
-                            contact_resistance_ohm: 0.,
-                            squares: Some(1.),
-                            default_squares: 1.,
-                            light_path_m: 0.,
-                        },
-                        resistance_temperature_per_k: 0.,
-                        operating_temperature_k: temperature.temp,
-                    };
-                    let rules = Bsim3JunctionRules {
-                        diffusion: MosDiffusionRule::ExplicitPhysical,
-                        sidewall: MosSidewallRule::SplitPerimeter,
-                        resistance: MosSeriesResistanceRule::SheetOnly,
-                        knee_reference: Bsim3KneeReference::Resolved,
-                    };
-                    Ok(PreparedMosJunction::BerkeleyBsim3(
-                        context.junction.prepare(rules, occurrence)?,
-                    ))
-                };
-            [
-                prepare_terminal(drain_area, drain_perimeter, drain_squares)?,
-                prepare_terminal(source_area, source_perimeter, source_squares)?,
-            ]
+        } else if let Some(junctions) = v32_junctions {
+            junctions
         } else {
             [
                 native_junction(

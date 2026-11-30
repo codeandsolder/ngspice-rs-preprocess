@@ -6,11 +6,11 @@
 //! they are not physical parameters.
 
 use super::{
-    Bsim3JunctionTemperature, MosDepletionComponent, MosDepletionPoint,
-    MosDepletionTemperatureCoefficients, MosDiffusionRule, MosJunctionDepletion,
-    MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation, MosSaturationFallback,
-    MosSeriesResistanceRule, MosSidewallRule, depletion_law, finite, finite_law, nonnegative,
-    nonnegative_law, positive, prepare_mos_diffusion,
+    Bsim3JunctionTemperature, MosBottomMeasure, MosDepletionComponent, MosDepletionPoint,
+    MosDepletionTemperatureCoefficients, MosDiffusionGeometry, MosDiffusionRule,
+    MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation,
+    MosSaturationFallback, MosSeriesResistanceRule, MosSidewallRule, depletion_law, finite,
+    finite_law, nonnegative, nonnegative_law, positive, prepare_mos_diffusion,
 };
 use crate::ModelError;
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
@@ -273,11 +273,124 @@ impl Bsim3JunctionModel {
     }
 }
 
+/// Native Berkeley area calculation modes (devsup.c). The aliases 1/11
+/// share the same law, but 3/13 have distinct depletion geometry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeBsim3Acm {
+    WidthProduct,
+    Isolated,
+    Stacked,
+    Mixed12 { calculate: bool },
+    Mixed13,
+}
+
+impl NativeBsim3Acm {
+    pub(crate) fn select(acm: i32, calcacm: i32) -> Result<Option<Self>, ModelError> {
+        Ok(Some(match acm {
+            0 => return Ok(None),
+            1 | 11 => Self::WidthProduct,
+            2 => Self::Isolated,
+            3 => Self::Stacked,
+            12 => Self::Mixed12 {
+                calculate: calcacm == 1,
+            },
+            13 => Self::Mixed13,
+            _ => {
+                return Err(ModelError::InvalidSelector {
+                    name: "acm".into(),
+                    value: acm,
+                });
+            }
+        }))
+    }
+
+    fn geometry(
+        self,
+        occurrence: MosJunctionOccurrence,
+        depletion: bool,
+    ) -> Result<MosDiffusionGeometry, ModelError> {
+        let rule = match self {
+            Self::WidthProduct => {
+                let width = occurrence.dimensions.diffusion_width()?;
+                return Ok(MosDiffusionGeometry {
+                    bottom: MosBottomMeasure::AreaM2(nonnegative(
+                        width * occurrence.dimensions.width_multiplier,
+                        "ACM width-product area",
+                    )?),
+                    perimeter_m: width,
+                });
+            }
+            Self::Isolated | Self::Mixed12 { calculate: true } => MosDiffusionRule::Isolated,
+            Self::Mixed12 { calculate: false } => MosDiffusionRule::ExplicitPhysical,
+            Self::Mixed13 if depletion => MosDiffusionRule::ExplicitLithographic,
+            Self::Stacked | Self::Mixed13 => MosDiffusionRule::Stacked,
+        };
+        prepare_mos_diffusion(rule, occurrence.dimensions, occurrence.terminal)
+    }
+
+    fn depletion(
+        self,
+        coefficients: MosJunctionDepletion,
+        occurrence: MosJunctionOccurrence,
+    ) -> Result<[MosDepletionComponent; 3], ModelError> {
+        let geometry = self.geometry(occurrence, true)?;
+        let width = occurrence.dimensions.diffusion_width()?;
+        let (coefficients, sidewall) = match self {
+            Self::WidthProduct => (coefficients, MosSidewallRule::EntirePerimeter),
+            Self::Stacked => (coefficients, MosSidewallRule::AdditionalGateEdge),
+            Self::Isolated if geometry.perimeter_m <= width => (
+                // ACM2 short perimeter puts CJSWG density into the
+                // ordinary sidewall voltage law, not the gate-edge law.
+                MosJunctionDepletion {
+                    sidewall_f_per_m: coefficients.gate_edge_f_per_m,
+                    ..coefficients
+                },
+                MosSidewallRule::EntirePerimeter,
+            ),
+            _ => (coefficients, MosSidewallRule::SplitPerimeter),
+        };
+        coefficients.prepare(geometry, sidewall, width)
+    }
+
+    const fn resistance(self) -> MosSeriesResistanceRule {
+        match self {
+            Self::WidthProduct => MosSeriesResistanceRule::WidthDependent,
+            _ => MosSeriesResistanceRule::AutomaticSquares,
+        }
+    }
+}
+
 impl PreparedBsim3JunctionModel {
     /// Temperature-adjusted depletion coefficients shared by all occurrences.
     #[must_use = "these coefficients define the prepared junction storage law"]
     pub const fn depletion(self) -> MosJunctionDepletion {
         self.depletion
+    }
+
+    /// Native ACM has distinct saturation and depletion geometry.
+    pub(crate) fn prepare_native_acm(
+        self,
+        mode: NativeBsim3Acm,
+        occurrence: MosJunctionOccurrence,
+    ) -> Result<PreparedBsim3Junction, ModelError> {
+        if occurrence.operating_temperature_k.to_bits() != self.operating_temperature_k.to_bits() {
+            return Err(ModelError::MismatchedPreparedContext);
+        }
+        let saturation = MosJunctionSaturation {
+            fallback: MosSaturationFallback::ZeroCurrent(1e-14),
+            ..self.saturation
+        }
+        .prepare(mode.geometry(occurrence, false)?)?;
+        let conduction = Bsim3BerkeleyJunction::new(
+            saturation,
+            self.emission_thermal_voltage_v,
+            self.limiting_current_a,
+            saturation,
+        )?;
+        let depletion = mode.depletion(self.depletion, occurrence)?;
+        let resistance =
+            occurrence.prepare_resistance(mode.resistance(), self.nominal_temperature_k)?;
+        PreparedBsim3Junction::from_coefficients(conduction, depletion, resistance)
     }
 
     /// Bind a physical terminal without repeating the model temperature pass.
