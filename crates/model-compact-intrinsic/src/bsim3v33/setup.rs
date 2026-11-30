@@ -168,7 +168,7 @@ pub struct InstanceSetup {
 macro_rules! define_binned_parameters {
     ($(($base:ident, $l:ident, $w:ident, $area:ident),)*) => {
         #[derive(Debug, Clone, PartialEq)]
-        pub(super) struct BinnedParameters {
+        pub struct BinnedParameters {
             $(pub(super) $base: f64,)*
         }
 
@@ -183,7 +183,11 @@ const fn new(model: &ModelValues, inv_l: f64, inv_w: f64, inv_lw: f64) -> Self {
                 }
             }
 
-            fn get(&self, name: &str) -> Option<f64> {
+            pub(crate) const fn is_finite(&self) -> bool {
+                $(self.$base.is_finite() &&)* true
+            }
+
+            pub(crate) fn get(&self, name: &str) -> Option<f64> {
                 match name {
                     $(stringify!($base) => Some(self.$base),)*
                     _ => None,
@@ -197,50 +201,79 @@ const fn new(model: &ModelValues, inv_l: f64, inv_w: f64, inv_lw: f64) -> Self {
 
 super::size_data::binned_fields!(define_binned_parameters);
 
+/// Revision-specific geometry and size-temperature laws, sharing coefficient
+/// storage and the native binning polynomial.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SizeRevision {
+    V31,
+    V33,
+}
+
 /// Validated geometry before any binning or parameter check.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Geometry {
+pub struct Geometry {
     dl: f64,
     dw: f64,
     dlc: f64,
     dwc: f64,
-    leff: f64,
-    weff: f64,
-    leff_cv: f64,
-    weff_cv: f64,
+    pub(crate) leff: f64,
+    pub(crate) weff: f64,
+    pub(crate) leff_cv: f64,
+    pub(crate) weff_cv: f64,
 }
 
 impl Geometry {
-    fn new(model: &ModelDefaults, length: f64, width: f64) -> Result<Self> {
-        // Size-dependent geometry (`b3temp.c`).
-        let m_lln = model.values.lln.value;
-        let m_lwn = model.values.lwn.value;
-        let m_wln = model.values.wln.value;
-        let m_wwn = model.values.wwn.value;
-        let t0 = length.powf(m_lln);
-        let t1 = width.powf(m_lwn);
-        let dl = model.values.lint.value
-            + model.values.ll.value / t0
-            + model.values.lw.value / t1
-            + model.values.lwl.value / (t0 * t1);
-        let dlc = model.values.dlc.value
-            + model.values.llc.value / t0
-            + model.values.lwc.value / t1
-            + model.values.lwlc.value / (t0 * t1);
-        let t2 = length.powf(m_wln);
-        let t3 = width.powf(m_wwn);
-        let dw = model.values.wint.value
-            + model.values.wl.value / t2
-            + model.values.ww.value / t3
-            + model.values.wwl.value / (t2 * t3);
-        let dwc = model.values.dwc.value
-            + model.values.wlc.value / t2
-            + model.values.wwc.value / t3
-            + model.values.wwlc.value / (t2 * t3);
-        let leff = 2.0f64.mul_add(-dl, length + model.values.xl.value);
-        let weff = 2.0f64.mul_add(-dw, width + model.values.xw.value);
-        let leff_cv = 2.0f64.mul_add(-dlc, length + model.values.xl.value);
-        let weff_cv = 2.0f64.mul_add(-dwc, width + model.values.xw.value);
+    pub(crate) fn new(
+        values: &ModelValues,
+        length: f64,
+        width: f64,
+        revision: SizeRevision,
+    ) -> Result<Self> {
+        // Size-dependent geometry (b3v1temp.c / b3temp.c).
+        let t0 = length.powf(values.lln.value);
+        let t1 = width.powf(values.lwn.value);
+        let t2 = length.powf(values.wln.value);
+        let t3 = width.powf(values.wwn.value);
+        let terms = |a: f64, b: f64, c: f64, t_left: f64, t_right: f64| {
+            [a / t_left, b / t_right, c / (t_left * t_right)]
+        };
+        let add_terms = |offset: f64, [a, b, c]: [f64; 3]| match revision {
+            SizeRevision::V31 => offset + (a + b + c),
+            SizeRevision::V33 => offset + a + b + c,
+        };
+        let length_terms = terms(values.ll.value, values.lw.value, values.lwl.value, t0, t1);
+        let width_terms = terms(values.wl.value, values.ww.value, values.wwl.value, t2, t3);
+        let (cv_length_terms, cv_width_terms) = match revision {
+            SizeRevision::V31 => (length_terms, width_terms),
+            SizeRevision::V33 => (
+                terms(
+                    values.llc.value,
+                    values.lwc.value,
+                    values.lwlc.value,
+                    t0,
+                    t1,
+                ),
+                terms(
+                    values.wlc.value,
+                    values.wwc.value,
+                    values.wwlc.value,
+                    t2,
+                    t3,
+                ),
+            ),
+        };
+        let dl = add_terms(values.lint.value, length_terms);
+        let dw = add_terms(values.wint.value, width_terms);
+        let dlc = add_terms(values.dlc.value, cv_length_terms);
+        let dwc = add_terms(values.dwc.value, cv_width_terms);
+        let (drawn_l, drawn_w) = match revision {
+            SizeRevision::V31 => (length, width),
+            SizeRevision::V33 => (length + values.xl.value, width + values.xw.value),
+        };
+        let leff = 2.0f64.mul_add(-dl, drawn_l);
+        let weff = 2.0f64.mul_add(-dw, drawn_w);
+        let leff_cv = 2.0f64.mul_add(-dlc, drawn_l);
+        let weff_cv = 2.0f64.mul_add(-dwc, drawn_w);
         for (name, value, message) in [
             ("Leff", leff, "Effective channel length <= 0"),
             ("Weff", weff, "Effective channel width <= 0"),
@@ -278,11 +311,11 @@ impl Geometry {
 
 /// Additional quantities calculated by the temperature pass before checks.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct ThermalParameters {
-    pub(super) abulkcvfactor: f64,
-    pub(super) u0temp: f64,
-    pub(super) vsattemp: f64,
-    pub(super) rds0: f64,
+pub struct ThermalParameters {
+    pub(crate) abulkcvfactor: f64,
+    pub(crate) u0temp: f64,
+    pub(crate) vsattemp: f64,
+    pub(crate) rds0: f64,
 }
 
 /// Model-bound threshold, charge and depletion values derived only after
@@ -310,25 +343,40 @@ pub(super) struct DerivedParameters {
 
 /// Binning and temperature scaling produce exactly these quantities before
 /// the model-check pass is allowed to change any of them.
-struct AdjustedSize {
-    geometry: Geometry,
-    binned: BinnedParameters,
-    thermal: ThermalParameters,
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjustedSize {
+    pub(crate) geometry: Geometry,
+    pub(crate) binned: BinnedParameters,
+    pub(crate) thermal: ThermalParameters,
     ratio: f64,
 }
 
 impl AdjustedSize {
-    fn new(model: &ModelDefaults, temperature: &TemperatureModel, geometry: Geometry) -> Self {
-        let (inv_l, inv_w, inv_lw) = geometry.binning_factors(model.values.binunit.value);
-        let mut binned = BinnedParameters::new(&model.values, inv_l, inv_w, inv_lw);
-        let abulkcvfactor = 1.0 + (binned.clc / geometry.leff_cv).powf(binned.cle);
-        let ratio = temperature.temp / temperature.tnom;
+    pub(crate) fn new(
+        values: &ModelValues,
+        temp: f64,
+        tnom: f64,
+        geometry: Geometry,
+        revision: SizeRevision,
+    ) -> Self {
+        let (inv_l, inv_w, inv_lw) = geometry.binning_factors(values.binunit.value);
+        let mut binned = BinnedParameters::new(values, inv_l, inv_w, inv_lw);
+        let charge_length = match revision {
+            SizeRevision::V31 => geometry.leff,
+            SizeRevision::V33 => geometry.leff_cv,
+        };
+        let abulkcvfactor = 1.0 + (binned.clc / charge_length).powf(binned.cle);
+        let ratio = temp / tnom;
         let t0 = ratio - 1.0;
-        // C takes the temperature coefficients from the model, not the
-        // binned coefficient values.
-        binned.ua = model.values.ua1.value.mul_add(t0, binned.ua);
-        binned.ub = model.values.ub1.value.mul_add(t0, binned.ub);
-        binned.uc = model.values.uc1.value.mul_add(t0, binned.uc);
+        // v3.1 uses binned temperature coefficients; v3.3 uses the
+        // unbinned model coefficients in the corresponding stage.
+        let (ua1, ub1, uc1) = match revision {
+            SizeRevision::V31 => (binned.ua1, binned.ub1, binned.uc1),
+            SizeRevision::V33 => (values.ua1.value, values.ub1.value, values.uc1.value),
+        };
+        binned.ua = ua1.mul_add(t0, binned.ua);
+        binned.ub = ub1.mul_add(t0, binned.ub);
+        binned.uc = uc1.mul_add(t0, binned.uc);
         if binned.u0 > 1.0 {
             binned.u0 /= 1.0e4;
         }
@@ -1574,8 +1622,19 @@ impl InstanceSetup {
             checks.prepare(model, &mut warnings)?;
         }
         let inputs = InstanceInputs::new(instance, model, &mut warnings)?;
-        let geometry = Geometry::new(model, inputs.length, inputs.width)?;
-        let mut adjusted = AdjustedSize::new(model, temperature, geometry);
+        let geometry = Geometry::new(
+            &model.values,
+            inputs.length,
+            inputs.width,
+            SizeRevision::V33,
+        )?;
+        let mut adjusted = AdjustedSize::new(
+            &model.values,
+            temperature.temp,
+            temperature.tnom,
+            geometry,
+            SizeRevision::V33,
+        );
         adjusted.binned.ua *= modifiers.ua_multiplier;
         adjusted.binned.ub *= modifiers.ub_multiplier;
         let checked = adjusted.check(model, checks, &inputs, prepare.is_none(), &mut warnings)?;

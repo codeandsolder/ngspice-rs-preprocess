@@ -10,11 +10,11 @@
 
 mod charges;
 mod dc;
-mod defaults;
+pub(crate) mod defaults;
 mod defaults_data;
 mod noise;
 mod nqs;
-mod setup;
+pub(crate) mod setup;
 mod size_data;
 mod temperature;
 mod terminal;

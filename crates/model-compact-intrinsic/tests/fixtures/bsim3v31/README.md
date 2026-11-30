@@ -1,0 +1,30 @@
+# BSIM3 v3.1 independent preparation witnesses
+
+Native reference: ngspice 47, source
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`, `bsim3v1` device.
+The four model files record 364 full-precision native scalar asks each
+after a successful native OP. HDIF has a setter but no model ask.
+The four model-card inputs are in the generator. No Rust output is used
+to generate the expected data.
+
+`sizes.txt` contains six independent size/temperature cases. The native C
+harness calls the original setters, setup, model checks and temperature
+routines, with inert topology callbacks. It records drawn geometry
+before checks, effective dimensions and the size-dependent coefficients
+unchanged by the subsequent threshold derivation. The two
+`checked_pd`/`checked_ps` observations per case record a *later* check
+stage, not pre-check geometry. They are retained for subsequent qualification.
+
+Compile the harness against a configured checkout of the reference (include
+the build's generated headers before the source headers):
+
+```sh
+gcc -O2 -ffunction-sections -fdata-sections \
+  -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
+  -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
+  crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
+uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
+  /path/to/ngspice /path/to/bsim3v31-oracle
+```

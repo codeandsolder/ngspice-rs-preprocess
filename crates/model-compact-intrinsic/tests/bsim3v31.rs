@@ -1,0 +1,277 @@
+use ParameterValue::{Integer, Real};
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterType, ParameterValue,
+    bsim3v31::ModelDefaults,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn prepare(
+    input: &[(&str, ParameterValue)],
+    polarity: MosPolarity,
+) -> Result<ModelDefaults, model_compact_intrinsic::bsim3v33::Error> {
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Model,
+        input.iter().cloned(),
+    )?;
+    ModelDefaults::prepare(&source, polarity, 300.15, "3.1")
+}
+
+fn check_native(model: &ModelDefaults, fixture: &str) -> TestResult {
+    let mut differences = Vec::new();
+    let mut count = 0;
+    for line in fixture.lines() {
+        let (name, value) = line.split_once('\t').ok_or("malformed native witness")?;
+        let expected = value.parse::<f64>()?;
+        let actual = model
+            .get(name)
+            .ok_or_else(|| format!("unrepresented {name}"))?;
+        let tolerance = 2e-14 * actual.abs().max(expected.abs());
+        if !actual.is_finite() || (actual - expected).abs() > tolerance {
+            differences.push(format!(
+                "{name}: actual {actual:.17e}, expected {expected:.17e}"
+            ));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 364);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn native_model_default_witnesses() -> TestResult {
+    for (polarity, fixture) in [
+        (
+            MosPolarity::Nmos,
+            include_str!("fixtures/bsim3v31/default-n.tsv"),
+        ),
+        (
+            MosPolarity::Pmos,
+            include_str!("fixtures/bsim3v31/default-p.tsv"),
+        ),
+    ] {
+        let model = prepare(&[("version", Real(3.1))], polarity)?;
+        check_native(&model, fixture)?;
+        assert_eq!(model.get("capmod"), Some(2.));
+        assert_eq!(model.get("version"), Some(3.1));
+        for spec in ModelVariant::Bsim3V1.parameters(ParameterScope::Model) {
+            if matches!(spec.kind, ParameterType::Real | ParameterType::Integer) {
+                assert!(
+                    model.get(spec.name).is_some(),
+                    "unrepresented {}",
+                    spec.name
+                );
+                assert_eq!(model.is_given(spec.name), spec.name == "version");
+            }
+        }
+        for unavailable in ["toxm", "acnqsmod", "noff", "alpha1", "llc"] {
+            assert_eq!(model.get(unavailable), None);
+            assert!(!model.is_given(unavailable));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_explicit_model_witnesses() -> TestResult {
+    let nmos = prepare(
+        &[
+            ("version", Real(3.1)),
+            ("tox", Real(9e-9)),
+            ("mobmod", Integer(3)),
+            ("capmod", Integer(1)),
+            ("tnom", Real(55.)),
+            ("drout", Real(0.8)),
+            ("lint", Real(2e-9)),
+            ("wint", Real(5e-9)),
+            ("dlc", Real(10e-9)),
+            ("cgsl", Real(1e-10)),
+            ("cjsw", Real(8e-10)),
+            ("pbsw", Real(0.9)),
+            ("mjsw", Real(0.4)),
+            ("nch", Real(2e23)),
+            ("ngate", Real(5e25)),
+            ("lnch", Real(3e20)),
+            ("lngate", Real(4e23)),
+            ("vth0", Real(0.6)),
+            ("vtho", Real(0.65)),
+        ],
+        MosPolarity::Nmos,
+    )?;
+    check_native(&nmos, include_str!("fixtures/bsim3v31/explicit-n.tsv"))?;
+    assert!(nmos.is_given("vth0") && nmos.is_given("vtho"));
+    assert!(!nmos.is_given("dsub"));
+    let pmos = prepare(
+        &[
+            ("version", Real(3.1)),
+            ("tox", Real(12e-9)),
+            ("mobmod", Integer(2)),
+            ("capmod", Integer(0)),
+            ("tnom", Real(10.)),
+            ("drout", Real(0.4)),
+            ("lint", Real(1e-9)),
+            ("wint", Real(3e-9)),
+            ("dwc", Real(10e-9)),
+            ("cgdo", Real(2e-10)),
+            ("cf", Real(7e-11)),
+        ],
+        MosPolarity::Pmos,
+    )?;
+    check_native(&pmos, include_str!("fixtures/bsim3v31/explicit-p.tsv"))?;
+    Ok(())
+}
+
+#[test]
+fn source_selection_and_numeric_setters_are_distinct() -> TestResult {
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Model,
+        [
+            ("version", Real(3.1)),
+            ("version", Real(3.3)),
+            ("nqsmod", Integer(9)),
+            ("hdif", Real(0.)),
+        ],
+    )?;
+    for first in ["3.1", "3.1.0", "3.1.9"] {
+        let model = ModelDefaults::prepare(&source, MosPolarity::Nmos, 300.15, first)?;
+        assert_eq!(model.get("version"), Some(3.3));
+        assert_eq!(model.get("nqsmod"), Some(9.));
+        assert!(model.is_given("hdif"));
+        assert_eq!(model.get("hdif"), Some(0.));
+    }
+    assert!(ModelDefaults::prepare(&source, MosPolarity::Nmos, 300.15, "3.3").is_err());
+    let other = BoundParameters::bind(ModelVariant::Bsim3V33, ParameterScope::Model, [])?;
+    assert!(ModelDefaults::prepare(&other, MosPolarity::Nmos, 300.15, "3.1").is_err());
+    assert!(
+        model_compact_intrinsic::bsim3v33::ModelDefaults::prepare(
+            &source,
+            MosPolarity::Nmos,
+            300.15,
+            model_compact_intrinsic::bsim3v33::SelectedVersion::select(None)?,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+fn typed_value(
+    scope: ParameterScope,
+    name: &str,
+    value: &str,
+) -> Result<ParameterValue, Box<dyn std::error::Error>> {
+    let spec = ModelVariant::Bsim3V1
+        .parameter(scope, name)
+        .ok_or("unknown parameter")?;
+    Ok(match spec.kind {
+        ParameterType::Real => Real(value.parse()?),
+        ParameterType::Integer => Integer(value.parse()?),
+        ParameterType::Flag => ParameterValue::Flag(value == "1"),
+        _ => return Err("unsupported oracle field".into()),
+    })
+}
+
+fn size_value(
+    size: &model_compact_intrinsic::bsim3v31::SizePreparation,
+    name: &str,
+) -> Option<f64> {
+    let instance = size.instance;
+    let [leff, weff, leff_cv, weff_cv] = size.effective_dimensions();
+    let [abulkcvfactor, u0temp, vsattemp, rds0] = size.thermal_coefficients();
+    Some(match name {
+        "l" => instance.length,
+        "w" => instance.width,
+        "m" => instance.multiplier,
+        "ad" => instance.areas[0],
+        "as" => instance.areas[1],
+        "pd" => instance.perimeters[0],
+        "ps" => instance.perimeters[1],
+        "nrd" => instance.squares[0],
+        "nrs" => instance.squares[1],
+        "leff" => leff,
+        "weff" => weff,
+        "leff_cv" => leff_cv,
+        "weff_cv" => weff_cv,
+        "abulkcvfactor" => abulkcvfactor,
+        "u0temp" => u0temp,
+        "vsattemp" => vsattemp,
+        "rds0" => rds0,
+        field => size.coefficient(field)?,
+    })
+}
+
+fn check_size_case(case: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut model = Vec::new();
+    let mut instance = Vec::new();
+    let mut values = Vec::new();
+    let mut polarity = MosPolarity::Nmos;
+    let mut rows = case.lines();
+    let (label, kelvin) = rows
+        .next()
+        .ok_or("missing case")?
+        .split_once(' ')
+        .ok_or("missing temperature")?;
+    for row in rows {
+        let mut fields = row.split_ascii_whitespace();
+        let kind = fields.next().ok_or("missing row kind")?;
+        let name = fields.next().ok_or("missing name")?;
+        let value = fields.next().ok_or("missing value")?;
+        match kind {
+            "m" => {
+                if name == "pmos" && value == "1" {
+                    polarity = MosPolarity::Pmos;
+                }
+                model.push((name, typed_value(ParameterScope::Model, name, value)?));
+            }
+            "i" => instance.push((name, typed_value(ParameterScope::Instance, name, value)?)),
+            // These are post-check perimeter diagnostics for the next stage.
+            // The input geometry in SizePreparation intentionally precedes
+            // model checking.
+            "v" if !name.starts_with("checked_") => values.push((name, value.parse::<f64>()?)),
+            "v" => {}
+            _ => return Err("malformed size witness".into()),
+        }
+    }
+    let model = prepare(&model, polarity)?;
+    let source = BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, instance)?;
+    let size = model.prepare_size(&source, kelvin.parse()?)?;
+    for (name, expected) in &values {
+        let actual =
+            size_value(&size, name).ok_or_else(|| format!("{label}: unrepresented {name}"))?;
+        let tolerance = 3e-14 * actual.abs().max(expected.abs());
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{label}/{name}: actual {actual:.17e}, expected {expected:.17e}"
+        );
+    }
+    assert!(size.coefficient("alpha1").is_none());
+    Ok(values.len())
+}
+
+#[test]
+fn native_size_and_temperature_witnesses() -> TestResult {
+    let fixture = include_str!("fixtures/bsim3v31/sizes.txt");
+    let mut count = 0;
+    for case in fixture.split("case ").skip(1) {
+        count += check_size_case(case.strip_suffix("end\n").ok_or("missing case end")?)?;
+    }
+    assert_eq!(count, 222);
+    Ok(())
+}
+
+#[test]
+fn invalid_geometry_is_rejected_before_binning() -> TestResult {
+    let model = prepare(&[("lint", Real(1e-6))], MosPolarity::Nmos)?;
+    let source = BoundParameters::bind(
+        ModelVariant::Bsim3V1,
+        ParameterScope::Instance,
+        [("l", Real(1e-6))],
+    )?;
+    assert!(model.prepare_size(&source, 300.15).is_err());
+    let source = BoundParameters::bind(ModelVariant::Bsim3V1, ParameterScope::Instance, [])?;
+    assert!(model.prepare_size(&source, 0.).is_err());
+    assert!(model.prepare_size(&source, 300.15).is_ok());
+    Ok(())
+}

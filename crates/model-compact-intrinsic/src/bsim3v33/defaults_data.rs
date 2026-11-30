@@ -4,11 +4,11 @@
 
 #[rustfmt::skip]
 macro_rules! apply_literal_defaults {
-    ($values:ident) => {
+    ($values:ident, $capmod:expr) => {
         $values.mobmod.apply_default(1);
         $values.binunit.apply_default(1);
         $values.paramchk.apply_default(0);
-        $values.capmod.apply_default(3);
+        $values.capmod.apply_default($capmod);
         $values.acm.apply_default(0);
         $values.calcacm.apply_default(0);
         $values.noimod.apply_default(1);

@@ -35,13 +35,13 @@ impl<T> ModelField<T> {
 macro_rules! define_model_values {
     (real { $(($real_name:literal, $real:ident),)* } integer { $(($integer_name:literal, $integer:ident),)* }) => {
         #[derive(Debug, Clone, PartialEq, Default)]
-        pub(super) struct ModelValues {
+        pub struct ModelValues {
             $(pub(super) $real: ModelField<f64>,)*
             $(pub(super) $integer: ModelField<i32>,)*
         }
 
         impl ModelValues {
-            fn get(&self, canonical: &str) -> Option<f64> {
+            pub(crate) fn get(&self, canonical: &str) -> Option<f64> {
                 match canonical {
                     $($real_name => Some(self.$real.value),)*
                     $($integer_name => Some(f64::from(self.$integer.value)),)*
@@ -49,7 +49,7 @@ macro_rules! define_model_values {
                 }
             }
 
-            fn given(&self, canonical: &str) -> bool {
+            pub(crate) fn given(&self, canonical: &str) -> bool {
                 match canonical {
                     $($real_name => self.$real.given,)*
                     $($integer_name => self.$integer.given,)*
@@ -57,10 +57,10 @@ macro_rules! define_model_values {
                 }
             }
 
-            fn from_bound(source: &BoundParameters) -> Result<Self> {
+            pub(crate) fn from_bound(source: &BoundParameters) -> Result<Self> {
                 let mut values = Self::default();
                 $(
-                    if let Some(value) = bound(source, $real_name)? {
+                    if let Some(value) = bound_if_present(source, $real_name) {
                         let ParameterValue::Real(raw) = value else {
                             return Err(ModelError::WrongModelScope.into());
                         };
@@ -68,7 +68,7 @@ macro_rules! define_model_values {
                     }
                 )*
                 $(
-                    if let Some(value) = bound(source, $integer_name)? {
+                    if let Some(value) = bound_if_present(source, $integer_name) {
                         let ParameterValue::Integer(raw) = value else {
                             return Err(ModelError::WrongModelScope.into());
                         };
@@ -80,11 +80,11 @@ macro_rules! define_model_values {
 
             // Aliases share a catalog slot. Canonical field names are generated
             // from the existing typed native model, not an independent map.
-            fn canonical(name: &str) -> Option<&'static str> {
-                let slot = ModelVariant::Bsim3V33.parameter(ParameterScope::Model, name)?.slot;
+            pub(crate) fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
+                let slot = variant.parameter(ParameterScope::Model, name)?.slot;
                 [ $($real_name,)* $($integer_name,)* "version", "nmos", "pmos" ]
                     .into_iter()
-                    .find(|canonical| ModelVariant::Bsim3V33.parameter(ParameterScope::Model, canonical)
+                    .find(|canonical| variant.parameter(ParameterScope::Model, canonical)
                         .is_some_and(|p| p.slot == slot))
             }
 
@@ -93,6 +93,14 @@ macro_rules! define_model_values {
 }
 
 defaults_data::model_fields!(define_model_values);
+
+// The common storage is a superset; revision-specific schemas decide which
+// fields can be supplied and observed. A missing catalog entry is not a
+// numeric zero in that revision's public parameter contract.
+fn bound_if_present<'a>(source: &'a BoundParameters, name: &str) -> Option<&'a ParameterValue> {
+    let spec = source.variant().parameter(source.scope(), name)?;
+    source.get_slot(spec.slot)
+}
 
 fn bound<'a>(source: &'a BoundParameters, name: &str) -> Result<Option<&'a ParameterValue>> {
     let spec = source
@@ -192,18 +200,21 @@ impl ModelDefaults {
     /// Flags and VERSION are exposed separately; aliases use the same C ID.
     #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
     pub fn get(&self, name: &str) -> Option<f64> {
-        self.values.get(ModelValues::canonical(name)?)
+        self.values
+            .get(ModelValues::canonical(ModelVariant::Bsim3V33, name)?)
     }
 
     /// C's given-bit state, not whether the final number differs from a
     /// default. Aliases (and the two type flags) share their actual C bit.
     #[must_use = "the result distinguishes explicitly supplied parameters from setup defaults even when their values coincide"]
     pub fn is_given(&self, name: &str) -> bool {
-        ModelValues::canonical(name).is_some_and(|canonical| match canonical {
-            "nmos" | "pmos" => true,
-            "version" => self.version_given,
-            field => self.values.given(field),
-        })
+        ModelValues::canonical(ModelVariant::Bsim3V33, name).is_some_and(
+            |canonical| match canonical {
+                "nmos" | "pmos" => true,
+                "version" => self.version_given,
+                field => self.values.given(field),
+            },
+        )
     }
 
     /// Apply the model-level temperature pass, using absolute Kelvin.
@@ -271,7 +282,7 @@ impl ModelDefaults {
             warnings: Vec::new(),
         };
         let values = &mut result.values;
-        defaults_data::apply_literal_defaults!(values);
+        apply_revision_literals(values, 3);
         for (name, field) in [
             ("nqsmod", &mut result.values.nqsmod),
             ("acnqsmod", &mut result.values.acnqsmod),
@@ -287,77 +298,89 @@ impl ModelDefaults {
                 });
             }
         }
-        let nmos = result.polarity > 0;
         let values = &mut result.values;
-        values.vth0.apply_default(if nmos { 0.7 } else { -0.7 });
-        values.u0.apply_default(if nmos { 0.067 } else { 0.025 });
-        values.noia.apply_default(if nmos { 1e20 } else { 9.9e18 });
-        values.noib.apply_default(if nmos { 5e4 } else { 2.4e3 });
-        values
-            .noic
-            .apply_default(if nmos { -1.4e-12 } else { 1.4e-12 });
-        let mobility_three = values.mobmod.value == 3;
-        values
-            .uc
-            .apply_default(if mobility_three { -0.0465 } else { -0.0465e-9 });
-        values
-            .uc1
-            .apply_default(if mobility_three { -0.056 } else { -0.056e-9 });
-        values.tnom.apply_default(nominal_temperature_k);
-
+        apply_common_defaults(values, result.polarity > 0, nominal_temperature_k);
         values.toxm.apply_default(values.tox.value);
-        values.dsub.apply_default(values.drout.value);
         values.llc.apply_default(values.ll.value);
         values.lwc.apply_default(values.lw.value);
         values.lwlc.apply_default(values.lwl.value);
         values.wlc.apply_default(values.wl.value);
         values.wwc.apply_default(values.ww.value);
         values.wwlc.apply_default(values.wwl.value);
-        values.dwc.apply_default(values.wint.value);
-        values.dlc.apply_default(values.lint.value);
-        values.cjswg.apply_default(values.cjsw.value);
-        values.pbswg.apply_default(values.pbsw.value);
-        values.mjswg.apply_default(values.mjsw.value);
         result.derive_capacitances(overlap_defaults);
         Ok(result)
     }
 
-    // Retain the C rounding order in fringe and overlap calculations.
     fn derive_capacitances(&mut self, policy: OverlapDefaults) {
-        // A nonpositive TOX/TOXM or negative IJTH is reported by
-        // `b3check.c` in the instance phase, with C's own message.
-        let tox = self.values.tox.value;
-        self.oxide_capacitance = EPS_OXIDE / tox;
-        if !self.values.cf.given {
-            let fringe_ratio = 0.4e-6 / tox;
-            let fringe_argument = 1. + fringe_ratio;
-            let fringe = 2. * EPS_OXIDE / SETUP_PI * fringe_argument.ln();
-            self.values.cf.value = fringe;
-        }
-        let overlap_length = self.values.dlc.value;
-        let cox = self.oxide_capacitance;
-        for (overlap, fringe) in [
-            (&mut self.values.cgdo, self.values.cgdl.value),
-            (&mut self.values.cgso, self.values.cgsl.value),
-        ] {
-            if !overlap.given {
-                let value = if self.values.dlc.given && overlap_length > 0. {
-                    let overlap_capacitance = overlap_length * cox;
-                    overlap_capacitance - fringe
-                } else {
-                    0.6 * self.values.xj.value * cox
-                };
-                overlap.value = match policy {
-                    OverlapDefaults::Berkeley => value,
-                    OverlapDefaults::ZeroBulkNonnegative => value.max(0.),
-                };
-            }
-        }
-        if !self.values.cgbo.given {
-            self.values.cgbo.value = match policy {
-                OverlapDefaults::Berkeley => 2. * self.values.dwc.value * cox,
-                OverlapDefaults::ZeroBulkNonnegative => 0.,
+        self.oxide_capacitance = derive_capacitances(&mut self.values, policy);
+    }
+}
+
+/// Common model-only rules from the Berkeley v3.1 and v3.3 setup routines.
+/// The revision's caller applies distinct selectors and later-only rules.
+pub fn apply_common_defaults(values: &mut ModelValues, nmos: bool, nominal_temperature_k: f64) {
+    values.vth0.apply_default(if nmos { 0.7 } else { -0.7 });
+    values.u0.apply_default(if nmos { 0.067 } else { 0.025 });
+    values.noia.apply_default(if nmos { 1e20 } else { 9.9e18 });
+    values.noib.apply_default(if nmos { 5e4 } else { 2.4e3 });
+    values
+        .noic
+        .apply_default(if nmos { -1.4e-12 } else { 1.4e-12 });
+    let mobility_three = values.mobmod.value == 3;
+    values
+        .uc
+        .apply_default(if mobility_three { -0.0465 } else { -0.0465e-9 });
+    values
+        .uc1
+        .apply_default(if mobility_three { -0.056 } else { -0.056e-9 });
+    values.tnom.apply_default(nominal_temperature_k);
+
+    values.dsub.apply_default(values.drout.value);
+    values.dwc.apply_default(values.wint.value);
+    values.dlc.apply_default(values.lint.value);
+    values.cjswg.apply_default(values.cjsw.value);
+    values.pbswg.apply_default(values.pbsw.value);
+    values.mjswg.apply_default(values.mjsw.value);
+}
+
+pub fn derive_capacitances(values: &mut ModelValues, policy: OverlapDefaults) -> f64 {
+    // A nonpositive TOX/TOXM or negative IJTH is reported by
+    // `b3check.c` in the instance phase, with C's own message.
+    let tox = values.tox.value;
+    let cox = EPS_OXIDE / tox;
+    if !values.cf.given {
+        let fringe_ratio = 0.4e-6 / tox;
+        let fringe_argument = 1. + fringe_ratio;
+        let fringe = 2. * EPS_OXIDE / SETUP_PI * fringe_argument.ln();
+        values.cf.value = fringe;
+    }
+    let overlap_length = values.dlc.value;
+    for (overlap, fringe) in [
+        (&mut values.cgdo, values.cgdl.value),
+        (&mut values.cgso, values.cgsl.value),
+    ] {
+        if !overlap.given {
+            let value = if values.dlc.given && overlap_length > 0. {
+                let overlap_capacitance = overlap_length * cox;
+                overlap_capacitance - fringe
+            } else {
+                0.6 * values.xj.value * cox
+            };
+            overlap.value = match policy {
+                OverlapDefaults::Berkeley => value,
+                OverlapDefaults::ZeroBulkNonnegative => value.max(0.),
             };
         }
     }
+    if !values.cgbo.given {
+        values.cgbo.value = match policy {
+            OverlapDefaults::Berkeley => 2. * values.dwc.value * cox,
+            OverlapDefaults::ZeroBulkNonnegative => 0.,
+        };
+    }
+    cox
+}
+
+pub fn apply_revision_literals(values: &mut ModelValues, capmod: i32) {
+    defaults_data::apply_literal_defaults!(values, capmod);
 }
