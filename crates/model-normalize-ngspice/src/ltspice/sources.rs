@@ -249,6 +249,26 @@ fn source_option(word: &[u8]) -> bool {
     .any(|option| word.eq_ignore_ascii_case(option))
 }
 
+/// In `LTspice` 24.0.12 an independent current source stops interpreting
+/// its options at TRIGGER, including invalid controls and later DC/AC
+/// options. Voltage sources retain the ordinary expression grammar.
+fn source_fields(text: &[u8]) -> Result<(Vec<Span>, usize)> {
+    let mut fields = lexical::tokens(text)?;
+    let mut end = text.len();
+    if matches!(text.trim_ascii_start().first(), Some(b'I' | b'i'))
+        && let Some(index) = (3..fields.len()).find(|&index| {
+            let previous = &text[fields[index - 1].clone()];
+            text[fields[index].clone()].eq_ignore_ascii_case(b"trigger")
+                && previous != b"="
+                && !previous.eq_ignore_ascii_case(b"for")
+        })
+    {
+        end = fields[index].start;
+        fields.truncate(index);
+    }
+    Ok((fields, end))
+}
+
 fn trigger_clause(
     text: &[u8],
     fields: &[Span],
@@ -608,7 +628,8 @@ pub(super) fn inline_files(
     ) {
         return Ok(None);
     }
-    let fields = lexical::tokens(text)?;
+    let (fields, end) = source_fields(text)?;
+    let prefix = &text[..end];
     if !fields
         .iter()
         .any(|field| text[field.clone()].eq_ignore_ascii_case(b"file"))
@@ -618,7 +639,7 @@ pub(super) fn inline_files(
     budget.charge(Resource::ScannedBytes, text.len())?;
     let mut edits = Vec::new();
     parse_waveform(
-        text,
+        prefix,
         &fields,
         &mut |path, span| {
             let points = file_points(&load(path)?, budget)?;
@@ -777,8 +798,17 @@ struct SourcePass<'a, 'r> {
 
 impl SourcePass<'_, '_> {
     fn source(&mut self, statement: &lexical::Statement, linked_line: usize) -> Result<()> {
-        let text = &statement.text;
-        let fields = lexical::tokens(text)?;
+        let (fields, end) = source_fields(&statement.text)?;
+        let text = &statement.text[..end];
+        let mut replacements = (end < statement.text.len())
+            .then(|| {
+                (
+                    text.trim_ascii_end().len()..statement.text.len(),
+                    Vec::new(),
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
         let budget = self.budget;
         let Some(mut parsed) = parse_waveform(
             text,
@@ -794,6 +824,7 @@ impl SourcePass<'_, '_> {
             budget,
         )?
         else {
+            lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
             return Ok(());
         };
         let dc = dc_field(text, &fields, &parsed)?;
@@ -809,14 +840,10 @@ impl SourcePass<'_, '_> {
         } else {
             None
         };
-        let mut replacements = parsed
-            .ignored
-            .iter()
-            .map(|span| {
-                let start = text[..span.start].trim_ascii_end().len();
-                (start..span.end, Vec::new())
-            })
-            .collect::<Vec<_>>();
+        replacements.extend(parsed.ignored.iter().map(|span| {
+            let start = text[..span.start].trim_ascii_end().len();
+            (start..span.end, Vec::new())
+        }));
         if let Some(reference) = reference {
             replacements.push((parsed.span, reference.into_bytes()));
         } else {

@@ -107,7 +107,17 @@ pub fn lower(
     }
     let mut selected = selection.clone();
     if selected.mapping.device == Device::Bsim4 {
-        super::mos::qualify_model(&mut selected)?;
+        super::mos::qualify_model(&mut selected, target)?;
+        if target == ModelTarget::PreparedSolverV1 {
+            let text = render(&selected.card, &selected.card.name, budget, |value| {
+                lower_spice_expression(value, statement.context, limit, budget)
+            })?;
+            ensure!(
+                text.len() <= limit,
+                "HSPICE model expansion byte budget exceeded"
+            );
+            return Ok((text, selection));
+        }
         let native = selected.lower()?;
         let card = parse_model_card(&native, statement.first_line, &[])?;
         let text = render(&card, &card.name, budget, |value| {

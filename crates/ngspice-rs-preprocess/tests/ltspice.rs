@@ -1519,7 +1519,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
     use ngspice_rs_preprocess::waveform::{Forcing, WaveformSpec};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER {gate(V(ctl)) & (I(Vsense)>0)} AC 2\nIwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>thr DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > thr\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER gate(V(ctl))\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
+    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER {gate(V(ctl)) & (I(Vsense)>0)} AC 2\nVwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>thr DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > thr\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER gate(V(ctl))\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
     let lower = native.to_ascii_lowercase();
@@ -1549,11 +1549,11 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
     );
     let wave = native
         .lines()
-        .find(|line| line.starts_with("Iwave "))
-        .context("missing original current source")?;
+        .find(|line| line.starts_with("Vwave "))
+        .context("missing original voltage source")?;
     assert_eq!(
         wave.split_ascii_whitespace().collect::<Vec<_>>(),
-        ["Iwave", "n", "p", "DC", "8"]
+        ["Vwave", "n", "p", "DC", "8"]
     );
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let scope = library
@@ -1723,5 +1723,64 @@ fn structured_pwl_seek_preserves_valid_events_near_numeric_horizon() -> Result<(
         finite.lower_bound(9_007_199_254_740_994.)?,
         9_007_199_254_740_992
     );
+    Ok(())
+}
+
+#[test]
+fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_spice_constant;
+    use ngspice_rs_preprocess::waveform::{Forcing, WaveformSpec};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\nIplain a 0 PWL(0 2 2m 4) TRIGGER\nIbefore g 0 DC 7 TRIGGER 1 PWL(0 2 2m 4)\nIstatic h 0 2 TRIGGER V(ctl)>0.5\nIfile i 0 PWL(0 2 2m 4) TRIGGER 0 FILE=missing.txt\nIignored b 0 PWL(0 2 2m 4) TRIGGER {unknown_function(V(ghost))} DC 7 AC 2\nIrepeat c 0 DC 7 AC 2 PWL REPEAT FOREVER (0 2 2m 4 3m 3) ENDREPEAT TRIGGER V(ctl)>\nIsine d 0 SINE(3 2 250) TRIGGER=1\nIpulse e 0 PULSE(3 2 0 .1m .1m 1m 2m) TRIGGER V(ctl) TRIGGER 1\nIexp f 0 EXP(3 2 0 .1m 1m .1m) TRIGGER V(ctl)>0.5\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let lower = native.to_ascii_lowercase();
+    assert!(!lower.contains("trigger"), "{native}");
+    assert!(!lower.contains("ghost"), "{native}");
+    for (name, expected) in [
+        ("Ibefore", "Ibefore g 0 DC 7"),
+        ("Istatic", "Istatic h 0 2"),
+    ] {
+        assert_eq!(
+            native
+                .lines()
+                .find(|line| line.starts_with(name))
+                .context("missing current source")?
+                .trim(),
+            expected
+        );
+    }
+    assert!(!lower.contains("missing.txt"), "{native}");
+    let line = native
+        .lines()
+        .find(|line| line.starts_with("Iignored "))
+        .context("missing current source")?;
+    assert!(!line.to_ascii_lowercase().contains("ac"), "{line}");
+    assert!(!line.contains("7"), "{line}");
+    let line = native
+        .lines()
+        .find(|line| line.starts_with("Irepeat "))
+        .context("missing repeated source")?;
+    assert!(line.contains("DC 7 AC 2"), "{line}");
+    for waveform in &bundle.waveforms {
+        assert!(matches!(waveform.spec, WaveformSpec::Ltspice(_)));
+        assert!(!matches!(
+            waveform.resolve(parse_spice_constant)?.forcing,
+            Forcing::Triggered { .. }
+        ));
+    }
+    let repeat = bundle
+        .waveforms
+        .iter()
+        .find(|wave| wave.source.eq_ignore_ascii_case("irepeat"))
+        .context("missing structured current waveform")?;
+    let repeat = repeat.resolve(parse_spice_constant)?;
+    near(repeat.dc, 7.)?;
+    let Forcing::StructuredPwl(program) = repeat.forcing else {
+        anyhow::bail!("missing repeat law");
+    };
+    near(program.value_at(0.0005, true)?, 2.5)?;
+    near(program.value_at(0.0035, true)?, 3.25)?;
     Ok(())
 }

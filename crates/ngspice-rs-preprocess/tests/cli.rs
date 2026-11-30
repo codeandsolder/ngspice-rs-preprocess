@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -54,6 +54,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     assert_eq!(manifest["power_target"], "native-ngspice");
     assert_eq!(manifest["model_target"], "native-ngspice");
     assert_eq!(manifest["bsim3"]["occurrence_order"], serde_json::json!([]));
+    assert_eq!(manifest["bsim4"]["occurrence_order"], serde_json::json!([]));
     assert_eq!(manifest["pwl_resistors"], serde_json::json!([]));
     assert_eq!(manifest["required_code_models"], serde_json::json!([]));
     assert_eq!(manifest["input_format"], "native-deck");
@@ -250,7 +251,7 @@ fn linked_logic_runtime_is_declared_by_companion_and_bundle() -> Result<()> {
 
 #[test]
 fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
-    use model_prepare_mos::HspiceBsim3Deck;
+    use model_prepare_mos::HspiceMosDeck;
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("input.cir");
     let output = dir.path().join("bundle");
@@ -269,9 +270,9 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     assert_eq!(manifest["model_target"], "prepared-solver-v1");
-    let recipe: HspiceBsim3Deck = serde_json::from_value(manifest["bsim3"].clone())?;
+    let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim3"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);
     let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
         serde_json::from_value(manifest["model_bindings"].clone())?;
@@ -281,7 +282,7 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
         binding.kind,
         ngspice_rs_preprocess::ModelBindingKind::PreparedBsim3
     );
-    assert!(binding.instance_path.is_empty());
+    assert_eq!(binding.instance_path, [] as [String; 0]);
     assert_eq!(binding.selection, 0);
     assert!(recipe.models.contains_key(&binding.alias));
 
@@ -310,7 +311,7 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     assert!(result.status.success(), "{result:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 18);
+    assert_eq!(manifest["version"], 19);
     let recipe: ModelSweepRecipe = serde_json::from_value(manifest["model_sweep_recipe"].clone())?;
     assert_eq!(recipe.bindings().len(), 2);
     let target = |parameter: &str| SweepTarget::ModelParameter {
@@ -371,5 +372,44 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
             .prepare_candidate(&coordinates, &limited, &Cancellation::default())
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim4_target_serializes_exact_source_recipe() -> Result<()> {
+    use model_prepare_mos::{Bsim4Release, HspiceMosDeck, HspiceMosKind};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.cir");
+    let output = dir.path().join("bundle");
+    fs::write(&source, b"* source BSIM4\n.model n nmos level=54 version=4.5 acm=10\nM1 d g 0 0 n L=1u W=5u AD=0 RDC=4\n.end\n")?;
+    let execution = run(
+        "hspice-deck",
+        &source,
+        &output,
+        &["--model-target", "prepared-solver-v1"],
+    )?;
+    assert!(execution.status.success(), "{execution:?}");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
+    assert_eq!(manifest["version"], 19);
+    let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim4"].clone())?;
+    assert_eq!(recipe.occurrence_order.len(), 1);
+    let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
+        serde_json::from_value(manifest["model_bindings"].clone())?;
+    assert_eq!(bindings.len(), 1);
+    let binding = &bindings[0];
+    assert_eq!(
+        binding.kind,
+        ngspice_rs_preprocess::ModelBindingKind::PreparedBsim4
+    );
+    assert_eq!(
+        recipe.models[&binding.alias].kind,
+        HspiceMosKind::Bsim4 {
+            release: Bsim4Release::V450
+        }
+    );
+    let text = fs::read_to_string(output.join("deck.cir"))?;
+    assert!(text.contains("prepared_bsim4_v1"));
+    assert!(!text.to_ascii_lowercase().contains("level=14"));
     Ok(())
 }
