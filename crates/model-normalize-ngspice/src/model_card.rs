@@ -552,6 +552,55 @@ pub fn parse_model_card(
     })
 }
 
+/// Set a source model's numeric parameter, preserving its original wrapper,
+/// other ordered setters, spelling, and positional-value syntax.
+///
+/// # Errors
+/// Invalid scalar/name, malformed model statement, or a flag with no value.
+pub fn set_numeric_model_parameter(
+    statement: &str,
+    name: &str,
+    value: f64,
+    positional: &[&str],
+) -> Result<String> {
+    ensure!(value.is_finite(), "non-finite model sweep coordinate");
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+        "invalid numeric model parameter {name:?}"
+    );
+    let (_, _, mut source) = model_header_source(statement)?;
+    let wrapper = source.text.as_bytes().get(source.offset) == Some(&b'(');
+    let spans = field_spans(&mut source, positional, ModelTermination::Complete)?;
+    let setter = spans
+        .iter()
+        .rev()
+        .find(|field| statement[field.name.clone()].eq_ignore_ascii_case(name));
+    let mut result = statement.to_owned();
+    if let Some(setter) = setter {
+        let span = setter
+            .value
+            .clone()
+            .context("cannot sweep a bare model flag")?;
+        result.replace_range(span, &value.to_string());
+    } else {
+        let end = statement.trim_end().len();
+        let offset = if wrapper {
+            ensure!(
+                statement.as_bytes().get(end - 1) == Some(&b')'),
+                "missing model wrapper end"
+            );
+            end - 1
+        } else {
+            end
+        };
+        result.insert_str(offset, &format!(" {name}={value}"));
+    }
+    Ok(result)
+}
+
 /// Parse a joined SPICE assignment/flag list with the model-card grammar.
 ///
 /// Positional value names are explicit at the call site. Source ranges are

@@ -5,6 +5,7 @@ pub mod analysis_plan;
 mod dialect;
 
 use anyhow::{Context, Result, ensure};
+pub use dialect::hspice::model_sweep::{ModelSweepBinding, ModelSweepCoordinate, ModelSweepRecipe};
 use model_normalize_ngspice::{
     MappedNormalization, NormalizationPass,
     linked_source::{
@@ -28,14 +29,14 @@ pub use model_preprocess_simplis::{
     },
 };
 pub use model_translate_simplis::CodeModelRuntime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 /// Input dialect and desired artifact, chosen explicitly by the caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InputFormat {
     /// Complete native-compatible deck; preserve title and analysis commands.
@@ -212,7 +213,7 @@ impl Default for Options {
 }
 
 /// Source path and admitted physical line.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OriginLine {
     /// Exact original source path. JSON uses its display spelling.
     #[serde(serialize_with = "serialize_path")]
@@ -322,6 +323,9 @@ pub struct PreparedBundle {
         Vec<model_preprocess_simplis::source_dialect::model_mapping::ModelSelection>,
     /// Specialized model identities retained by the mixed-deck occurrence binder.
     pub model_bindings: Vec<ModelBinding>,
+    /// Source-side preparation recipe for mixed-deck model-parameter sweeps.
+    /// The consumer must prepare each candidate from this snapshot before solving.
+    pub model_sweep_recipe: Option<Box<ModelSweepRecipe>>,
     /// Source-specific initialization policy; absent for native decks.
     /// Consumers must bind it per instance and enclosing analysis.
     pub initial_conditions: Option<passive_ic::InitialConditions>,
@@ -669,6 +673,7 @@ fn native_bundle(
         device_identities,
         model_selections: Vec::new(),
         model_bindings: Vec::new(),
+        model_sweep_recipe: None,
         initial_conditions,
         analysis_plan: None,
         waveforms,
@@ -767,6 +772,16 @@ pub fn prepare(
     {
         condition_generated_bundle(&mut result, &budget)?;
     }
+    validate_bundle(&result, options, cancellation, &budget)?;
+    Ok(result)
+}
+
+fn validate_bundle(
+    result: &PreparedBundle,
+    options: &Options,
+    cancellation: &Cancellation,
+    budget: &WorkBudget,
+) -> Result<()> {
     ensure!(!cancellation.is_cancelled(), "source processing cancelled");
     let artifact_names = result
         .artifacts()
@@ -796,19 +811,19 @@ pub fn prepare(
             &result.pwl_resistors,
             &artifact.filename,
             &artifact.bytes,
-            &budget,
+            budget,
         )?;
         waveform::validate_artifact(
             &result.waveforms,
             &artifact.filename,
             &artifact.bytes,
-            &budget,
+            budget,
         )?;
         remaining = remaining
             .checked_sub(artifact.bytes.len())
             .context("combined artifact output byte budget exceeded")?;
     }
-    Ok(result)
+    Ok(())
 }
 
 fn condition_generated_bundle(bundle: &mut PreparedBundle, budget: &WorkBudget) -> Result<()> {

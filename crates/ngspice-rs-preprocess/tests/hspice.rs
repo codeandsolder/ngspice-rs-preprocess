@@ -3187,22 +3187,187 @@ Mb d2 gb 0 bb mb L=2u W=3u
 }
 
 #[test]
-fn reverse_root_model_parameter_sweep_requires_occurrence_binding() -> Result<()> {
+fn reverse_root_model_sweeps_reprepare_immutable_source_declarations() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelSweepCoordinate, ModelSweepRecipe};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.sp");
+    let child = dir.path().join("sim.lib");
+    let source = r#"*#SIMETRIX
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
+.subckt cell d g
+M1 d g 0 0 global L=2u W=3u
+.ends cell
+.subckt local d g
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
+M1 d g 0 0 global L=2u W=3u
+.ends local
+"#;
+    let electrical = "Vd1 d1 0 2\nVd2 d2 0 2\nVg1 g1 0 DC 1.5 AC 1\nVg2 g2 0 DC 1.5 AC 1\nX1 d1 g1 cell\nX2 d2 g2 local\n";
+    for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
+        fs::write(&child, source)?;
+        fs::write(
+            &root,
+            format!(
+                "Mixed model sweep\n.inc sim.lib\n{electrical}.step NMOS global(RG) LIST 0 120\n.op\n.end\n"
+            ),
+        )?;
+        let nominal = compile(&root, format)?;
+        let recipe = nominal
+            .model_sweep_recipe
+            .as_ref()
+            .context("missing model sweep recipe")?;
+        assert_eq!(recipe.bindings().len(), 1);
+        let selection = &nominal.model_selections[recipe.bindings()[0].selection];
+        assert!(selection.scope.is_empty());
+        assert_eq!(selection.card.name, "global");
+        assert_eq!(nominal.model_bindings.len(), 2);
+        let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
+        // A candidate never reads the root or any admitted resource again.
+        fs::remove_file(&root)?;
+        fs::remove_file(&child)?;
+        let options = Options::default();
+        let cancellation = Cancellation::default();
+        let mut first = None;
+        let script =
+            "op\nwrdata op.dat i(vd1) i(vd2)\nac dec 3 1k 100meg\nwrdata ac.dat i(vg1) i(vg2)";
+        let reference = tempfile::tempdir()?;
+        for rg in [0., 120., 0.] {
+            let bundle = recipe.prepare_candidate(
+                &[ModelSweepCoordinate {
+                    binding: 0,
+                    value: rg,
+                }],
+                &options,
+                &cancellation,
+            )?;
+            let actual = std::str::from_utf8(&bundle.primary.bytes)?;
+            if rg == 0. {
+                if let Some(first) = &first {
+                    assert_eq!(&bundle.primary.bytes, first);
+                } else {
+                    first = Some(bundle.primary.bytes.clone());
+                }
+            }
+            // Independent, explicit native topology. The local model of the
+            // same name must retain its own resistance for every candidate.
+            let (gate, network) = if rg == 0. {
+                ("g1", String::new())
+            } else {
+                ("ga", format!("Rg1 g1 ga {rg}\n"))
+            };
+            measure_native(dir.path(), actual, script)?;
+            measure_native(
+                reference.path(),
+                &format!(
+                    r#"Independent model candidate
+.temp 27
+Vd1 d1 0 2
+Vd2 d2 0 2
+Vg1 g1 0 DC 1.5 AC 1
+Vg2 g2 0 DC 1.5 AC 1
+{network}Rg2 g2 gb 40
+.model ma NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p TNOM=27)
+M1 d1 {gate} 0 0 ma L=2u W=3u
+M2 d2 gb 0 0 ma L=2u W=3u
+.end
+"#
+                ),
+                script,
+            )?;
+            for file in ["op.dat", "ac.dat"] {
+                let observed = values(dir.path(), file)?;
+                let expected = values(reference.path(), file)?;
+                assert_eq!(observed.len(), expected.len());
+                for (row, reference) in observed.iter().zip(expected) {
+                    assert_eq!(row.len(), reference.len());
+                    for (&a, e) in row.iter().zip(reference) {
+                        ensure!(
+                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
+                        );
+                    }
+                }
+            }
+        }
+        for coordinates in [
+            vec![ModelSweepCoordinate {
+                binding: 1,
+                value: 0.,
+            }],
+            vec![ModelSweepCoordinate {
+                binding: 0,
+                value: f64::NAN,
+            }],
+            vec![
+                ModelSweepCoordinate {
+                    binding: 0,
+                    value: 0.,
+                },
+                ModelSweepCoordinate {
+                    binding: 0,
+                    value: 1.,
+                },
+            ],
+        ] {
+            assert!(
+                recipe
+                    .prepare_candidate(&coordinates, &options, &cancellation)
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reverse_root_model_sweeps_bind_declared_family_and_root_scope() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("hs.lib"),
-        "*#HSPICE\n.subckt h a b\nR1 a b 1k\n.ends h\n",
+        "*#HSPICE\n.subckt cell a b\n.model local D(IS=1p)\nD1 a b local\n.ends cell\n",
     )?;
-    fs::write(
-        &root,
-        "Mixed model sweep\n.inc hs.lib\nV1 a 0 1\nX1 a 0 h\n.model RMOD RES(R=1)\nR1 a 0 RMOD 1k\n.step RES RMOD(R) LIST 1 2\n.op\n.end\n",
-    )?;
-    let err = compile(&root, InputFormat::PspiceDeck).expect_err("unbound source model sweep");
-    assert!(
-        format!("{err:#}").contains("binding source declarations to specialized model occurrences"),
-        "{err:#}"
-    );
+    for (sweep, valid) in [
+        (".step RES RMOD(R) LIST 1 2", true),
+        (".step D RMOD(IS) LIST 1p 2p", false),
+        (".step RES missing(R) LIST 1 2", false),
+        (".step D local(IS) LIST 1p 2p", false),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Mixed model sweep\n.inc hs.lib\nV1 a 0 1\nX1 a 0 cell\n.model RMOD RES(R=1)\nR1 a 0 RMOD 1k\n{sweep}\n.op\n.end\n"
+            ),
+        )?;
+        let result = compile(&root, InputFormat::PspiceDeck);
+        if valid {
+            let nominal = result?;
+            let recipe = nominal
+                .model_sweep_recipe
+                .context("missing model sweep recipe")?;
+            let candidate = recipe.prepare_candidate(
+                &[ngspice_rs_preprocess::ModelSweepCoordinate {
+                    binding: 0,
+                    value: 2.,
+                }],
+                &Options::default(),
+                &Cancellation::default(),
+            )?;
+            assert!(candidate.model_selections.iter().any(|selection| {
+                selection.card.name.eq_ignore_ascii_case("RMOD")
+                    && selection.card.parameters.iter().any(|field| {
+                        field.name.eq_ignore_ascii_case("R")
+                            && field.expression.as_deref() == Some("2")
+                    })
+            }));
+        } else {
+            let error = result.expect_err("unknown or non-root source model");
+            assert!(
+                format!("{error:#}").contains("unknown root source model"),
+                "{error:#}"
+            );
+        }
+    }
     Ok(())
 }
 

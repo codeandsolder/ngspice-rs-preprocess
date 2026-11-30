@@ -83,6 +83,7 @@ fn bundle(
         device_identities: Vec::new(),
         model_selections: Vec::new(),
         model_bindings: Vec::new(),
+        model_sweep_recipe: None,
         initial_conditions: None,
         analysis_plan: None,
         waveforms: Vec::new(),

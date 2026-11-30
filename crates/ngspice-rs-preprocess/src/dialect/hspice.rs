@@ -35,6 +35,7 @@ mod analysis;
 mod bsim4_catalog;
 mod hierarchy;
 mod ltspice;
+pub(crate) mod model_sweep;
 mod models;
 mod mos;
 mod projection;
@@ -46,6 +47,7 @@ pub(super) const HSPICE: DialectContext = DialectContext {
     separator: None,
 };
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct LinkedExpansion {
     pub(super) context: DialectContext,
     pub(super) statements: Vec<ScopedStatement>,
@@ -1340,15 +1342,20 @@ pub fn prepare_foreign_root(
         origins,
         budget,
     )?;
-    ensure!(
-        !captured_sweep_targets(captured.as_ref()).any(|target| matches!(
-            target,
-            model_analysis_plan::sweep::SweepTarget::ModelParameter { .. }
-        )),
-        "mixed-deck model-parameter sweeps require binding source declarations to specialized model occurrences"
-    );
     let expansion = project_expansion(linked, RootKind::Deck, Some(origins), budget)?;
-    prepare_expansion(root, format, expansion, options, captured, budget)
+    let recipe = model_sweep::RecipeInput::capture(
+        root,
+        format,
+        &expansion,
+        captured.as_ref(),
+        options.model_target,
+        budget,
+    )?;
+    let mut bundle = prepare_expansion(root, format, expansion, options, captured, budget)?;
+    if let Some(recipe) = recipe {
+        bundle.model_sweep_recipe = Some(Box::new(recipe.bind(&bundle, budget)?));
+    }
+    Ok(bundle)
 }
 
 fn captured_sweep_targets(
