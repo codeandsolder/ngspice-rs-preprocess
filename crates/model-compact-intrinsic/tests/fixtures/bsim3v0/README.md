@@ -37,3 +37,43 @@ the correct implementation; this is expected.
 The temperature stage clamps PB and PBSW to 0.1 V. Neither fixture
 exercises that clamp, so all listed model values are also valid setup
 references before the temperature stage.
+
+## Internal size and temperature witnesses
+
+The four `*-size.txt` fixtures are output from the original C model
+setters, setup and temperature routines of ngspice revision
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`. The inputs before `--` are
+ordered scalar and vector assignments; `t` supplies nominal and circuit
+temperature in kelvin, `m` supplies a model setter and `i` an instance setter.
+The harness supplies only inert node/matrix storage, not constitutive equations.
+
+Compile the checked-in harness against the configured native source tree:
+
+```sh
+cc -std=gnu11 -O2 -ffp-contract=off \
+  -I /path/to/obj/src/include -I /path/to/ngspice/src/include \
+  -I /path/to/ngspice/src/spicelib/devices/bsim3v0 \
+  /path/to/bsim3v0_prepare_oracle.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v0/{b3v0.c,b3v0mpar.c,b3v0par.c,b3v0set.c,b3v0temp.c} \
+  -lm -o bsim3v0_prepare_oracle
+sed '/^--$/,$d' default-size.txt | ./bsim3v0_prepare_oracle
+```
+
+Each output contains 125 native internal values. The default NMOS,
+SI-bin gamma-derived case, positive K2 case and nonzero L/W/P PMOS case
+exercise all 76 binning relations, separate effective DC/CV geometry,
+both temperature coefficient paths, body-effect and overlap preparation,
+junction potential limits, and occurrence fields. The positive K2 case
+also emits the native warning about omitted K1 (not a scalar output row).
+
+The three `setters-*.tsv` tables are separate ngspice-47 executable
+model asks for six LDVT fields, using the same circuit as the defaults
+fixture with the following ordered extra parameters:
+
+- A: ldvt0w=0.1 ldvt1=0.2 ldvt1w=0.3 ldvt2w=0.4 ldvt2=0.5
+- B: ldvt0=0.6 ldvt0w=0.1 ldvt1w=0.3 ldvt1=0.2 ldvt2=0.5 ldvt2w=0.4
+- C: ldvt1w=0.3 ldvt2w=0.4
+
+These pin the historical mismatched assignment/given destinations in
+`b3v0mpar.c`; model-card input order is not replaceable by a map of final
+keyword values.

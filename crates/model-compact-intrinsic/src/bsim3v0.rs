@@ -5,6 +5,14 @@
 //! This stage deliberately precedes size binning, temperature-dependent
 //! channel preparation and evaluation. It does not expose a solver kernel.
 
+mod size;
+mod size_data;
+
+pub use size::{
+    Bsim3V0BodyWarning, Bsim3V0Diffusion, Bsim3V0Geometry, Bsim3V0InstanceSetup,
+    size_dependent_names,
+};
+
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterType,
     ParameterValue,
@@ -19,6 +27,7 @@ const SETUP_PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bsim3V0ModelSetup {
     source: BoundParameters,
+    given: Box<[bool]>,
     values: BoundParameters,
     polarity: MosPolarity,
     oxide_capacitance: f64,
@@ -96,36 +105,29 @@ fn slot(name: &str) -> Result<u16, ModelError> {
 }
 
 impl Bsim3V0ModelSetup {
-    /// Resolve model parameters for the already-selected v3.0 family.
-    /// The caller supplies polarity resolved in source order, and the circuit's
+    /// Resolve the ordered model setters for the already-selected v3.0 family.
+    /// The caller supplies the model type polarity (before explicit flag setters), and the circuit's
     /// nominal temperature in kelvin. Explicit TNOM is supplied in Celsius.
     ///
     /// # Errors
-    /// Wrong schema/scope, invalid nominal temperature, oxide thickness or
-    /// non-finite derived defaults.
-    pub fn prepare(
-        source: &BoundParameters,
+    /// Unknown parameters, invalid types, invalid nominal temperature,
+    /// oxide thickness or non-finite derived defaults.
+    pub fn prepare<'a>(
+        inputs: impl IntoIterator<Item = (&'a str, ParameterValue)>,
         polarity: MosPolarity,
         nominal_temperature: f64,
     ) -> Result<Self, ModelError> {
-        if source.variant() != VARIANT || source.scope() != ParameterScope::Model {
-            return Err(ModelError::WrongModelScope);
-        }
-        let mut values = source.clone();
+        let inputs: Vec<_> = inputs.into_iter().collect();
+        let source = BoundParameters::bind(VARIANT, ParameterScope::Model, inputs.iter().cloned())?;
+        let mut values = BoundParameters::bind(VARIANT, ParameterScope::Model, [])?;
+        let mut given = vec![false; values.values.len()].into_boxed_slice();
+        let mut polarity = polarity;
         let pmos = polarity == MosPolarity::Pmos;
         for spec in VARIANT.parameters(ParameterScope::Model) {
-            let value = match (spec.kind, source.get_slot(spec.slot)) {
-                (ParameterType::Real, Some(ParameterValue::Real(value))) => {
-                    ParameterValue::Real(setter_real(spec.name, *value))
-                }
-                (ParameterType::Real, None) => ParameterValue::Real(literal_default(spec.name)),
-                (ParameterType::Integer, Some(ParameterValue::Integer(value))) => {
-                    ParameterValue::Integer(*value)
-                }
-                (ParameterType::Integer, None) => {
-                    ParameterValue::Integer(i32::from(spec.name != "nqsmod"))
-                }
-                (ParameterType::Flag, _) => ParameterValue::Flag(match spec.name {
+            let value = match spec.kind {
+                ParameterType::Real => ParameterValue::Real(0.),
+                ParameterType::Integer => ParameterValue::Integer(0),
+                ParameterType::Flag => ParameterValue::Flag(match spec.name {
                     "nmos" => !pmos,
                     "pmos" => pmos,
                     _ => return Err(ModelError::UnknownParameter(spec.name.to_owned())),
@@ -134,8 +136,62 @@ impl Bsim3V0ModelSetup {
             };
             values.values[usize::from(spec.slot)] = Some(value);
         }
+        // The three v3.0 length-dependent narrow-width setters have distinct
+        // assignment and given-bit destinations in b3v0mpar.c.
+        for (name, value) in inputs {
+            let name = name.to_ascii_lowercase();
+            let (destination, flag) = match name.as_str() {
+                "ldvt0w" => ("ldvt0w", "ldvt0"),
+                "ldvt1w" => ("ldvt1", "ldvt1w"),
+                "ldvt2w" => ("ldvt2", "ldvt2w"),
+                other => (other, other),
+            };
+            let value = match value {
+                ParameterValue::Real(value) => ParameterValue::Real(setter_real(&name, value)),
+                ParameterValue::Integer(value) => ParameterValue::Integer(value),
+                ParameterValue::Flag(value) => {
+                    if value {
+                        polarity = match name.as_str() {
+                            "nmos" => MosPolarity::Nmos,
+                            "pmos" => MosPolarity::Pmos,
+                            _ => return Err(ModelError::WrongModelScope),
+                        };
+                    }
+                    continue;
+                }
+                _ => return Err(ModelError::WrongModelScope),
+            };
+            values.values[usize::from(slot(destination)?)] = Some(value);
+            given[usize::from(slot(flag)?)] = true;
+        }
+        for spec in VARIANT.parameters(ParameterScope::Model) {
+            let index = usize::from(spec.slot);
+            if given[index] {
+                continue;
+            }
+            match spec.kind {
+                ParameterType::Real => {
+                    values.values[index] = Some(ParameterValue::Real(literal_default(spec.name)));
+                }
+                ParameterType::Integer => {
+                    values.values[index] =
+                        Some(ParameterValue::Integer(i32::from(spec.name != "nqsmod")));
+                }
+                _ => {}
+            }
+        }
+        // A declared model type and ordered true flags share the native type bit.
+        for (name, value) in [
+            ("nmos", polarity == MosPolarity::Nmos),
+            ("pmos", polarity == MosPolarity::Pmos),
+        ] {
+            let index = usize::from(slot(name)?);
+            values.values[index] = Some(ParameterValue::Flag(value));
+            given[index] = true;
+        }
         let mut setup = Self {
-            source: source.clone(),
+            source,
+            given,
             values,
             polarity,
             oxide_capacitance: 0.,
@@ -151,9 +207,16 @@ impl Bsim3V0ModelSetup {
         }
     }
 
+    fn integer(&self, name: &str) -> Result<i32, ModelError> {
+        match self.get_slot(slot(name)?) {
+            Some(ParameterValue::Integer(value)) => Ok(*value),
+            _ => Err(ModelError::WrongModelScope),
+        }
+    }
+
     fn set_default(&mut self, name: &str, value: f64) -> Result<(), ModelError> {
         let index = slot(name)?;
-        if self.given(index).is_none() {
+        if !self.is_given(index) {
             self.values.values[usize::from(index)] = Some(ParameterValue::Real(value));
         }
         Ok(())
@@ -192,7 +255,7 @@ impl Bsim3V0ModelSetup {
         self.set_default("cf", 2. * EPS_OXIDE / SETUP_PI * fringe_argument.ln())?;
         let dlc = self.real("dlc")?;
         for (name, correction) in [("cgso", "cgsl"), ("cgdo", "cgdl")] {
-            let overlap = if self.given(slot("dlc")?).is_some() && dlc > 0. {
+            let overlap = if self.is_given(slot("dlc")?) && dlc > 0. {
                 let overlap_capacitance = dlc * self.oxide_capacitance;
                 (overlap_capacitance - self.real(correction)?).max(0.)
             } else {
@@ -236,7 +299,13 @@ impl Bsim3V0ModelSetup {
         self.values.get_slot(slot)
     }
 
-    /// Original explicitly given value before unit conversion and defaulting.
+    /// Native physical given bit, after source-order setter application.
+    #[must_use = "given bits affect later native preparation rules"]
+    pub fn is_given(&self, slot: u16) -> bool {
+        self.given.get(usize::from(slot)).copied().unwrap_or(false)
+    }
+
+    /// Original explicitly supplied value before unit conversion and defaulting.
     #[must_use = "given values affect later native preparation rules"]
     pub fn given(&self, slot: u16) -> Option<&ParameterValue> {
         self.source.get_slot(slot)

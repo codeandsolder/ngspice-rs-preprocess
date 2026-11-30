@@ -1,11 +1,10 @@
 use model_compact_intrinsic::{
-    BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
-    bsim3v0::Bsim3V0ModelSetup,
+    ModelVariant, MosPolarity, ParameterScope, ParameterValue, bsim3v0::Bsim3V0ModelSetup,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn compare(model: &Bsim3V0ModelSetup, reference: &str) -> TestResult {
+fn compare(model: &Bsim3V0ModelSetup, reference: &str, expected_count: usize) -> TestResult {
     let mut count = 0;
     for line in reference.lines() {
         let (name, expected) = line.split_once('\t').ok_or("reference row")?;
@@ -25,24 +24,25 @@ fn compare(model: &Bsim3V0ModelSetup, reference: &str) -> TestResult {
         );
         count += 1;
     }
-    assert_eq!(count, 352);
+    assert_eq!(count, expected_count);
     Ok(())
 }
 
 #[test]
 fn native_v30_defaults() -> TestResult {
-    let source = BoundParameters::bind(ModelVariant::Bsim3V0, ParameterScope::Model, [])?;
-    let model = Bsim3V0ModelSetup::prepare(&source, MosPolarity::Nmos, 300.15)?;
-    compare(&model, include_str!("fixtures/bsim3v0/nmos-defaults.tsv"))?;
+    let model = Bsim3V0ModelSetup::prepare([], MosPolarity::Nmos, 300.15)?;
+    compare(
+        &model,
+        include_str!("fixtures/bsim3v0/nmos-defaults.tsv"),
+        352,
+    )?;
     Ok(())
 }
 
 #[test]
 fn native_v30_explicit_setters_and_dependent_defaults() -> TestResult {
     use ParameterValue::{Integer, Real};
-    let source = BoundParameters::bind(
-        ModelVariant::Bsim3V0,
-        ParameterScope::Model,
+    let model = Bsim3V0ModelSetup::prepare(
         [
             ("mobmod", Integer(3)),
             ("tnom", Real(55.)),
@@ -62,9 +62,14 @@ fn native_v30_explicit_setters_and_dependent_defaults() -> TestResult {
             ("vtho", Real(-0.8)),
             ("lvtho", Real(0.002)),
         ],
+        MosPolarity::Pmos,
+        300.15,
     )?;
-    let model = Bsim3V0ModelSetup::prepare(&source, MosPolarity::Pmos, 300.15)?;
-    compare(&model, include_str!("fixtures/bsim3v0/pmos-explicit.tsv"))?;
+    compare(
+        &model,
+        include_str!("fixtures/bsim3v0/pmos-explicit.tsv"),
+        352,
+    )?;
     let slot = ModelVariant::Bsim3V0
         .parameter(ParameterScope::Model, "nch")
         .ok_or("nch slot")?
@@ -74,20 +79,80 @@ fn native_v30_explicit_setters_and_dependent_defaults() -> TestResult {
 }
 
 #[test]
-fn invalid_schema_and_physical_inputs_are_rejected() -> TestResult {
-    for (variant, scope, temperature) in [
-        (ModelVariant::Bsim3V33, ParameterScope::Model, 300.15),
-        (ModelVariant::Bsim3V0, ParameterScope::Instance, 300.15),
-        (ModelVariant::Bsim3V0, ParameterScope::Model, f64::NAN),
+fn invalid_schema_and_physical_inputs_are_rejected() {
+    for inputs in [
+        vec![("version", ParameterValue::Text("3.3".into()))],
+        vec![("tox", ParameterValue::Real(0.))],
+        vec![("tox", ParameterValue::Integer(2))],
+        vec![("l", ParameterValue::Real(1.))],
     ] {
-        let source = BoundParameters::bind(variant, scope, [])?;
-        assert!(Bsim3V0ModelSetup::prepare(&source, MosPolarity::Nmos, temperature).is_err());
+        assert!(Bsim3V0ModelSetup::prepare(inputs, MosPolarity::Nmos, 300.15).is_err());
     }
-    let source = BoundParameters::bind(
-        ModelVariant::Bsim3V0,
-        ParameterScope::Model,
-        [("tox", ParameterValue::Real(0.))],
+    assert!(Bsim3V0ModelSetup::prepare([], MosPolarity::Nmos, f64::NAN).is_err());
+}
+
+#[test]
+fn narrow_width_setters_follow_native_order_and_given_bits() -> TestResult {
+    use ParameterValue::Real;
+    for (inputs, reference) in [
+        (
+            vec![
+                ("ldvt0w", Real(0.1)),
+                ("ldvt1", Real(0.2)),
+                ("ldvt1w", Real(0.3)),
+                ("ldvt2w", Real(0.4)),
+                ("ldvt2", Real(0.5)),
+            ],
+            include_str!("fixtures/bsim3v0/setters-a.tsv"),
+        ),
+        (
+            vec![
+                ("ldvt0", Real(0.6)),
+                ("ldvt0w", Real(0.1)),
+                ("ldvt1w", Real(0.3)),
+                ("ldvt1", Real(0.2)),
+                ("ldvt2", Real(0.5)),
+                ("ldvt2w", Real(0.4)),
+            ],
+            include_str!("fixtures/bsim3v0/setters-b.tsv"),
+        ),
+        (
+            vec![("ldvt1w", Real(0.3)), ("ldvt2w", Real(0.4))],
+            include_str!("fixtures/bsim3v0/setters-c.tsv"),
+        ),
+    ] {
+        let model = Bsim3V0ModelSetup::prepare(inputs, MosPolarity::Nmos, 300.15)?;
+        compare(&model, reference, 6)?;
+        let slot = ModelVariant::Bsim3V0
+            .parameter(ParameterScope::Model, "ldvt1w")
+            .ok_or("slot")?
+            .slot;
+        assert!(model.is_given(slot));
+        assert_eq!(model.given(slot), Some(&Real(0.3)));
+    }
+    Ok(())
+}
+
+#[test]
+fn ordered_polarity_flags_share_the_native_type_bit() -> TestResult {
+    use ParameterValue::Flag;
+    let model = Bsim3V0ModelSetup::prepare(
+        [
+            ("pmos", Flag(true)),
+            ("nmos", Flag(true)),
+            ("pmos", Flag(false)),
+        ],
+        MosPolarity::Pmos,
+        300.15,
     )?;
-    assert!(Bsim3V0ModelSetup::prepare(&source, MosPolarity::Nmos, 300.15).is_err());
+    assert_eq!(model.polarity(), MosPolarity::Nmos);
+    for (name, effective) in [("nmos", true), ("pmos", false)] {
+        let slot = ModelVariant::Bsim3V0
+            .parameter(ParameterScope::Model, name)
+            .ok_or("flag")?
+            .slot;
+        assert!(model.is_given(slot));
+        assert_eq!(model.get_slot(slot), Some(&Flag(effective)));
+    }
     Ok(())
 }
