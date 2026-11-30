@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bsim3v0;
 pub mod bsim3v33;
 mod junction;
 mod noise;
