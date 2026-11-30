@@ -1,4 +1,4 @@
-//! Compile the repeat-specific LTspice coordinate stream into shared knot programs.
+//! Compile LTspice's mutable repeat-frame coordinate stream into shared knot programs.
 
 use super::{
     Forcing, Knot, LtspicePoint, LtspicePwlSection, LtspiceRepeatCount,
@@ -14,11 +14,116 @@ enum Collision {
     Average,
 }
 
+/// Open repeat frames retain their original logical start index, including
+/// raw duplicate points. Closing a nested frame coalesces the whole stream,
+/// not just its body. The stream may temporarily be nonchronological because
+/// coordinates within an open frame have not yet been translated.
+#[derive(Clone)]
+enum Piece {
+    Raw(Vec<Knot>),
+    Ready(View),
+}
+
+impl Piece {
+    fn len(&self) -> Result<Option<u64>> {
+        match self {
+            Self::Raw(knots) => Ok(Some(u64::try_from(knots.len())?)),
+            Self::Ready(view) => Ok(view.len),
+        }
+    }
+
+    fn last(&self, builder: &Builder) -> Result<Option<Knot>> {
+        match self {
+            Self::Raw(knots) => Ok(knots.last().copied()),
+            Self::Ready(view) => builder.last(*view),
+        }
+    }
+
+    fn shifted(self, offset: f64) -> Result<Self> {
+        Ok(match self {
+            Self::Ready(view) => Self::Ready(view.shifted(offset)?),
+            Self::Raw(mut knots) => {
+                for knot in &mut knots {
+                    knot.time += offset;
+                    ensure!(knot.time.is_finite(), "PWL placement overflows");
+                }
+                Self::Raw(knots)
+            }
+        })
+    }
+
+    fn split_at(self, count: u64) -> Result<(Option<Self>, Option<Self>)> {
+        match self {
+            Self::Ready(view) => {
+                let (left, right) = view.split_at(count)?;
+                Ok((left.map(Self::Ready), right.map(Self::Ready)))
+            }
+            Self::Raw(mut knots) => {
+                let index = usize::try_from(count)?;
+                ensure!(index <= knots.len(), "PWL split outside raw run");
+                let tail = knots.split_off(index);
+                Ok((
+                    (!knots.is_empty()).then_some(Self::Raw(knots)),
+                    (!tail.is_empty()).then_some(Self::Raw(tail)),
+                ))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
-struct Pending {
-    views: Vec<View>,
-    raw: Vec<(f64, f64)>,
+struct Stream {
+    pieces: Vec<Piece>,
     terminal: bool,
+}
+
+impl Stream {
+    fn len(&self) -> Result<u64> {
+        self.pieces.iter().try_fold(0_u64, |sum, piece| {
+            sum.checked_add(piece.len()?.context("unbounded PWL length")?)
+                .context("PWL logical length overflow")
+        })
+    }
+
+    fn last(&self, builder: &Builder) -> Result<Option<Knot>> {
+        self.pieces
+            .last()
+            .map(|piece| piece.last(builder))
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    fn split_off(&mut self, mut start: u64) -> Result<Vec<Piece>> {
+        // The split is by logical index, not stored node or syntactic section.
+        for index in 0..self.pieces.len() {
+            let len = self.pieces[index].len()?;
+            if len.is_some_and(|len| start >= len) {
+                start -= len.context("missing PWL piece length")?;
+                continue;
+            }
+            let mut tail = self.pieces.split_off(index);
+            let piece = tail.remove(0);
+            let (left, right) = piece.split_at(start)?;
+            self.pieces.extend(left);
+            if let Some(right) = right {
+                tail.insert(0, right);
+            }
+            return Ok(tail);
+        }
+        ensure!(
+            start == 0,
+            "repeat frame begins beyond its coalesced stream"
+        );
+        Ok(Vec::new())
+    }
+
+    fn normalize(&mut self, builder: &mut Builder, collision: Collision) -> Result<()> {
+        self.pieces = coalesce(builder, std::mem::take(&mut self.pieces), collision)?
+            .into_iter()
+            .map(Piece::Ready)
+            .collect();
+        Ok(())
+    }
 }
 
 #[expect(
@@ -39,20 +144,17 @@ fn append(
         .last(previous)?
         .context("section after unbounded PWL")?;
     let first = builder.first(view)?;
-    ensure!(first.time >= last.time, "decreasing LTspice PWL section");
+    // A decrease is valid while an enclosing repeat is still open.
+    // The completed program's sequence constructor checks chronology.
     if first.time == last.time {
         match collision {
             Collision::First => {
-                if let Some(view) = view.drop_first()? {
-                    views.push(view);
-                }
+                views.extend(view.drop_first()?);
                 return Ok(());
             }
             Collision::Last => {
                 views.pop();
-                if let Some(previous) = previous.drop_last()? {
-                    views.push(previous);
-                }
+                views.extend(previous.drop_last()?);
             }
             Collision::Average => anyhow::bail!("duplicate averaging requires raw coordinates"),
         }
@@ -68,7 +170,7 @@ fn append(
 fn flush(
     builder: &mut Builder,
     views: &mut Vec<View>,
-    raw: &[(f64, f64)],
+    raw: &[Knot],
     collision: Collision,
 ) -> Result<()> {
     if raw.is_empty() {
@@ -79,17 +181,13 @@ fn flush(
         .copied()
         .map(|view| builder.last(view)?.context("section after unbounded PWL"))
         .transpose()?;
-    ensure!(
-        previous.is_none_or(|knot| raw[0].0 >= knot.time),
-        "decreasing LTspice PWL coordinates"
-    );
     let mut knots = Vec::new();
     let mut index = 0;
     while index < raw.len() {
-        let time = raw[index].0;
+        let time = raw[index].time;
         let end = raw[index..]
             .iter()
-            .position(|(next, _)| *next > time)
+            .position(|next| next.time != time)
             .map_or(raw.len(), |offset| index + offset);
         let at_boundary = index == 0 && previous.is_some_and(|knot| knot.time == time);
         if at_boundary && matches!(collision, Collision::First) {
@@ -97,8 +195,8 @@ fn flush(
             continue;
         }
         let value = match collision {
-            Collision::First => raw[index].1,
-            Collision::Last => raw[end - 1].1,
+            Collision::First => raw[index].right,
+            Collision::Last => raw[end - 1].right,
             Collision::Average => {
                 let count = f64::from(u32::try_from(end - index + usize::from(at_boundary))?);
                 let initial = if at_boundary {
@@ -108,16 +206,14 @@ fn flush(
                 };
                 raw[index..end]
                     .iter()
-                    .map(|(_, value)| value / count)
+                    .map(|knot| knot.right / count)
                     .sum::<f64>()
                     + initial
             }
         };
         if at_boundary {
             let previous = views.pop().context("missing PWL boundary view")?;
-            if let Some(previous) = previous.drop_last()? {
-                views.push(previous);
-            }
+            views.extend(previous.drop_last()?);
         }
         knots.push(Knot {
             time,
@@ -132,33 +228,33 @@ fn flush(
     Ok(())
 }
 
-impl Pending {
-    fn last_time(&self, builder: &Builder) -> Result<Option<f64>> {
-        if let Some(&(time, _)) = self.raw.last() {
-            return Ok(Some(time));
+fn coalesce(builder: &mut Builder, pieces: Vec<Piece>, collision: Collision) -> Result<Vec<View>> {
+    let mut views = Vec::new();
+    let mut raw = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Raw(knots) => {
+                // Raw runs from different frames may decrease in time.
+                // Keep those boundaries distinct until the final translation.
+                if raw
+                    .last()
+                    .zip(knots.first())
+                    .is_some_and(|(last, first): (&Knot, &Knot)| last.time > first.time)
+                {
+                    flush(builder, &mut views, &raw, collision)?;
+                    raw.clear();
+                }
+                raw.extend(knots);
+            }
+            Piece::Ready(view) => {
+                flush(builder, &mut views, &raw, collision)?;
+                raw.clear();
+                append(builder, &mut views, view, collision)?;
+            }
         }
-        self.views
-            .last()
-            .map(|view| {
-                Ok(builder
-                    .last(*view)?
-                    .context("section after unbounded PWL")?
-                    .time)
-            })
-            .transpose()
     }
-
-    fn flush(&mut self, builder: &mut Builder, collision: Collision) -> Result<()> {
-        flush(builder, &mut self.views, &self.raw, collision)?;
-        self.raw.clear();
-        Ok(())
-    }
-
-    fn variant(&self, builder: &mut Builder, collision: Collision) -> Result<View> {
-        let mut views = self.views.clone();
-        flush(builder, &mut views, &self.raw, collision)?;
-        builder.sequence(views)
-    }
+    flush(builder, &mut views, &raw, collision)?;
+    Ok(views)
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +267,7 @@ struct Compiler<'a, F> {
     builder: Builder,
     scales: Scales,
     resolve: &'a mut F,
+    stream: Stream,
 }
 
 #[expect(
@@ -191,49 +288,47 @@ fn finite_count(value: f64) -> Result<u64> {
 }
 
 impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
-    fn point(
-        &mut self,
-        pending: &mut Pending,
-        point: &LtspicePoint,
-        relative_base: f64,
-        nested: bool,
-    ) -> Result<()> {
-        let previous = pending.last_time(&self.builder)?;
-        let time = scalar(&point.time, self.resolve)? * self.scales.time;
-        let time = if point.relative {
-            previous.unwrap_or(relative_base) + time
-        } else {
-            time
-        };
-        let value = scalar(&point.value, self.resolve)? * self.scales.value;
-        ensure!(
-            time.is_finite()
-                && value.is_finite()
-                && previous.is_none_or(|previous| time >= previous)
-                && (!nested || time >= 0.),
-            "invalid LTspice repeated PWL coordinate"
-        );
-        pending.raw.push((time, value));
+    fn points(&mut self, points: &[LtspicePoint], local_start: bool, nested: bool) -> Result<()> {
+        let mut previous = self.stream.last(&self.builder)?.map(|knot| knot.time);
+        let mut raw = Vec::with_capacity(points.len());
+        for (index, point) in points.iter().enumerate() {
+            let time = scalar(&point.time, self.resolve)? * self.scales.time;
+            let time = if point.relative {
+                previous.unwrap_or(0.) + time
+            } else {
+                time
+            };
+            let value = scalar(&point.value, self.resolve)? * self.scales.value;
+            ensure!(
+                time.is_finite()
+                    && value.is_finite()
+                    && (local_start && index == 0
+                        || previous.is_none_or(|previous| time >= previous))
+                    && (!nested || time >= 0.),
+                "invalid LTspice repeated PWL coordinate"
+            );
+            raw.push(Knot {
+                time,
+                left: value,
+                right: value,
+            });
+            previous = Some(time);
+        }
+        if !raw.is_empty() {
+            self.stream.pieces.push(Piece::Raw(raw));
+        }
         Ok(())
     }
 
-    fn sequence(
-        &mut self,
-        sections: &[LtspicePwlSection],
-        relative_base: f64,
-        depth: usize,
-    ) -> Result<Pending> {
+    fn sequence(&mut self, sections: &[LtspicePwlSection], depth: usize) -> Result<()> {
         ensure!(depth <= 64, "LTspice PWL nesting exceeds structural bound");
-        let mut pending = Pending::default();
-        for section in sections {
-            if pending.terminal {
+        for (index, section) in sections.iter().enumerate() {
+            if self.stream.terminal {
                 break;
             }
             match section {
                 LtspicePwlSection::Points(points) => {
-                    for point in points {
-                        self.point(&mut pending, point, relative_base, depth != 0)?;
-                    }
+                    self.points(points, depth != 0 && index == 0, depth != 0)?
                 }
                 LtspicePwlSection::Repeat { count, sections } => {
                     let count = match count {
@@ -242,54 +337,61 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
                         }
                         LtspiceRepeatCount::Forever => None,
                     };
-                    let origin = pending.last_time(&self.builder)?.unwrap_or(0.);
-                    let body = self.sequence(sections, origin, depth + 1)?;
-                    self.repeat(&mut pending, &body, origin, count, depth != 0)?;
+                    let start = self.stream.len()?;
+                    self.sequence(sections, depth + 1)?;
+                    self.repeat(start, count, depth != 0)?;
                 }
             }
         }
-        Ok(pending)
+        Ok(())
     }
 
-    fn repeat(
+    fn repeat(&mut self, start: u64, count: Option<u64>, nested: bool) -> Result<()> {
+        let body = self.stream.split_off(start)?;
+        let origin = self
+            .stream
+            .last(&self.builder)?
+            .map_or(0., |knot| knot.time);
+        // Keep a first-duplicate copy of the untranslated body before moving
+        // the original. Nested closures may have already changed this frame's
+        // logical start index or its predecessor, as in the vendor's parser.
+        let terminal = self.stream.terminal;
+        let copy = if terminal || count == Some(1) {
+            None
+        } else {
+            let views = coalesce(&mut self.builder, body.clone(), Collision::First)?;
+            Some(self.builder.sequence(views)?)
+        };
+        self.stream.pieces.extend(
+            body.into_iter()
+                .map(|piece| piece.shifted(origin))
+                .collect::<Result<Vec<_>>>()?,
+        );
+        self.stream.normalize(&mut self.builder, Collision::Last)?;
+        let Some(copy) = copy else {
+            return Ok(());
+        };
+        self.append_cycles(copy, origin, count, nested)
+    }
+
+    fn append_cycles(
         &mut self,
-        pending: &mut Pending,
-        body: &Pending,
+        copy: View,
         origin: f64,
         count: Option<u64>,
         nested: bool,
     ) -> Result<()> {
-        // Entering a repeat collapses all previously pending duplicate
-        // coordinates by their last value. Copies instead retain the first
-        // value of each raw duplicate group. Already compiled nested bodies
-        // are shared, so their internal collision choices survive outer copies.
-        pending.flush(&mut self.builder, Collision::Last)?;
-        let initial = body.variant(&mut self.builder, Collision::Last)?;
-        append(
-            &self.builder,
-            &mut pending.views,
-            initial.shifted(origin)?,
-            Collision::Last,
-        )?;
-        if body.terminal {
-            pending.terminal = true;
-            return Ok(());
-        }
         let period = self
             .builder
-            .last(initial)?
+            .last(copy)?
             .context("missing finite repeat body")?
             .time;
-        if count == Some(1) || (period == 0. && count.is_none()) {
+        ensure!(period >= 0., "negative LTspice PWL repeat period");
+        if period == 0. && count.is_none() {
             return Ok(());
         }
-        let copy = body.variant(&mut self.builder, Collision::First)?;
         let starts_at_zero = self.builder.first(copy)?.time == 0.;
         let replace_first_boundary = starts_at_zero && origin != 0.;
-        // The vendor materializes a second pass at a nonzero start when
-        // its first coordinate collides with the preceding endpoint. In a
-        // nested FOREVER this consumes the periodic continuation; outer
-        // repeats and suffixes are not executed.
         let terminal_nested = nested && count.is_none() && replace_first_boundary;
         let mut remaining = if terminal_nested {
             Some(1)
@@ -298,12 +400,8 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
         };
         let mut offset = origin + period;
         if replace_first_boundary {
-            append(
-                &self.builder,
-                &mut pending.views,
-                copy.shifted(offset)?,
-                Collision::Last,
-            )?;
+            self.stream.pieces.push(Piece::Ready(copy.shifted(offset)?));
+            self.stream.normalize(&mut self.builder, Collision::Last)?;
             remaining = remaining.map(|count| count - 1);
             offset += period;
         }
@@ -315,15 +413,12 @@ impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
             };
             if let Some(unit) = unit {
                 let repeated = self.builder.repeat(unit, period, remaining)?;
-                append(
-                    &self.builder,
-                    &mut pending.views,
-                    repeated.shifted(offset)?,
-                    Collision::First,
-                )?;
+                self.stream
+                    .pieces
+                    .push(Piece::Ready(repeated.shifted(offset)?));
             }
         }
-        pending.terminal = count.is_none();
+        self.stream.terminal = count.is_none();
         Ok(())
     }
 }
@@ -341,9 +436,14 @@ pub(super) fn compile(
             value: value_scale,
         },
         resolve,
+        stream: Stream::default(),
     };
-    let mut pending = compiler.sequence(sections, 0., 0)?;
-    pending.flush(&mut compiler.builder, Collision::Average)?;
-    let root = compiler.builder.sequence(pending.views)?;
+    compiler.sequence(sections, 0)?;
+    let views = coalesce(
+        &mut compiler.builder,
+        compiler.stream.pieces,
+        Collision::Average,
+    )?;
+    let root = compiler.builder.sequence(views)?;
     Ok(Forcing::StructuredPwl(compiler.builder.finish(root)))
 }

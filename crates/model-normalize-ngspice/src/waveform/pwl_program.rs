@@ -29,6 +29,30 @@ impl View {
         Ok(self)
     }
 
+    pub(super) fn split_at(self, count: u64) -> Result<(Option<Self>, Option<Self>)> {
+        ensure!(
+            self.len.is_none_or(|len| count <= len),
+            "PWL split outside view"
+        );
+        let left = (count != 0).then_some(Self {
+            len: Some(count),
+            ..self
+        });
+        let right = if self.len == Some(count) {
+            None
+        } else {
+            Some(Self {
+                start: self
+                    .start
+                    .checked_add(count)
+                    .context("PWL index overflow")?,
+                len: self.len.map(|len| len - count),
+                ..self
+            })
+        };
+        Ok((left, right))
+    }
+
     pub(super) fn drop_first(mut self) -> Result<Option<Self>> {
         if self.len == Some(1) {
             return Ok(None);
