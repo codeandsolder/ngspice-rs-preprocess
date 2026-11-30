@@ -988,6 +988,21 @@ pub(crate) fn lower_mapped(
     project_mapped(shared, kind, dialects, budget, false)
 }
 
+fn remap_rows<T>(
+    rows: BTreeMap<usize, T>,
+    input_lines: &[usize],
+    first: usize,
+) -> Result<BTreeMap<usize, T>> {
+    rows.into_iter()
+        .map(|(line, value)| {
+            let original = *input_lines
+                .get(first + line - 1)
+                .context("missing PSpice physical declaration origin")?;
+            Ok((original, value))
+        })
+        .collect()
+}
+
 fn project_mapped(
     shared: MappedNormalization,
     kind: RootKind,
@@ -1028,26 +1043,8 @@ fn project_mapped(
             .get(first + device.input_line - 1)
             .context("missing renamed device origin")?;
     }
-    let physical_models = physical_models
-        .into_iter()
-        .map(|(line, selection)| {
-            let original = *shared
-                .input_lines
-                .get(first + line - 1)
-                .context("missing PSpice model declaration origin")?;
-            Ok((original, selection))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
-    let transfers = transfers
-        .into_iter()
-        .map(|(line, transfer)| {
-            let original = *shared
-                .input_lines
-                .get(first + line - 1)
-                .context("missing PSpice transfer origin")?;
-            Ok((original, transfer))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let physical_models = remap_rows(physical_models, &shared.input_lines, first)?;
+    let transfers = remap_rows(transfers, &shared.input_lines, first)?;
     budget.charge(
         Resource::EmittedBytes,
         title_end

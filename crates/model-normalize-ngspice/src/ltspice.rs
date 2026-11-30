@@ -20,8 +20,9 @@ use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Capture file-backed waveform data before occurrence specialization or
-/// serializing a replay recipe. Returns equivalent inline source and records
+/// Capture file-backed waveform data before specialization or replay.
+///
+/// Returns equivalent inline source and records
 /// each admitted data reference in the original lexical graph.
 ///
 /// # Errors
