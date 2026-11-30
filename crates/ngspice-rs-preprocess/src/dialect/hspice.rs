@@ -1481,7 +1481,7 @@ fn prepare_expansion(
         budget,
     )?;
     let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
-    let lowered = ltspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
         mut bytes,

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub(super) fn project(
     mut input: LoweredExpansion,
+    target: crate::ModelTarget,
     limit: usize,
     budget: &WorkBudget,
 ) -> Result<LoweredExpansion> {
@@ -15,7 +16,12 @@ pub(super) fn project(
     if !dialects.contains(&SourceDialect::Ltspice) {
         return Ok(input);
     }
-    let projected = ltspice::project_rows(&input.bytes, &dialects, budget)?;
+    let projected = ltspice::project_rows(
+        &input.bytes,
+        &dialects,
+        crate::numeric_target(target),
+        budget,
+    )?;
     for (line, waveform) in projected.waveforms {
         let row = line
             .checked_sub(1)
