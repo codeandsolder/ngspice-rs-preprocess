@@ -385,19 +385,8 @@ impl ChargeModel<'_> {
             let dvd = vgsteff / noff;
             (vgsteff, S::constant(0.), dvd * dnoff_dvd, dvd * dnoff_dvb)
         } else {
-            // Scaled softplus: the positive-side identity retains the
-            // small nonlinear tail without subtracting nearly equal
-            // large terms in its voltage and scale derivatives.
-            let magnitude = vgst_nvt.abs();
-            let tail = (-magnitude).exp();
-            let log_tail = tail.ln_1p();
-            let denominator = tail.offset(1.);
-            let (vgsteff, dvg) = if vgst_nvt.compare(0.) == Some(Ordering::Less) {
-                (t0 * log_tail, tail / denominator)
-            } else {
-                (t0.mul_add(log_tail, vgst), denominator.recip())
-            };
-            let scale_slope = (magnitude * tail / denominator + log_tail).scale(cv.vtm);
+            let (vgsteff, dvg, scale_slope) = super::dc::scaled_softplus(vgst, t0);
+            let scale_slope = scale_slope.scale(cv.vtm);
             let dvd = scale_slope.mul_add(dnoff_dvd, -dvg * cv.d_vth_dvd);
             let dvb = scale_slope.mul_add(dnoff_dvb, -dvg * cv.d_vth_dvb);
             (vgsteff, dvg * cv.d_vgs_eff_dvg, dvd, dvb)

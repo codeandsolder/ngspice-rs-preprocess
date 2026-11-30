@@ -529,19 +529,12 @@ mod tests {
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
     }
 
-    #[track_caller]
-    fn close(actual: f64, expected: f64, scale: f64) {
-        let tolerance = 2e-8_f64.mul_add(
-            actual.abs().max(expected.abs()),
-            128. * f64::EPSILON * scale,
-        );
-        assert!(
-            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
-            "{actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"
-        );
-    }
-
-    fn check_chain(current: Series, partials: [Series; 3], coordinates: [Series; 3]) {
+    fn check_chain(
+        current: Series,
+        partials: [Series; 3],
+        coordinates: [Series; 3],
+        context: &str,
+    ) {
         for (n, degree) in (1_u32..).take(12).enumerate() {
             let mut sum = 0.;
             let mut scale = 0.;
@@ -554,7 +547,13 @@ mod tests {
                     scale += term.abs();
                 }
             }
-            close(f64::from(degree) * current.coefficient(n + 1), sum, scale);
+            let actual = f64::from(degree) * current.coefficient(n + 1);
+            let tolerance =
+                2e-8_f64.mul_add(actual.abs().max(sum.abs()), 128. * f64::EPSILON * scale);
+            assert!(
+                actual.is_finite() && sum.is_finite() && (actual - sum).abs() <= tolerance,
+                "{context} degree={degree}: {actual:.17e} != {sum:.17e}; tolerance {tolerance:.3e}"
+            );
         }
     }
 
@@ -605,8 +604,21 @@ mod tests {
                                     &mut GuardRecorder::new(&mut trace),
                                 )?;
                                 let coordinates = [dc.vgs, dc.vds, dc.vbs];
-                                check_chain(dc.ids, [dc.gm, dc.gds, dc.gmbs], coordinates);
-                                check_chain(dc.isub, [dc.gbgs, dc.gbds, dc.gbbs], coordinates);
+                                let context = format!(
+                                    "{polarity:?} MOBMOD={mobility} VGS={gate} VDS={drain} VBS={body} rate={rate}"
+                                );
+                                check_chain(
+                                    dc.ids,
+                                    [dc.gm, dc.gds, dc.gmbs],
+                                    coordinates,
+                                    &format!("ids {context}"),
+                                );
+                                check_chain(
+                                    dc.isub,
+                                    [dc.gbgs, dc.gbds, dc.gbbs],
+                                    coordinates,
+                                    &format!("isub {context}"),
+                                );
                                 // Taylor reconstruction is valid only on the
                                 // selected side of every executed guard.
                                 // In particular CLM activates 1e-10 V past

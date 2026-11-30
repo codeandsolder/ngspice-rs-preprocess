@@ -38,6 +38,27 @@ const MAX_EXP: f64 = 5.834_617_425e14;
 const EPS_SI: f64 = 1.035_94e-10;
 const CHARGE_Q: f64 = 1.602_19e-19;
 
+/// Scale times softplus(voltage/scale), with its local voltage and scale
+/// partials. The positive-side identity retains the small nonlinear tail
+/// without cancellation between the large exponential and logarithm series.
+pub(super) fn scaled_softplus<S: Scalar>(voltage: S, scale: S) -> (S, S, S) {
+    let normalized = voltage / scale;
+    let magnitude = normalized.abs();
+    let tail = (-magnitude).exp();
+    let log_tail = tail.ln_1p();
+    let denominator = tail.offset(1.);
+    let (value, voltage_slope) = if normalized.compare(0.) == Some(Ordering::Less) {
+        (scale * log_tail, tail / denominator)
+    } else {
+        (scale.mul_add(log_tail, voltage), denominator.recip())
+    };
+    (
+        value,
+        voltage_slope,
+        magnitude * tail / denominator + log_tail,
+    )
+}
+
 /// Terminal bias applied to the intrinsic device (the `dNodePrime`/
 /// `sNodePrime` reference C uses), already multiplied by the model polarity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

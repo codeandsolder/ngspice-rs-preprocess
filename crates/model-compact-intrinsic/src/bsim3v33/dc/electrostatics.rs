@@ -4,7 +4,9 @@
 //! partials taken at the effective body voltage. The caller applies the
 //! physical body smoothing derivative once, after transport differentiation.
 
-use super::{Bias, CHARGE_Q, DcModel, EPS_SI, EXP_THRESHOLD, MIN_EXP, body_surface};
+use super::{
+    Bias, CHARGE_Q, DcModel, EPS_SI, EXP_THRESHOLD, MIN_EXP, body_surface, scaled_softplus,
+};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 #[derive(Clone, Copy)]
@@ -279,33 +281,62 @@ impl DcModel<'_> {
                 -slope * t0.scale(vtm).mul_add(dn_dvb, dvth_dvb),
             )
         } else {
-            let exp_vgst = vgst_nvt.exp();
-            let t1 = t10
-                * if native_v31 {
-                    exp_vgst.offset(1.).ln()
-                } else {
-                    exp_vgst.ln_1p()
-                };
-            let dt1_dvg = exp_vgst / exp_vgst.offset(1.);
-            let dt1_dvb = (t1 / n).mul_add(dn_dvb, -dt1_dvg * (vgst / n).mul_add(dn_dvb, dvth_dvb));
-            let dt1_dvd = (t1 / n).mul_add(dn_dvd, -dt1_dvg * (vgst / n).mul_add(dn_dvd, dvth_dvd));
+            let (t1, dt1_dvg, dt1_dvb, dt1_dvd) = if PHYSICAL {
+                let (value, voltage_slope, scale_slope) = scaled_softplus(vgst, t10);
+                let thermal_slope = scale_slope.scale(2. * vtm);
+                (
+                    value,
+                    voltage_slope,
+                    thermal_slope.mul_add(dn_dvb, -voltage_slope * dvth_dvb),
+                    thermal_slope.mul_add(dn_dvd, -voltage_slope * dvth_dvd),
+                )
+            } else {
+                let exp_vgst = vgst_nvt.exp();
+                let t1 = t10
+                    * if native_v31 {
+                        exp_vgst.offset(1.).ln()
+                    } else {
+                        exp_vgst.ln_1p()
+                    };
+                let dt1_dvg = exp_vgst / exp_vgst.offset(1.);
+                let dt1_dvb =
+                    (t1 / n).mul_add(dn_dvb, -dt1_dvg * (vgst / n).mul_add(dn_dvb, dvth_dvb));
+                let dt1_dvd =
+                    (t1 / n).mul_add(dn_dvd, -dt1_dvg * (vgst / n).mul_add(dn_dvd, dvth_dvd));
+                (t1, dt1_dvg, dt1_dvb, dt1_dvd)
+            };
             let dt2_dvg = exp_arg.exp().scale(-cox / (vtm * p.derived.cdep0));
             let t2v = t10.mul_add(-dt2_dvg, S::constant(1.));
-            let dt2_dvd = (t2v.offset(-1.) / n).mul_add(
+            let denominator_correction = if PHYSICAL {
+                -t10 * dt2_dvg
+            } else {
+                t2v.offset(-1.)
+            };
+            let dt2_dvd = (denominator_correction / n).mul_add(
                 dn_dvd,
                 -dt2_dvg * exp_arg.scale(2. * vtm).mul_add(-dn_dvd, dvth_dvd),
             );
-            let dt2_dvb = (t2v.offset(-1.) / n).mul_add(
+            let dt2_dvb = (denominator_correction / n).mul_add(
                 dn_dvb,
                 -dt2_dvg * exp_arg.scale(2. * vtm).mul_add(-dn_dvb, dvth_dvb),
             );
-            let t3 = t2v * t2v;
-            (
-                t1 / t2v,
-                t1.mul_add(-dt2_dvg, t2v * dt1_dvg) / t3 * dvgseff_dvg,
-                t1.mul_add(-dt2_dvd, t2v * dt1_dvd) / t3,
-                t1.mul_add(-dt2_dvb, t2v * dt1_dvb) / t3,
-            )
+            if PHYSICAL {
+                let value = t1 / t2v;
+                (
+                    value,
+                    value.mul_add(-dt2_dvg, dt1_dvg) / t2v * dvgseff_dvg,
+                    value.mul_add(-dt2_dvd, dt1_dvd) / t2v,
+                    value.mul_add(-dt2_dvb, dt1_dvb) / t2v,
+                )
+            } else {
+                let t3 = t2v * t2v;
+                (
+                    t1 / t2v,
+                    t1.mul_add(-dt2_dvg, t2v * dt1_dvg) / t3 * dvgseff_dvg,
+                    t1.mul_add(-dt2_dvd, t2v * dt1_dvd) / t3,
+                    t1.mul_add(-dt2_dvb, t2v * dt1_dvb) / t3,
+                )
+            }
         };
         Electrostatics {
             vbseff,
