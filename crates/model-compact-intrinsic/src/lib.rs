@@ -5,7 +5,9 @@
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
 pub mod bsim3v33;
+mod bsim4_model;
 mod bsim4_occurrence;
+mod bsim4_size;
 mod catalog;
 mod defaults;
 mod differential;
@@ -13,10 +15,15 @@ mod hv;
 mod legacy_bsim;
 mod mos_junction;
 
+pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
+};
+pub use bsim4_size::{
+    Bsim4AxisCorrections, Bsim4BinCoordinates, Bsim4BinUnit, Bsim4EffectiveSize,
+    Bsim4SizeCoefficient, Bsim4SizeModel, Bsim4SizeTerms,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use legacy_bsim::{
@@ -30,8 +37,8 @@ pub use legacy_bsim::{
 pub use mos_junction::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3JunctionTemperature,
     Bsim3KneeReference, Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent,
-    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision,
-    Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Tunneling, ForwardKnee,
+    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeDiffusion,
+    Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Revision, Bsim4Tunneling, ForwardKnee,
     MosBottomDensity, MosBottomMeasure, MosDepletionComponent, MosDepletionPoint,
     MosDepletionShape, MosDepletionTemperatureCoefficients, MosDepletionThermalLaw,
     MosDiffusionDimensions, MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal,
@@ -126,6 +133,8 @@ pub enum ModelError {
     UnknownHiSimHvVersion(String),
     /// The literal BSIM3 version has no matching upstream implementation.
     UnknownBsim3Version(String),
+    /// No exact BSIM4 physical release matches the selector.
+    UnknownBsim4Version(String),
     /// The input parameter name does not appear in the upstream table.
     UnknownParameter(String),
     /// The provided typed parameter value differs from the upstream declaration.
@@ -172,6 +181,9 @@ impl std::fmt::Display for ModelError {
             Self::UnknownLevel(level) => write!(f, "unsupported intrinsic MOS level {level}"),
             Self::UnknownHiSimHvVersion(version) => {
                 write!(f, "unsupported HiSIM-HV version '{version}'")
+            }
+            Self::UnknownBsim4Version(version) => {
+                write!(f, "unsupported exact BSIM4 version '{version}'")
             }
             Self::UnknownBsim3Version(version) => {
                 write!(f, "unsupported BSIM3 version '{version}'")
