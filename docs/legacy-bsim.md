@@ -216,3 +216,19 @@ geometry and topology edits are checked at actual instance preparation.
 Tests cover all four series shapes, both orientations and polarities,
 Newton and predictor references, exact loads and rejected limited trials. Older BSIM3 revisions and
 additional v3.3 modes remain separate, coordinated physical-port work.
+
+### BSIM3 v3.0 model setup
+
+The independent model-card setup in `model_compact_intrinsic::bsim3v0`
+uses the v3.0 catalog and the native `b3v0mpar.c` / `b3v0set.c` rules.
+It retains the original explicitly given slots, the effective values,
+the source-order-resolved polarity, and oxide capacitance. Notably,
+the default CAPMOD is 1, CGBO is zero, and doping and mobility
+conversions use the v3.0 thresholds. The overlap defaults distinguish
+a positive explicitly supplied DLC from DLC inherited from LINT.
+
+The two ngspice-47 fixtures exercise 352 numeric model names each,
+including aliases, for the default NMOS and an explicitly parameterized
+PMOS. This setup stage is not a physical-kernel registration: the v3.0
+size, temperature, channel, charge, junction, noise, and NQS equations
+still require their own qualification before solver dispatch is enabled.
