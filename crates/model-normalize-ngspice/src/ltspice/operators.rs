@@ -3,12 +3,16 @@
 //! Reuse the parameter-expression parser; never rewrite a positional node,
 //! model or device identifier as arithmetic.
 
-use crate::{expression_start, lexical, param_expression::lower_ltspice};
+use crate::{
+    expression_start, lexical,
+    model_card::parse_model_card,
+    param_expression::{LtspicePhase, lower_ltspice_if_needed, ltspice_runtime_reference},
+};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
-fn needs_lowering(text: &[u8]) -> bool {
+pub(super) fn needs_lowering(text: &[u8]) -> bool {
     text.windows(2).any(|pair| matches!(pair, b"**" | b"=="))
         || text.iter().any(|byte| {
             matches!(
@@ -98,30 +102,71 @@ fn rewrite_expression(
     span: Range<usize>,
     edits: &mut Vec<lexical::Edit>,
     mut runtime: bool,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<()> {
     let text = &statement.text;
     let mut span = trimmed_span(text, span);
-    if span.is_empty() {
+    if span.is_empty()
+        || super::functions::is_phase_selection(std::str::from_utf8(&text[span.clone()])?, budget)?
+    {
         return Ok(());
     }
     // Preserve outer parameter quoting rather than converting its evaluation
     // phase to ordinary runtime parentheses.
+    let prepared_runtime = runtime && target == super::NumericTarget::Prepared;
     if matches!(text[span.start], b'{' | b'\'')
         && braced_ranges(text, span.clone())?.as_slice() == [span.clone()]
+        && !prepared_runtime
     {
-        runtime = false;
         span.start += 1;
         span.end -= 1;
+        runtime = runtime && ltspice_runtime_reference(&text[span.clone()]);
     }
-    if !needs_lowering(&text[span.clone()]) {
+    let force = needs_lowering(&text[span.clone()]);
+    let raw = std::str::from_utf8(&text[span.clone()])?;
+    if !(force
+        || raw.bytes().any(|byte| byte.is_ascii_digit())
+        || prepared_runtime && raw.contains('{'))
+    {
         return Ok(());
     }
-    let raw = std::str::from_utf8(&text[span.clone()])?;
-    match lower_ltspice(raw, runtime, budget) {
-        Ok(lowered) => lexical::replace_span(statement, span, lowered.as_bytes(), edits),
+    let phase = if prepared_runtime {
+        LtspicePhase::PreparedRuntime
+    } else if runtime {
+        LtspicePhase::Runtime
+    } else {
+        LtspicePhase::Static
+    };
+    match lower_ltspice_if_needed(raw, phase, force, budget) {
+        Ok(Some(lowered)) => lexical::replace_span(statement, span, lowered.as_bytes(), edits),
+        Ok(None) => {}
         Err(error) => {
             budget.check()?;
+            if error
+                .downcast_ref::<super::numeric::NumericRangeError>()
+                .is_some()
+            {
+                return Err(error);
+            }
+            if !force {
+                // A positional value/flag list is not one expression. Only
+                // complete scalar fields can be lowered independently.
+                let fields = lexical::tokens(raw.as_bytes())?;
+                if fields.len() > 1 {
+                    for field in fields {
+                        rewrite_expression(
+                            statement,
+                            span.start + field.start..span.start + field.end,
+                            edits,
+                            runtime,
+                            target,
+                            budget,
+                        )?;
+                    }
+                }
+                return Ok(());
+            }
             let groups = braced_ranges(text, span.clone())?;
             let mut outside = span.start;
             for group in &groups {
@@ -138,9 +183,73 @@ fn rewrite_expression(
                 statement.line
             );
             for group in groups {
-                rewrite_expression(statement, group, edits, false, budget)?;
+                rewrite_expression(statement, group, edits, false, target, budget)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn rewrite_physical_field(
+    statement: &lexical::Statement,
+    span: Range<usize>,
+    edits: &mut Vec<lexical::Edit>,
+    target: super::NumericTarget,
+    budget: &WorkBudget,
+) -> Result<()> {
+    let span = trimmed_span(&statement.text, span);
+    let raw = std::str::from_utf8(&statement.text[span.clone()])?;
+    match super::numeric::physical_field(raw, target, budget)? {
+        Some(std::borrow::Cow::Owned(replacement)) => {
+            budget.charge(Resource::EmittedBytes, replacement.len())?;
+            lexical::replace_span(statement, span, replacement.as_bytes(), edits);
+            Ok(())
+        }
+        Some(std::borrow::Cow::Borrowed(_)) => Ok(()),
+        None => rewrite_expression(statement, span, edits, false, target, budget),
+    }
+}
+
+// A macro body has no independent substitution boundary. Both its literals
+// and nested grouping braces acquire the phase of the eventual call.
+fn rewrite_macro(
+    statement: &lexical::Statement,
+    start: usize,
+    runtime: bool,
+    target: super::NumericTarget,
+    edits: &mut Vec<lexical::Edit>,
+    budget: &WorkBudget,
+) -> Result<()> {
+    let span = super::functions::body_span(&statement.text, start);
+    let raw = std::str::from_utf8(&statement.text[span.clone()])?;
+    let phase = if runtime {
+        LtspicePhase::RuntimeMacro
+    } else {
+        LtspicePhase::StaticMacro
+    };
+    let force = needs_lowering(raw.as_bytes()) || raw.contains('{');
+    let lowered = match lower_ltspice_if_needed(raw, phase, force, budget) {
+        Ok(lowered) => lowered,
+        Err(error) if target == super::NumericTarget::Prepared => {
+            budget.check()?;
+            let alternative = if runtime {
+                LtspicePhase::StaticMacro
+            } else {
+                LtspicePhase::RuntimeMacro
+            };
+            let alternate = crate::param_expression::lower_ltspice(raw, alternative, budget)
+                .with_context(|| {
+                    format!("invalid macro in both LTspice numeric phases: {error:#}")
+                })?;
+            Some(format!(
+                "{}({alternate})",
+                crate::native_scalar::LTSPICE_INVALID_PHASE
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(lowered) = lowered {
+        lexical::replace_span(statement, span, lowered.as_bytes(), edits);
     }
     Ok(())
 }
@@ -148,6 +257,8 @@ fn rewrite_expression(
 fn rewrite_card(
     statement: &lexical::Statement,
     first: &[u8],
+    static_macros: &BTreeSet<Vec<u8>>,
+    target: super::NumericTarget,
     edits: &mut Vec<lexical::Edit>,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -155,39 +266,81 @@ fn rewrite_card(
     let Some(start) = expression_start(text, first)? else {
         return Ok(());
     };
-    if !needs_lowering(&text[start..]) {
-        return Ok(());
-    }
     let lower = first.to_ascii_lowercase();
     match lower.as_slice() {
-        b".func" | b".if" | b".elseif" => {
-            rewrite_expression(statement, start..text.len(), edits, false, budget)
+        b".func" => {
+            let runtime =
+                !static_macros.contains(&text[super::functions::name(text)?].to_ascii_uppercase());
+            rewrite_macro(statement, start, runtime, target, edits, budget)
+        }
+        b".if" | b".elseif" => {
+            rewrite_expression(statement, start..text.len(), edits, false, target, budget)
         }
         b".model" => {
-            // A parenthesized model parameter list is an assignment list,
-            // not a function call.
-            let model = &text[start..];
-            let open = model.iter().position(|byte| *byte == b'(');
-            let (start, end) = if let Some(open) = open
-                && model.last() == Some(&b')')
-                && !model[..open].contains(&b'=')
-            {
-                (start + open + 1, text.len() - 1)
-            } else {
-                (start, text.len())
-            };
-            for span in assignment_ranges(text, start, end)? {
-                rewrite_expression(statement, span, edits, false, budget)?;
+            let model = parse_model_card(std::str::from_utf8(text)?, statement.line, &[])?;
+            for field in model.parameters {
+                if let Some(span) = field.span.value {
+                    rewrite_physical_field(statement, span, edits, target, budget)?;
+                }
             }
             Ok(())
         }
         _ => {
             for span in assignment_ranges(text, start, text.len())? {
+                let physical = lower.first().is_some_and(|byte| {
+                    matches!(
+                        byte,
+                        b'r' | b'c'
+                            | b'l'
+                            | b'd'
+                            | b'j'
+                            | b'q'
+                            | b'm'
+                            | b's'
+                            | b'w'
+                            | b't'
+                            | b'o'
+                            | b'u'
+                            | b'k'
+                            | b'z'
+                    )
+                });
+                if physical {
+                    let span = trimmed_span(text, span.clone());
+                    let fields = lexical::tokens(&text[span.clone()])?;
+                    if !fields.is_empty()
+                        && fields.iter().all(|field| {
+                            let raw = &text[span.start + field.start..span.start + field.end];
+                            !ltspice_runtime_reference(raw)
+                                && (fields.len() == 1
+                                    || raw
+                                        .first()
+                                        .is_some_and(|byte| matches!(byte, b'{' | b'\'' | b'"'))
+                                    || raw.iter().all(|byte| identifier(*byte))
+                                    || std::str::from_utf8(raw).is_ok_and(|word| {
+                                        crate::param_expression::parse_ltspice_numeric_field(word)
+                                            .is_ok()
+                                    }))
+                        })
+                    {
+                        for field in fields {
+                            rewrite_physical_field(
+                                statement,
+                                span.start + field.start..span.start + field.end,
+                                edits,
+                                target,
+                                budget,
+                            )?;
+                        }
+                        continue;
+                    }
+                }
                 rewrite_expression(
                     statement,
                     span,
                     edits,
-                    !lower.starts_with(b".") && !lower.starts_with(b"x"),
+                    !matches!(lower.first(), Some(b'.' | b'x' | b'v' | b'i')),
+                    target,
                     budget,
                 )?;
             }
@@ -200,6 +353,9 @@ pub(super) fn rewrite(
     body: &[u8],
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
+    static_macros: &BTreeSet<Vec<u8>>,
+    lowered_parameters: &BTreeSet<Vec<u8>>,
+    target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<Option<Vec<u8>>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -222,7 +378,24 @@ pub(super) fn rewrite(
             && dialects.at_mapped(origins, statement.line)?
                 == crate::linked_source::SourceDialect::Ltspice
         {
-            rewrite_card(&statement, first, &mut edits, budget)
+            // The waveform pass owns the physical source grammar. Its
+            // synthesized scalar declarations already contain native
+            // arithmetic, but remain eligible for macro/intrinsic binding.
+            if first
+                .first()
+                .is_some_and(|byte| matches!(byte, b'v' | b'V' | b'i' | b'I'))
+            {
+                continue;
+            }
+            if first.eq_ignore_ascii_case(b".param") && !lowered_parameters.is_empty() {
+                let fields = lexical::tokens(&statement.text)?;
+                if fields.get(1).is_some_and(|field| {
+                    lowered_parameters.contains(&statement.text[field.clone()].to_ascii_uppercase())
+                }) {
+                    continue;
+                }
+            }
+            rewrite_card(&statement, first, static_macros, target, &mut edits, budget)
                 .with_context(|| dialects.describe_mapped(origins, statement.line))?;
         }
     }
@@ -234,7 +407,7 @@ pub(super) fn rewrite(
 pub(super) enum TablePhases {
     Static,
     Runtime,
-    Groups(Vec<(Range<usize>, bool)>),
+    Groups(Vec<Range<usize>>),
 }
 
 impl TablePhases {
@@ -261,26 +434,33 @@ impl TablePhases {
         if first.eq_ignore_ascii_case(b".func") {
             return Ok(Self::Runtime);
         }
-        budget.charge(Resource::ScannedBytes, text.len() - start)?;
-        let groups = braced_ranges(text, start..text.len())?;
-        budget.charge(Resource::GeneratedNodes, groups.len())?;
-        Ok(Self::Groups(
-            groups
-                .into_iter()
-                .map(|group| {
-                    let expression = &text[group.clone()];
-                    let runtime = [b"v".as_slice(), b"i"]
-                        .iter()
-                        .any(|name| !lexical::function_names(expression, name, 0).is_empty())
-                        || expression.split(|byte| !identifier(*byte)).any(|word| {
-                            [b"time".as_slice(), b"hertz", b"frequency", b"temper"]
-                                .iter()
-                                .any(|name| word.eq_ignore_ascii_case(name))
-                        });
-                    (group, !runtime)
-                })
-                .collect(),
-        ))
+        let mut static_ranges = Vec::new();
+        for group in lexical::parameter_groups(text, start..text.len(), budget)? {
+            let raw = &text[group.clone()];
+            budget.charge(Resource::EvaluationSteps, raw.len())?;
+            if !super::functions::is_phase_selection(std::str::from_utf8(raw)?, budget)?
+                && !ltspice_runtime_reference(raw)
+            {
+                static_ranges.push(group);
+            }
+        }
+        // Explicit prepared substitution arguments remain static even if a
+        // discarded macro argument contains an electrical reference.
+        for call in lexical::function_names(text, b"ltspice_substitute", start) {
+            static_ranges.push(lexical::call_span(text, call, budget)?);
+        }
+        static_ranges.sort_unstable_by_key(|range| range.start);
+        let mut disjoint: Vec<Range<usize>> = Vec::new();
+        for range in static_ranges {
+            if let Some(last) = disjoint.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                disjoint.push(range);
+            }
+        }
+        Ok(Self::Groups(disjoint))
     }
 
     pub(super) fn is_static(&self, call: usize) -> bool {
@@ -288,10 +468,8 @@ impl TablePhases {
             Self::Static => true,
             Self::Runtime => false,
             Self::Groups(groups) => {
-                let index = groups.partition_point(|(range, _)| range.end <= call);
-                groups
-                    .get(index)
-                    .is_some_and(|(range, static_phase)| range.contains(&call) && *static_phase)
+                let index = groups.partition_point(|range| range.end <= call);
+                groups.get(index).is_some_and(|range| range.contains(&call))
             }
         }
     }
