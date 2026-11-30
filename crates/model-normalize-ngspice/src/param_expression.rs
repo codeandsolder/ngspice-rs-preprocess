@@ -275,7 +275,12 @@ fn single_token(byte: u8, dialect: Dialect, runtime: bool) -> Result<Token> {
     })
 }
 
-fn tokenize(raw: &str, dialect: Dialect, runtime: bool, budget: &WorkBudget) -> Result<Vec<Token>> {
+fn tokenize(
+    raw: &str,
+    dialect: Dialect,
+    phase: LtspicePhase,
+    budget: &WorkBudget,
+) -> Result<Vec<Token>> {
     ensure!(raw.is_ascii(), "non-ASCII ngspice parameter expression");
     let bytes = raw.as_bytes();
     let mut cursor = 0;
@@ -291,12 +296,17 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool, budget: &WorkBudget) -> 
             continue;
         }
         let start = cursor;
-        let active = phases.last().copied().unwrap_or(runtime);
+        let active = phases.last().copied().unwrap_or(phase.runtime());
         if dialect == Dialect::Ltspice {
             if byte == b'{' {
-                let dynamic = active && dynamic_group(&bytes[cursor + 1..], budget)?;
+                let grouping = phase.macro_body();
+                let dynamic = if grouping {
+                    active
+                } else {
+                    active && dynamic_group(&bytes[cursor + 1..], budget)?
+                };
                 phases.push(dynamic);
-                tokens.push(if dynamic {
+                tokens.push(if grouping || dynamic {
                     Token::Open
                 } else {
                     Token::BraceOpen
@@ -306,7 +316,7 @@ fn tokenize(raw: &str, dialect: Dialect, runtime: bool, budget: &WorkBudget) -> 
             }
             if byte == b'}' {
                 let dynamic = phases.pop().context("unmatched parameter brace")?;
-                tokens.push(if dynamic {
+                tokens.push(if phase.macro_body() || dynamic {
                     Token::Close
                 } else {
                     Token::BraceClose
@@ -627,7 +637,7 @@ impl SpiceExpression {
             raw
         };
         let mut parser = Parser {
-            tokens: tokenize(inner, Dialect::Native, false, budget)?,
+            tokens: tokenize(inner, Dialect::Native, LtspicePhase::Static, budget)?,
             offset: 0,
             dialect: Dialect::Native,
             budget,
@@ -690,13 +700,19 @@ impl SpiceExpression {
 pub(crate) enum LtspicePhase {
     Static,
     Runtime,
+    StaticMacro,
+    RuntimeMacro,
     PreparedRuntime,
     BoundScalar,
 }
 
 impl LtspicePhase {
     const fn runtime(self) -> bool {
-        !matches!(self, Self::Static)
+        !matches!(self, Self::Static | Self::StaticMacro)
+    }
+
+    const fn macro_body(self) -> bool {
+        matches!(self, Self::StaticMacro | Self::RuntimeMacro)
     }
 }
 
@@ -717,7 +733,7 @@ pub(crate) fn lower_ltspice_if_needed(
     budget: &WorkBudget,
 ) -> Result<Option<String>> {
     budget.charge(Resource::EvaluationSteps, raw.len().max(1))?;
-    let tokens = tokenize(raw, Dialect::Ltspice, phase.runtime(), budget)?;
+    let tokens = tokenize(raw, Dialect::Ltspice, phase, budget)?;
     if !force
         && !tokens.iter().any(|token| {
             matches!(token, Token::Value(_))

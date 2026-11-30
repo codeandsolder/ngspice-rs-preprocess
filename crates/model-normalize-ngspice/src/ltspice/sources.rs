@@ -12,7 +12,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{AdmittedSource, Resource, WorkBudget};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 type Span = Range<usize>;
 
@@ -728,11 +731,21 @@ fn source_scalar_edits(
             continue;
         }
         let raw = std::str::from_utf8(&text[field.clone()])?;
-        if let Some(std::borrow::Cow::Owned(replacement)) =
-            super::numeric::physical_field(raw, target, budget)?
-        {
-            budget.charge(Resource::EmittedBytes, replacement.len())?;
-            edits.push((field.clone(), replacement.into_bytes()));
+        match super::numeric::physical_field(raw, target, budget)? {
+            Some(std::borrow::Cow::Owned(replacement)) => {
+                budget.charge(Resource::EmittedBytes, replacement.len())?;
+                edits.push((field.clone(), replacement.into_bytes()));
+            }
+            Some(std::borrow::Cow::Borrowed(_)) => {}
+            None => {
+                let unsigned = raw.trim_start_matches(['+', '-']);
+                ensure!(
+                    !unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && !(unsigned.starts_with('.')
+                            && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)),
+                    "invalid complete LTspice numeric source field {raw}"
+                );
+            }
         }
     }
     Ok(())
@@ -751,8 +764,16 @@ impl Bind<'_> {
         self.budget
             .charge(Resource::EvaluationSteps, raw.len().max(1))?;
         self.budget.charge(Resource::EmittedBytes, raw.len())?;
-        if let Ok(value) = parse_ltspice_numeric_field(raw) {
-            return Ok(value.to_string());
+        let error = match parse_ltspice_numeric_field(raw) {
+            Ok(value) => return Ok(value.to_string()),
+            Err(error) => error,
+        };
+        // A waveform scalar is a direct physical literal or a substitution,
+        // never an unbraced arithmetic expression. Do not recover a malformed
+        // physical field by parsing it in the behavioral expression grammar.
+        let raw = raw.strip_prefix('+').unwrap_or(raw);
+        if !(raw.starts_with('{') && raw.ends_with('}')) {
+            return Err(error).with_context(|| format!("invalid LTspice waveform scalar {raw}"));
         }
         if let Some(value) = super::constants::try_evaluate(raw, true, self.budget)? {
             return Ok(value.to_string());
@@ -823,6 +844,7 @@ struct SourcePass<'a, 'r> {
     inserted: BTreeMap<usize, usize>,
     waveforms: Vec<PreparedWaveform>,
     waveform_rows: Vec<usize>,
+    lowered_parameters: BTreeSet<Vec<u8>>,
     scope: Vec<String>,
 }
 
@@ -954,6 +976,11 @@ impl SourcePass<'_, '_> {
             bind.declarations.extend_from_slice(
                 format!("* mandatory prepared waveform binding for {name}\n").as_bytes(),
             );
+            self.lowered_parameters.extend(
+                bind.aliases
+                    .values()
+                    .map(|name| name.as_bytes().to_ascii_uppercase()),
+            );
             let count = bind
                 .declarations
                 .split_inclusive(|byte| *byte == b'\n')
@@ -974,6 +1001,7 @@ pub(super) struct SourceRewrite {
     pub origins: Vec<usize>,
     pub waveforms: Vec<PreparedWaveform>,
     pub waveform_origins: Vec<usize>,
+    pub lowered_parameters: BTreeSet<Vec<u8>>,
 }
 
 pub(super) fn rewrite(
@@ -997,6 +1025,7 @@ pub(super) fn rewrite(
         inserted: BTreeMap::new(),
         waveforms: Vec::new(),
         waveform_rows: Vec::new(),
+        lowered_parameters: BTreeSet::new(),
         scope: Vec::new(),
     };
     let mut control = false;
@@ -1070,6 +1099,7 @@ pub(super) fn rewrite(
         bytes,
         origins: mapped,
         waveforms: pass.waveforms,
+        lowered_parameters: pass.lowered_parameters,
         waveform_origins: pass
             .waveform_rows
             .into_iter()

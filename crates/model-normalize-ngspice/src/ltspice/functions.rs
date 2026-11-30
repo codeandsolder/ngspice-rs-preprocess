@@ -47,8 +47,8 @@ fn numeric_phase_sensitive(text: &[u8], start: usize, budget: &WorkBudget) -> Re
     if !raw.bytes().any(|byte| byte.is_ascii_digit()) {
         return Ok(false);
     }
-    let static_body = lower_ltspice(raw, LtspicePhase::Static, budget);
-    let runtime_body = lower_ltspice(raw, LtspicePhase::Runtime, budget);
+    let static_body = lower_ltspice(raw, LtspicePhase::StaticMacro, budget);
+    let runtime_body = lower_ltspice(raw, LtspicePhase::RuntimeMacro, budget);
     budget.check()?;
     Ok(matches!((static_body, runtime_body), (Ok(a), Ok(b)) if a != b))
 }

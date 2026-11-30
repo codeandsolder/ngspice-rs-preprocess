@@ -372,20 +372,31 @@ pub(super) fn physical_field<'a>(
         Err(error) if error.downcast_ref::<NumericRangeError>().is_some() => return Err(error),
         Err(_) => {}
     }
-    if target == super::NumericTarget::Prepared
-        && let Some(inner) = raw
-            .strip_prefix('{')
-            .and_then(|tail| tail.strip_suffix('}'))
-            .or_else(|| {
-                raw.strip_prefix('\'')
-                    .and_then(|tail| tail.strip_suffix('\''))
-            })
+    if let Some(inner) = raw
+        .strip_prefix('{')
+        .and_then(|tail| tail.strip_suffix('}'))
+        .or_else(|| {
+            raw.strip_prefix('\'')
+                .and_then(|tail| tail.strip_suffix('\''))
+        })
     {
-        let lowered = lower_ltspice(inner, LtspicePhase::Static, budget)?;
-        return Ok(Some(Cow::Owned(format!(
-            "{{ltspice_substitute({})}}",
-            lowered.replace('{', "(").replace('}', ")")
-        ))));
+        if target == super::NumericTarget::Prepared {
+            let lowered = lower_ltspice(inner, LtspicePhase::Static, budget)?;
+            return Ok(Some(Cow::Owned(format!(
+                "{{ltspice_substitute({})}}",
+                lowered.replace('{', "(").replace('}', ")")
+            ))));
+        }
+        let lowered = crate::param_expression::lower_ltspice_if_needed(
+            inner,
+            LtspicePhase::Static,
+            super::operators::needs_lowering(inner.as_bytes()),
+            budget,
+        )?;
+        return Ok(Some(lowered.map_or(Cow::Borrowed(raw), |expression| {
+            Cow::Owned(format!("{{{expression}}}"))
+        })));
     }
+
     Ok(None)
 }

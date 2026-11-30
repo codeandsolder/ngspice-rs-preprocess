@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::{collections::BTreeSet, ops::Range};
 
-fn needs_lowering(text: &[u8]) -> bool {
+pub(super) fn needs_lowering(text: &[u8]) -> bool {
     text.windows(2).any(|pair| matches!(pair, b"**" | b"=="))
         || text.iter().any(|byte| {
             matches!(
@@ -208,6 +208,29 @@ fn rewrite_physical_field(
     }
 }
 
+// A macro body has no independent substitution boundary. Both its literals
+// and nested grouping braces acquire the phase of the eventual call.
+fn rewrite_macro(
+    statement: &lexical::Statement,
+    start: usize,
+    runtime: bool,
+    edits: &mut Vec<lexical::Edit>,
+    budget: &WorkBudget,
+) -> Result<()> {
+    let span = super::functions::body_span(&statement.text, start);
+    let raw = std::str::from_utf8(&statement.text[span.clone()])?;
+    let phase = if runtime {
+        LtspicePhase::RuntimeMacro
+    } else {
+        LtspicePhase::StaticMacro
+    };
+    let force = needs_lowering(raw.as_bytes()) || raw.contains('{');
+    if let Some(lowered) = lower_ltspice_if_needed(raw, phase, force, budget)? {
+        lexical::replace_span(statement, span, lowered.as_bytes(), edits);
+    }
+    Ok(())
+}
+
 fn rewrite_card(
     statement: &lexical::Statement,
     first: &[u8],
@@ -225,14 +248,7 @@ fn rewrite_card(
         b".func" => {
             let runtime =
                 !static_macros.contains(&text[super::functions::name(text)?].to_ascii_uppercase());
-            rewrite_expression(
-                statement,
-                super::functions::body_span(text, start),
-                edits,
-                runtime,
-                target,
-                budget,
-            )
+            rewrite_macro(statement, start, runtime, edits, budget)
         }
         b".if" | b".elseif" => {
             rewrite_expression(statement, start..text.len(), edits, false, target, budget)
@@ -315,6 +331,7 @@ pub(super) fn rewrite(
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
     static_macros: &BTreeSet<Vec<u8>>,
+    lowered_parameters: &BTreeSet<Vec<u8>>,
     target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<Option<Vec<u8>>> {
@@ -338,6 +355,23 @@ pub(super) fn rewrite(
             && dialects.at_mapped(origins, statement.line)?
                 == crate::linked_source::SourceDialect::Ltspice
         {
+            // The waveform pass owns the physical source grammar. Its
+            // synthesized scalar declarations already contain native
+            // arithmetic, but remain eligible for macro/intrinsic binding.
+            if first
+                .first()
+                .is_some_and(|byte| matches!(byte, b'v' | b'V' | b'i' | b'I'))
+            {
+                continue;
+            }
+            if first.eq_ignore_ascii_case(b".param") && !lowered_parameters.is_empty() {
+                let fields = lexical::tokens(&statement.text)?;
+                if fields.get(1).is_some_and(|field| {
+                    lowered_parameters.contains(&statement.text[field.clone()].to_ascii_uppercase())
+                }) {
+                    continue;
+                }
+            }
             rewrite_card(&statement, first, static_macros, target, &mut edits, budget)
                 .with_context(|| dialects.describe_mapped(origins, statement.line))?;
         }

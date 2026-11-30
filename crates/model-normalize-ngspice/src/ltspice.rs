@@ -489,7 +489,7 @@ fn normalize_sources(
     resources: Option<&mut DataResources<'_>>,
     target: NumericTarget,
     budget: &WorkBudget,
-) -> Result<Vec<usize>> {
+) -> Result<(Vec<usize>, BTreeSet<Vec<u8>>)> {
     let title_lines = usize::from(title != 0);
     let artifact = if kind == crate::linked_source::RootKind::Deck {
         "deck.cir"
@@ -515,9 +515,9 @@ fn normalize_sources(
             .model
             .passes
             .push(NormalizationPass::LtspiceSourceWaveforms);
-        return Ok(waveform_origins);
+        return Ok((waveform_origins, lowered.lowered_parameters));
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), BTreeSet::new()))
 }
 
 /// Apply documented source-specific rewrites to a linked and normalized
@@ -590,7 +590,7 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
-    let waveform_origins =
+    let (waveform_origins, lowered_parameters) =
         normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
@@ -628,6 +628,7 @@ fn normalize_with_origins(
         &input.input_lines[title_lines..],
         dialects,
         &static_macros,
+        &lowered_parameters,
         target,
         budget,
     )? {

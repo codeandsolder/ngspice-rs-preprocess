@@ -2091,3 +2091,93 @@ fn prepared_numeric_occurrences_keep_exact_model_and_device_substitution() -> Re
     assert!(line.contains("ltspice_substitute(p)"), "{line}");
     Ok(())
 }
+
+#[test]
+fn nested_macro_braces_group_in_the_callers_numeric_phase() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::ModelTarget;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\n.func foo(x) {{x+.3-3/10}*1e16}\n.func formal(time) {(time+.3-3/10)*1e16}\n.param a=foo(0) b=formal(0)\nB1 a 0 V=foo(0)\nB2 b 0 V={foo(0)}\nB3 c 0 V=formal(0)\nB4 d 0 V={formal(0)}\n.end\n")?;
+    for model_target in [ModelTarget::NativeNgspice, ModelTarget::PreparedSolverV1] {
+        let bundle = prepare(
+            &Request {
+                format: InputFormat::LtspiceDeck,
+                input: SourceInput::File(root.clone()),
+                libraries: Vec::new(),
+                search_paths: Vec::new(),
+            },
+            &Options {
+                model_target,
+                ..Options::default()
+            },
+            &Cancellation::default(),
+        )?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        for name in ["a", "b"] {
+            assert_eq!(
+                library.evaluate_scalar(0, name, &[])?.to_bits(),
+                0_f64.to_bits()
+            );
+        }
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        for (name, expected) in [
+            ("B1", 0.555_111_512_312_578_3_f64),
+            ("B2", 0.),
+            ("B3", 0.555_111_512_312_578_3),
+            ("B4", 0.),
+        ] {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(name))
+                .context("missing behavioral source")?;
+            let (_, expression) = line.split_once('=').context("missing source expression")?;
+            assert_eq!(
+                library.evaluate_scalar(0, expression, &[])?.to_bits(),
+                expected.to_bits(),
+                "{line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn waveform_macro_substitution_is_static_and_physical_fields_are_not_arithmetic() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"title\n.func f(x) {{x+.3-3/10}*1e16}\n.param p=0\nV1 a 0 PWL REPEAT FOR 2 (0 {f(p)} 1 {f(p)}) ENDREPEAT\nV2 b 0 {f(p)}\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let [wave] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing repeat waveform");
+    };
+    let bound = wave.resolve(|raw| library.evaluate_scalar(0, raw, &[]))?;
+    let Forcing::StructuredPwl(program) = bound.forcing else {
+        anyhow::bail!("missing repeat law");
+    };
+    assert_eq!(program.value_at(0., true)?.to_bits(), 0_f64.to_bits());
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let source = text
+        .lines()
+        .find(|line| line.starts_with("V2 "))
+        .context("missing independent source")?;
+    let raw = source.split_whitespace().last().context("missing scalar")?;
+    assert_eq!(
+        library.evaluate_scalar(0, raw, &[])?.to_bits(),
+        0_f64.to_bits()
+    );
+    for card in [
+        "V1 a 0 3D-2",
+        "V1 a 0 2*3",
+        "V1 a 0 PWL(0 3D-2 1 1)",
+        "V1 a 0 PWL(0 f(0) 1 1)",
+        "V1 a 0 PWL(0 2*3 1 1)",
+    ] {
+        fs::write(&root, format!("title\n.func f(x) {{x}}\n{card}\n.end\n"))?;
+        assert!(prepared(&root, InputFormat::LtspiceDeck).is_err(), "{card}");
+    }
+    Ok(())
+}
