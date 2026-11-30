@@ -106,7 +106,7 @@ fn documented_fixed_layouts_and_opaque_selectors() -> Result<()> {
     let path = dir.path().join("deck.lib");
     let cases = [
         ("Ã", BuiltinClass::Amplifier, 16, "rRoPaMp"),
-        ("Ã", BuiltinClass::Amplifier, 16, "multGmAmp"),
+        ("ã", BuiltinClass::Amplifier, 16, "multGmAmp"),
         ("¥", BuiltinClass::Function, 16, "LocalAlias"),
         ("€", BuiltinClass::Dac, 32, "DAC"),
         ("£", BuiltinClass::DualGateDriver, 64, "Driver"),
@@ -212,8 +212,8 @@ fn transformer_winding_pairs_preserve_order_and_composite_parameters() -> Result
     assert_eq!(
         windings,
         &[("a", "b"), ("c", "0"), ("e", "f")].map(|(positive, negative)| TransformerWinding {
-            positive: BuiltinPort::Node(positive.to_owned()),
-            negative: BuiltinPort::Node(negative.to_owned())
+            positive: positive.to_owned(),
+            negative: negative.to_owned()
         })
     );
     assert_eq!(
@@ -259,5 +259,43 @@ fn malformed_transformer_groups_are_diagnosed() -> Result<()> {
         assert_eq!(diagnostic.line, 2);
         assert!(diagnostic.detail.contains("invalid built-in declaration"));
     }
+    Ok(())
+}
+
+#[test]
+fn builtin_inspection_preserves_mixed_dialect_origin_and_budget() -> Result<()> {
+    use model_normalize_ngspice::linked_source::LinkLimits;
+    use model_preprocess_command::{SourceSession, WorkLimits};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    let child = dir.path().join("child.lib");
+    fs::write(&root, "×title is not a device\n.include child.lib\n.end\n")?;
+    fs::write(
+        &child,
+        b"*#QSPICE\n\xa0\xd7T1\xa0\xaba b c d\xbb\xa0Turns=1 2\n",
+    )?;
+    let mut session = SourceSession::default();
+    let admitted = session.load(&root)?;
+    let linked = SourceLinker::default().link_admitted(
+        &admitted,
+        RootKind::Deck,
+        LinkLimits::default(),
+        &mut session,
+    )?;
+    let devices = builtin_devices(&linked, RootKind::Deck, session.budget())?;
+    let [device] = devices.as_slice() else {
+        bail!("expected one device in QSPICE child");
+    };
+    assert_eq!(device.instance, "×T1");
+    assert_eq!(device.origin.line, 2);
+    assert_eq!(device.origin.path, child.canonicalize()?);
+    let budget = WorkBudget::new(
+        WorkLimits {
+            generated_nodes: 4,
+            ..WorkLimits::default()
+        },
+        Cancellation::default(),
+    );
+    assert!(builtin_devices(&linked, RootKind::Deck, &budget).is_err());
     Ok(())
 }

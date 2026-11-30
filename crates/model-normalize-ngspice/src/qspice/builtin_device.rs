@@ -57,9 +57,9 @@ pub enum BuiltinPort {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct TransformerWinding {
     /// First source terminal of the winding.
-    pub positive: BuiltinPort,
+    pub positive: String,
     /// Second source terminal of the winding.
-    pub negative: BuiltinPort,
+    pub negative: String,
 }
 
 /// The two distinct source layouts of specialized built-in declarations.
@@ -108,11 +108,16 @@ pub(crate) fn is_declaration(text: &[u8]) -> bool {
     BuiltinClass::from_statement(text).is_some() || text.starts_with("×".as_bytes())
 }
 
-fn port(node: &str) -> Result<BuiltinPort> {
+fn validate_terminal(node: &str) -> Result<()> {
     ensure!(
         !node.contains(['«', '»']) && node != "=",
         "invalid positional port"
     );
+    Ok(())
+}
+
+fn port(node: &str) -> Result<BuiltinPort> {
+    validate_terminal(node)?;
     Ok(if node == "¥" {
         BuiltinPort::Unassigned
     } else {
@@ -182,9 +187,11 @@ fn parse_transformer(text: &str, origin: &SourceOrigin) -> Result<BuiltinDeclara
         let negative = nodes
             .next()
             .context("incomplete transformer winding pair")?;
+        validate_terminal(positive)?;
+        validate_terminal(negative)?;
         windings.push(TransformerWinding {
-            positive: port(positive)?,
-            negative: port(negative)?,
+            positive: positive.to_owned(),
+            negative: negative.to_owned(),
         });
     }
     ensure!(
