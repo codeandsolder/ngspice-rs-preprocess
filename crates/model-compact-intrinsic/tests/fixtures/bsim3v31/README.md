@@ -23,7 +23,7 @@ gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,ld}.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
   /path/to/ngspice /path/to/bsim3v31-oracle
@@ -36,3 +36,10 @@ The same native C harness emits pre-check geometry, post-check
 coefficients, thermal model fields and native diagnostics.
 `fatal-sizes.txt` records ten inputs rejected by the native C setup
 process. The generator verifies each rejection independently.
+
+`junctions.txt` records 96 paired drain/source bias cases on eight
+independent model cards. In load mode the harness invokes native
+BSIM3v1load in small-signal initialization, with zero GMIN and no
+integration. Each row has independent native current, conductance,
+charge and capacitance observations for both junctions. The generator
+provides the exact card and bias inputs.

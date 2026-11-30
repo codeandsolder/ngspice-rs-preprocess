@@ -86,6 +86,38 @@ FATAL_CASES = [
 ]
 
 
+JUNCTION_CASES = [
+    ("asymmetric-n", 300.15,
+     "nmos=1 js=2e-4 jsw=3e-9 cj=6e-4 cjsw=4e-10 cjswg=9e-10 pb=.8 pbsw=.7 pbswg=.9 mj=.45 mjsw=.31 mjswg=.2",
+     "l=1e-6 w=2e-6 ad=1e-12 as=3e-12 pd=5e-6 ps=9e-6"),
+    ("hot-p", 375.15,
+     "pmos=1 js=2e-4 jsw=1e-9 nj=1.6 xti=2.1 tnom=55 "
+     "cj=9e-4 cjsw=3e-10 cjswg=8e-10 pb=.03 pbsw=.05 pbswg=.09 mj=.4 mjsw=.3 mjswg=.6",
+     "l=6e-7 w=3e-6 ad=5e-12 as=1e-12 pd=9e-6 ps=2e-6 m=3"),
+    ("cold-n", 240.15,
+     "nmos=1 js=1e-3 jsw=8e-9 tnom=27 nj=1.2 xti=3.5 wint=1e-7 "
+     "cj=8e-4 cjsw=1e-9 cjswg=2e-10 pb=.6 pbsw=.8 pbswg=1.2 mj=.25 mjsw=.2 mjswg=.35",
+     "l=8e-7 w=4e-6 ad=3e-12 as=6e-12 pd=7e-6 ps=8e-6"),
+    ("zero-geometry", 300.15, "nmos=1 cjsw=0 cjswg=0 js=0 jsw=0", "l=1e-6 w=2e-6"),
+    ("zero-weighted", 320.15, "pmos=1 js=0 jsw=0", "l=1e-6 w=2e-6 ad=2e-12 as=3e-12 pd=3e-6 ps=5e-6"),
+    ("edge-only", 330.15, "nmos=1 cj=0 cjsw=0 cjswg=5e-10 js=0 jsw=8e-9",
+     "l=9e-7 w=3e-6 ad=0 as=0 pd=1e-6 ps=8e-6"),
+    ("hdif", 355.15, "pmos=1 hdif=3e-7 js=4e-4 jsw=3e-9 cj=1e-3",
+     "l=1e-6 w=4e-6 pd=8e-6 as=2e-12"),
+    ("negative-density", 280.15, "nmos=1 js=-1e-4 jsw=-1e-9",
+     "l=1e-6 w=2e-6 ad=1e-12 as=2e-12 pd=4e-6 ps=5e-6"),
+]
+
+# Independent drain/source biases, including exact forward knees and
+# opposite polarities of VDS. All biases are normalized to device polarity.
+JUNCTION_BIASES = [
+    (-3., -1.), (-.5, -.8), (-1e-8, 1e-8), (0., 0.),
+    (1e-8, -1e-8), (.1, -.2), (-.2, .1),
+    (.499999, .500001), (.5, .5), (.500001, .499999),
+    (.8, .2), (.2, .8),
+]
+
+
 def native_model(ngspice: str, directory: Path) -> None:
     source = (CRATE / "src/catalog/legacy_bsim.rs").read_text()
     section = source.split("pub const BSIM3_V1_MODEL:")[1].split("];")[0]
@@ -151,6 +183,33 @@ def native_fatal(oracle: str, directory: Path) -> None:
     (DEST / "fatal-sizes.txt").write_text("".join(lines))
 
 
+def native_junctions(oracle: str, directory: Path) -> None:
+    lines = []
+    output_names = [
+        "j_vbd", "j_vbs", "j_ibd", "j_gbd", "j_qbd", "j_capbd",
+        "j_ibs", "j_gbs", "j_qbs", "j_capbs",
+    ]
+    for label, kelvin, model, instance in JUNCTION_CASES:
+        fields = [
+            (scope, *field.split("=")) for scope, text in [("m", model), ("i", instance)]
+            for field in text.split()
+        ]
+        lines.append(f"case {label} {kelvin}\n")
+        inputs = "".join(" ".join(field) + "\n" for field in fields)
+        lines.append(inputs)
+        for vbd, vbs in JUNCTION_BIASES:
+            result = subprocess.run(
+                [oracle, str(kelvin), str(vbs - vbd), "1.0", str(vbs)],
+                input=inputs, cwd=directory, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, check=True,
+            )
+            found = dict(re.findall(r"^(j_\w+)\t(\S+)$", result.stdout, re.M))
+            assert set(found) == set(output_names), (label, vbd, vbs, result.stdout)
+            lines.append("sample " + " ".join(found[name] for name in output_names) + "\n")
+        lines.append("end\n")
+    (DEST / "junctions.txt").write_text("".join(lines))
+
+
 if __name__ == "__main__":
     ngspice, oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
     DEST.mkdir(parents=True, exist_ok=True)
@@ -159,3 +218,4 @@ if __name__ == "__main__":
         native_sizes(oracle, Path(directory))
         native_sizes(oracle, Path(directory), checked=True)
         native_fatal(oracle, Path(directory))
+        native_junctions(oracle, Path(directory))

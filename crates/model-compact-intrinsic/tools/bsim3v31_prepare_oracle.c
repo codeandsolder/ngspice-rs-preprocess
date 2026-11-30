@@ -49,7 +49,7 @@ int CKTmkVolt(CKTcircuit *ckt, CKTnode **node, IFuid name, char *suffix) {
     static unsigned used;
     if (used == 4) return E_BADPARM;
     *node = &nodes[used];
-    (*node)->number = (int)++used;
+    (*node)->number = 4 + (int)++used;
     return OK;
 }
 int CKTinst2Node(CKTcircuit *ckt, void *instance, int index, CKTnode **node, IFuid *name) {
@@ -88,14 +88,48 @@ static int inputs(BSIM3v1model *model, BSIM3v1instance *device) {
 #define DEVICE(name, field) OUT(name, device.BSIM3v1##field)
 #define PARAM(name, field) OUT(name, p->BSIM3v1##field)
 
+/* MODEINITSMSIG uses the supplied state without trial limiting or
+ * integration. Abort if any such simulator policy is accidentally invoked. */
+double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
+double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
+double DEVpnjlim(double a, double b, double c, double d, int *check) {
+    (void)a; (void)b; (void)c; (void)d; (void)check; abort();
+}
+int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
+    (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
+}
+
+static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt, char **argv) {
+    double state[BSIM3v1numStates] = {0};
+    ckt->CKTstate0 = state;
+    ckt->CKTmode = MODEINITSMSIG;
+    ckt->CKTgmin = 0.;
+    const double vds = strtod(argv[2], NULL);
+    const double vgs = strtod(argv[3], NULL);
+    const double vbs = strtod(argv[4], NULL);
+    state[device->BSIM3v1vds] = vds;
+    state[device->BSIM3v1vgs] = vgs;
+    state[device->BSIM3v1vbs] = vbs;
+    state[device->BSIM3v1vbd] = vbs - vds;
+    if (device->BSIM3v1nqsMod != 0 || BSIM3v1load((GENmodel *)model, ckt)) return 1;
+    OUT("j_vbd", vbs - vds); OUT("j_vbs", vbs);
+    OUT("j_ibd", device->BSIM3v1cbd); OUT("j_ibs", device->BSIM3v1cbs);
+    OUT("j_gbd", device->BSIM3v1gbd); OUT("j_gbs", device->BSIM3v1gbs);
+    OUT("j_qbd", state[device->BSIM3v1qbd]); OUT("j_qbs", state[device->BSIM3v1qbs]);
+    OUT("j_capbd", device->BSIM3v1capbd); OUT("j_capbs", device->BSIM3v1capbs);
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 && argc != 5) return 1;
     BSIM3v1model model = {0};
-    BSIM3v1instance device = {0};
+    BSIM3v1instance device = { .BSIM3v1dNode = 1, .BSIM3v1gNode = 2,
+        .BSIM3v1sNode = 3, .BSIM3v1bNode = 4 };
     CKTcircuit ckt = {0};
     model.gen.GENinstances = (GENinstance *)&device;
     model.gen.GENmodName = "witness";
     device.gen.GENname = "m1";
+    device.gen.GENmodPtr = (GENmodel *)&model;
     ckt.CKTtemp = strtod(argv[1], NULL);
     ckt.CKTnomTemp = 300.15;
     int states = 0;
@@ -105,6 +139,7 @@ int main(int argc, char **argv) {
     DEVICE("pd", drainPerimeter); DEVICE("ps", sourcePerimeter);
     DEVICE("nrd", drainSquares); DEVICE("nrs", sourceSquares);
     if (BSIM3v1temp((GENmodel *)&model, &ckt)) return 1;
+    if (argc == 5) return load_at(&model, &device, &ckt, argv);
     const struct bsim3v1SizeDependParam *p = device.pParam;
     DEVICE("checked_pd", drainPerimeter); DEVICE("checked_ps", sourcePerimeter);
     PARAM("leff", leff); PARAM("weff", weff);

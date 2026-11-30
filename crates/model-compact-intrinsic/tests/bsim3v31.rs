@@ -330,8 +330,8 @@ fn native_checked_preparation_witnesses() -> TestResult {
                 "checked_cgso" => Some(prepared.overlaps[0]),
                 "checked_cgdo" => Some(prepared.overlaps[1]),
                 "checked_cgbo" => Some(prepared.overlaps[2]),
-                "checked_drain_conductance" => Some(prepared.series_conductances[0]),
-                "checked_source_conductance" => Some(prepared.series_conductances[1]),
+                "checked_drain_conductance" => Some(prepared.series_conductances()[0]),
+                "checked_source_conductance" => Some(prepared.series_conductances()[1]),
                 field if field.starts_with("checked_temp_") => {
                     setup.temperature_value(field.trim_start_matches("checked_temp_"))
                 }
@@ -413,9 +413,96 @@ fn checked_state_is_transactional_and_occurrence_local() -> TestResult {
     assert!(first.warnings.iter().any(|d| d.message.contains("cgdo")));
     assert!(!second.warnings.iter().any(|d| d.message.contains("cgdo")));
     assert_eq!(first.overlaps, second.overlaps);
-    assert_eq!(first.series_conductances, [0.04, 0.02]);
-    assert_eq!(second.series_conductances, [0.01, 0.]);
+    assert_eq!(first.series_conductances(), [0.04, 0.02]);
+    assert_eq!(second.series_conductances(), [0.01, 0.]);
     assert_eq!(first.perimeters, [5e-6, 5e-6]);
     assert_eq!(second.perimeters, [5e-6, 20e-6]);
+    Ok(())
+}
+
+fn check_junction_sample(
+    junction: &model_compact_intrinsic::PreparedBsim3Junction,
+    voltage: f64,
+    expected: [f64; 4],
+    label: &str,
+) -> TestResult {
+    let point = junction.evaluate(voltage)?;
+    let actual = [
+        point.current_a,
+        point.conductance_s,
+        point.charge_c,
+        point.capacitance_f,
+    ];
+    // Bound the native C exp/pow cancellation near zero by the actual
+    // zero-bias physical scales, not a global absolute tolerance.
+    let current_scale = junction.conduction_law().saturation_current_a();
+    let charge_scale = junction.evaluate(0.)?.capacitance_f * voltage.abs().max(1.);
+    let scales = [current_scale, 0., charge_scale, 0.];
+    for (((actual, expected), scale), name) in actual.into_iter().zip(expected).zip(scales).zip([
+        "current",
+        "conductance",
+        "charge",
+        "capacitance",
+    ]) {
+        let tolerance = 5e-14 * actual.abs().max(expected.abs()) + 64. * f64::EPSILON * scale;
+        assert!(
+            actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+            "{label}/{name} at {voltage:.17e}: actual {actual:.17e}, expected {expected:.17e}, tolerance {tolerance:.3e}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_fixed_voltage_junction_witnesses() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::ModelSetup;
+    let mut count = 0;
+    for case in include_str!("fixtures/bsim3v31/junctions.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let (header, samples) = case
+            .strip_suffix("end\n")
+            .ok_or("missing case end")?
+            .split_once("sample ")
+            .ok_or("missing junction samples")?;
+        let case = SizeCase::parse(header)?;
+        let mut setup = ModelSetup::new(case.model, case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        for row in samples.lines() {
+            let values = row
+                .trim_start_matches("sample ")
+                .split_ascii_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [vbd, vbs, ibd, gbd, qbd, capbd, ibs, gbs, qbs, capbs] =
+                <[f64; 10]>::try_from(values).map_err(|_| "invalid sample length")?;
+            check_junction_sample(
+                &prepared.junctions[0],
+                vbd,
+                [ibd, gbd, qbd, capbd],
+                case.label,
+            )?;
+            check_junction_sample(
+                &prepared.junctions[1],
+                vbs,
+                [ibs, gbs, qbs, capbs],
+                case.label,
+            )?;
+            count += 8;
+        }
+        for junction in prepared.junctions {
+            let law = junction.conduction_law();
+            if law.saturation_current_a() > 0. {
+                assert_eq!(
+                    law.forward_knee().ok_or("missing fixed knee")?.voltage_v,
+                    0.5
+                );
+            } else {
+                assert!(law.forward_knee().is_none());
+            }
+        }
+    }
+    assert_eq!(count, 768);
     Ok(())
 }

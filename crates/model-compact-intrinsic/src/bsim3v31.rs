@@ -4,8 +4,11 @@
 //! with v3.3, but does not admit v3.3 temperature or constitutive equations.
 //! Copyright 1990 Regents of the University of California. See LICENSE.
 
+mod junction;
+
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
+    PreparedBsim3Junction,
     bsim3v33::{
         Error, OverlapDefaults, Result,
         defaults::{
@@ -254,6 +257,7 @@ pub struct ModelSetup {
     defaults: ModelDefaults,
     temperature: TemperatureModel,
     checks: ModelChecks,
+    junction_model: junction::JunctionModel,
 }
 
 /// Fully checked size-dependent physical inputs, before bias evaluation.
@@ -265,8 +269,8 @@ pub struct PreparedInstance {
     pub perimeters: [f64; 2],
     /// Source, drain and bulk overlaps, respectively, in farads.
     pub overlaps: [f64; 3],
-    /// Drain and source series conductances, respectively, in siemens.
-    pub series_conductances: [f64; 2],
+    /// Physical drain and source junction laws, respectively, before multiplicity.
+    pub junctions: [PreparedBsim3Junction; 2],
     /// Diagnostics in the native setup/check/threshold order.
     pub warnings: Vec<Diagnostic>,
 }
@@ -281,10 +285,12 @@ impl ModelSetup {
         let temperature =
             TemperatureModel::from_values(&defaults.values, temperature_k, SizeRevision::V31)?;
         let checks = ModelChecks::from_values(&defaults.values);
+        let junction_model = junction::JunctionModel::new(&defaults, &temperature)?;
         Ok(Self {
             defaults,
             temperature,
             checks,
+            junction_model,
         })
     }
 
@@ -356,20 +362,30 @@ impl ModelSetup {
             .defaults
             .get("rsh")
             .ok_or(ModelError::WrongModelScope)?;
-        let series_conductances = size.instance.squares.map(|squares| {
-            let resistance = rsh * squares;
-            if resistance > 0. {
-                resistance.recip()
-            } else {
-                0.
-            }
-        });
+        let resistances = size.instance.squares.map(|squares| (rsh * squares).max(0.));
+        let [drain_area, source_area] = size.instance.areas;
+        let [drain_perimeter, source_perimeter] = perimeters;
+        let [drain_resistance, source_resistance] = resistances;
+        let junctions = [
+            self.junction_model.prepare(
+                drain_area,
+                drain_perimeter,
+                geometry.weff,
+                drain_resistance,
+            )?,
+            self.junction_model.prepare(
+                source_area,
+                source_perimeter,
+                geometry.weff,
+                source_resistance,
+            )?,
+        ];
         let result = PreparedInstance {
             size,
             electrostatics,
             perimeters,
             overlaps,
-            series_conductances,
+            junctions,
             warnings,
         };
         if !result.size.adjusted.binned.is_finite()
@@ -377,7 +393,6 @@ impl ModelSetup {
                 .electrostatic_values()
                 .into_iter()
                 .chain(overlaps)
-                .chain(series_conductances)
                 .all(f64::is_finite)
         {
             return Err(Error::Domain(
@@ -394,6 +409,19 @@ impl PreparedInstance {
     #[must_use = "the size is the checked occurrence's physical input"]
     pub const fn size(&self) -> &SizePreparation {
         &self.size
+    }
+
+    /// Drain and source series conductances before parallel multiplicity.
+    #[must_use = "the conductances define physical source/drain series branches"]
+    pub fn series_conductances(&self) -> [f64; 2] {
+        self.junctions.map(|junction| {
+            let resistance = junction.resistance_ohm();
+            if resistance > 0. {
+                resistance.recip()
+            } else {
+                0.
+            }
+        })
     }
 
     /// Native derived electrostatic quantities by name, or a checked binned

@@ -134,6 +134,11 @@ impl TemperatureModel {
             let scale = (exponent / values.nj.value).exp();
             (values.js.value * scale, values.jsw.value * scale)
         };
+        if early && (!jct_temp_sat_cur.is_finite() || !jct_sidewall_temp_sat_cur.is_finite()) {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 v3.1 junction saturation density".into(),
+            ));
+        }
         let jct_temp_sat_cur_density = jct_temp_sat_cur.max(0.);
         let jct_sidewall_temp_sat_cur_density = jct_sidewall_temp_sat_cur.max(0.);
 

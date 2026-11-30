@@ -32,7 +32,7 @@ reproduction instructions in
 SizePreparation explicitly represents the stage *before* native model
 checks and subsequent threshold derivation. It is not a prepared
 constitutive kernel. The checked preparation stage below completes model temperature,
-native checks and threshold derivation. Channel, charge, junction,
+native checks and threshold derivation. Channel, intrinsic charge,
 noise, NQS, and common artifact qualification remain required before
 executable v3.1 admission.
 
@@ -64,3 +64,23 @@ Ten synthetic native C setup cards qualify 770 numerical observations,
 27 ordered warning strings and ten independent fatal parameter
 rejections. The checked state is still separate from executable
 bias-dependent current and charge evaluation.
+
+## Prepared junction law
+
+Each occurrence owns two prepared Berkeley junctions. The native v3.1
+forward knee is fixed at 0.5 V (in polarity-normalized voltage), followed
+by its exponential tangent; unlike v3.3 it is not determined by IJTH.
+The saturation current uses the temperature-scaled JS/JSW densities,
+with the native 1e-14 A fallback only for zero area and perimeter.
+Depletion uses the nominal densities and the checked junction potentials,
+splitting perimeter at effective DC width into gate-edge and sidewall
+contributions. Current, conductance, charge and capacitance share the
+same scalar/Taylor law. No separate per-occurrence series-conductance
+copy is retained.
+
+The C harness evaluates the original native load with zero GMIN and
+small-signal initialization. Eight cards and 96 paired junction bias
+cases qualify 768 values, including the fixed knee, cold/hot operation,
+both polarities, zero geometry, zero density and asymmetric junctions.
+The native comparisons are polarity-normalized and exclude solver
+limiting and integration.
