@@ -1,0 +1,653 @@
+VP normalized floor and resistance boundaries
+V1 p1 0 DC .3 AC 1
+D1 p1 0 d1 0.5 m=1 n=1 temp=27
+.model d1 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V2 p2 0 DC .3 AC 1
+D2 p2 0 d2 0.5 m=1 n=1 temp=100
+.model d2 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V3 p3 0 DC .3 AC 1
+D3 p3 0 d3 0.5 m=1 n=1 temp=27
+.model d3 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V4 p4 0 DC .3 AC 1
+D4 p4 0 d4 0.5 m=1 n=1 temp=100
+.model d4 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V5 p5 0 DC .3 AC 1
+D5 p5 0 d5 0.5 m=1 n=1 temp=27
+.model d5 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V6 p6 0 DC .3 AC 1
+D6 p6 0 d6 0.5 m=1 n=1 temp=100
+.model d6 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V7 p7 0 DC .3 AC 1
+D7 p7 0 d7 0.5 m=1 n=1 temp=27
+.model d7 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V8 p8 0 DC .3 AC 1
+D8 p8 0 d8 0.5 m=1 n=1 temp=100
+.model d8 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V9 p9 0 DC .3 AC 1
+D9 p9 0 d9 0.5 m=1 n=1 temp=27
+.model d9 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V10 p10 0 DC .3 AC 1
+D10 p10 0 d10 0.5 m=1 n=1 temp=100
+.model d10 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V11 p11 0 DC .3 AC 1
+D11 p11 0 d11 0.5 m=1 n=1 temp=27
+.model d11 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V12 p12 0 DC .3 AC 1
+D12 p12 0 d12 0.5 m=1 n=1 temp=100
+.model d12 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V13 p13 0 DC .3 AC 1
+D13 p13 0 d13 0.5 m=1 n=1 temp=27
+.model d13 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V14 p14 0 DC .3 AC 1
+D14 p14 0 d14 0.5 m=1 n=1 temp=100
+.model d14 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V15 p15 0 DC .3 AC 1
+D15 p15 0 d15 0.5 m=1 n=1 temp=27
+.model d15 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V16 p16 0 DC .3 AC 1
+D16 p16 0 d16 0.5 m=1 n=1 temp=100
+.model d16 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V17 p17 0 DC .3 AC 1
+D17 p17 0 d17 0.5 m=1 n=1 temp=27
+.model d17 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V18 p18 0 DC .3 AC 1
+D18 p18 0 d18 0.5 m=1 n=1 temp=100
+.model d18 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V19 p19 0 DC .3 AC 1
+D19 p19 0 d19 0.5 m=1 n=2 temp=27
+.model d19 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V20 p20 0 DC .3 AC 1
+D20 p20 0 d20 0.5 m=1 n=2 temp=100
+.model d20 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V21 p21 0 DC .3 AC 1
+D21 p21 0 d21 0.5 m=1 n=2 temp=27
+.model d21 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V22 p22 0 DC .3 AC 1
+D22 p22 0 d22 0.5 m=1 n=2 temp=100
+.model d22 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V23 p23 0 DC .3 AC 1
+D23 p23 0 d23 0.5 m=1 n=2 temp=27
+.model d23 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V24 p24 0 DC .3 AC 1
+D24 p24 0 d24 0.5 m=1 n=2 temp=100
+.model d24 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V25 p25 0 DC .3 AC 1
+D25 p25 0 d25 0.5 m=1 n=2 temp=27
+.model d25 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V26 p26 0 DC .3 AC 1
+D26 p26 0 d26 0.5 m=1 n=2 temp=100
+.model d26 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V27 p27 0 DC .3 AC 1
+D27 p27 0 d27 0.5 m=1 n=2 temp=27
+.model d27 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V28 p28 0 DC .3 AC 1
+D28 p28 0 d28 0.5 m=1 n=2 temp=100
+.model d28 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V29 p29 0 DC .3 AC 1
+D29 p29 0 d29 0.5 m=1 n=2 temp=27
+.model d29 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V30 p30 0 DC .3 AC 1
+D30 p30 0 d30 0.5 m=1 n=2 temp=100
+.model d30 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V31 p31 0 DC .3 AC 1
+D31 p31 0 d31 0.5 m=1 n=2 temp=27
+.model d31 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V32 p32 0 DC .3 AC 1
+D32 p32 0 d32 0.5 m=1 n=2 temp=100
+.model d32 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V33 p33 0 DC .3 AC 1
+D33 p33 0 d33 0.5 m=1 n=2 temp=27
+.model d33 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V34 p34 0 DC .3 AC 1
+D34 p34 0 d34 0.5 m=1 n=2 temp=100
+.model d34 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V35 p35 0 DC .3 AC 1
+D35 p35 0 d35 0.5 m=1 n=2 temp=27
+.model d35 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V36 p36 0 DC .3 AC 1
+D36 p36 0 d36 0.5 m=1 n=2 temp=100
+.model d36 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V37 p37 0 DC .3 AC 1
+D37 p37 0 d37 0.5 m=1 n=-2 temp=27
+.model d37 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V38 p38 0 DC .3 AC 1
+D38 p38 0 d38 0.5 m=1 n=-2 temp=100
+.model d38 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V39 p39 0 DC .3 AC 1
+D39 p39 0 d39 0.5 m=1 n=-2 temp=27
+.model d39 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V40 p40 0 DC .3 AC 1
+D40 p40 0 d40 0.5 m=1 n=-2 temp=100
+.model d40 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V41 p41 0 DC .3 AC 1
+D41 p41 0 d41 0.5 m=1 n=-2 temp=27
+.model d41 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V42 p42 0 DC .3 AC 1
+D42 p42 0 d42 0.5 m=1 n=-2 temp=100
+.model d42 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V43 p43 0 DC .3 AC 1
+D43 p43 0 d43 0.5 m=1 n=-2 temp=27
+.model d43 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V44 p44 0 DC .3 AC 1
+D44 p44 0 d44 0.5 m=1 n=-2 temp=100
+.model d44 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V45 p45 0 DC .3 AC 1
+D45 p45 0 d45 0.5 m=1 n=-2 temp=27
+.model d45 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V46 p46 0 DC .3 AC 1
+D46 p46 0 d46 0.5 m=1 n=-2 temp=100
+.model d46 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V47 p47 0 DC .3 AC 1
+D47 p47 0 d47 0.5 m=1 n=-2 temp=27
+.model d47 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V48 p48 0 DC .3 AC 1
+D48 p48 0 d48 0.5 m=1 n=-2 temp=100
+.model d48 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V49 p49 0 DC .3 AC 1
+D49 p49 0 d49 0.5 m=1 n=-2 temp=27
+.model d49 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V50 p50 0 DC .3 AC 1
+D50 p50 0 d50 0.5 m=1 n=-2 temp=100
+.model d50 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V51 p51 0 DC .3 AC 1
+D51 p51 0 d51 0.5 m=1 n=-2 temp=27
+.model d51 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V52 p52 0 DC .3 AC 1
+D52 p52 0 d52 0.5 m=1 n=-2 temp=100
+.model d52 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V53 p53 0 DC .3 AC 1
+D53 p53 0 d53 0.5 m=1 n=-2 temp=27
+.model d53 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V54 p54 0 DC .3 AC 1
+D54 p54 0 d54 0.5 m=1 n=-2 temp=100
+.model d54 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V55 p55 0 DC .3 AC 1
+D55 p55 0 d55 0.5 m=3 n=1 temp=27
+.model d55 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V56 p56 0 DC .3 AC 1
+D56 p56 0 d56 0.5 m=3 n=1 temp=100
+.model d56 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V57 p57 0 DC .3 AC 1
+D57 p57 0 d57 0.5 m=3 n=1 temp=27
+.model d57 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V58 p58 0 DC .3 AC 1
+D58 p58 0 d58 0.5 m=3 n=1 temp=100
+.model d58 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V59 p59 0 DC .3 AC 1
+D59 p59 0 d59 0.5 m=3 n=1 temp=27
+.model d59 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V60 p60 0 DC .3 AC 1
+D60 p60 0 d60 0.5 m=3 n=1 temp=100
+.model d60 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V61 p61 0 DC .3 AC 1
+D61 p61 0 d61 0.5 m=3 n=1 temp=27
+.model d61 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V62 p62 0 DC .3 AC 1
+D62 p62 0 d62 0.5 m=3 n=1 temp=100
+.model d62 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V63 p63 0 DC .3 AC 1
+D63 p63 0 d63 0.5 m=3 n=1 temp=27
+.model d63 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V64 p64 0 DC .3 AC 1
+D64 p64 0 d64 0.5 m=3 n=1 temp=100
+.model d64 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V65 p65 0 DC .3 AC 1
+D65 p65 0 d65 0.5 m=3 n=1 temp=27
+.model d65 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V66 p66 0 DC .3 AC 1
+D66 p66 0 d66 0.5 m=3 n=1 temp=100
+.model d66 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V67 p67 0 DC .3 AC 1
+D67 p67 0 d67 0.5 m=3 n=1 temp=27
+.model d67 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V68 p68 0 DC .3 AC 1
+D68 p68 0 d68 0.5 m=3 n=1 temp=100
+.model d68 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V69 p69 0 DC .3 AC 1
+D69 p69 0 d69 0.5 m=3 n=1 temp=27
+.model d69 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V70 p70 0 DC .3 AC 1
+D70 p70 0 d70 0.5 m=3 n=1 temp=100
+.model d70 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V71 p71 0 DC .3 AC 1
+D71 p71 0 d71 0.5 m=3 n=1 temp=27
+.model d71 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V72 p72 0 DC .3 AC 1
+D72 p72 0 d72 0.5 m=3 n=1 temp=100
+.model d72 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V73 p73 0 DC .3 AC 1
+D73 p73 0 d73 0.5 m=3 n=2 temp=27
+.model d73 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V74 p74 0 DC .3 AC 1
+D74 p74 0 d74 0.5 m=3 n=2 temp=100
+.model d74 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V75 p75 0 DC .3 AC 1
+D75 p75 0 d75 0.5 m=3 n=2 temp=27
+.model d75 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V76 p76 0 DC .3 AC 1
+D76 p76 0 d76 0.5 m=3 n=2 temp=100
+.model d76 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V77 p77 0 DC .3 AC 1
+D77 p77 0 d77 0.5 m=3 n=2 temp=27
+.model d77 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V78 p78 0 DC .3 AC 1
+D78 p78 0 d78 0.5 m=3 n=2 temp=100
+.model d78 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V79 p79 0 DC .3 AC 1
+D79 p79 0 d79 0.5 m=3 n=2 temp=27
+.model d79 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V80 p80 0 DC .3 AC 1
+D80 p80 0 d80 0.5 m=3 n=2 temp=100
+.model d80 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V81 p81 0 DC .3 AC 1
+D81 p81 0 d81 0.5 m=3 n=2 temp=27
+.model d81 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V82 p82 0 DC .3 AC 1
+D82 p82 0 d82 0.5 m=3 n=2 temp=100
+.model d82 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V83 p83 0 DC .3 AC 1
+D83 p83 0 d83 0.5 m=3 n=2 temp=27
+.model d83 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V84 p84 0 DC .3 AC 1
+D84 p84 0 d84 0.5 m=3 n=2 temp=100
+.model d84 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V85 p85 0 DC .3 AC 1
+D85 p85 0 d85 0.5 m=3 n=2 temp=27
+.model d85 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V86 p86 0 DC .3 AC 1
+D86 p86 0 d86 0.5 m=3 n=2 temp=100
+.model d86 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V87 p87 0 DC .3 AC 1
+D87 p87 0 d87 0.5 m=3 n=2 temp=27
+.model d87 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V88 p88 0 DC .3 AC 1
+D88 p88 0 d88 0.5 m=3 n=2 temp=100
+.model d88 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V89 p89 0 DC .3 AC 1
+D89 p89 0 d89 0.5 m=3 n=2 temp=27
+.model d89 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V90 p90 0 DC .3 AC 1
+D90 p90 0 d90 0.5 m=3 n=2 temp=100
+.model d90 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V91 p91 0 DC .3 AC 1
+D91 p91 0 d91 0.5 m=3 n=-2 temp=27
+.model d91 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V92 p92 0 DC .3 AC 1
+D92 p92 0 d92 0.5 m=3 n=-2 temp=100
+.model d92 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V93 p93 0 DC .3 AC 1
+D93 p93 0 d93 0.5 m=3 n=-2 temp=27
+.model d93 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V94 p94 0 DC .3 AC 1
+D94 p94 0 d94 0.5 m=3 n=-2 temp=100
+.model d94 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V95 p95 0 DC .3 AC 1
+D95 p95 0 d95 0.5 m=3 n=-2 temp=27
+.model d95 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V96 p96 0 DC .3 AC 1
+D96 p96 0 d96 0.5 m=3 n=-2 temp=100
+.model d96 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V97 p97 0 DC .3 AC 1
+D97 p97 0 d97 0.5 m=3 n=-2 temp=27
+.model d97 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V98 p98 0 DC .3 AC 1
+D98 p98 0 d98 0.5 m=3 n=-2 temp=100
+.model d98 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V99 p99 0 DC .3 AC 1
+D99 p99 0 d99 0.5 m=3 n=-2 temp=27
+.model d99 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V100 p100 0 DC .3 AC 1
+D100 p100 0 d100 0.5 m=3 n=-2 temp=100
+.model d100 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V101 p101 0 DC .3 AC 1
+D101 p101 0 d101 0.5 m=3 n=-2 temp=27
+.model d101 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V102 p102 0 DC .3 AC 1
+D102 p102 0 d102 0.5 m=3 n=-2 temp=100
+.model d102 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V103 p103 0 DC .3 AC 1
+D103 p103 0 d103 0.5 m=3 n=-2 temp=27
+.model d103 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V104 p104 0 DC .3 AC 1
+D104 p104 0 d104 0.5 m=3 n=-2 temp=100
+.model d104 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V105 p105 0 DC .3 AC 1
+D105 p105 0 d105 0.5 m=3 n=-2 temp=27
+.model d105 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V106 p106 0 DC .3 AC 1
+D106 p106 0 d106 0.5 m=3 n=-2 temp=100
+.model d106 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V107 p107 0 DC .3 AC 1
+D107 p107 0 d107 0.5 m=3 n=-2 temp=27
+.model d107 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V108 p108 0 DC .3 AC 1
+D108 p108 0 d108 0.5 m=3 n=-2 temp=100
+.model d108 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V109 p109 0 DC .3 AC 1
+D109 p109 0 d109 2 m=1 n=1 temp=27
+.model d109 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V110 p110 0 DC .3 AC 1
+D110 p110 0 d110 2 m=1 n=1 temp=100
+.model d110 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V111 p111 0 DC .3 AC 1
+D111 p111 0 d111 2 m=1 n=1 temp=27
+.model d111 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V112 p112 0 DC .3 AC 1
+D112 p112 0 d112 2 m=1 n=1 temp=100
+.model d112 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V113 p113 0 DC .3 AC 1
+D113 p113 0 d113 2 m=1 n=1 temp=27
+.model d113 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V114 p114 0 DC .3 AC 1
+D114 p114 0 d114 2 m=1 n=1 temp=100
+.model d114 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V115 p115 0 DC .3 AC 1
+D115 p115 0 d115 2 m=1 n=1 temp=27
+.model d115 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V116 p116 0 DC .3 AC 1
+D116 p116 0 d116 2 m=1 n=1 temp=100
+.model d116 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V117 p117 0 DC .3 AC 1
+D117 p117 0 d117 2 m=1 n=1 temp=27
+.model d117 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V118 p118 0 DC .3 AC 1
+D118 p118 0 d118 2 m=1 n=1 temp=100
+.model d118 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V119 p119 0 DC .3 AC 1
+D119 p119 0 d119 2 m=1 n=1 temp=27
+.model d119 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V120 p120 0 DC .3 AC 1
+D120 p120 0 d120 2 m=1 n=1 temp=100
+.model d120 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V121 p121 0 DC .3 AC 1
+D121 p121 0 d121 2 m=1 n=1 temp=27
+.model d121 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V122 p122 0 DC .3 AC 1
+D122 p122 0 d122 2 m=1 n=1 temp=100
+.model d122 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V123 p123 0 DC .3 AC 1
+D123 p123 0 d123 2 m=1 n=1 temp=27
+.model d123 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V124 p124 0 DC .3 AC 1
+D124 p124 0 d124 2 m=1 n=1 temp=100
+.model d124 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V125 p125 0 DC .3 AC 1
+D125 p125 0 d125 2 m=1 n=1 temp=27
+.model d125 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V126 p126 0 DC .3 AC 1
+D126 p126 0 d126 2 m=1 n=1 temp=100
+.model d126 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V127 p127 0 DC .3 AC 1
+D127 p127 0 d127 2 m=1 n=2 temp=27
+.model d127 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V128 p128 0 DC .3 AC 1
+D128 p128 0 d128 2 m=1 n=2 temp=100
+.model d128 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V129 p129 0 DC .3 AC 1
+D129 p129 0 d129 2 m=1 n=2 temp=27
+.model d129 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V130 p130 0 DC .3 AC 1
+D130 p130 0 d130 2 m=1 n=2 temp=100
+.model d130 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V131 p131 0 DC .3 AC 1
+D131 p131 0 d131 2 m=1 n=2 temp=27
+.model d131 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V132 p132 0 DC .3 AC 1
+D132 p132 0 d132 2 m=1 n=2 temp=100
+.model d132 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V133 p133 0 DC .3 AC 1
+D133 p133 0 d133 2 m=1 n=2 temp=27
+.model d133 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V134 p134 0 DC .3 AC 1
+D134 p134 0 d134 2 m=1 n=2 temp=100
+.model d134 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V135 p135 0 DC .3 AC 1
+D135 p135 0 d135 2 m=1 n=2 temp=27
+.model d135 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V136 p136 0 DC .3 AC 1
+D136 p136 0 d136 2 m=1 n=2 temp=100
+.model d136 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V137 p137 0 DC .3 AC 1
+D137 p137 0 d137 2 m=1 n=2 temp=27
+.model d137 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V138 p138 0 DC .3 AC 1
+D138 p138 0 d138 2 m=1 n=2 temp=100
+.model d138 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V139 p139 0 DC .3 AC 1
+D139 p139 0 d139 2 m=1 n=2 temp=27
+.model d139 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V140 p140 0 DC .3 AC 1
+D140 p140 0 d140 2 m=1 n=2 temp=100
+.model d140 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V141 p141 0 DC .3 AC 1
+D141 p141 0 d141 2 m=1 n=2 temp=27
+.model d141 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V142 p142 0 DC .3 AC 1
+D142 p142 0 d142 2 m=1 n=2 temp=100
+.model d142 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V143 p143 0 DC .3 AC 1
+D143 p143 0 d143 2 m=1 n=2 temp=27
+.model d143 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V144 p144 0 DC .3 AC 1
+D144 p144 0 d144 2 m=1 n=2 temp=100
+.model d144 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V145 p145 0 DC .3 AC 1
+D145 p145 0 d145 2 m=1 n=-2 temp=27
+.model d145 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V146 p146 0 DC .3 AC 1
+D146 p146 0 d146 2 m=1 n=-2 temp=100
+.model d146 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V147 p147 0 DC .3 AC 1
+D147 p147 0 d147 2 m=1 n=-2 temp=27
+.model d147 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V148 p148 0 DC .3 AC 1
+D148 p148 0 d148 2 m=1 n=-2 temp=100
+.model d148 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V149 p149 0 DC .3 AC 1
+D149 p149 0 d149 2 m=1 n=-2 temp=27
+.model d149 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V150 p150 0 DC .3 AC 1
+D150 p150 0 d150 2 m=1 n=-2 temp=100
+.model d150 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V151 p151 0 DC .3 AC 1
+D151 p151 0 d151 2 m=1 n=-2 temp=27
+.model d151 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V152 p152 0 DC .3 AC 1
+D152 p152 0 d152 2 m=1 n=-2 temp=100
+.model d152 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V153 p153 0 DC .3 AC 1
+D153 p153 0 d153 2 m=1 n=-2 temp=27
+.model d153 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V154 p154 0 DC .3 AC 1
+D154 p154 0 d154 2 m=1 n=-2 temp=100
+.model d154 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V155 p155 0 DC .3 AC 1
+D155 p155 0 d155 2 m=1 n=-2 temp=27
+.model d155 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V156 p156 0 DC .3 AC 1
+D156 p156 0 d156 2 m=1 n=-2 temp=100
+.model d156 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V157 p157 0 DC .3 AC 1
+D157 p157 0 d157 2 m=1 n=-2 temp=27
+.model d157 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V158 p158 0 DC .3 AC 1
+D158 p158 0 d158 2 m=1 n=-2 temp=100
+.model d158 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V159 p159 0 DC .3 AC 1
+D159 p159 0 d159 2 m=1 n=-2 temp=27
+.model d159 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V160 p160 0 DC .3 AC 1
+D160 p160 0 d160 2 m=1 n=-2 temp=100
+.model d160 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V161 p161 0 DC .3 AC 1
+D161 p161 0 d161 2 m=1 n=-2 temp=27
+.model d161 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V162 p162 0 DC .3 AC 1
+D162 p162 0 d162 2 m=1 n=-2 temp=100
+.model d162 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V163 p163 0 DC .3 AC 1
+D163 p163 0 d163 2 m=3 n=1 temp=27
+.model d163 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V164 p164 0 DC .3 AC 1
+D164 p164 0 d164 2 m=3 n=1 temp=100
+.model d164 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V165 p165 0 DC .3 AC 1
+D165 p165 0 d165 2 m=3 n=1 temp=27
+.model d165 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V166 p166 0 DC .3 AC 1
+D166 p166 0 d166 2 m=3 n=1 temp=100
+.model d166 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V167 p167 0 DC .3 AC 1
+D167 p167 0 d167 2 m=3 n=1 temp=27
+.model d167 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V168 p168 0 DC .3 AC 1
+D168 p168 0 d168 2 m=3 n=1 temp=100
+.model d168 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V169 p169 0 DC .3 AC 1
+D169 p169 0 d169 2 m=3 n=1 temp=27
+.model d169 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V170 p170 0 DC .3 AC 1
+D170 p170 0 d170 2 m=3 n=1 temp=100
+.model d170 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V171 p171 0 DC .3 AC 1
+D171 p171 0 d171 2 m=3 n=1 temp=27
+.model d171 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V172 p172 0 DC .3 AC 1
+D172 p172 0 d172 2 m=3 n=1 temp=100
+.model d172 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V173 p173 0 DC .3 AC 1
+D173 p173 0 d173 2 m=3 n=1 temp=27
+.model d173 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V174 p174 0 DC .3 AC 1
+D174 p174 0 d174 2 m=3 n=1 temp=100
+.model d174 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V175 p175 0 DC .3 AC 1
+D175 p175 0 d175 2 m=3 n=1 temp=27
+.model d175 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V176 p176 0 DC .3 AC 1
+D176 p176 0 d176 2 m=3 n=1 temp=100
+.model d176 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V177 p177 0 DC .3 AC 1
+D177 p177 0 d177 2 m=3 n=1 temp=27
+.model d177 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V178 p178 0 DC .3 AC 1
+D178 p178 0 d178 2 m=3 n=1 temp=100
+.model d178 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V179 p179 0 DC .3 AC 1
+D179 p179 0 d179 2 m=3 n=1 temp=27
+.model d179 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V180 p180 0 DC .3 AC 1
+D180 p180 0 d180 2 m=3 n=1 temp=100
+.model d180 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V181 p181 0 DC .3 AC 1
+D181 p181 0 d181 2 m=3 n=2 temp=27
+.model d181 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V182 p182 0 DC .3 AC 1
+D182 p182 0 d182 2 m=3 n=2 temp=100
+.model d182 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V183 p183 0 DC .3 AC 1
+D183 p183 0 d183 2 m=3 n=2 temp=27
+.model d183 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V184 p184 0 DC .3 AC 1
+D184 p184 0 d184 2 m=3 n=2 temp=100
+.model d184 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V185 p185 0 DC .3 AC 1
+D185 p185 0 d185 2 m=3 n=2 temp=27
+.model d185 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V186 p186 0 DC .3 AC 1
+D186 p186 0 d186 2 m=3 n=2 temp=100
+.model d186 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V187 p187 0 DC .3 AC 1
+D187 p187 0 d187 2 m=3 n=2 temp=27
+.model d187 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V188 p188 0 DC .3 AC 1
+D188 p188 0 d188 2 m=3 n=2 temp=100
+.model d188 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V189 p189 0 DC .3 AC 1
+D189 p189 0 d189 2 m=3 n=2 temp=27
+.model d189 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V190 p190 0 DC .3 AC 1
+D190 p190 0 d190 2 m=3 n=2 temp=100
+.model d190 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V191 p191 0 DC .3 AC 1
+D191 p191 0 d191 2 m=3 n=2 temp=27
+.model d191 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V192 p192 0 DC .3 AC 1
+D192 p192 0 d192 2 m=3 n=2 temp=100
+.model d192 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V193 p193 0 DC .3 AC 1
+D193 p193 0 d193 2 m=3 n=2 temp=27
+.model d193 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V194 p194 0 DC .3 AC 1
+D194 p194 0 d194 2 m=3 n=2 temp=100
+.model d194 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V195 p195 0 DC .3 AC 1
+D195 p195 0 d195 2 m=3 n=2 temp=27
+.model d195 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V196 p196 0 DC .3 AC 1
+D196 p196 0 d196 2 m=3 n=2 temp=100
+.model d196 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V197 p197 0 DC .3 AC 1
+D197 p197 0 d197 2 m=3 n=2 temp=27
+.model d197 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V198 p198 0 DC .3 AC 1
+D198 p198 0 d198 2 m=3 n=2 temp=100
+.model d198 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V199 p199 0 DC .3 AC 1
+D199 p199 0 d199 2 m=3 n=-2 temp=27
+.model d199 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V200 p200 0 DC .3 AC 1
+D200 p200 0 d200 2 m=3 n=-2 temp=100
+.model d200 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V201 p201 0 DC .3 AC 1
+D201 p201 0 d201 2 m=3 n=-2 temp=27
+.model d201 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V202 p202 0 DC .3 AC 1
+D202 p202 0 d202 2 m=3 n=-2 temp=100
+.model d202 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V203 p203 0 DC .3 AC 1
+D203 p203 0 d203 2 m=3 n=-2 temp=27
+.model d203 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V204 p204 0 DC .3 AC 1
+D204 p204 0 d204 2 m=3 n=-2 temp=100
+.model d204 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0.1 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V205 p205 0 DC .3 AC 1
+D205 p205 0 d205 2 m=3 n=-2 temp=27
+.model d205 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V206 p206 0 DC .3 AC 1
+D206 p206 0 d206 2 m=3 n=-2 temp=100
+.model d206 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V207 p207 0 DC .3 AC 1
+D207 p207 0 d207 2 m=3 n=-2 temp=27
+.model d207 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V208 p208 0 DC .3 AC 1
+D208 p208 0 d208 2 m=3 n=-2 temp=100
+.model d208 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V209 p209 0 DC .3 AC 1
+D209 p209 0 d209 2 m=3 n=-2 temp=27
+.model d209 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V210 p210 0 DC .3 AC 1
+D210 p210 0 d210 2 m=3 n=-2 temp=100
+.model d210 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=0 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V211 p211 0 DC .3 AC 1
+D211 p211 0 d211 2 m=3 n=-2 temp=27
+.model d211 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V212 p212 0 DC .3 AC 1
+D212 p212 0 d212 2 m=3 n=-2 temp=100
+.model d212 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=0 Ns=2 Perim=2 Rsw=0)
+V213 p213 0 DC .3 AC 1
+D213 p213 0 d213 2 m=3 n=-2 temp=27
+.model d213 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V214 p214 0 DC .3 AC 1
+D214 p214 0 d214 2 m=3 n=-2 temp=100
+.model d214 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0)
+V215 p215 0 DC .3 AC 1
+D215 p215 0 d215 2 m=3 n=-2 temp=27
+.model d215 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+V216 p216 0 DC .3 AC 1
+D216 p216 0 d216 2 m=3 n=-2 temp=100
+.model d216 D(Is=1e-30 N=1.5 Tt=5n Vp=.5 Rs=1e-06 Trs1=0.01 Isw=1e-30 Ns=2 Perim=2 Rsw=0.2)
+.options gmin=.001 reltol=1e-9 abstol=1e-15 vntol=1e-12 plotwinsize=0 numdgt=15
+.ac list 1k 1Meg 100Meg 1Gig
+.save I(V1) I(V2) I(V3) I(V4) I(V5) I(V6) I(V7) I(V8) I(V9) I(V10) I(V11) I(V12) I(V13) I(V14) I(V15) I(V16) I(V17) I(V18) I(V19) I(V20) I(V21) I(V22) I(V23) I(V24) I(V25) I(V26) I(V27) I(V28) I(V29) I(V30) I(V31) I(V32) I(V33) I(V34) I(V35) I(V36) I(V37) I(V38) I(V39) I(V40) I(V41) I(V42) I(V43) I(V44) I(V45) I(V46) I(V47) I(V48) I(V49) I(V50) I(V51) I(V52) I(V53) I(V54) I(V55) I(V56) I(V57) I(V58) I(V59) I(V60) I(V61) I(V62) I(V63) I(V64) I(V65) I(V66) I(V67) I(V68) I(V69) I(V70) I(V71) I(V72) I(V73) I(V74) I(V75) I(V76) I(V77) I(V78) I(V79) I(V80) I(V81) I(V82) I(V83) I(V84) I(V85) I(V86) I(V87) I(V88) I(V89) I(V90) I(V91) I(V92) I(V93) I(V94) I(V95) I(V96) I(V97) I(V98) I(V99) I(V100) I(V101) I(V102) I(V103) I(V104) I(V105) I(V106) I(V107) I(V108) I(V109) I(V110) I(V111) I(V112) I(V113) I(V114) I(V115) I(V116) I(V117) I(V118) I(V119) I(V120) I(V121) I(V122) I(V123) I(V124) I(V125) I(V126) I(V127) I(V128) I(V129) I(V130) I(V131) I(V132) I(V133) I(V134) I(V135) I(V136) I(V137) I(V138) I(V139) I(V140) I(V141) I(V142) I(V143) I(V144) I(V145) I(V146) I(V147) I(V148) I(V149) I(V150) I(V151) I(V152) I(V153) I(V154) I(V155) I(V156) I(V157) I(V158) I(V159) I(V160) I(V161) I(V162) I(V163) I(V164) I(V165) I(V166) I(V167) I(V168) I(V169) I(V170) I(V171) I(V172) I(V173) I(V174) I(V175) I(V176) I(V177) I(V178) I(V179) I(V180) I(V181) I(V182) I(V183) I(V184) I(V185) I(V186) I(V187) I(V188) I(V189) I(V190) I(V191) I(V192) I(V193) I(V194) I(V195) I(V196) I(V197) I(V198) I(V199) I(V200) I(V201) I(V202) I(V203) I(V204) I(V205) I(V206) I(V207) I(V208) I(V209) I(V210) I(V211) I(V212) I(V213) I(V214) I(V215) I(V216)
+.end
