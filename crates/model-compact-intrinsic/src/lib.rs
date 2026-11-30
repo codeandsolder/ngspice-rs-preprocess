@@ -6,6 +6,7 @@
 
 pub mod bsim3v33;
 mod bsim4_occurrence;
+mod bsim4_size;
 mod catalog;
 mod defaults;
 mod differential;
@@ -17,6 +18,10 @@ pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
+};
+pub use bsim4_size::{
+    Bsim4AxisCorrections, Bsim4BinCoordinates, Bsim4BinUnit, Bsim4EffectiveSize,
+    Bsim4SizeCoefficient, Bsim4SizeModel, Bsim4SizeTerms,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use legacy_bsim::{
@@ -30,8 +35,8 @@ pub use legacy_bsim::{
 pub use mos_junction::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3JunctionTemperature,
     Bsim3KneeReference, Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent,
-    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision,
-    Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Tunneling, ForwardKnee,
+    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeDiffusion,
+    Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Revision, Bsim4Tunneling, ForwardKnee,
     MosBottomDensity, MosBottomMeasure, MosDepletionComponent, MosDepletionPoint,
     MosDepletionShape, MosDepletionTemperatureCoefficients, MosDepletionThermalLaw,
     MosDiffusionDimensions, MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal,
