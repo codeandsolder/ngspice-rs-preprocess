@@ -1,9 +1,12 @@
 //! Source-scoped QSPICE plaintext normalization. No compiled device execution.
 mod analysis;
 mod bindings;
+/// Source-only specialized built-in device declarations.
+pub mod builtin_device;
 /// Source-only declarations and unresolved module dependency metadata.
 pub mod external_module;
 mod numeric;
+mod source_declarations;
 mod sources;
 use crate::{
     lexical::{Edit, Statement, apply_budgeted_edits, remove_spans, statements, tokens},
@@ -597,6 +600,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             .origin(line)
             .context("missing QSPICE source location")?;
         external_module::reject_unqualified(&statement, origin, budget)?;
+        builtin_device::reject_unqualified(&statement, origin, budget)?;
         numeric::rewrite(&statement, origin, &declarations, &mut numeric_edits)?;
     }
     let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
@@ -661,4 +665,11 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
         }),
         waveforms,
     })
+}
+
+/// Non-ASCII devices with neither an external-module nor a built-in source layout.
+pub(crate) fn unqualified_special_designator(text: &[u8]) -> bool {
+    text.first().is_some_and(|byte| !byte.is_ascii())
+        && !external_module::is_declaration(text)
+        && !builtin_device::is_declaration(text)
 }

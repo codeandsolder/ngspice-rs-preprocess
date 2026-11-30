@@ -121,7 +121,7 @@ fn explicit_utf8_and_unqualified_existing_module() -> Result<()> {
         declaration.inputs.first().context("missing input")?.node,
         "entrée"
     );
-    assert!(declaration.outputs.is_empty());
+    assert_eq!(declaration.outputs, []);
     assert_eq!(declaration.module_reference, "probe.dll");
     let error = prepare_library(&path)
         .err()
