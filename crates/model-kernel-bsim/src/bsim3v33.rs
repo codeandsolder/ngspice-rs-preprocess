@@ -70,36 +70,47 @@ fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
     Error::Domain(error.to_string())
 }
 
-fn physical_taylor(
-    prepared: &Bsim3V33Prepared,
-    voltage: &[Series; 4],
-    deficit: Option<&Series>,
-    guards: &mut GuardRecorder<'_>,
-) -> Result<model_compact_intrinsic::bsim3v33::NqsPoint<Series>> {
-    if let Some(deficit) = deficit {
-        prepared
-            .physical
-            .nqs_taylor(voltage, deficit, prepared.gmin, guards)
-            .map_err(|error| physical_error(&error))
-    } else {
-        let terminal = prepared
-            .physical
-            .terminal_taylor(voltage, prepared.gmin, guards)
-            .map_err(|error| physical_error(&error))?;
-        let storage = terminal
-            .storage
-            .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
-        let pad = |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
-        let pad_matrix = |v: [[Series; 4]; 4]| {
-            std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
-        };
-        Ok(model_compact_intrinsic::bsim3v33::NqsPoint {
-            current: pad(terminal.current),
-            charge: pad(storage.charge),
-            conductance: pad_matrix(terminal.conductance),
-            capacitance: pad_matrix(storage.capacitance),
-        })
+// Borrow the already evaluated germ rather than introduce another by-value
+// return frame around the large constitutive series in a debug build.
+fn stamp_taylor_output(
+    out: &mut TaylorPoint<'_>,
+    rows: &[usize],
+    width: usize,
+    order: usize,
+    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
+    series: &[(usize, usize, Series, f64); 2],
+) -> Result<()> {
+    out.current.fill(0.);
+    out.conductance.fill(0.);
+    out.charge.fill(0.);
+    out.capacitance.fill(0.);
+    for degree in 0..=order {
+        let row_offset = degree * width;
+        let matrix_offset = row_offset * width;
+        let current = &mut out.current[row_offset..row_offset + width];
+        let charge = &mut out.charge[row_offset..row_offset + width];
+        let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
+        let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
+        for (i, &row) in rows.iter().enumerate() {
+            current[row] = physical.current[i].coefficient(degree);
+            charge[row] = physical.charge[i].coefficient(degree);
+            for (j, &column) in rows.iter().enumerate() {
+                conductance[row * width + column] = physical.conductance[i][j].coefficient(degree);
+                capacitance[row * width + column] = physical.capacitance[i][j].coefficient(degree);
+            }
+        }
+        for &(external, inner, ref value, g) in series {
+            branch(
+                current,
+                conductance,
+                external,
+                inner,
+                value.coefficient(degree),
+                if degree == 0 { g } else { 0. },
+            );
+        }
     }
+    Ok(())
 }
 
 fn layout_for(physical: &PreparedInstance) -> Layout {
@@ -408,10 +419,36 @@ impl Kernel for Bsim3V33Kernel {
             input.coordinate(width, bulk)?,
         ];
         let mut guards = GuardRecorder::new(out.guards);
-        let state = deficit
-            .map(|row| input.coordinate(width, row))
-            .transpose()?;
-        let physical = physical_taylor(prepared, &voltage, state.as_ref(), &mut guards)?;
+        let physical = if let Some(deficit) = deficit {
+            prepared
+                .physical
+                .nqs_taylor(
+                    &voltage,
+                    &input.coordinate(width, deficit)?,
+                    prepared.gmin,
+                    &mut guards,
+                )
+                .map_err(|error| physical_error(&error))?
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
+                .map_err(|error| physical_error(&error))?;
+            let storage = terminal
+                .storage
+                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+            let pad =
+                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
+            let pad_matrix = |v: [[Series; 4]; 4]| {
+                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
+            };
+            model_compact_intrinsic::bsim3v33::NqsPoint {
+                current: pad(terminal.current),
+                charge: pad(storage.charge),
+                conductance: pad_matrix(terminal.conductance),
+                capacitance: pad_matrix(storage.capacitance),
+            }
+        };
         let vectors = width * (input.order + 1);
         let matrices = vectors * width;
         if out.current.len() != vectors
@@ -435,39 +472,7 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        out.current.fill(0.);
-        out.conductance.fill(0.);
-        out.charge.fill(0.);
-        out.capacitance.fill(0.);
-        for degree in 0..=input.order {
-            let row_offset = degree * width;
-            let matrix_offset = row_offset * width;
-            let current = &mut out.current[row_offset..row_offset + width];
-            let charge = &mut out.charge[row_offset..row_offset + width];
-            let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
-            let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
-            for (i, &row) in rows.iter().enumerate() {
-                current[row] = physical.current[i].coefficient(degree);
-                charge[row] = physical.charge[i].coefficient(degree);
-                for (j, &column) in rows.iter().enumerate() {
-                    conductance[row * width + column] =
-                        physical.conductance[i][j].coefficient(degree);
-                    capacitance[row * width + column] =
-                        physical.capacitance[i][j].coefficient(degree);
-                }
-            }
-            for (external, inner, value, g) in series {
-                branch(
-                    current,
-                    conductance,
-                    external,
-                    inner,
-                    value.coefficient(degree),
-                    if degree == 0 { g } else { 0. },
-                );
-            }
-        }
-        Ok(())
+        stamp_taylor_output(out, rows, width, input.order, &physical, &series)
     }
 
     fn evaluate_noise(
