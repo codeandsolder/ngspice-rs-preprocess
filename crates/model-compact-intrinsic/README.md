@@ -169,9 +169,28 @@ Jacobian is reusable by terminal-current and charge laws. CORSRD=2 applies
 physical RD attenuation before STI and preserves the continuous zero-drain
 conductance; external prime-node modes remain explicit circuit topology.
 
-Depletion-mode surface potentials, final terminal assembly (substrate,
-gate/leakage/overlap, dynamic charge and noise), and complete artifact
-integration remain separate work.
+Intrinsic QS terminal charges use the metallurgical channel area and
+conservative charge partition. Enhancement impact ionization and its
+bulk-potential correction use the converged intrinsic state without
+feeding the correction back into the native resistance iteration.
+Factored bulk-moment ratios retain small impact-induced currents.
+
+The frozen leakage laws include gate-to-channel tunneling, gate/source and
+gate/drain overlap tunneling, gate/body current and gate-induced junction
+leakage (GIDL/GISL). They preserve independent enable flags, source-unit
+binning, thermal barrier coefficients, the native exponential cutoff
+and reverse-junction cubic weighting. The mathematical derivative of the
+actual GIDL field exponent is retained for non-unit GIDL7. All six laws
+can be evaluated at independently supplied local states (including native
+depletion-state observations); the enhancement composition transforms
+their Jacobians through the converged intrinsic resistance map. Eight
+cards contribute 6,336 native value/direct-overlap derivative comparisons,
+2,772 composed enhancement current values and 1,512 independent coupled
+derivatives.
+
+Depletion-mode surface potentials, final terminal assembly (including
+body extrapolation, orientation, overlap and dynamic charge, and noise),
+and complete artifact integration remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 

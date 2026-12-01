@@ -201,3 +201,26 @@ The IBPC moment precision fixture separately contains dimensionless source
 chi, drop, direct high-precision moment-ratio difference and its two
 coordinate derivatives. Direct subtraction at 180 decimal digits provides
 independent reference values, including drops below binary64 resolution.
+
+
+### Gate tunneling and induced junction leakage
+
+Observe the original evaluator immediately before the end-of-PART-2
+label. The row contains normalized internal VBS/VDS/VGS, Vzadd and its
+drain derivative, no-inversion flag, surface zone, source inversion
+overdrive, channel-average inversion density, longitudinal field, symmetric
+source potential, threshold reduction, poly depletion, sum of short-channel
+and pocket threshold corrections, corrected inverse oxide capacitance,
+six leakage currents (Igate, Igs, Igd, Igb, Igidl, Igisl), their 18 internal
+body/drain/gate derivatives, and the original normalized external
+VBS/VDS/VGS and orientation (+1 normal, -1 reverse).
+
+Eight independent cards cover disabled, separately enabled and jointly
+enabled laws, non-unit GIDL7, binning, multiple fingers, different
+temperatures, PMOS quantum/reciprocal electrostatics, implicit asymmetric
+series resistance, and depletion-mode local state. Direct overlap
+derivatives are compared to native values; the other coupled derivatives
+are independently finite-differenced. Native GIDL7 != 1 Jacobian is not
+used as the mathematical derivative oracle: the original C expression
+omits the exponent factor. The local depletion witness does not imply
+a complete depletion-channel solution.

@@ -37,6 +37,8 @@ pub struct HiSim2EnhancementPoint {
     pub poly_depletion: HiSim2BiasDifferential,
     /// Total threshold reduction.
     pub threshold_reduction: HiSim2BiasDifferential,
+    /// Combined short-channel and pocket threshold reduction.
+    pub short_pocket_reduction: HiSim2BiasDifferential,
     /// Operating-point threshold.
     pub threshold: HiSim2BiasDifferential,
     /// Effective gate voltage with threshold and poly corrections.
@@ -95,6 +97,7 @@ struct BiasState {
 #[derive(Clone, Copy)]
 struct Trial {
     reduction: D,
+    short_pocket: D,
     threshold: D,
     effective_gate: D,
     effective_drain: D,
@@ -192,6 +195,11 @@ impl HiSim2Enhancement {
             threshold.reduction.partials,
             inputs,
         );
+        let short_pocket = compose(
+            threshold.short_channel.value,
+            threshold.short_channel.partials,
+            inputs,
+        ) + compose(threshold.pocket.value, threshold.pocket.partials, inputs);
         let threshold = compose(
             threshold.threshold.value,
             threshold.threshold.partials,
@@ -217,6 +225,7 @@ impl HiSim2Enhancement {
         let symmetric = self.symmetric_surface(source, difference, bias.drain);
         if ![
             reduction,
+            short_pocket,
             threshold,
             effective_gate,
             effective_drain,
@@ -234,6 +243,7 @@ impl HiSim2Enhancement {
         }
         Ok(Trial {
             reduction,
+            short_pocket,
             threshold,
             effective_gate,
             effective_drain,
@@ -320,6 +330,7 @@ impl HiSim2Enhancement {
             gate: bias.oxide,
             poly_depletion: bias.poly,
             threshold_reduction: collapse(trial.reduction, feedback),
+            short_pocket_reduction: collapse(trial.short_pocket, feedback),
             threshold: collapse(trial.threshold, feedback),
             effective_gate: collapse(trial.effective_gate, feedback),
             effective_drain: collapse(trial.effective_drain, feedback),

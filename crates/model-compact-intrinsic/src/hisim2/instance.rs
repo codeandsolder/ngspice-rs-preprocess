@@ -9,9 +9,10 @@ use super::{
     conduction::{HiSim2Conduction, prepare_conduction},
     coupled::HiSim2Enhancement,
     electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
-    impact::{HiSim2ImpactIonization, prepare_impact},
+    impact::HiSim2ImpactIonization,
     integer,
     junction::{HiSim2Junction, prepare_junctions},
+    leakage::{AuxiliaryCurrents, HiSim2Leakage, prepare_auxiliary_currents},
     poisson::{HiSim2ChannelPoisson, prepare_poisson},
     post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
@@ -78,7 +79,7 @@ pub struct PreparedHiSim2Instance {
     charge: Option<HiSim2ChannelCharge>,
     conduction: Option<HiSim2Conduction>,
     sti: Option<HiSim2Sti>,
-    impact: Option<HiSim2ImpactIonization>,
+    auxiliary_currents: AuxiliaryCurrents,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -224,7 +225,13 @@ impl PreparedHiSim2Instance {
     /// Optional enhancement-mode impact-ionization and bulk-potential correction law.
     #[must_use = "impact ionization contributes to substrate and channel currents"]
     pub const fn impact(&self) -> Option<HiSim2ImpactIonization> {
-        self.impact
+        self.auxiliary_currents.impact
+    }
+
+    /// Frozen gate and gate-induced junction leakage laws.
+    #[must_use = "leakage currents contribute to the terminal residuals"]
+    pub const fn leakage(&self) -> HiSim2Leakage {
+        self.auxiliary_currents.leakage
     }
 
     /// Integrate intrinsic quasi-static channel charges over the metallurgical area.
@@ -650,14 +657,15 @@ pub fn prepare_hisim2_instance(
         &temperature,
         occurrence_real(&parameters, "nf")?,
     )?;
-    let impact = prepare_impact(
+    let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
+    let auxiliary_currents = prepare_auxiliary_currents(
         model.parameters(),
         &binned,
         &channel,
         geometry,
         &temperature,
+        threshold.flatband(),
     )?;
-    let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -673,7 +681,7 @@ pub fn prepare_hisim2_instance(
         charge,
         conduction,
         sti,
-        impact,
+        auxiliary_currents,
         poly,
         drain,
         threshold,

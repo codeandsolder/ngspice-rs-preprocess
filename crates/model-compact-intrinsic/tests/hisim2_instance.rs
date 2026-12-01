@@ -2138,3 +2138,188 @@ fn impact_coupled_bias_derivatives() -> TestResult {
     println!("{comparisons} coupled impact derivatives, maximum scaled error {max_error:e}");
     Ok(())
 }
+
+fn leakage_fields(
+    point: model_compact_intrinsic::HiSim2LeakagePoint,
+) -> [model_compact_intrinsic::HiSim2BiasDifferential; 6] {
+    [
+        point.channel_gate,
+        point.source_gate,
+        point.drain_gate,
+        point.body_gate,
+        point.drain_body,
+        point.source_body,
+    ]
+}
+
+#[test]
+fn native_gate_tunneling_and_induced_leakage() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2BiasDifferential, HiSim2EnhancementInput, HiSim2LeakageInput, HiSim2SymmetryAddition,
+    };
+    let mut comparisons = 0;
+    let mut errors = [0_f64; 6];
+    let mut coupled_comparisons = 0;
+    let mut coupled_errors = [0_f64; 6];
+    for fixture in [
+        include_str!("fixtures/hisim2/leakage_plain.txt"),
+        include_str!("fixtures/hisim2/leakage_disabled.txt"),
+        include_str!("fixtures/hisim2/leakage_gate_only.txt"),
+        include_str!("fixtures/hisim2/leakage_induced_only.txt"),
+        include_str!("fixtures/hisim2/leakage_nonunit.txt"),
+        include_str!("fixtures/hisim2/leakage_quantum_pmos.txt"),
+        include_str!("fixtures/hisim2/leakage_series.txt"),
+        include_str!("fixtures/hisim2/leakage_depletion.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 43);
+            let d = |value| HiSim2BiasDifferential {
+                value,
+                gradient: [0.; 3],
+            };
+            let point = instance.leakage().evaluate(&HiSim2LeakageInput {
+                bias: HiSim2EnhancementInput {
+                    bias: [v[0], v[1], v[2]],
+                    symmetry: HiSim2SymmetryAddition {
+                        voltage: v[3],
+                        drain_slope: v[4],
+                        body_slope: 0.,
+                    },
+                },
+                channel_active: v[5] == 0.,
+                inversion_overdrive: v[7],
+                inversion_charge: d(v[8]),
+                longitudinal_field: d(v[9]),
+                symmetric_surface: d(v[10]),
+                threshold_reduction: d(v[11]),
+                poly_depletion: d(v[12]),
+                short_pocket_reduction: d(v[13]),
+                inverse_oxide: d(v[14]),
+            })?;
+            let fields = leakage_fields(point);
+            for (i, (a, &b)) in fields.iter().zip(&v[15..21]).enumerate() {
+                let error = (a.value - b).abs();
+                errors[i] = errors[i].max(error);
+                assert!(
+                    error <= 5e-9 * a.value.abs().max(b.abs()) + 1e-32,
+                    "leakage {i}: {:e} != {b:e}, {line}",
+                    a.value
+                );
+                comparisons += 1;
+            }
+            if let Some(channel) = instance.enhancement_channel() {
+                let state = channel.evaluate(model_compact_intrinsic::HiSim2ChannelInput {
+                    body: instance.bias().confine_body(v[39])?,
+                    drain_v: v[40],
+                    gate_v: v[41],
+                    orientation: if v[42] > 0. {
+                        model_compact_intrinsic::HiSim2Orientation::Normal
+                    } else {
+                        model_compact_intrinsic::HiSim2Orientation::Reverse
+                    },
+                })?;
+                let coupled = leakage_fields(instance.leakage().evaluate_channel(&state)?);
+                for (i, (a, &b)) in coupled.iter().zip(&v[15..21]).enumerate() {
+                    let error = (a.value - b).abs();
+                    coupled_errors[i] = coupled_errors[i].max(error);
+                    assert!(
+                        error <= 2e-7 * a.value.abs().max(b.abs()) + 1e-30,
+                        "coupled leakage {i}: {:e} != {b:e}, {line}",
+                        a.value
+                    );
+                    coupled_comparisons += 1;
+                }
+            }
+            // Direct overlap terms depend only on the local gate/diffusion
+            // voltages, so the native derivatives are independent witnesses.
+            for i in [1, 2] {
+                for (a, &b) in fields[i].gradient.iter().zip(&v[21 + 3 * i..24 + 3 * i]) {
+                    assert!(
+                        (*a - b).abs() <= 2e-12 * a.abs().max(b.abs()) + 1e-32,
+                        "overlap derivative {i}: {a:e} != {b:e}: {line}"
+                    );
+                    comparisons += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "{comparisons} native leakage and direct-overlap derivative comparisons; max absolute current errors {errors:?}"
+    );
+    println!(
+        "{coupled_comparisons} end-to-end native leakage values; maximum absolute errors {coupled_errors:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn coupled_leakage_derivatives() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation};
+    let mut comparisons = 0;
+    let mut max_error = 0_f64;
+    for fixture in [
+        include_str!("fixtures/hisim2/leakage_plain.txt"),
+        include_str!("fixtures/hisim2/leakage_gate_only.txt"),
+        include_str!("fixtures/hisim2/leakage_induced_only.txt"),
+        include_str!("fixtures/hisim2/leakage_nonunit.txt"),
+        include_str!("fixtures/hisim2/leakage_quantum_pmos.txt"),
+        include_str!("fixtures/hisim2/leakage_series.txt"),
+    ] {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let channel = instance.enhancement_channel().unwrap();
+        let leakage = instance.leakage();
+        for orientation in [HiSim2Orientation::Normal, HiSim2Orientation::Reverse] {
+            let eval = |bias: [f64; 3]| -> Result<_, ModelError> {
+                let state = channel.evaluate(HiSim2ChannelInput {
+                    body: instance.bias().confine_body(bias[0])?,
+                    drain_v: bias[1],
+                    gate_v: bias[2],
+                    orientation,
+                })?;
+                Ok(leakage_fields(leakage.evaluate_channel(&state)?))
+            };
+            for bias in [
+                [-0.3, 0.07, -0.6],
+                [-0.3, 0.5, 1.7],
+                [0.0, 0.4, 1.],
+                [0.0, 1.5, 2.5],
+                [-0.6, 4., 5.],
+                [-0.8, 2., -2.],
+                [-0.1, 0.2, -0.3],
+            ] {
+                let actual = eval(bias)?;
+                for i in 0..3 {
+                    let step = 1e-7 * bias[i].abs().max(0.01);
+                    let mut plus = bias;
+                    let mut minus = bias;
+                    plus[i] += step;
+                    minus[i] -= step;
+                    let hi = eval(plus)?;
+                    let lo = eval(minus)?;
+                    for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                        let slope = (hi.value - lo.value) / (2. * step);
+                        let scale = field.gradient[i]
+                            .abs()
+                            .max(field.value.abs() / bias[i].abs().max(0.01))
+                            .max(1e-280);
+                        let error = (slope - field.gradient[i]).abs() / scale;
+                        max_error = max_error.max(error);
+                        assert!(
+                            error <= 2e-5,
+                            "leakage derivative {j}:{i} {bias:?} {orientation:?}: {slope:e} != {:e}; {error:e}",
+                            field.gradient[i]
+                        );
+                        comparisons += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{comparisons} coupled leakage derivatives, maximum scaled error {max_error:e}");
+    Ok(())
+}

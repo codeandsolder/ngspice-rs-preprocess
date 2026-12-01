@@ -28,6 +28,8 @@ pub use impact::{HiSim2ImpactInput, HiSim2ImpactIonization, HiSim2ImpactPoint};
 mod instance;
 mod junction;
 pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};
+mod leakage;
+pub use leakage::{HiSim2Leakage, HiSim2LeakageInput, HiSim2LeakagePoint};
 mod poisson;
 pub use poisson::{
     HiSim2ChannelPoisson, HiSim2PoissonInput, HiSim2SurfacePoint, HiSim2SurfaceZone,
