@@ -161,9 +161,11 @@ fn reference(dir: &Path, circuit: &str, control: &str) -> Result<Vec<Vec<f64>>> 
     let source = dir.join("source.cir");
     fs::write(&source, circuit)?;
     let bundle = prepare_file(&source, InputFormat::QspiceDeck, Vec::new())?;
-    let deck = std::str::from_utf8(&bundle.primary.bytes)?
-        .strip_suffix(".end\n")
-        .context("missing end")?;
+    native_reference(dir, std::str::from_utf8(&bundle.primary.bytes)?, control)
+}
+
+fn native_reference(dir: &Path, deck: &str, control: &str) -> Result<Vec<Vec<f64>>> {
+    let deck = deck.strip_suffix(".end\n").context("missing end")?;
     fs::write(
         dir.join("reference.cir"),
         format!(
@@ -212,9 +214,13 @@ fn explicit_global_ideal_inductor_damping_preserves_scope_and_options() -> Resul
         text.contains("GMIN=1n") && text.contains("Lw a b {Lval}"),
         "{text}"
     );
-    let rows = reference(
+    // The prepared winding carries an independent bias-only resistance;
+    // ngspice has no such coefficient. This explicit native circuit is the
+    // independent AC witness (zero DC drive) rather than an ABI parser test.
+    ensure!(text.contains("pn_bias_rseries_gmin=1"), "{text}");
+    let rows = native_reference(
         dir.path(),
-        "Title\n.lib coil.lib\nV1 a 0 AC 1\nX1 a b coil Lval=2m\nR1 b 0 10\n.option GMIN=1n\n+ LFT=0\n.ac lin 3 100 300\n.end\n",
+        "Title\nV1 a 0 AC 1\nLw a b 2m\nR1 b 0 10\n.option GMIN=1n\n.ac lin 3 100 300\n.end\n",
         "run\nwrdata witness.dat v(b)",
     )?;
     assert_eq!(rows.len(), 3);
@@ -1352,5 +1358,81 @@ fn nonpositive_capacitor_copies_are_removed_and_noisy_is_not_a_noise_selector() 
     assert_eq!(value("C2 ", "pn_noiseless", 1.)?, 1.);
     assert_eq!(value("L1 ", "pn_noiseless", 1.)?, 1.);
     ensure!(!text.to_ascii_lowercase().contains("noisy"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn bias_resistance_uses_resolved_series_loss_and_independent_noise_sites() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param loss=0 winding=1m quality=20 shunt=113 freq=1k\nL1 a 0 1m Rpar=0\nL2 b 0 1m Rser=loss Rpar=0\nL3 c 0 1m Rser=0 Rpar=0 IC=.1\nL4 d 0 {winding} Rser=loss Rpar=shunt Qser=quality Frequency=freq\nL5 e 0 1m Rser=-1p Rpar=0\nL6 f 0 1m\nC1 g 0 1u Rser=loss Rpar=-113\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, overrides: &[(usize, &str, f64)]| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing card")?;
+        let fields = statement_token_spans(card)?;
+        let Some(index) = fields.iter().position(|span| &card[span.clone()] == key) else {
+            return Ok(0.);
+        };
+        library.evaluate_scalar(0, &card[fields[index + 2].clone()], overrides)
+    };
+    let bias = "pn_bias_rseries_gmin";
+    for (name, expected) in [
+        ("L1 ", 1.),
+        ("L2 ", 1.),
+        ("L3 ", 0.),
+        ("L5 ", 0.),
+        ("L6 ", 1.),
+        ("C1 ", 0.),
+    ] {
+        assert_eq!(value(name, bias, &[])?, expected);
+    }
+    for loss in [-1e-15, 0., 1e-15] {
+        assert_eq!(
+            value("L2 ", bias, &[(0, "loss", loss)])?,
+            if loss == 0. { 1. } else { 0. }
+        );
+    }
+    for (winding, shunt, loss) in [
+        (0., 113., 1.),
+        (1e-3, 113., 0.),
+        (1e-3, 1., 0.),
+        (1e-3, 1., 17.),
+    ] {
+        let overrides = [
+            (0, "winding", winding),
+            (0, "shunt", shunt),
+            (0, "loss", loss),
+        ];
+        let series = value("L4 ", "pn_rseries", &overrides)?;
+        assert_eq!(
+            value("L4 ", bias, &overrides)?,
+            if series == 0. { 1. } else { 0. }
+        );
+    }
+    for name in ["L1 ", "L2 ", "L3 ", "L4 ", "L5 ", "L6 ", "C1 "] {
+        assert_eq!(value(name, "pn_rseries_noise_abs", &[])?, 1.);
+        assert_eq!(
+            value(name, "pn_rstorage_shunt_noise_abs", &[])?,
+            if name.starts_with('C') { 1. } else { 0. }
+        );
+        assert_eq!(
+            value(name, "pn_rparallel_noise_abs", &[])?,
+            if name.starts_with('L') { 1. } else { 0. }
+        );
+    }
+    assert_eq!(value("L6 ", "pn_gterminal_noise_abs", &[])?, 1.);
+    assert_eq!(value("L1 ", "pn_gterminal_noise_abs", &[])?, 0.);
     Ok(())
 }

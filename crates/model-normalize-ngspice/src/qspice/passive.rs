@@ -332,12 +332,34 @@ impl Card<'_> {
             return Ok(());
         }
         let raw = std::str::from_utf8(&self.statement.text[main.clone()])?;
-        let mut fields = self
-            .loss
-            .resolve(inner_scalar(raw), lft, self.origin, self.budget)?;
+        let mut fields = self.loss.resolve(
+            inner_scalar(raw),
+            lft,
+            self.seen.contains(b"ic".as_slice()),
+            self.origin,
+            self.budget,
+        )?;
         self.physical |= !fields.is_empty();
         self.additions.append(&mut fields);
         Ok(())
+    }
+
+    fn thermal_noise_policy(&mut self) {
+        // Electrical loss may be signed; Johnson PSD is a magnitude law.
+        self.additions.push("pn_rseries_noise_abs=1".to_owned());
+        if self.inductor {
+            self.additions.push("pn_rparallel_noise_abs=1".to_owned());
+            if self
+                .additions
+                .iter()
+                .any(|field| field == "pn_gterminal_noise=1")
+            {
+                self.additions.push("pn_gterminal_noise_abs=1".to_owned());
+            }
+        } else {
+            self.additions
+                .push("pn_rstorage_shunt_noise_abs=1".to_owned());
+        }
     }
 
     fn initial_bias(&mut self) {
@@ -437,6 +459,7 @@ impl Card<'_> {
             {
                 self.additions.push("pn_rseries=0".to_owned());
             }
+            self.thermal_noise_policy();
             // The original output current includes the physical shunts.
             // Electrical winding controls instead use the intrinsic branch.
             if self.seen.contains(b"ic".as_slice()) {
