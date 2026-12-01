@@ -560,7 +560,7 @@ fn native(
     )
 }
 
-fn requires_optional_binding(
+fn requires_occurrence_binding(
     linked: &LinkedSource,
     kind: RootKind,
     budget: &WorkBudget,
@@ -578,6 +578,14 @@ fn requires_optional_binding(
             continue;
         }
         let text = std::str::from_utf8(&row.text)?;
+        if text
+            .trim_start()
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| matches!(byte, b'u' | b'U'))
+        {
+            return Ok(true);
+        }
         if text
             .split_ascii_whitespace()
             .next()
@@ -613,7 +621,7 @@ fn prepare_native_linked(
                 visit.dialect,
                 SourceDialect::Hspice | SourceDialect::Simetrix
             )
-        }) || requires_optional_binding(&linked, kind, budget)?)
+        }) || requires_occurrence_binding(&linked, kind, budget)?)
     {
         return dialect::hspice::prepare_foreign_root(
             &origin, format, linked, origins, options, session,

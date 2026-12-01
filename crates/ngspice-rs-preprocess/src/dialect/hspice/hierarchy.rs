@@ -13,6 +13,8 @@ use model_normalize_ngspice::{
     model_card::{parse_assignments, parse_model_card, positional_prefix},
     parameter_scope::{ModelLibrary, SubcircuitIndex},
     pspice::{
+        digital_options::DigitalOptions,
+        digital_source::DigitalDeclaration,
         nodes::{NodeKind, NodeReference},
         optional_ports::{OptionalPorts, PortArgument},
     },
@@ -31,6 +33,7 @@ use std::{
     sync::Arc,
 };
 
+mod digital;
 mod functions;
 use functions::{BindContext, Functions, Scope};
 
@@ -349,6 +352,9 @@ struct Binder<'a> {
     instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
     optional_ports: &'a BTreeMap<usize, OptionalPorts>,
+    digital: &'a BTreeMap<usize, DigitalDeclaration>,
+    digital_scopes: Vec<digital::ScopeFrame>,
+    pending_digital: Vec<digital::Pending<'a>>,
     root_ports: Vec<BTreeMap<String, String>>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
     bound_waveforms: Vec<PreparedWaveform>,
@@ -930,7 +936,10 @@ impl<'a> Binder<'a> {
         } else {
             inherited_multiplier.map(str::to_owned)
         };
-        let visible = self.visible(scope, parent, root, actuals)?;
+        let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
+        if !self.digital.is_empty() {
+            self.digital_scopes.push((scope, Arc::clone(&visible)));
+        }
         let native_name = self.fresh('s')?;
         self.active.push(scope);
         self.root_ports.push(BTreeMap::new());
@@ -973,6 +982,9 @@ impl<'a> Binder<'a> {
         self.native_scopes.pop();
         self.instance_path.pop();
         self.model_frames.pop();
+        if !self.digital.is_empty() {
+            self.digital_scopes.pop();
+        }
         self.emitted_definitions.extend(body);
         let mut call = instance.0.to_owned();
         for node in actual_nodes {
@@ -1050,6 +1062,24 @@ impl<'a> Binder<'a> {
         let text = self.lines[line];
         self.budget.charge(Resource::ScannedBytes, text.len())?;
         self.budget.charge(Resource::Statements, 1)?;
+        if let Some(declaration) = self.digital.get(&line) {
+            self.budget.charge(
+                Resource::GeneratedNodes,
+                self.digital_scopes.len().saturating_add(1),
+            )?;
+            let mut path = self.instance_path.clone();
+            path.push(declaration.instance.declaration.name.clone());
+            for component in &path {
+                self.budget
+                    .charge(Resource::EmittedBytes, component.len())?;
+            }
+            self.pending_digital.push(digital::Pending {
+                declaration,
+                path,
+                scopes: self.digital_scopes.clone(),
+            });
+            return Ok(text.to_owned());
+        }
         let command = analysis_plan::command(text);
         if command.starts_with('X') {
             return self.call(owner, line, names, root, multiplier);
@@ -1075,14 +1105,18 @@ impl<'a> Binder<'a> {
         mos_options: &mos::Options,
         default_temperature: f64,
         swept_root_parameters: &BTreeSet<String>,
-    ) -> Result<BoundRows> {
+        plan: Option<&analysis_plan::AnalysisPlan>,
+    ) -> Result<BoundRows<'a>> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
             .keys()
             .map(|name| (name.clone(), name.clone()))
             .collect();
-        let names = self.bind_scope(0, names, None)?;
+        let names = Arc::new(self.bind_scope(0, names, None)?);
+        if !self.digital.is_empty() {
+            self.digital_scopes.push((0, Arc::clone(&names)));
+        }
         self.enter_models(0, &names)?;
         let mut root = Vec::new();
         let mut ends = Vec::new();
@@ -1108,6 +1142,30 @@ impl<'a> Binder<'a> {
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         let library = bound_model_library(&result, self.budget)?;
+        let mut digital = Vec::new();
+        if !self.pending_digital.is_empty() {
+            let options = if let Some(plan) = plan {
+                plan.bind_pspice_digital_options(
+                    |_, value| {
+                        let value = names.expression(value)?;
+                        library.evaluate_fixed_scalar(0, inner(&value), swept_root_parameters)
+                    },
+                    self.budget,
+                )?
+            } else {
+                DigitalOptions::from_effective(&BTreeMap::new())?
+            };
+            for pending in self.pending_digital {
+                digital.push(pending.bind(
+                    self.source,
+                    &library,
+                    options,
+                    swept_root_parameters,
+                    self.limit,
+                    self.budget,
+                )?);
+            }
+        }
         let (bsim3, bsim4) = mos::finish(
             &mut result,
             &self.pending_mos,
@@ -1138,6 +1196,7 @@ impl<'a> Binder<'a> {
         });
         Ok(BoundRows {
             rows: result,
+            digital,
             waveforms: self.bound_waveforms,
             bsim3,
             bsim4,
@@ -1187,7 +1246,8 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
     ModelLibrary::parse_source_with_budget(linked.as_bytes(), RootKind::Deck, budget.clone())
 }
 
-struct BoundRows {
+struct BoundRows<'a> {
+    digital: Vec<digital::Occurrence<'a>>,
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
     bsim3: HspiceMosDeck,
@@ -1195,7 +1255,8 @@ struct BoundRows {
     model_bindings: Vec<ModelBinding>,
 }
 
-pub(super) struct BoundExpansion {
+pub(super) struct BoundExpansion<'a> {
+    pub digital: Vec<digital::Occurrence<'a>>,
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
@@ -1205,11 +1266,12 @@ pub(super) struct BoundExpansion {
     pub model_bindings: Vec<ModelBinding>,
 }
 
-pub(super) fn bind(
-    lowered: &LoweredExpansion,
+pub(super) fn bind<'a>(
+    lowered: &'a LoweredExpansion,
+    plan: Option<&analysis_plan::AnalysisPlan>,
     limit: usize,
     budget: &WorkBudget,
-) -> Result<BoundExpansion> {
+) -> Result<BoundExpansion<'a>> {
     let LoweredExpansion {
         bytes,
         origins,
@@ -1217,6 +1279,7 @@ pub(super) fn bind(
         selections,
         transfers,
         optional_ports,
+        digital,
         waveforms,
         native_functions,
         state,
@@ -1272,6 +1335,9 @@ pub(super) fn bind(
         instance_path: Vec::new(),
         transfers,
         optional_ports,
+        digital,
+        digital_scopes: Vec::new(),
+        pending_digital: Vec::new(),
         root_ports: Vec::new(),
         waveforms,
         bound_waveforms: Vec::new(),
@@ -1295,17 +1361,18 @@ pub(super) fn bind(
         &state.mos,
         state.default_temperature(),
         &state.swept_root_parameters,
+        plan,
     )?;
     project_bound_rows(rows, origins, contexts, limit, budget)
 }
 
-fn project_bound_rows(
-    bound: BoundRows,
+fn project_bound_rows<'a>(
+    bound: BoundRows<'a>,
     origins: &[OriginLine],
     contexts: &[DialectContext],
     limit: usize,
     budget: &WorkBudget,
-) -> Result<BoundExpansion> {
+) -> Result<BoundExpansion<'a>> {
     let mut output = Vec::new();
     let mut mapped = Vec::new();
     let mut dialects = Vec::new();
@@ -1348,6 +1415,7 @@ fn project_bound_rows(
         }
     }
     Ok(BoundExpansion {
+        digital: bound.digital,
         bytes: output,
         origins: mapped,
         dialects,

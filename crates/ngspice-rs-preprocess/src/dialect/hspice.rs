@@ -707,7 +707,7 @@ fn validate_device(
                     | b'X'
                     | b'D'
                     | b'M'
-            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q')
+            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q' | b'U')
                 || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
                 || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
@@ -874,6 +874,7 @@ struct LoweredExpansion {
     selections: SelectedModels,
     transfers: BTreeMap<usize, ControlledTransfer>,
     optional_ports: BTreeMap<usize, model_normalize_ngspice::pspice::optional_ports::OptionalPorts>,
+    digital: BTreeMap<usize, model_normalize_ngspice::pspice::digital_source::DigitalDeclaration>,
     waveforms: BTreeMap<usize, PreparedWaveform>,
     native_functions: BTreeSet<String>,
     device_identities: Vec<DeviceIdentity>,
@@ -1088,6 +1089,7 @@ fn lower_expansion(
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
             optional_ports: BTreeMap::new(),
+            digital: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             native_functions: BTreeSet::new(),
             device_identities: Vec::new(),
@@ -1486,6 +1488,7 @@ fn prepare_expansion(
     let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
+        digital,
         mut bytes,
         mut origins,
         mut dialects,
@@ -1493,7 +1496,15 @@ fn prepare_expansion(
         bsim3,
         bsim4,
         model_bindings,
-    } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
+    } = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
+    if let Some(occurrence) = digital.first() {
+        anyhow::bail!(
+            "PSpice digital occurrence {} ({:?}) requires native electrical interface and event emission",
+            occurrence.path.join("."),
+            occurrence.device.declaration.instance.declaration.primitive
+        );
+    }
+    drop(digital);
     let LoweredExpansion {
         selections,
         state,

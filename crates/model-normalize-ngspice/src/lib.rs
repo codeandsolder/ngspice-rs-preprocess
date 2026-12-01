@@ -779,6 +779,8 @@ pub struct NativeNormalization {
     pub pspice_transfers: BTreeMap<usize, controlled_transfer::ControlledTransfer>,
     /// Optional electrical signatures retained for native occurrence binding.
     pub pspice_optional_ports: BTreeMap<usize, pspice::optional_ports::OptionalPorts>,
+    /// Typed U-device declarations deferred to actual occurrence binding.
+    pub pspice_digital: BTreeMap<usize, pspice::digital_source::DigitalDeclaration>,
 }
 
 /// A declaration whose designator changed during native lowering.
@@ -874,6 +876,7 @@ pub fn normalize_linked(
                 pspice_models: BTreeMap::new(),
                 pspice_transfers: BTreeMap::new(),
                 pspice_optional_ports: BTreeMap::new(),
+                pspice_digital: BTreeMap::new(),
             }
         };
     result.data_sources = resources.visits;

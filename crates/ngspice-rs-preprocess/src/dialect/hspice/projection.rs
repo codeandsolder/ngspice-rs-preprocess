@@ -74,6 +74,7 @@ impl LoweredExpansion {
             mut selections,
             mut transfers,
             mut optional_ports,
+            mut digital,
             mut waveforms,
             mut native_functions,
             device_identities,
@@ -90,6 +91,7 @@ impl LoweredExpansion {
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
             optional_ports: BTreeMap::new(),
+            digital: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             native_functions,
             device_identities,
@@ -130,6 +132,11 @@ impl LoweredExpansion {
             {
                 output.optional_ports.insert(row, signature);
             }
+            if text.starts_with("* deferred PSpice U-device ")
+                && let Some(declaration) = digital.remove(&index)
+            {
+                output.digital.insert(row, declaration);
+            }
             if transfers
                 .get(&index)
                 .is_some_and(|transfer| command.eq_ignore_ascii_case(&transfer.name))
@@ -167,6 +174,7 @@ impl LoweredExpansion {
             selections.is_empty()
                 && transfers.is_empty()
                 && optional_ports.is_empty()
+                && digital.is_empty()
                 && waveforms.is_empty(),
             "unconsumed physical projection metadata"
         );

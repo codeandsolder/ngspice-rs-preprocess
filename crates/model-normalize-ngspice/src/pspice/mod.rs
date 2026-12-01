@@ -585,6 +585,9 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
 fn model(line: usize, functions: &mut Functions) -> Result<String> {
     let mut card = functions.scopes.model(line)?;
     if let Some(timing) = digital_timing::TimingModel::from_card(&card)? {
+        if functions.transfers.is_some() {
+            return Ok(format!("* deferred PSpice timing model {}", timing.name));
+        }
         bail!(
             "PSpice digital timing model {} ({:?}) requires occurrence-bound digital timing",
             timing.name,
@@ -592,6 +595,9 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
         );
     }
     if let Some(io) = digital_io::IoModel::from_card(&card)? {
+        if functions.transfers.is_some() {
+            return Ok(format!("* deferred PSpice I/O model {}", io.name));
+        }
         bail!(
             "PSpice digital I/O model {} requires occurrence-bound native digital execution",
             io.name
@@ -725,6 +731,7 @@ struct LoweredBody {
     physical_models: BTreeMap<usize, PhysicalProjection>,
     transfers: BTreeMap<usize, ControlledTransfer>,
     optional_ports: BTreeMap<usize, optional_ports::OptionalPorts>,
+    digital: BTreeMap<usize, digital_source::DigitalDeclaration>,
 }
 
 fn rewrite_statements(
@@ -733,6 +740,7 @@ fn rewrite_statements(
     origins: &[usize],
     dialects: SourceDialects<'_>,
     optional_ports: &mut BTreeMap<usize, optional_ports::OptionalPorts>,
+    digital: &mut BTreeMap<usize, digital_source::DigitalDeclaration>,
 ) -> Result<Vec<String>> {
     let mut rewritten_statements = Vec::with_capacity(statements.len());
     let mut in_control = false;
@@ -754,6 +762,27 @@ fn rewrite_statements(
             continue;
         }
         let source = dialects.at_mapped(origins, statement.line)?;
+        let origin = *origins
+            .get(statement.line - 1)
+            .context("missing PSpice statement origin")?;
+        if let Some(declaration) = digital.get_mut(&origin) {
+            functions.scope = functions.scopes.scope(statement.line)?;
+            let local_ground = functions.scopes.local_ground(functions.scope);
+            for pin in &mut declaration.instance.declaration.pins {
+                if nodes::implicit_global(&pin.node.name) {
+                    pin.node.name = functions.global_node(&pin.node.name)?;
+                } else if local_ground && pin.node.name.eq_ignore_ascii_case("gnd") {
+                    pin.node.name.clone_from(&functions.ground);
+                }
+            }
+            let comment = format!("* deferred PSpice U-device {first}");
+            functions
+                .scopes
+                .budget()
+                .charge(Resource::EmittedBytes, comment.len())?;
+            rewritten_statements.push(comment);
+            continue;
+        }
         let expanded;
         let globals;
         let text = if source.is_pspice() {
@@ -870,7 +899,7 @@ fn lower_body(
             declaration.location
         );
     }
-    if let Some(declaration) = declarations.digital.first() {
+    if !defer_transfers && let Some(declaration) = declarations.digital.first() {
         bail!(
             "PSpice digital primitive {} at {:?} requires occurrence-bound native digital execution",
             declaration.instance.declaration.name,
@@ -891,12 +920,23 @@ fn lower_body(
         .into_iter()
         .map(|located| (*located.location.input_lines.start(), located.declaration))
         .collect();
+    let mut digital = declarations
+        .digital
+        .into_iter()
+        .map(|declaration| {
+            (
+                *declaration.instance.location.input_lines.start(),
+                declaration,
+            )
+        })
+        .collect();
     let rewritten_statements = rewrite_statements(
         &statements,
         &mut functions,
         origins,
         dialects,
         &mut optional_ports,
+        &mut digital,
     )?;
     let mut edits: Vec<Edit> = Vec::new();
     let mut inserted = BTreeMap::<usize, usize>::new();
@@ -965,6 +1005,7 @@ fn lower_body(
         physical_models: functions.physical_models,
         transfers: functions.transfers.unwrap_or_default(),
         optional_ports,
+        digital,
     })
 }
 
@@ -1078,6 +1119,7 @@ fn project_mapped(
         physical_models,
         transfers,
         optional_ports,
+        digital,
     } = lower_body(
         &shared.model.bytes[title_end..],
         &shared.input_lines[first..],
@@ -1141,5 +1183,6 @@ fn project_mapped(
         pspice_models: physical_models,
         pspice_transfers: transfers,
         pspice_optional_ports: optional_ports,
+        pspice_digital: digital,
     })
 }
