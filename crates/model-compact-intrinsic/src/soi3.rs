@@ -219,7 +219,7 @@ fn fill_setup_defaults(card: &mut BoundParameters) -> Result<(), ModelError> {
     Ok(())
 }
 
-fn polarity_sign(polarity: MosPolarity) -> f64 {
+const fn polarity_sign(polarity: MosPolarity) -> f64 {
     match polarity {
         MosPolarity::Nmos => 1.0,
         MosPolarity::Pmos => -1.0,
@@ -261,16 +261,18 @@ fn extracted_threshold(
         .min(MAX_EXPONENT)
         .exp();
     let surface = (2.0 + delta) * phi / 2.0 + drain / 2.0;
-    let flat_band = real(card, "vtex")?
-        - sign
-            * (eta * surface
-                + real(card, "gamma")? * (surface + thermal_voltage * exponential).sqrt());
+    let body = real(card, "gamma")?.mul_add(
+        thermal_voltage.mul_add(exponential, surface).sqrt(),
+        eta * surface,
+    );
+    let flat_band = sign.mul_add(-body, real(card, "vtex")?);
     set_real(card, "vfbf", flat_band)
 }
 
 fn standard_threshold(card: &mut BoundParameters, sign: f64, eta: f64) -> Result<(), ModelError> {
     let phi = real(card, "phi")?;
-    let flat_band = real(card, "vto")? - sign * (eta * phi + real(card, "gamma")? * phi.sqrt());
+    let body = real(card, "gamma")?.mul_add(phi.sqrt(), eta * phi);
+    let flat_band = sign.mul_add(-body, real(card, "vto")?);
     set_real(card, "vfbf", flat_band)
 }
 
@@ -290,11 +292,12 @@ fn front_flat_band(
     let gap = bandgap(temperature);
     let phi = real(card, "phi")?;
     let gate_type = f64::from(integer(card, "tpg")?);
-    let silicon_work_function = 3.25 + 0.5 * gap + sign * 0.5 * phi;
+    let midgap_work_function = 0.5_f64.mul_add(gap, 3.25);
+    let silicon_work_function = (sign * 0.5).mul_add(phi, midgap_work_function);
     let gate_work_function = if gate_type == 0.0 {
         3.2
     } else {
-        3.25 + 0.5 * gap - sign * gate_type * 0.5 * gap
+        (sign * gate_type * 0.5).mul_add(-gap, midgap_work_function)
     };
     let flat_band = gate_work_function
         - silicon_work_function
@@ -322,8 +325,8 @@ fn doping_defaults(
     }
     front_flat_band(source, card, electrostatics.front_oxide, sign, temperature)?;
     if !given(source, "vfbb")? {
-        let back = (1.0 - sign) * 0.5 * real(card, "phi")?
-            - real(card, "nqfb")? * 1.0e4 * CHARGE / electrostatics.back_oxide;
+        let fixed_charge = real(card, "nqfb")? * 1.0e4 * CHARGE / electrostatics.back_oxide;
+        let back = ((1.0 - sign) * 0.5).mul_add(real(card, "phi")?, -fixed_charge);
         set_real(card, "vfbb", back)?;
     }
     let body_factor = (2.0 * 11.7 * EPSILON_0 * CHARGE * concentration).sqrt();
@@ -374,7 +377,9 @@ fn prepare_electrostatics(
 }
 
 /// Prepare a level-60 SOI3 model using STAG's source-order defaults and
-/// nominal electrostatic laws. Model-card TNOM is Celsius, the caller's
+/// nominal electrostatic laws.
+///
+/// Model-card TNOM is Celsius, the caller's
 /// nominal temperature is Kelvin. CHID/CHID1 are left unbound when absent
 /// because their C defaults depend on the occurrence's ambient temperature.
 ///
