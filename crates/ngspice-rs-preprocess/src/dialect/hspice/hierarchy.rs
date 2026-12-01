@@ -309,18 +309,32 @@ struct ModelFrame<'a> {
 
 impl<'a> ModelFrame<'a> {
     fn insert(&mut self, name: String, alias: mos::ModelAlias<'a>) -> Result<()> {
-        ensure!(
-            !self.exact.contains_key(&name),
-            "duplicate HSPICE model {name}"
-        );
-        if alias.selection.context.language == SourceDialect::Hspice
+        let ltspice = alias.selection.mapping.device == Device::LtspiceBsim3;
+        let hspice = alias.selection.context.language == SourceDialect::Hspice
             && (alias.selection.mapping.device == Device::Bsim4
-                || mos::source_bsim3(alias.selection))
-            && let Some((base, extension)) = name.split_once('.')
-        {
+                || mos::source_bsim3(alias.selection));
+        if let Some(previous) = self.exact.get(&name) {
+            ensure!(
+                ltspice && previous.selection.mapping.device == Device::LtspiceBsim3,
+                "duplicate source model {name}"
+            );
+            if let Some((base, _)) = name.rsplit_once('.')
+                && let Some(bins) = self.bins.get_mut(base)
+            {
+                bins.retain(|candidate| candidate.alias != previous.alias);
+            }
+        }
+        let bin = if ltspice {
+            name.rsplit_once('.')
+        } else if hspice {
+            name.split_once('.')
+        } else {
+            None
+        };
+        if let Some((base, extension)) = bin {
             ensure!(
                 !base.is_empty() && !extension.is_empty(),
-                "invalid HSPICE bin name {name}"
+                "invalid MOS bin name {name}"
             );
             self.bins
                 .entry(base.to_owned())
@@ -560,6 +574,7 @@ impl<'a> Binder<'a> {
                     alias: alias.clone(),
                     selection,
                     instance_temperature,
+                    declaration_order: line,
                 },
             )?;
             let text = models::render(&card, &alias, self.budget, |value| names.expression(value))?;
@@ -585,35 +600,46 @@ impl<'a> Binder<'a> {
                 .iter()
                 .rev()
                 .find(|(id, _)| *id == scope)
-                .context("inactive lexical HSPICE model scope")?;
-            if let Some(alias) = aliases.exact.get(model) {
-                self.budget.charge(Resource::GeneratedNodes, 1)?;
-                self.budget.charge(
-                    Resource::EmittedBytes,
-                    alias
-                        .alias
-                        .len()
-                        .saturating_add(alias.instance_temperature.as_ref().map_or(0, String::len)),
-                )?;
-                candidates.push(mos::Candidate {
-                    model: alias.clone(),
-                    exact: true,
-                });
+                .context("inactive lexical model scope")?;
+            let exact = aliases.exact.get(model);
+            let bins = if mos {
+                aliases.bins.get(model).map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            };
+            let ltspice = |alias: &mos::ModelAlias<'_>| {
+                alias.selection.mapping.device == Device::LtspiceBsim3
+            };
+            let source_bins = mos && (exact.is_some_and(ltspice) || bins.iter().any(ltspice));
+            if source_bins {
+                // In LTspice the latest *matching* declaration wins. An exact
+                // declaration participates in same-scope binning but is also
+                // the unconditional fallback when none of those bins match.
+                // Outer exact names are shadowed by a local binned family.
+                let local = candidates.is_empty();
+                let mut ranked = bins.iter().collect::<Vec<_>>();
+                if !ranked.is_empty()
+                    && local
+                    && let Some(alias) = exact
+                {
+                    ranked.push(alias);
+                }
+                ranked.sort_unstable_by_key(|alias| std::cmp::Reverse(alias.declaration_order));
+                for alias in ranked {
+                    self.append_candidate(&mut candidates, alias, false)?;
+                }
+                if let Some(alias) = exact {
+                    if local {
+                        self.append_candidate(&mut candidates, alias, true)?;
+                    }
+                    break;
+                }
+            } else if let Some(alias) = exact {
+                self.append_candidate(&mut candidates, alias, true)?;
                 break;
-            }
-            if mos && let Some(bins) = aliases.bins.get(model) {
+            } else {
                 for alias in bins {
-                    self.budget.charge(Resource::GeneratedNodes, 1)?;
-                    self.budget.charge(
-                        Resource::EmittedBytes,
-                        alias.alias.len().saturating_add(
-                            alias.instance_temperature.as_ref().map_or(0, String::len),
-                        ),
-                    )?;
-                    candidates.push(mos::Candidate {
-                        model: alias.clone(),
-                        exact: false,
-                    });
+                    self.append_candidate(&mut candidates, alias, false)?;
                 }
             }
             let Some(parent) = self.source.scopes[scope].parent else {
@@ -622,6 +648,27 @@ impl<'a> Binder<'a> {
             scope = parent;
         }
         Ok(candidates)
+    }
+
+    fn append_candidate(
+        &self,
+        candidates: &mut Vec<mos::Candidate<'a>>,
+        alias: &mos::ModelAlias<'a>,
+        exact: bool,
+    ) -> Result<()> {
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(
+            Resource::EmittedBytes,
+            alias
+                .alias
+                .len()
+                .saturating_add(alias.instance_temperature.as_ref().map_or(0, String::len)),
+        )?;
+        candidates.push(mos::Candidate {
+            model: alias.clone(),
+            exact,
+        });
+        Ok(())
     }
 
     // A modeled passive has a positional value and a model declaration.

@@ -232,6 +232,7 @@ pub(super) struct ModelAlias<'a> {
     pub alias: String,
     pub selection: &'a ModelSelection,
     pub instance_temperature: Option<String>,
+    pub declaration_order: usize,
 }
 
 pub(super) struct Candidate<'a> {

@@ -65,7 +65,7 @@ pub struct HspiceBsim3Artifact {
     pub prepared: Prepared<Bsim3V33Kernel>,
     pub instance: BoundParameters,
     pub drawn_geometry_m: [f64; 2],
-    /// Resolved source version and diagnostic for LTspice candidates.
+    /// Resolved source version and diagnostic for `LTspice` candidates.
     pub ltspice_selection: Option<model_normalize_ngspice::ltspice::bsim3::Bsim3Selection>,
 }
 

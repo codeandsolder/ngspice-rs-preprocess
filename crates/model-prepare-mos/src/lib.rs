@@ -76,7 +76,7 @@ pub enum Bsim4Release {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "family", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum HspiceMosKind {
-    /// Fixed LTspice BSIM3 v3.3.0 source policy.
+    /// Fixed `LTspice` BSIM3 v3.3.0 source policy.
     LtspiceBsim3,
     Bsim3 {
         junction: Bsim3JunctionKind,

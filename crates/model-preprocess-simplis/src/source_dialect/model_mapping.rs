@@ -1018,6 +1018,12 @@ impl ModelSelection {
         let device = if mos {
             match mos_level {
                 Some(7 | 8 | 49) | None => Device::LtspiceBsim3,
+                // These already use the native MOS declaration path. Do not
+                // make an otherwise valid deck fail merely because it also
+                // contains a prepared BSIM3 occurrence.
+                Some(1) => Device::Mos1,
+                Some(2) => Device::Mos2,
+                Some(3) => Device::Mos3,
                 Some(level) => {
                     bail!("unqualified LTspice MOS level {level} in prepared occurrence graph")
                 }

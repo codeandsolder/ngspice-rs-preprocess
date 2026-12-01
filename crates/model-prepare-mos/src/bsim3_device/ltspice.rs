@@ -1,10 +1,10 @@
-//! Bind LTspice's fixed BSIM3 release to the shared Berkeley physical laws.
+//! Bind `LTspice`'s fixed BSIM3 release to the shared Berkeley physical laws.
 use super::{
     HspiceBsim3CompileOptions, HspiceMosModel, InstanceProjection, MosParameter, SourceBsim3Model,
     SourcePolarity, instance_parameter,
 };
 use crate::HspiceBsim3OccurrenceOptions;
-use crate::mos_recipe::{bin_axis, integer};
+use crate::{MosBinAxis, mos_recipe::integer};
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterType, ParameterValue,
@@ -44,7 +44,7 @@ pub(super) fn bind_model(
         SourcePolarity::Pmos => MosPolarity::Pmos,
     };
     let mut values = Vec::new();
-    let mut bounds = Vec::new();
+    let mut bounds = [None; 4];
     for field in &source.parameters {
         let name = field.name.to_ascii_lowercase();
         let name = name.as_str();
@@ -88,12 +88,11 @@ pub(super) fn bind_model(
             ParameterType::Integer => ParameterValue::Integer(integer(value.round(), name)?),
             _ => bail!("unqualified LTspice BSIM3 model parameter {name}"),
         };
-        if matches!(name, "lmin" | "lmax" | "wmin" | "wmax") {
-            bounds.retain(|field: &MosParameter| field.name != name);
-            bounds.push(MosParameter {
-                name: name.to_owned(),
-                expression: Some(value.to_string()),
-            });
+        if let Some(index) = ["lmin", "lmax", "wmin", "wmax"]
+            .iter()
+            .position(|bound| *bound == name)
+        {
+            bounds[index] = Some(value);
         }
         values.push((spec.name, parameter));
     }
@@ -112,8 +111,8 @@ pub(super) fn bind_model(
         ltspice_selection: Some(selection),
         lithography: [1., 1.],
         bins: [
-            bin_axis(&bounds, 1., ["lmin", "lmax", "xl", "xlref"])?,
-            bin_axis(&bounds, 1., ["wmin", "wmax", "xw", "xwref"])?,
+            MosBinAxis::closed(bounds[0].unwrap_or(0.), bounds[1].unwrap_or(f64::MAX))?,
+            MosBinAxis::closed(bounds[2].unwrap_or(0.), bounds[3].unwrap_or(f64::MAX))?,
         ],
     })
 }

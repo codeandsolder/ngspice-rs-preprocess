@@ -619,6 +619,14 @@ fn prepare_native_linked(
             || (kind == RootKind::Deck && options.model_target == ModelTarget::PreparedSolverV1),
         "LTspice BSIM3 requires a complete prepared solver deck"
     );
+    ensure!(
+        !ltspice_bsim3
+            || linked.visits.first().is_some_and(|visit| matches!(
+                visit.dialect,
+                SourceDialect::Pspice | SourceDialect::Ltspice
+            )),
+        "LTspice BSIM3 needs a qualified foreign-root occurrence graph"
+    );
     if kind == RootKind::Deck
         && linked.visits.first().is_some_and(|visit| {
             matches!(

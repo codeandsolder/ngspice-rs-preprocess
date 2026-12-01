@@ -2696,3 +2696,103 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn prepared_bsim3_bin_lookup_matches_source_declaration_precedence() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_prepare_mos::HspiceMosCandidateContext;
+    use ngspice_rs_preprocess::ModelTarget;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bins.cir");
+    let low =
+        ".model n.1 nmos level=7 tox=10n vth0=.5 u0=400 nch=1e17 lmin=.5u lmax=2u wmin=1u wmax=5u";
+    let high =
+        ".model n.2 nmos level=8 tox=10n vth0=.8 u0=400 nch=1e17 lmin=.5u lmax=2u wmin=5u wmax=10u";
+    let exact = ".model n nmos level=49 tox=10n vth0=.65 u0=400 nch=1e17";
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root.clone()),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let options = Options {
+        model_target: ModelTarget::PreparedSolverV1,
+        ..Options::default()
+    };
+    let context = HspiceMosCandidateContext {
+        temperature_k: 300.15,
+        nominal_temperature_k: 300.15,
+        gmin: 1e-12,
+        fingerprint: [2; 16],
+    };
+    let cases = [
+        (format!("{low}\n{high}"), "n", "1u", Some(0.5)),
+        (format!("{low}\n{high}"), "n", "5u", Some(0.8)),
+        (format!("{high}\n{low}"), "n", "5u", Some(0.5)),
+        (format!("{low}\n{high}"), "n", "10u", Some(0.8)),
+        (format!("{low}\n{high}"), "n", "11u", None),
+        (format!("{low}\n{high}"), "n.1", "7u", Some(0.5)),
+        (format!("{exact}\n{low}\n{high}"), "n", "3u", Some(0.5)),
+        (format!("{low}\n{high}\n{exact}"), "n", "3u", Some(0.65)),
+        (
+            format!("{exact} wmax=5u\n{low}\n{high}"),
+            "n",
+            "11u",
+            Some(0.65),
+        ),
+        (low.replace("wmin=1u", "wmin=5u"), "n", "5u", Some(0.5)),
+        (format!("{low} XL=20n\n{high}"), "n", "5.005u", Some(0.8)),
+        (low.replace("n.1", "n.1.1"), "n.1", "3u", Some(0.5)),
+        (low.replace("n.1", "n.1.1"), "n", "3u", None),
+        (
+            format!("{low}\n{}", high.replace("n.2", "n.1")),
+            "n",
+            "3u",
+            None,
+        ),
+    ];
+    for (models, reference, width, expected) in cases {
+        fs::write(
+            &root,
+            format!(
+                "* LTspice bin lookup\n{models}\nM1 d g 0 0 {reference} L=1u W={width}\nVd d 0 1\nVg g 0 1.2\n.op\n.end\n"
+            ),
+        )?;
+        let result = prepare(&request, &options, &Cancellation::default());
+        let Some(expected) = expected else {
+            assert!(result.is_err(), "{models}, {reference}, {width}");
+            continue;
+        };
+        let bundle = result.with_context(|| format!("{models}, {reference}, {width}"))?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        let compiled = bundle
+            .bsim3
+            .compile_bsim3_candidate(context, |raw| library.evaluate_scalar(0, raw, &[]))?;
+        let (_, artifact) = compiled.values().next().context("missing compiled bin")?;
+        let actual = artifact.artifact.metadata(&artifact.prepared)?.vth0;
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{models}, {reference}, {width}: {actual} != {expected}"
+        );
+    }
+    // A runtime geometry change must reselect the bin, not reuse the nominal
+    // declaration selected during source graph validation.
+    fs::write(
+        &root,
+        format!(
+            "* LTspice swept bin\n.param width=3u\n{low}\n{high}\nM1 d g 0 0 n L=1u W={{width}}\n.end\n"
+        ),
+    )?;
+    let bundle = prepare(&request, &options, &Cancellation::default())?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (width, threshold) in [(3e-6, 0.5), (5e-6, 0.8), (10e-6, 0.8)] {
+        let compiled = bundle.bsim3.compile_bsim3_candidate(context, |raw| {
+            library.evaluate_scalar(0, raw, &[(0, "width", width)])
+        })?;
+        let (_, artifact) = compiled.values().next().context("missing swept bin")?;
+        let actual = artifact.artifact.metadata(&artifact.prepared)?.vth0;
+        assert!((actual - threshold).abs() < 1e-12, "width={width:e}");
+    }
+    Ok(())
+}

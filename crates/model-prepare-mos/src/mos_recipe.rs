@@ -11,12 +11,13 @@ use super::{
     HspiceMosModel, MosParameter, finite_coefficient,
 };
 
-/// Half-open bin axis, expressed in SI before lithography multipliers.
+/// Source-selected bin interval in SI before lithography multipliers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MosBinAxis {
     min: f64,
     max: f64,
     offset: f64,
+    inclusive_upper: bool,
 }
 
 impl MosBinAxis {
@@ -30,7 +31,29 @@ impl MosBinAxis {
             min.is_finite() && max.is_finite() && offset.is_finite() && min >= 0. && max > min,
             "invalid HSPICE MOS bin bounds"
         );
-        Ok(Self { min, max, offset })
+        Ok(Self {
+            min,
+            max,
+            offset,
+            inclusive_upper: false,
+        })
+    }
+
+    /// Closed physical drawn-geometry bounds, including single-point bins.
+    ///
+    /// # Errors
+    /// Nonfinite or unordered geometry bounds.
+    pub fn closed(min: f64, max: f64) -> Result<Self> {
+        ensure!(
+            min.is_finite() && max.is_finite() && min >= 0. && max >= min,
+            "invalid closed MOS bin bounds"
+        );
+        Ok(Self {
+            min,
+            max,
+            offset: 0.,
+            inclusive_upper: true,
+        })
     }
 
     /// # Errors
@@ -41,7 +64,8 @@ impl MosBinAxis {
             drawn.is_finite() && drawn > 0. && coordinate.is_finite(),
             "invalid HSPICE MOS bin geometry"
         );
-        Ok(self.min <= coordinate && coordinate < self.max)
+        Ok(self.min <= coordinate
+            && (coordinate < self.max || self.inclusive_upper && coordinate <= self.max))
     }
 }
 
@@ -111,7 +135,7 @@ pub fn bin_axis(fields: &[MosParameter], scale: f64, names: [&str; 4]) -> Result
 pub struct HspiceMosBinCandidate {
     /// Unique elaborated model alias in the deck's model table.
     pub model: String,
-    /// Exact model-name references bypass half-open geometry binning.
+    /// Exact model-name references bypass geometry binning.
     pub exact: bool,
 }
 
