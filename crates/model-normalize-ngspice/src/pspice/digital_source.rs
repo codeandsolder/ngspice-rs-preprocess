@@ -206,7 +206,7 @@ impl Capture<'_> {
                     last_line: previous,
                 })
             }
-            SourceDialects::Uniform(_) => None,
+            SourceDialects::Uniform(_) | SourceDialects::Rows(_) => None,
         };
         Ok(Location {
             input_lines: input_line..=last_input_line,
