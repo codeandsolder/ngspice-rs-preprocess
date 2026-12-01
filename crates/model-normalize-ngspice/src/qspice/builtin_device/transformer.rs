@@ -1,5 +1,8 @@
 //! Occurrence-bound transformer source attributes, independent of execution.
-use super::{BuiltinDeclaration, BuiltinLayout, TransformerWinding, attributes::StaticValue};
+use super::{
+    BuiltinDeclaration, BuiltinLayout, TransformerWinding,
+    attributes::{StaticValue, assignments, source_error},
+};
 use crate::{
     lexical::waveform_tokens,
     param_expression::SpiceExpressionContext,
@@ -435,14 +438,6 @@ impl<'a> TransformerRecipe<'a> {
     }
 }
 
-fn source_error(declaration: &BuiltinDeclaration, error: &anyhow::Error) -> anyhow::Error {
-    reject(
-        &declaration.origin,
-        Feature::ModelLaw,
-        &format!("{}: {error:#}", declaration.instance),
-    )
-}
-
 /// Source assignment selection precedes expression compilation: omitted turns
 /// are one, extra list elements are unused, and a later assignment replaces
 /// the entire earlier list. Scalar attributes consume their first value.
@@ -453,33 +448,25 @@ struct Assignments {
 
 impl Assignments {
     fn select(text: &str, fields: &[Range<usize>], count: usize) -> Result<Self> {
-        let field = |index: usize| fields.get(index).map(|range| &text[range.clone()]);
         let mut selected = Self {
             turns: 0..0,
             parameters: BTreeMap::new(),
         };
-        let mut index = 0;
-        while let Some(name) = field(index) {
-            ensure!(
-                field(index + 1) == Some("="),
-                "expected transformer attribute assignment: {name}"
-            );
-            index += 2;
-            let start = index;
-            while field(index).is_some() && field(index + 1) != Some("=") {
-                index += 1;
-            }
+        for assignment in assignments(text, fields) {
+            let assignment = assignment?;
+            let name = assignment.name;
+            let values = assignment.values;
             if name.eq_ignore_ascii_case("turns") {
-                selected.turns = start..index.min(start.saturating_add(count));
+                selected.turns = values.start..values.end.min(values.start.saturating_add(count));
             } else {
                 ensure!(
-                    start < index,
+                    !values.is_empty(),
                     "missing value for transformer attribute {name}"
                 );
                 selected.parameters.insert(
                     TransformerParameter::from_name(name)
                         .with_context(|| format!("unqualified transformer attribute {name}"))?,
-                    start,
+                    values.start,
                 );
             }
         }
