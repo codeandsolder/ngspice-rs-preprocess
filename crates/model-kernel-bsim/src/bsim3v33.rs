@@ -10,24 +10,34 @@ use model_compact_intrinsic::{
     BoundParameters, Bsim3Revision, ParameterScope, ParameterValue,
     bsim3v32::OccurrenceState,
     bsim3v33::{
-        Bias, ChargeMode, ModelSetup, NoiseDensities, OccurrencePreparation, Point as NativePoint,
-        PreparedInstance,
+        Bias, ChargeMode, ModelSetup, NoiseDensities, OccurrencePreparation, PreparedInstance,
     },
 };
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result,
+    ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result, SensitivityKernel,
     ac::{AcKernel, AcPoint},
     noise::Sink,
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
         GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
-        arithmetic::{Scalar, Series},
+        arithmetic::{Scalar, Series, Tangent},
     },
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
+use super::{
+    Layout, SeriesNodes, branch,
+    noise::emit,
+    taylor::{PhysicalTaylor, stamp_taylor_output},
+};
+mod observations;
+mod sensitivity;
+pub use model_compact_intrinsic::bsim3v33::ParameterDirection;
+pub use observations::{
+    Bsim3Observations, DeficitObservation, IntrinsicTerminals, OccurrenceGeometry, OperatingAsk,
+};
+pub use sensitivity::Bsim3Sensitivity;
 
 /// Physical occurrence inputs and native setup history. Direct inputs
 /// have already resolved geometry; native v3.2 has an explicit setup pass.
@@ -88,6 +98,7 @@ pub struct Bsim3V33Kernel {
 /// Temperature- and candidate-specific physical data.
 #[derive(Debug)]
 pub struct Bsim3V33Prepared {
+    source: BoundParameters,
     physical: PreparedInstance,
     ambient: f64,
     gmin: f64,
@@ -112,6 +123,11 @@ pub struct Bsim3V33Metadata {
     pub charge_mode: ChargeMode,
     /// Hidden, signed charge-deficit coordinate, if transient NQS is admitted.
     pub deficit_row: Option<usize>,
+    /// Absolute prepared operating and nominal temperatures, in kelvin.
+    pub temperature_k: f64,
+    pub nominal_temperature_k: f64,
+    /// Actual occurrence dimensions and extrinsic series branches.
+    pub geometry: OccurrenceGeometry,
 }
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
@@ -342,6 +358,7 @@ fn compile(
         trial: TrialCapabilities::ENGINE,
     };
     let ambient = reference.temperature_k();
+    let source = template.source().clone();
     let compiled = Artifact::new_seeded(
         descriptor,
         Bsim3V33Kernel {
@@ -354,6 +371,7 @@ fn compile(
             dynamic,
         },
         Bsim3V33Prepared {
+            source,
             physical: reference,
             ambient,
             gmin,
@@ -426,9 +444,10 @@ impl Kernel for Bsim3V33Kernel {
             .context
             .candidate_at_temperature(ambient_kelvin)
             .map_err(|error| physical_error(&error))?;
+        let source = self.candidate(values)?;
         let physical = self
             .template
-            .with_candidate(self.candidate(values)?)?
+            .with_candidate(source.clone())?
             .prepare(&mut context, self.junctions.as_deref())
             .map_err(|error| physical_error(&error))?;
         if physical.charge_mode() != self.charge_mode {
@@ -443,6 +462,7 @@ impl Kernel for Bsim3V33Kernel {
         }
         let temperature = physical.temperature_k();
         Ok(Bsim3V33Prepared {
+            source,
             physical,
             ambient: temperature,
             gmin,
@@ -471,45 +491,12 @@ impl Kernel for Bsim3V33Kernel {
         let deficit = self.deficit_row();
         let width = self.layout.width + usize::from(deficit.is_some());
         let [drain, gate, source, bulk] = self.rows();
-        let rows = [drain, gate, source, bulk, deficit.unwrap_or(0)];
-        let rows = &rows[..4 + usize::from(deficit.is_some())];
         let voltage = [
             input.coordinate(width, drain)?,
             input.coordinate(width, gate)?,
             input.coordinate(width, source)?,
             input.coordinate(width, bulk)?,
         ];
-        let mut guards = GuardRecorder::new(out.guards);
-        let physical = if let Some(deficit) = deficit {
-            prepared
-                .physical
-                .nqs_taylor(
-                    &voltage,
-                    &input.coordinate(width, deficit)?,
-                    prepared.gmin,
-                    &mut guards,
-                )
-                .map_err(|error| physical_error(&error))?
-        } else {
-            let terminal = prepared
-                .physical
-                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
-                .map_err(|error| physical_error(&error))?;
-            let storage = terminal
-                .storage
-                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
-            let pad =
-                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
-            let pad_matrix = |v: [[Series; 4]; 4]| {
-                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
-            };
-            model_compact_intrinsic::bsim3v33::NqsPoint {
-                current: pad(terminal.current),
-                charge: pad(storage.charge),
-                conductance: pad_matrix(terminal.conductance),
-                capacitance: pad_matrix(storage.capacitance),
-            }
-        };
         let vectors = width * (input.order + 1);
         let matrices = vectors * width;
         if out.current.len() != vectors
@@ -533,7 +520,43 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
+        let mut guards = GuardRecorder::new(out.guards);
+        if let Some(deficit) = deficit {
+            let physical = prepared
+                .physical
+                .nqs_taylor(
+                    &voltage,
+                    &input.coordinate(width, deficit)?,
+                    prepared.gmin,
+                    &mut guards,
+                )
+                .map_err(|error| physical_error(&error))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk, deficit],
+                width,
+                input.order,
+                (&physical).into(),
+                &series,
+            );
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
+                .map_err(|error| physical_error(&error))?;
+            let storage = terminal
+                .storage
+                .as_ref()
+                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk],
+                width,
+                input.order,
+                PhysicalTaylor::terminal(&terminal, storage),
+                &series,
+            );
+        }
         Ok(())
     }
 
@@ -605,7 +628,7 @@ impl ObservedNoiseKernel for Bsim3V33Kernel {
 
 impl ObservedKernel for Bsim3V33Kernel {
     type Metadata = Bsim3V33Metadata;
-    type Observations = NativePoint;
+    type Observations = Bsim3Observations;
 
     fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
         let setup = prepared.physical.setup();
@@ -618,6 +641,23 @@ impl ObservedKernel for Bsim3V33Kernel {
             vcrit: prepared.physical.critical_voltage(),
             charge_mode: self.charge_mode,
             deficit_row: self.deficit_row(),
+            temperature_k: prepared.physical.temperature_k(),
+            nominal_temperature_k: prepared.physical.nominal_temperature_k(),
+            geometry: OccurrenceGeometry {
+                drawn_length: setup.length,
+                drawn_width: setup.width,
+                effective_length: setup.leff,
+                effective_width: setup.weff,
+                cv_length: setup.leff_cv,
+                cv_width: setup.weff_cv,
+                drain_area: setup.drain_area,
+                source_area: setup.source_area,
+                drain_perimeter: setup.drain_perimeter,
+                source_perimeter: setup.source_perimeter,
+                drain_conductance: setup.drain_conductance * setup.multiplier,
+                source_conductance: setup.source_conductance * setup.multiplier,
+                reported_length: prepared.physical.reported_length(),
+            },
         }
     }
 
@@ -707,6 +747,19 @@ impl ObservedKernel for Bsim3V33Kernel {
             }
             observation
         };
+        let intrinsic = IntrinsicTerminals {
+            voltage,
+            current: rows.map(|row| out.current[row]),
+            charge: observation
+                .charge
+                .as_ref()
+                .map(|_| rows.map(|row| out.charge[row])),
+        };
+        let deficit = self.deficit_row().map(|row| DeficitObservation {
+            coordinate: coordinates[row],
+            residual: out.current[row],
+            storage: out.charge[row],
+        });
         let setup = prepared.physical.setup();
         let mut term = if self.deficit_row().is_some() { 8 } else { 5 };
         for (external, inner, conductance) in [
@@ -721,7 +774,14 @@ impl ObservedKernel for Bsim3V33Kernel {
             }
             branch(out.current, out.conductance, external, inner, current, g);
         }
-        Ok(observation)
+        Ok(Bsim3Observations {
+            native: observation,
+            intrinsic,
+            external_current: std::array::from_fn(|row| out.current[row]),
+            deficit,
+            multiplier: setup.multiplier,
+            polarity: setup.polarity,
+        })
     }
 }
 

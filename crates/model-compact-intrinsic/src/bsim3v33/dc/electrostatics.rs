@@ -5,7 +5,10 @@
 //! physical body smoothing derivative once, after transport differentiation.
 
 use super::{Bias, CHARGE_Q, DcModel, EPS_SI, EXP_THRESHOLD, MIN_EXP, body_surface};
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Electrostatics<S> {
@@ -53,15 +56,15 @@ fn slope_factor<S: Scalar>(
     }
 }
 
-fn short_channel<S: Scalar>(
-    numerator: f64,
+fn short_channel<S: Scalar + Lift<P>, P: Scalar>(
+    numerator: P,
     length: S,
     length_slope: S,
     site: u16,
     active: bool,
     guards: &mut GuardRecorder<'_>,
 ) -> (S, S) {
-    let exponent = S::constant(numerator) / length;
+    let exponent = S::lift(numerator) / length;
     if guards.select(
         site,
         GuardPredicate::Greater,
@@ -83,8 +86,8 @@ fn short_channel<S: Scalar>(
     }
 }
 
-impl DcModel<'_> {
-    pub(super) fn electrostatics<S: Scalar>(
+impl<P: Scalar, J> DcModel<'_, P, J> {
+    pub(super) fn electrostatics<S: Scalar + Lift<P>>(
         &self,
         Bias { vbs, vgs, vds }: Bias<S>,
         guards: &mut GuardRecorder<'_>,
@@ -101,102 +104,105 @@ impl DcModel<'_> {
         let vbseff = body.vbseff;
         let sqrt_phis = body.sqrt_phis;
         let dsqrt_phis_dvb = body.dsqrt_phis_dvb;
-        let xdep = sqrt_phis.scale(p.derived.xdep0) / S::constant(p.derived.sqrtphi);
-        let dxdep_dvb = dsqrt_phis_dvb.scale(p.derived.xdep0 / p.derived.sqrtphi);
+        let xdep = sqrt_phis.scale_by(p.derived.xdep0) / S::lift(p.derived.sqrtphi);
+        let dxdep_dvb = dsqrt_phis_dvb.scale_by(p.derived.xdep0 / p.derived.sqrtphi);
         let leff = p.leff;
         let v0 = p.derived.vbi - phi;
         let t3 = xdep.sqrt();
         let factor1 = t.factor1;
 
-        let (t1, multiplier) =
-            slope_factor(vbseff.scale(p.binned.dvt2), 3, p.binned.dvt2 != 0., guards);
-        let t2 = multiplier.scale(p.binned.dvt2);
-        let lt1 = S::constant(factor1) * t3 * t1;
-        let dlt1_dvb = t3
-            .mul_add(t2, S::constant(0.5) / t3 * t1 * dxdep_dvb)
-            .scale(factor1);
         let (t1, multiplier) = slope_factor(
-            vbseff.scale(p.binned.dvt2w),
-            4,
-            p.binned.dvt2w != 0.,
+            vbseff.scale_by(p.binned.dvt2),
+            3,
+            !p.binned.dvt2.is_zero(),
             guards,
         );
-        let t2 = multiplier.scale(p.binned.dvt2w);
-        let ltw = S::constant(factor1) * t3 * t1;
+        let t2 = multiplier.scale_by(p.binned.dvt2);
+        let lt1 = S::lift(factor1) * t3 * t1;
+        let dlt1_dvb = t3
+            .mul_add(t2, S::constant(0.5) / t3 * t1 * dxdep_dvb)
+            .scale_by(factor1);
+        let (t1, multiplier) = slope_factor(
+            vbseff.scale_by(p.binned.dvt2w),
+            4,
+            !p.binned.dvt2w.is_zero(),
+            guards,
+        );
+        let t2 = multiplier.scale_by(p.binned.dvt2w);
+        let ltw = S::lift(factor1) * t3 * t1;
         let dltw_dvb = t3
             .mul_add(t2, S::constant(0.5) / t3 * t1 * dxdep_dvb)
-            .scale(factor1);
+            .scale_by(factor1);
 
         let (theta0, dtheta0_dvb) = short_channel(
-            -0.5 * p.binned.dvt1 * leff,
+            P::constant(-0.5) * p.binned.dvt1 * leff,
             lt1,
             dlt1_dvb,
             5,
-            p.binned.dvt1 != 0.,
+            !p.binned.dvt1.is_zero(),
             guards,
         );
-        let thetavth = theta0.scale(p.binned.dvt0);
-        let delt_vth = thetavth.scale(v0);
-        let ddelt_vth_dvb = dtheta0_dvb.scale(p.binned.dvt0).scale(v0);
+        let thetavth = theta0.scale_by(p.binned.dvt0);
+        let delt_vth = thetavth.scale_by(v0);
+        let ddelt_vth_dvb = dtheta0_dvb.scale_by(p.binned.dvt0).scale_by(v0);
         let (t2w, dt2w_dvb) = short_channel(
-            -0.5 * p.binned.dvt1w * p.weff * leff,
+            P::constant(-0.5) * p.binned.dvt1w * p.weff * leff,
             ltw,
             dltw_dvb,
             6,
-            p.binned.dvt1w != 0.,
+            !p.binned.dvt1w.is_zero(),
             guards,
         );
-        let t2 = t2w.scale(p.binned.dvt0w).scale(v0);
-        let dt2_dvb = dt2w_dvb.scale(p.binned.dvt0w).scale(v0);
+        let t2 = t2w.scale_by(p.binned.dvt0w).scale_by(v0);
+        let dt2_dvb = dt2w_dvb.scale_by(p.binned.dvt0w).scale_by(v0);
 
         let temp_ratio = (t.temp - t.tnom) / t.tnom;
         let length_ratio = p.binned.nlx / leff;
-        let root_offset = length_ratio / ((1.0 + length_ratio).sqrt() + 1.0);
-        let t1 = S::constant(p.binned.kt2)
-            .mul_add(vbseff, S::constant(p.binned.kt1 + p.binned.kt1l / leff))
+        let root_offset = length_ratio / (length_ratio.offset(1.).sqrt().offset(1.));
+        let t1 = S::lift(p.binned.kt2)
+            .mul_add(vbseff, S::lift(p.binned.kt1 + p.binned.kt1l / leff))
             .mul_add(
-                S::constant(temp_ratio),
-                S::constant(p.derived.k1ox * root_offset * p.derived.sqrtphi),
+                S::lift(temp_ratio),
+                S::lift(p.derived.k1ox * root_offset * p.derived.sqrtphi),
             );
         let tmp2 = tox * phi / (p.weff + p.binned.w0);
-        let t3eta = S::constant(p.binned.etab).mul_add(vbseff, S::constant(p.binned.eta0));
+        let t3eta = S::lift(p.binned.etab).mul_add(vbseff, S::lift(p.binned.eta0));
         let (t3eta, t4) = if guards.select(
             7,
             GuardPredicate::Less,
             t3eta,
             S::constant(1e-4),
-            p.binned.etab != 0. && p.derived.theta0vb0 != 0.,
+            !p.binned.etab.is_zero() && !p.derived.theta0vb0.is_zero(),
         ) {
             let t9 = S::constant(2e4).mul_add(-t3eta, S::constant(3.)).recip();
             ((S::constant(2e-4) - t3eta) * t9, t9 * t9)
         } else {
             (t3eta, S::constant(1.))
         };
-        let ddibl_sft_dvd = t3eta.scale(p.derived.theta0vb0);
+        let ddibl_sft_dvd = t3eta.scale_by(p.derived.theta0vb0);
         let dibl_sft = ddibl_sft_dvd * vds;
-        let vth = S::constant(p.binned.k3b)
-            .mul_add(vbseff, S::constant(p.binned.k3))
+        let vth = S::lift(p.binned.k3b)
+            .mul_add(vbseff, S::lift(p.binned.k3))
             .mul_add(
-                S::constant(tmp2),
-                S::constant(p.derived.k2ox).mul_add(
+                S::lift(tmp2),
+                S::lift(p.derived.k2ox).mul_add(
                     -vbseff,
-                    S::constant(p.derived.k1ox).mul_add(
+                    S::lift(p.derived.k1ox).mul_add(
                         sqrt_phis,
-                        S::constant(p.binned.k1.mul_add(-p.derived.sqrtphi, type_ * p.vth0)),
+                        S::lift(p.binned.k1.mul_add(-p.derived.sqrtphi, p.vth0.scale(type_))),
                     ),
                 ) - delt_vth
                     - t2,
             )
             + t1
             - dibl_sft;
-        let dvth_dvb = S::constant(p.binned.kt2).mul_add(
-            S::constant(temp_ratio),
-            (S::constant(p.binned.etab) * vds * S::constant(p.derived.theta0vb0)).mul_add(
+        let dvth_dvb = S::lift(p.binned.kt2).mul_add(
+            S::lift(temp_ratio),
+            (S::lift(p.binned.etab) * vds * S::lift(p.derived.theta0vb0)).mul_add(
                 -t4,
-                S::constant(p.binned.k3b).mul_add(
-                    S::constant(tmp2),
-                    S::constant(p.derived.k1ox)
-                        .mul_add(dsqrt_phis_dvb, S::constant(-p.derived.k2ox))
+                S::lift(p.binned.k3b).mul_add(
+                    S::lift(tmp2),
+                    S::lift(p.derived.k1ox).mul_add(dsqrt_phis_dvb, S::lift(-p.derived.k2ox))
                         - ddelt_vth_dvb
                         - dt2_dvb,
                 ),
@@ -204,46 +210,47 @@ impl DcModel<'_> {
         );
         let dvth_dvd = -ddibl_sft_dvd;
 
-        let tmp2n = S::constant(p.binned.nfactor * EPS_SI) / xdep;
-        let tmp3n = S::constant(p.binned.cdscd).mul_add(
+        let tmp2n = S::lift(p.binned.nfactor.scale(EPS_SI)) / xdep;
+        let tmp3n = S::lift(p.binned.cdscd).mul_add(
             vds,
-            S::constant(p.binned.cdscb).mul_add(vbseff, S::constant(p.binned.cdsc)),
+            S::lift(p.binned.cdscb).mul_add(vbseff, S::lift(p.binned.cdsc)),
         );
-        let tmp4 = tmp3n.mul_add(theta0, tmp2n).offset(p.binned.cit) / S::constant(cox);
+        let tmp4 = tmp3n.mul_add(theta0, tmp2n).offset_by(p.binned.cit) / S::lift(cox);
         let (n, multiplier) = slope_factor(tmp4, 8, true, guards);
-        let dn_dvb = S::constant(p.binned.cdscb).mul_add(
+        let dn_dvb = S::lift(p.binned.cdscb).mul_add(
             theta0,
             tmp3n.mul_add(dtheta0_dvb, -tmp2n / xdep * dxdep_dvb),
-        ) / S::constant(cox)
+        ) / S::lift(cox)
             * multiplier;
-        let dn_dvd = theta0.scale(p.binned.cdscd) / S::constant(cox) * multiplier;
+        let dn_dvd = theta0.scale_by(p.binned.cdscd) / S::lift(cox) * multiplier;
 
         let t0 = p.vfb + phi;
-        let (vgs_eff, dvgseff_dvg) = if p.binned.ngate > 1e18
-            && p.binned.ngate < 1e25
-            && guards.select(9, GuardPredicate::Greater, vgs, S::constant(t0), true)
+        let (vgs_eff, dvgseff_dvg) = if p.binned.ngate.compare(1e18)
+            == Some(std::cmp::Ordering::Greater)
+            && p.binned.ngate.compare(1e25) == Some(std::cmp::Ordering::Less)
+            && guards.select(9, GuardPredicate::Greater, vgs, S::lift(t0), true)
         {
-            let t1 = 1e6 * CHARGE_Q * EPS_SI * p.binned.ngate / (cox * cox);
-            let t4 = ((vgs - S::constant(t0)).scale(2.) / S::constant(t1))
+            let t1 = P::constant(1e6 * CHARGE_Q * EPS_SI) * p.binned.ngate / (cox * cox);
+            let t4 = ((vgs - S::lift(t0)).scale(2.) / S::lift(t1))
                 .offset(1.)
                 .sqrt();
-            let t2 = (vgs - S::constant(t0)).scale(2.) / t4.offset(1.);
-            let t3 = S::constant(0.5) * t2 * t2 / S::constant(t1);
+            let t2 = (vgs - S::lift(t0)).scale(2.) / t4.offset(1.);
+            let t3 = S::constant(0.5) * t2 * t2 / S::lift(t1);
             let t7 = S::constant(1.07) - t3;
             let t6 = t7.mul_add(t7, S::constant(0.224)).sqrt();
             let t5 = t3.scale(2.24) / (S::constant(2.24) - t7 + t6);
             (
                 vgs - t5,
-                (t2.scale(0.5) / (S::constant(t1) * t4))
+                (t2.scale(0.5) / (S::lift(t1) * t4))
                     .mul_add(-(t7 / t6).offset(1.), S::constant(1.)),
             )
         } else {
             (vgs, S::constant(1.))
         };
         let vgst = vgs_eff - vth;
-        let t10 = S::constant(2.) * n * S::constant(vtm);
+        let t10 = S::constant(2.) * n * S::lift(vtm);
         let vgst_nvt = vgst / t10;
-        let exp_arg = S::constant(2.).mul_add(S::constant(p.binned.voff), -vgst) / t10;
+        let exp_arg = S::constant(2.).mul_add(S::lift(p.binned.voff), -vgst) / t10;
         let (vgsteff, dvgsteff_dvg, dvgsteff_dvd, dvgsteff_dvb) = if guards.select(
             10,
             GuardPredicate::Greater,
@@ -259,15 +266,15 @@ impl DcModel<'_> {
             S::constant(EXP_THRESHOLD),
             true,
         ) {
-            let t0 = vgst.offset(-p.binned.voff) / n.scale(vtm);
+            let t0 = vgst.offset_by(-p.binned.voff) / n.scale_by(vtm);
             let exp_vgst = t0.exp();
-            let vgsteff = exp_vgst.scale(vtm * p.derived.cdep0 / cox);
-            let slope = vgsteff / n.scale(vtm);
+            let vgsteff = exp_vgst.scale_by(vtm * p.derived.cdep0 / cox);
+            let slope = vgsteff / n.scale_by(vtm);
             (
                 vgsteff,
                 slope * dvgseff_dvg,
-                -slope * t0.scale(vtm).mul_add(dn_dvd, dvth_dvd),
-                -slope * t0.scale(vtm).mul_add(dn_dvb, dvth_dvb),
+                -slope * t0.scale_by(vtm).mul_add(dn_dvd, dvth_dvd),
+                -slope * t0.scale_by(vtm).mul_add(dn_dvb, dvth_dvb),
             )
         } else {
             let exp_vgst = vgst_nvt.exp();
@@ -275,15 +282,15 @@ impl DcModel<'_> {
             let dt1_dvg = exp_vgst / exp_vgst.offset(1.);
             let dt1_dvb = (t1 / n).mul_add(dn_dvb, -dt1_dvg * (vgst / n).mul_add(dn_dvb, dvth_dvb));
             let dt1_dvd = (t1 / n).mul_add(dn_dvd, -dt1_dvg * (vgst / n).mul_add(dn_dvd, dvth_dvd));
-            let dt2_dvg = exp_arg.exp().scale(-cox / (vtm * p.derived.cdep0));
+            let dt2_dvg = exp_arg.exp().scale_by(-cox / (vtm * p.derived.cdep0));
             let t2v = t10.mul_add(-dt2_dvg, S::constant(1.));
             let dt2_dvd = (t2v.offset(-1.) / n).mul_add(
                 dn_dvd,
-                -dt2_dvg * exp_arg.scale(2. * vtm).mul_add(-dn_dvd, dvth_dvd),
+                -dt2_dvg * exp_arg.scale_by(vtm.scale(2.)).mul_add(-dn_dvd, dvth_dvd),
             );
             let dt2_dvb = (t2v.offset(-1.) / n).mul_add(
                 dn_dvb,
-                -dt2_dvg * exp_arg.scale(2. * vtm).mul_add(-dn_dvb, dvth_dvb),
+                -dt2_dvg * exp_arg.scale_by(vtm.scale(2.)).mul_add(-dn_dvb, dvth_dvb),
             );
             let t3 = t2v * t2v;
             (

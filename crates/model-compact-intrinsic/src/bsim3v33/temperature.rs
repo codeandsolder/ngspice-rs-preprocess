@@ -6,10 +6,6 @@
 //! saturation currents and potentials follow C order and C constants. No load
 //! equations are evaluated here.
 #![expect(
-    clippy::float_cmp,
-    reason = "C device branches compare floating-point values exactly, including nonfinite cases"
-)]
-#![expect(
     clippy::too_many_lines,
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
@@ -17,6 +13,8 @@
 use super::Diagnostic;
 use super::defaults::ModelDefaults;
 use super::{Error, Result};
+use model_kernel_api::taylor::arithmetic::Scalar;
+use std::cmp::Ordering;
 
 // `b3temp.c` local constants, deliberately not the NIST values of `const.h`.
 const KB_OVER_Q: f64 = 8.617_087e-5;
@@ -34,41 +32,41 @@ pub(super) const METER2MICRON: f64 = 1.0e6;
 
 /// Model fields after `b3temp.c`'s temperature pass, plus the internal
 /// constants the size-dependent setup needs.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TemperatureModel {
-    pub(super) pb: f64,
-    pub(super) pbsw: f64,
-    pub(super) pbswg: f64,
-    pub(super) jct_temp_sat_cur_density: f64,
-    pub(super) jct_sidewall_temp_sat_cur_density: f64,
-    pub(super) unit_area_temp_jct_cap: f64,
-    pub(super) unit_length_sidewall_temp_jct_cap: f64,
-    pub(super) unit_length_gate_sidewall_temp_jct_cap: f64,
-    pub(super) vcrit: f64,
-    pub(super) factor1: f64,
-    pub(super) vtm: f64,
-    pub(super) vtm0: f64,
-    pub(super) ni: f64,
-    pub(super) eg0: f64,
-    pub(super) eg: f64,
-    pub(super) phi_b: f64,
-    pub(super) phi_bsw: f64,
-    pub(super) phi_bswg: f64,
-    pub(super) temp: f64,
-    pub(super) tnom: f64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemperatureModel<S = f64> {
+    pub(super) pb: S,
+    pub(super) pbsw: S,
+    pub(super) pbswg: S,
+    pub(super) jct_temp_sat_cur_density: S,
+    pub(super) jct_sidewall_temp_sat_cur_density: S,
+    pub(super) unit_area_temp_jct_cap: S,
+    pub(super) unit_length_sidewall_temp_jct_cap: S,
+    pub(super) unit_length_gate_sidewall_temp_jct_cap: S,
+    pub(super) vcrit: S,
+    pub(super) factor1: S,
+    pub(super) vtm: S,
+    pub(super) vtm0: S,
+    pub(super) ni: S,
+    pub(super) eg0: S,
+    pub(super) eg: S,
+    pub(super) phi_b: S,
+    pub(super) phi_bsw: S,
+    pub(super) phi_bswg: S,
+    pub(super) temp: S,
+    pub(super) tnom: S,
     /// Nonfatal `b3temp.c` messages in C order.
     pub warnings: Vec<Diagnostic>,
 }
 
-impl TemperatureModel {
+impl<S: Scalar> TemperatureModel<S> {
     /// Apply C's model-level temperature pass. `temperature` is the circuit
     /// temperature in absolute Kelvin (`CKTtemp` in C).
     ///
     /// # Errors
     /// Nonfinite or nonphysical temperature, or nonfinite derived quantities.
-    pub fn new(defaults: &ModelDefaults, temp: f64) -> Result<Self> {
+    pub fn new(defaults: &ModelDefaults<S>, temp: S) -> Result<Self> {
         let tnom = defaults.values.tnom.value;
-        if tnom <= 0. || !temp.is_finite() || temp <= 0. {
+        if !tnom.is_finite() || tnom.value() <= 0. || !temp.is_finite() || temp.value() <= 0. {
             return Err(Error::Domain(
                 "BSIM3 temperature processing needs positive temperatures".into(),
             ));
@@ -76,15 +74,15 @@ impl TemperatureModel {
         let mut warnings = Vec::new();
 
         // Junction potentials are clamped before anything uses them.
-        let mut clamp_potential = |given: f64, message: &'static str| {
-            if given < 0.1 {
+        let mut clamp_potential = |given: S, message: &'static str| {
+            if given.value() < 0.1 {
                 warnings.push(Diagnostic::warning(
                     message,
                     "src/spicelib/devices/bsim3/b3temp.c",
                 ));
-                0.1
+                S::constant(0.1)
             } else {
-                given
+                floor(given, 0.1)
             }
         };
         let pb = clamp_potential(
@@ -100,19 +98,19 @@ impl TemperatureModel {
             "Given pbswg is less than 0.1. Pbswg is set to 0.1.",
         );
 
-        let vcrit = CONST_VT0 * (CONST_VT0 / (CONST_ROOT2 * 1.0e-14)).ln();
-        let factor1 = (EPS_SI / EPS_OX * defaults.values.tox.value).sqrt();
+        let vcrit = S::constant(CONST_VT0 * (CONST_VT0 / (CONST_ROOT2 * 1.0e-14)).ln());
+        let factor1 = defaults.values.tox.value.scale(EPS_SI / EPS_OX).sqrt();
 
-        let vtm0 = KB_OVER_Q * tnom;
-        let eg0 = 1.16 - 7.02e-4 * tnom * tnom / (tnom + 1108.0);
-        let ni = 1.45e10
-            * (tnom / 300.15)
-            * (tnom / 300.15).sqrt()
-            * (21.556_598_1 - eg0 / (2.0 * vtm0)).exp();
-        let vtm = KB_OVER_Q * temp;
-        let eg = 1.16 - 7.02e-4 * temp * temp / (temp + 1108.0);
+        let vtm0 = tnom.scale(KB_OVER_Q);
+        let eg0 = S::constant(1.16) - tnom.scale(7.02e-4) * tnom / tnom.offset(1108.);
+        let normalized_nominal = tnom / S::constant(300.15);
+        let ni = normalized_nominal.scale(1.45e10)
+            * normalized_nominal.sqrt()
+            * (S::constant(21.556_598_1) - eg0 / vtm0.scale(2.)).exp();
+        let vtm = temp.scale(KB_OVER_Q);
+        let eg = S::constant(1.16) - temp.scale(7.02e-4) * temp / temp.offset(1108.);
 
-        let (jct_temp_sat_cur, jct_sidewall_temp_sat_cur) = if temp == tnom {
+        let (jct_temp_sat_cur, jct_sidewall_temp_sat_cur) = if (temp - tnom).is_zero() {
             (defaults.values.js.value, defaults.values.jsw.value)
         } else {
             let exponent = defaults
@@ -126,24 +124,27 @@ impl TemperatureModel {
                 defaults.values.jsw.value * scale,
             )
         };
-        let jct_temp_sat_cur_density = jct_temp_sat_cur.max(0.);
-        let jct_sidewall_temp_sat_cur_density = jct_sidewall_temp_sat_cur.max(0.);
+        let jct_temp_sat_cur_density = floor(jct_temp_sat_cur, 0.);
+        let jct_sidewall_temp_sat_cur_density = floor(jct_sidewall_temp_sat_cur, 0.);
 
         let delta_temp = temp - tnom;
-        let mut scale_capacitance = |cap: f64, coefficient: f64, message: &'static str| {
+        let mut scale_capacitance = |cap: S, coefficient: S, message: &'static str| {
             let scaled = coefficient * delta_temp;
-            if scaled >= -1.0 {
-                cap * (1.0 + scaled)
+            if matches!(
+                scaled.compare(-1.),
+                Some(Ordering::Equal | Ordering::Greater)
+            ) {
+                cap * scaled.offset(1.)
             } else {
                 // C only overwrites the field when the base cap is positive;
                 // otherwise a zero-initialized model field is left behind.
-                if cap > 0.0 {
+                if cap.value() > 0.0 {
                     warnings.push(Diagnostic::warning(
                         message,
                         "src/spicelib/devices/bsim3/b3temp.c",
                     ));
                 }
-                0.0
+                S::constant(0.)
             }
         };
         let unit_area_temp_jct_cap = scale_capacitance(
@@ -165,22 +166,22 @@ impl TemperatureModel {
         let raw_pb = defaults.values.tpb.value.mul_add(-delta_temp, pb);
         let raw_pbsw = defaults.values.tpbsw.value.mul_add(-delta_temp, pbsw);
         let raw_pbswg = defaults.values.tpbswg.value.mul_add(-delta_temp, pbswg);
-        let phi_b = raw_pb.max(0.01);
-        let phi_bsw = raw_pbsw.max(0.01);
-        let phi_bswg = raw_pbswg.max(0.01);
-        if raw_pb < 0.01 {
+        let phi_b = floor(raw_pb, 0.01);
+        let phi_bsw = floor(raw_pbsw, 0.01);
+        let phi_bswg = floor(raw_pbswg, 0.01);
+        if raw_pb.value() < 0.01 {
             warnings.push(Diagnostic::warning(
                 "Temperature effect has caused pb to be less than 0.01. Pb is clamped to 0.01.",
                 "src/spicelib/devices/bsim3/b3temp.c",
             ));
         }
-        if raw_pbsw <= 0.01 {
+        if raw_pbsw.value() <= 0.01 {
             warnings.push(Diagnostic::warning(
                 "Temperature effect has caused pbsw to be less than 0.01. Pbsw is clamped to 0.01.",
                 "src/spicelib/devices/bsim3/b3temp.c",
             ));
         }
-        if raw_pbswg <= 0.01 {
+        if raw_pbswg.value() <= 0.01 {
             warnings.push(Diagnostic::warning(
                 "Temperature effect has caused pbswg to be less than 0.01. Pbswg is clamped to 0.01.",
                 "src/spicelib/devices/bsim3/b3temp.c",
@@ -231,7 +232,9 @@ impl TemperatureModel {
             warnings,
         })
     }
+}
 
+impl TemperatureModel {
     pub(super) fn set_v32_depletion(
         &mut self,
         depletion: crate::MosJunctionDepletion,
@@ -249,11 +252,13 @@ impl TemperatureModel {
         self.phi_bswg = depletion.gate_edge_shape.potential_v;
         Ok(())
     }
+}
 
+impl<S: Scalar> TemperatureModel<S> {
     /// A processed value by its stable name (a model keyword or an internal
     /// name such as `vcrit`, `phi_b`).
     #[must_use = "the returned option distinguishes a processed temperature-dependent quantity from an unknown name"]
-    pub fn get(&self, name: &str) -> Option<f64> {
+    pub fn get(&self, name: &str) -> Option<S> {
         match name {
             "pb" => Some(self.pb),
             "pbsw" => Some(self.pbsw),
@@ -279,5 +284,17 @@ impl TemperatureModel {
             "tnom" => Some(self.tnom),
             _ => None,
         }
+    }
+}
+
+// The germ selects the same continuous clamp on the right-hand branch.
+fn floor<S: Scalar>(value: S, minimum: f64) -> S {
+    if matches!(
+        value.compare(minimum),
+        Some(Ordering::Equal | Ordering::Greater)
+    ) {
+        value
+    } else {
+        S::constant(minimum)
     }
 }
