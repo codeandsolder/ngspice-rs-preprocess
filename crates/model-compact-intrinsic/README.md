@@ -945,3 +945,13 @@ outputs. The PD seven-terminal body-resistance override is occurrence-local.
 No bias-dependent constitutive
 laws are evaluated at this stage. Native oracle reproduction is documented
 in `tests/fixtures/bsim3-soi-temperature/README.md`.
+
+The prepared junction evaluates physical drain/source-to-backgate extrinsic
+charge and capacitance, including native BOX interpolation, sidewall charge,
+and the PD zero-minimum-capacitance linear law. The occurrence evaluates
+physical gate-to-drain/source/backgate overlap charge and capacitance with the
+shared smooth BSIM3 law and family-specific effective CV widths. Both APIs
+accept scalar values or Taylor germs; bottom-charge region guards have stable
+separate drain/source sites. These are extrinsic branch laws, not complete
+intrinsic channel current or charge kernels. Native oracle reproduction is
+documented in the bottom-charge and overlap fixture directories.

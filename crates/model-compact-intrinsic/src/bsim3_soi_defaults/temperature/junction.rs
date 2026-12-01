@@ -1,4 +1,5 @@
 //! Native ambient junction-current and bottom-diffusion charge coefficients.
+use super::super::extrinsic_charge::BottomChargeLaw;
 use super::{Bsim3SoiMaterial, CHARGE, Context, SILICON_PERMITTIVITY, all_finite, limited_exp};
 use crate::ModelError;
 
@@ -38,6 +39,7 @@ pub struct Bsim3SoiJunction {
     pub charge_transition: f64,
     /// Drain and source bottom-diffusion charge data.
     pub diffusion_charge: [Bsim3SoiDiffusionCharge; 2],
+    pub(in super::super) bottom_charge_law: BottomChargeLaw,
 }
 
 struct Densities {
@@ -255,5 +257,12 @@ pub(super) fn prepare(
         minimum_substrate_current,
         charge_transition,
         diffusion_charge,
+        bottom_charge_law: BottomChargeLaw::prepare(
+            ctx.pd(),
+            b.minimum_density,
+            b.same_polarity,
+            b.flat_band,
+            b.threshold,
+        ),
     })
 }

@@ -1,4 +1,5 @@
 //! Ambient mobility, series, overlap and thermal resistance preparation.
+use super::super::extrinsic_charge::OverlapLaw;
 use super::{Bsim3SoiMaterial, Context, all_finite, positive};
 use crate::ModelError;
 
@@ -27,6 +28,7 @@ pub struct Bsim3SoiTransport {
     pub series_conductance: [f64; 2],
     /// Gate overlap capacitances to drain, source and backgate.
     pub overlap_capacitance: [f64; 3],
+    pub(in super::super) overlap_law: OverlapLaw,
     /// PD quantum-oxide tunnelling prefactor; absent for FD/DD.
     pub oxide_ratio: Option<f64>,
 }
@@ -103,6 +105,28 @@ fn check(
     Ok(())
 }
 
+fn overlap(ctx: &Context<'_>) -> Result<([f64; 3], OverlapLaw), ModelError> {
+    let geometry = ctx.geometry.geometry();
+    let [drain_width, source_width] = geometry
+        .pd
+        .map_or([geometry.cv.width_m; 2], |pd| pd.diode_cv_width);
+    let overlap_capacitance = [
+        (ctx.m("cgdo")? + ctx.m("cf")?) * drain_width,
+        (ctx.m("cgso")? + ctx.m("cf")?) * source_width,
+        ctx.m("cgeo")? * geometry.cv.length_m,
+    ];
+    let overlap_law = OverlapLaw {
+        edge: [ctx.s("cgdl")? * drain_width, ctx.s("cgsl")? * source_width],
+        kappa: ctx.s("ckappa")?,
+    };
+    all_finite(overlap_capacitance, "SOI overlap capacitance")?;
+    all_finite(
+        [overlap_law.edge[0], overlap_law.edge[1], overlap_law.kappa],
+        "SOI overlap law",
+    )?;
+    Ok((overlap_capacitance, overlap_law))
+}
+
 #[expect(
     clippy::suboptimal_flops,
     reason = "Native thermal, mobility and resistance equations use separately rounded products"
@@ -156,14 +180,7 @@ pub(super) fn prepare(
         saturation_velocity,
         &mut intrinsic_resistance,
     )?;
-    let [drain_width, source_width] = geometry
-        .pd
-        .map_or([geometry.cv.width_m; 2], |pd| pd.diode_cv_width);
-    let overlap_capacitance = [
-        (ctx.m("cgdo")? + ctx.m("cf")?) * drain_width,
-        (ctx.m("cgso")? + ctx.m("cf")?) * source_width,
-        ctx.m("cgeo")? * geometry.cv.length_m,
-    ];
+    let (overlap_capacitance, overlap_law) = overlap(ctx)?;
     let sheet = ctx.m("rsh")?;
     let conductance = |squares: f64| {
         let resistance = sheet * squares;
@@ -186,9 +203,6 @@ pub(super) fn prepare(
             external_body_resistance,
             series_conductance[0],
             series_conductance[1],
-            overlap_capacitance[0],
-            overlap_capacitance[1],
-            overlap_capacitance[2],
             oxide_ratio.unwrap_or(0.0),
         ],
         "SOI transport",
@@ -205,6 +219,7 @@ pub(super) fn prepare(
         external_body_resistance,
         series_conductance,
         overlap_capacitance,
+        overlap_law,
         oxide_ratio,
     })
 }

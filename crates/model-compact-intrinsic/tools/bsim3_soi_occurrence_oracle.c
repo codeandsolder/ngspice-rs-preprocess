@@ -121,6 +121,42 @@ int main(int argc, char **argv) {
     printf("topology:rbody\t%.17g\n",model.SYM(rbody));
 #else
     if(SYM(temp)((GENmodel *)&model,&ckt)) return 1;
+#ifdef BSIM3_SOI_BOTTOM_CHARGE
+    /* Sample the true S/D-to-E voltages around native interpolation boundaries.
+     * The generated include is the original load routine's charge block. */
+    SYM(instance) *here = &device;
+    __typeof__(here->pParam) pParam=here->pParam;
+    SYM(model) *native_model = &model;
+    double low=fmin(pParam->SYM(vsdfb),pParam->SYM(vsdth));
+    double high=fmax(pParam->SYM(vsdfb),pParam->SYM(vsdth));
+    double mid=pParam->SYM(sdt1);
+    double points[]={low-2, nextafter(low,-INFINITY), low, nextafter(low,INFINITY),
+        (low+mid)/2, nextafter(mid,-INFINITY), mid, nextafter(mid,INFINITY),
+        (mid+high)/2, nextafter(high,-INFINITY), high, nextafter(high,INFINITY), high+2,0};
+    size_t count_points=sizeof(points)/sizeof(points[0]);
+    for(size_t i=0;i<count_points;++i) for(int asymmetric=0;asymmetric<2;++asymmetric) {
+        double T0,T1,T10,T11;
+        double ves=-native_model->SYM(type)*points[i];
+        double vds=asymmetric ? native_model->SYM(type)*(points[count_points-1-i]-points[i]) : 0;
+        /* Native block expects pointer named model. */
+        SYM(model) *model=native_model;
+#include "bottom-charge.inc"
+        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",
+            T11,T10,here->SYM(qde)*model->SYM(type),here->SYM(gcde),here->SYM(qse)*model->SYM(type),here->SYM(gcse));
+    }
+#endif
+#ifdef BSIM3_SOI_OVERLAP
+    __typeof__(device.pParam) pParam=device.pParam;
+    int polarity=model.SYM(type);
+    double points[]={-10,-3,-1,-0.2,-0.02,0,0.02,0.2,1,3,10};
+    size_t count_points=sizeof(points)/sizeof(points[0]);
+    for(size_t i=0;i<count_points;++i) {
+        double T0,T1,T2,T3,T4,cgdo,cgso,qgdo,qgso,qge;
+        double vgd=polarity*points[i],vgs=polarity*points[count_points-1-i],vge=polarity*points[(i+3)%count_points];
+#include "overlap-charge.inc"
+        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",polarity*vgd,polarity*vgs,polarity*vge,polarity*qgdo,cgdo,polarity*qgso,cgso,polarity*qge,pParam->SYM(cgeo));
+    }
+#endif
 #ifdef BSIM3_SOI_TEMPERATURE
 #define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
 #define SIZE(label, name) printf(label "\t%.17g\n", device.pParam->SYM(name))

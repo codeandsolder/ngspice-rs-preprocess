@@ -1,10 +1,12 @@
 //! Model-card setup for the distinct BSIM3SOI level 55/56/57 implementations.
 //! Reference: ngspice 47, `bsim3soi_fd/dd/pd` setup and model setters.
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
+mod extrinsic_charge;
 mod geometry;
 mod rules;
 mod temperature;
 mod topology;
+pub use extrinsic_charge::Bsim3SoiChargePoint;
 pub use geometry::{
     Bsim3SoiDimensions, Bsim3SoiGeometry, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdDimensions,
     prepare_bsim3_soi_geometry,
