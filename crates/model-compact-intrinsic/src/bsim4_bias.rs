@@ -108,7 +108,7 @@ struct Inversion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Poly {
+pub struct Poly {
     onset: f64,
     factor: f64,
 }
@@ -209,17 +209,12 @@ impl PreparedBsim4Bias {
         } else {
             SILICON_PERMITTIVITY
         };
-        let poly = if gate_doping > 1e18 && gate_doping < 1e25 && gate_permittivity != 0. {
-            Some(Poly {
-                onset: finite(native.local.flatband_v + phi, "poly onset")?,
-                factor: positive(
-                    1e6 * POLY_CHARGE * gate_permittivity * gate_doping / (cox * cox),
-                    "poly depletion factor",
-                )?,
-            })
-        } else {
-            None
-        };
+        let poly = Poly::prepare(
+            native.local.flatband_v + phi,
+            gate_doping,
+            gate_permittivity,
+            cox,
+        )?;
         Ok(Self {
             revision: model.revision(),
             body,
@@ -419,22 +414,50 @@ impl PreparedBsim4Bias {
     }
 
     fn poly_voltage<S: Scalar>(&self, voltage: S, site: u16, guards: &mut GuardRecorder<'_>) -> S {
-        let Some(poly) = self.poly else {
-            return voltage;
-        };
+        self.poly
+            .map_or(voltage, |poly| poly.evaluate(voltage, site, guards))
+    }
+}
+
+impl Poly {
+    pub(crate) fn prepare(
+        onset: f64,
+        doping: f64,
+        permittivity: f64,
+        cox: f64,
+    ) -> Result<Option<Self>> {
+        if doping > 1e18 && doping < 1e25 && permittivity != 0. {
+            Ok(Some(Self {
+                onset: finite(onset, "poly onset")?,
+                factor: positive(
+                    1e6 * POLY_CHARGE * permittivity * doping / (cox * cox),
+                    "poly depletion factor",
+                )?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn evaluate<S: Scalar>(
+        self,
+        voltage: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> S {
         if !guards.select(
             site,
             GuardPredicate::Greater,
             voltage,
-            S::constant(poly.onset),
+            S::constant(self.onset),
             true,
         ) {
             return voltage;
         }
-        let excess = voltage.offset(-poly.onset);
-        let root = excess.scale(2. / poly.factor).offset(1.).sqrt();
+        let excess = voltage.offset(-self.onset);
+        let root = excess.scale(2. / self.factor).offset(1.).sqrt();
         let surface = excess.scale(2.) / root.offset(1.);
-        let potential = (surface * surface).scale(0.5 / poly.factor);
+        let potential = (surface * surface).scale(0.5 / self.factor);
         let gap = S::constant(1.12 - 0.05) - potential;
         let smoothed = (gap + (gap * gap).offset(0.224).sqrt()).scale(0.5);
         voltage - (S::constant(1.12) - smoothed)
@@ -459,7 +482,12 @@ impl Body {
     }
 }
 
-fn slope_factor<S: Scalar>(value: S, site: u16, active: bool, guards: &mut GuardRecorder<'_>) -> S {
+pub fn slope_factor<S: Scalar>(
+    value: S,
+    site: u16,
+    active: bool,
+    guards: &mut GuardRecorder<'_>,
+) -> S {
     if guards.select(site, GuardPredicate::Less, value, S::constant(-0.5), active) {
         value.scale(3.).offset(1.) / value.scale(8.).offset(3.)
     } else {
@@ -482,7 +510,7 @@ impl LengthShift {
     }
 }
 
-fn theta<S: Scalar>(exponent: S, site: u16, active: bool, guards: &mut GuardRecorder<'_>) -> S {
+pub fn theta<S: Scalar>(exponent: S, site: u16, active: bool, guards: &mut GuardRecorder<'_>) -> S {
     if guards.select(
         site,
         GuardPredicate::Less,

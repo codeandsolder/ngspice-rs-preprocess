@@ -213,3 +213,20 @@ numerical slopes. Central drain differentiation across the mode boundary
 is excluded; the separate zero-drain Taylor test verifies the one-sided
 slope. A near-degenerate quadratic witness also checks the residual
 without relying on the unstable subtractive form of the native code.
+
+## Physical oxide extraction
+
+The ordered native model preparation resolves shared physical TOXP and
+COXP before constructing occurrence current laws. Custom-material EOT
+extraction in 4.6.4 and noncompatibility 4.7.0 uses the original reference
+temperature, geometry and supply voltage, size-level depletion quantities,
+occurrence threshold and flatband, poly depletion, and centroid law.
+The extraction performs at most five iterations with the native 1 pm
+stopping criterion. The last occurrence in native traversal order
+determines the shared oxide; the individual occurrence channels retain
+their own size and local coefficients. Ordinary silicon and material
+compatibility mode retain their directly resolved physical oxide.
+Independent C witnesses cover 42 cases and 336 comparisons, including
+reference geometry/temperature, pocket shifts, centroid coefficients,
+both polarities and compatibility. Separate AB/BA tests qualify model
+traversal order.
