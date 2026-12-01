@@ -506,3 +506,25 @@ rather than treating the previously documented historical AC derivative
 discrepancy as the physical derivative. V464/V470 directly validate
 the physical derivative admittance. Second-order state and charge
 conservation and strict lint pass.
+
+### Coordinate derivatives and Taylor storage
+
+The existing first-order coordinate jet now implements the shared scalar
+constitutive interface for both ordinary values and differentiated time
+germs. Guard selection follows the primal right-hand time germ, never a
+coordinate-gradient seed. Coordinate derivatives use the same arithmetic
+as physical values, including the regular exponential quotient curvature.
+The separate BSIM3 saturation-root arithmetic interface is no longer
+needed.
+
+Taylor storage can be specialized by a compile-time coefficient capacity
+without duplicating the arithmetic. The canonical full-capacity Series
+remains the public guard-record representation. A second-order
+three-coordinate jet using three coefficients avoids the demonstrated
+debug stack overflow of a full-capacity jet. The native BSIM4 intrinsic
+and NQS laws pass 54 operating-point combinations, checking the primal
+time series, independent coordinate directions and the second-order chain
+identity. Capacity dispatch and local-coordinate assembly at the physical
+artifact boundary remain necessary; maximum-order stack usage of the
+integrated artifact is not yet qualified. Do not increase test thread
+stack sizes as a substitute for reducing intermediate storage.

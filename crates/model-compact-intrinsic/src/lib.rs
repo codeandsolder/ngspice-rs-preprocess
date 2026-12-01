@@ -68,6 +68,7 @@ mod bsim4_transport;
 mod catalog;
 mod defaults;
 mod differential;
+pub use differential::Jet;
 mod hv;
 mod legacy_bsim;
 mod mos_junction;

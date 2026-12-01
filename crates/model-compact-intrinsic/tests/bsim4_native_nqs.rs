@@ -555,3 +555,165 @@ fn native_ac_nqs_pole_and_terminal_admittance() -> TestResult {
     assert_eq!(count, 36 * 3 * 5 * 8);
     Ok(())
 }
+
+use model_compact_intrinsic::Jet;
+use model_kernel_api::taylor::arithmetic::BoundedSeries;
+type LocalSeries = BoundedSeries<3>;
+
+const fn observations<S: Scalar>(
+    physical: &Bsim4IntrinsicPoint<S>,
+    nqs: &Bsim4NativeNqsPoint<S>,
+) -> [S; 11] {
+    let i = physical.currents;
+    let q = physical.charges;
+    [
+        i.gate,
+        i.drain,
+        i.source,
+        i.bulk,
+        q.gate,
+        q.drain,
+        q.source,
+        q.bulk,
+        nqs.equilibrium_charge_c,
+        nqs.drain_fraction,
+        nqs.relaxation_rate_per_s,
+    ]
+}
+
+fn check_coordinate_directions(
+    case: Case,
+    gate: f64,
+    prepared: &PreparedBsim4NativeOccurrence,
+    center: Bsim4Bias<f64>,
+    differentiated: &[Jet<LocalSeries, 3>; 11],
+) -> TestResult {
+    for axis in 0..3 {
+        let seed = |value, coordinate| {
+            LocalSeries::from_coefficients([value, if coordinate == axis { 1. } else { 0. }])
+        };
+        let (physical, nqs) = evaluate(
+            prepared,
+            Bsim4Bias {
+                gate: seed(center.gate, 0)?,
+                drain: seed(center.drain, 1)?,
+                bulk: seed(center.bulk, 2)?,
+            },
+            &mut GuardRecorder::disabled(),
+        )?;
+        for (index, (result, expected)) in differentiated
+            .iter()
+            .zip(observations(&physical, &nqs))
+            .enumerate()
+        {
+            close(
+                &format!("{case:?} gate={gate} axis={axis} observation={index}"),
+                result.gradient[axis].coefficient(0),
+                expected.coefficient(1),
+                2e-9,
+                if index == 9 {
+                    64. * f64::EPSILON
+                } else {
+                    1e-25
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_intrinsic_jacobian(
+    case: Case,
+    gate: f64,
+    prepared: &PreparedBsim4NativeOccurrence,
+) -> TestResult {
+    let direction = [0.21, -0.13, 0.07];
+    let curvature = [-0.06, 0.03, -0.02];
+    let center = case.bias(gate);
+    let germ = |value, axis: usize| {
+        LocalSeries::from_coefficients([value, direction[axis], curvature[axis]])
+    };
+    let bias = Bsim4Bias {
+        gate: germ(center.gate, 0)?,
+        drain: germ(center.drain, 1)?,
+        bulk: germ(center.bulk, 2)?,
+    };
+    let differentiated = Bsim4Bias {
+        gate: Jet::<LocalSeries, 3>::coordinate(bias.gate, 0),
+        drain: Jet::coordinate(bias.drain, 1),
+        bulk: Jet::coordinate(bias.bulk, 2),
+    };
+    let (physical, nqs) = evaluate(prepared, differentiated, &mut GuardRecorder::disabled())?;
+    let differentiated = observations(&physical, &nqs);
+    let (physical, nqs) = evaluate(prepared, bias, &mut GuardRecorder::disabled())?;
+    let baseline = observations(&physical, &nqs);
+    for (index, (result, expected)) in differentiated.iter().zip(&baseline).enumerate() {
+        let label = format!("{case:?}, gate={gate}, observation={index}");
+        // The partition is a dimensionless ratio of conserved
+        // charges. In its constant-partition region the true
+        // derivative vanishes; allow binary64 quotient
+        // cancellation at the unit scale, not a relative
+        // tolerance on floating-point roundoff.
+        let absolute = if index == 9 {
+            64. * f64::EPSILON
+        } else {
+            1e-25
+        };
+        for degree in 0..=2 {
+            close(
+                "identical primal germ",
+                result.value.coefficient(degree),
+                expected.coefficient(degree),
+                2e-13,
+                1e-27,
+            );
+        }
+        let first = result
+            .gradient
+            .iter()
+            .zip(direction)
+            .fold(0., |sum, (j, d)| j.coefficient(0).mul_add(d, sum));
+        let second =
+            result
+                .gradient
+                .iter()
+                .zip(direction)
+                .zip(curvature)
+                .fold(0., |sum, ((j, d), c)| {
+                    j.coefficient(1)
+                        .mul_add(d, (2. * c).mul_add(j.coefficient(0), sum))
+                });
+        close(&label, first, expected.coefficient(1), 2e-9, absolute);
+        close(
+            &label,
+            second,
+            2. * expected.coefficient(2),
+            2e-8,
+            10. * absolute,
+        );
+    }
+    check_coordinate_directions(case, gate, prepared, center, &differentiated)
+}
+
+#[test]
+fn intrinsic_coordinate_jacobians_follow_the_same_time_germ() -> TestResult {
+    for revision in REVISIONS {
+        for reverse in [false, true] {
+            for (capmod, xpart) in [(0, 0.), (1, 0.5), (2, 1.)] {
+                let case = Case {
+                    revision,
+                    sign: 1.,
+                    temperature: 300.15,
+                    reverse,
+                    capmod,
+                    xpart,
+                };
+                let prepared = case.prepare(true, true)?;
+                for gate in [0.35, 0.85, 1.25] {
+                    check_intrinsic_jacobian(case, gate, &prepared)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}

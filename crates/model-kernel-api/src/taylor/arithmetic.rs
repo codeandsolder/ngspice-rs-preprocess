@@ -90,15 +90,26 @@ pub trait Scalar:
     }
 }
 
+/// A scalar that supports forward differentiation of every elementary law.
+///
+/// Coordinate derivatives have the same coefficient type as the value, so
+/// this also supports derivatives along a normalized time series. The
+/// curvature of the regular exponential quotient is needed when
+/// differentiating its slope.
+pub trait DifferentiableScalar: Scalar {
+    #[must_use = "scalar operations return a new value"]
+    fn exprel_curvature(self) -> Self;
+}
+
 // Integral of exp(value*t)*t^(moment-1) on [0,1] near zero.
-// |value| <= 1/8: 12 terms bound the omitted tail below binary64 rounding
+// |value| <= 1: 24 terms bound the omitted tail below binary64 rounding
 // even at the largest requested moment. No subtraction of nearly equal
 // exponentials and no division by a vanishing germ are needed.
 const MOMENT_LIMIT: f64 = 0.125;
 fn small_exp_moment(value: f64, moment: u32) -> f64 {
     let mut term = 1.;
     let mut sum = f64::from(moment).recip();
-    for n in 1..=12_u32 {
+    for n in 1..=24_u32 {
         term *= value / f64::from(n);
         let addition = term / f64::from(n + moment);
         sum += addition;
@@ -186,23 +197,42 @@ impl Scalar for f64 {
     }
 }
 
+impl DifferentiableScalar for f64 {
+    fn exprel_curvature(self) -> Self {
+        if self.abs() <= 1. {
+            small_exp_moment(self, 3)
+        } else {
+            (-2.0_f64).mul_add(self.exprel_slope(), self.exp()) / self
+        }
+    }
+}
+
 /// Bounded, allocation-free local series. The inactive suffix is always zero.
+///
+/// The capacity is a compile-time coefficient count in `1..=MAX_ORDER+1`,
+/// allowing low-order derivative kernels to avoid maximum-order temporaries.
 #[derive(Clone, Copy, Debug)]
-pub struct Series {
-    coefficients: [f64; MAX_ORDER + 1],
+pub struct BoundedSeries<const CAP: usize> {
+    coefficients: [f64; CAP],
     order: usize,
 }
 
-impl Default for Series {
+/// Full-capacity series for the public Taylor interface and guard records.
+pub type Series = BoundedSeries<{ MAX_ORDER + 1 }>;
+
+impl<const CAP: usize> Default for BoundedSeries<CAP> {
     fn default() -> Self {
         Self::constant_value(0.)
     }
 }
 
-impl Series {
+impl<const CAP: usize> BoundedSeries<CAP> {
     const fn zero(order: usize) -> Self {
+        const {
+            assert!(CAP > 0 && CAP <= MAX_ORDER + 1);
+        }
         Self {
-            coefficients: [0.; MAX_ORDER + 1],
+            coefficients: [0.; CAP],
             order,
         }
     }
@@ -213,7 +243,7 @@ impl Series {
         let mut result = Self::zero(0);
         let mut count = 0;
         for coefficient in coefficients {
-            if count > MAX_ORDER {
+            if count >= CAP {
                 return Err(Error::Shape("Taylor coefficient order"));
             }
             if !coefficient.is_finite() {
@@ -297,7 +327,7 @@ impl Series {
         // Coefficient k of the shifted entire function equals the integral
         // of exp(x0*t)*t^(k+moment-1) / k!. Compose with a zero-constant
         // germ; retaining exactly the requested polynomial order is enough.
-        let mut coefficients = [0.; MAX_ORDER + 1];
+        let mut coefficients = [0.; CAP];
         let mut reciprocal_factorial = 1.;
         for (k, coefficient) in (0_u32..).zip(&mut coefficients[..=self.order]) {
             if k != 0 {
@@ -315,7 +345,7 @@ impl Series {
     }
 }
 
-impl Add for Series {
+impl<const CAP: usize> Add for BoundedSeries<CAP> {
     type Output = Self;
     fn add(mut self, rhs: Self) -> Self {
         self.order = self.order.max(rhs.order);
@@ -328,7 +358,7 @@ impl Add for Series {
         self
     }
 }
-impl Neg for Series {
+impl<const CAP: usize> Neg for BoundedSeries<CAP> {
     type Output = Self;
     fn neg(mut self) -> Self {
         for a in &mut self.coefficients[..=self.order] {
@@ -337,13 +367,13 @@ impl Neg for Series {
         self
     }
 }
-impl Sub for Series {
+impl<const CAP: usize> Sub for BoundedSeries<CAP> {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
         self + (-rhs)
     }
 }
-impl Mul for Series {
+impl<const CAP: usize> Mul for BoundedSeries<CAP> {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
         if self.order == 0 {
@@ -364,7 +394,7 @@ impl Mul for Series {
         result
     }
 }
-impl Div for Series {
+impl<const CAP: usize> Div for BoundedSeries<CAP> {
     type Output = Self;
     fn div(self, rhs: Self) -> Self {
         let order = self.order.max(rhs.order);
@@ -390,7 +420,7 @@ impl Div for Series {
     }
 }
 
-impl Scalar for Series {
+impl<const CAP: usize> Scalar for BoundedSeries<CAP> {
     fn constant(value: f64) -> Self {
         Self::constant_value(value)
     }
@@ -594,7 +624,9 @@ impl Scalar for Series {
         self
     }
     fn into_series(self) -> Series {
-        self
+        let mut result = Series::zero(self.order);
+        result.coefficients[..=self.order].copy_from_slice(self.active());
+        result
     }
     fn degree(self) -> usize {
         self.order
@@ -605,9 +637,84 @@ impl Scalar for Series {
     }
 }
 
+impl<const CAP: usize> DifferentiableScalar for BoundedSeries<CAP> {
+    fn exprel_curvature(self) -> Self {
+        if self.is_constant() {
+            return Self::constant(self.value().exprel_curvature());
+        }
+        if self.value().abs() <= 1. {
+            self.small_exp_moment(3)
+        } else {
+            (self.exp() - self.exprel_slope().scale(2.)) / self
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_capacity_preserves_the_full_arithmetic_and_guard_germ() -> Result<()> {
+        type Short = BoundedSeries<4>;
+        let coefficients = [0.2, -0.3, 0.1, 0.05];
+        let short = Short::from_coefficients(coefficients)?;
+        let full = Series::from_coefficients(coefficients)?;
+        let law = |x: Short| x.exp().mul_add(x.atan(), x.exprel_curvature()) / x.offset(2.);
+        let baseline = full.exp().mul_add(full.atan(), full.exprel_curvature()) / full.offset(2.);
+        let actual = law(short).into_series();
+        assert_eq!(actual.order(), 3);
+        for degree in 0..=3 {
+            assert_eq!(
+                actual.coefficient(degree).to_bits(),
+                baseline.coefficient(degree).to_bits()
+            );
+        }
+        assert!(Short::from_coefficients([0.; 5]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn regular_exponential_curvature_has_exact_analytic_coefficients() -> Result<()> {
+        let series = Series::from_coefficients(
+            [0., 1.]
+                .into_iter()
+                .chain(std::iter::repeat_n(0., MAX_ORDER - 1)),
+        )?;
+        let curvature = series.exprel_curvature();
+        let mut reciprocal_factorial = 1.;
+        for (index, degree) in (0..=MAX_ORDER).zip(0_u32..) {
+            if degree != 0 {
+                reciprocal_factorial /= f64::from(degree);
+            }
+            let expected = reciprocal_factorial / f64::from(degree + 3);
+            let actual = curvature.coefficient(index);
+            assert!((actual - expected).abs() <= 4. * f64::EPSILON * expected);
+        }
+        // Independent composite Simpson integral of t² exp(x*t).
+        const SUBDIVISIONS: u32 = 16_384;
+        for center in [-100., -2., -1., -0.5, 0., 0.5, 1., 2., 100.] {
+            let integrate = |index: u32| {
+                let t = f64::from(index) / f64::from(SUBDIVISIONS);
+                let weight = if index == 0 || index == SUBDIVISIONS {
+                    1.
+                } else if index % 2 == 0 {
+                    2.
+                } else {
+                    4.
+                };
+                weight * t * t * (center * t).exp()
+            };
+            let expected =
+                (0..=SUBDIVISIONS).map(integrate).sum::<f64>() / (3. * f64::from(SUBDIVISIONS));
+            let actual = center.exprel_curvature();
+            assert!(
+                (actual - expected).abs() <= 2e-9 * expected,
+                "{center}: {actual} vs {expected}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn midpoint_preserves_extreme_coefficients_and_broadcast_order() -> Result<()> {
