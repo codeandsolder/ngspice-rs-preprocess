@@ -401,3 +401,25 @@ derivative. The noise formula is qualified against those inputs, and
 Taylor partials separately. No tolerance was relaxed. The production
 consumer uses the consistent physical derivatives rather than
 reproducing the legacy inconsistent Jacobian.
+
+### Native physical occurrence assembly
+
+The exact-release source catalog now binds drain/source bottom, sidewall and
+gate-edge diode parameters to the existing native junction and folded-layout
+laws. V450 shares the trap-emission parameters; later releases retain the
+separate drain parameters and tunneling width. The native temperature-stage
+diode threshold resets follow the release, rather than a common modern reset.
+The full occurrence preparation resolves model-wide oxide in traversal order
+and reuses the resulting effective junction width. Independent intrinsic,
+overlap and junction voltage coordinates allow later topology assembly without
+duplicating constitutive equations. The collapsed quasi-static terminal
+assembly includes physical junction current and charge, overlap charge and
+explicit junction gmin, before polarity and M. Gate/body resistance and NQS
+cannot be silently collapsed.
+
+The zero-junction-density terminal witness originally specified PD=4 um and
+PS=5 um with a total width reaching 8 um. V450 rejects the resulting negative
+effective sidewall. Independent ngspice 47 regeneration with PD=10 um and
+PS=11 um, including the original V450 four-point finite differences, produced
+a byte-identical terminal.tsv. The combined-terminal test now uses those
+physically valid dimensions without altering a single oracle value.

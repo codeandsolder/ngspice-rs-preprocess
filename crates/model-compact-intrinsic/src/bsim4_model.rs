@@ -376,6 +376,20 @@ impl Bsim4ModelDefaults {
         Some(self.given[self.revision.field(canonical)?])
     }
 
+    /// Resolved native value addressed by its accepted source keyword.
+    /// The catalog resolves aliases, units and release availability.
+    pub(crate) fn source_value(&self, name: &'static str) -> Result<f64> {
+        let input = self
+            .revision
+            .input(name)
+            .ok_or(ModelError::InvalidPhysicalParameter(name))?;
+        let slot = usize::from(input.1);
+        if slot == catalog::VERSION {
+            return Err(ModelError::InvalidPhysicalParameter(name));
+        }
+        Ok(self.values[slot])
+    }
+
     pub(crate) fn required(&self, name: &'static str) -> Result<f64> {
         self.get(name)
             .ok_or(ModelError::InvalidPhysicalParameter(name))

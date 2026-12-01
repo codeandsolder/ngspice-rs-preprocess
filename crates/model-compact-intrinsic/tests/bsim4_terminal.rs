@@ -1,11 +1,8 @@
 use model_compact_intrinsic::{
     Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4Revision, ParameterValue,
-    PreparedBsim4Intrinsic,
+    PreparedBsim4NativeOccurrence,
 };
-use model_kernel_api::taylor::{
-    GuardRecorder,
-    arithmetic::{Scalar, Series},
-};
+use model_kernel_api::taylor::{GuardRecorder, arithmetic::Series};
 
 mod bsim4_fixture;
 use bsim4_fixture::{Case, TestResult};
@@ -57,50 +54,25 @@ impl<'a> Witness<'a> {
         Ok(())
     }
 
-    fn currents(
-        point: &model_compact_intrinsic::Bsim4IntrinsicPoint<Series>,
-        bias: &Bsim4Bias<Series>,
-    ) -> [Series; 4] {
-        // Junction densities are all zero in this witness. The native
-        // artificial junction gmin remains in the external circuit.
-        let bd = (bias.bulk - bias.drain).scale(1e-18);
-        let bs = bias.bulk.scale(1e-18);
-        [
-            point.currents.gate,
-            point.currents.drain - bd,
-            point.currents.source - bs,
-            point.currents.bulk + bd + bs,
-        ]
-    }
-
-    fn compare_point(&self, prepared: &PreparedBsim4Intrinsic) -> TestResult<usize> {
+    fn compare_point(&self, prepared: &PreparedBsim4NativeOccurrence) -> TestResult<usize> {
         let mut count = 0;
         for (axis, name) in ["g", "d", "b"].into_iter().enumerate() {
             let bias = self.bias(axis)?;
-            let point = prepared.evaluate(bias, &mut GuardRecorder::disabled())?;
-            let currents = Self::currents(&point, &bias);
+            let point =
+                prepared.quasistatic_terminals(bias, 1e-18, &mut GuardRecorder::disabled())?;
+            let i = point.currents;
+            let currents = [i.gate, i.drain, i.source, i.bulk];
             let legacy = self.case.revision == Bsim4Revision::V450;
-            let charges = if legacy {
-                // 4.5.0's reported charges are intrinsic and are the
-                // physical derivative oracle, not its inconsistent stamps.
-                [
-                    point.charges.gate,
-                    point.charges.drain,
-                    point.charges.source,
-                    point.charges.bulk,
-                ]
+            let q = if legacy {
+                // 4.5.0 reports intrinsic charges, not the assembled charge.
+                prepared
+                    .intrinsic()
+                    .evaluate(bias, &mut GuardRecorder::disabled())?
+                    .charges
             } else {
-                let overlap = prepared.overlap().evaluate(bias)?;
-                [
-                    point.charges.gate
-                        + overlap.drain.charge_c
-                        + overlap.source.charge_c
-                        + overlap.bulk.charge_c,
-                    point.charges.drain - overlap.drain.charge_c,
-                    point.charges.source - overlap.source.charge_c,
-                    point.charges.bulk - overlap.bulk.charge_c,
-                ]
+                point.charges
             };
+            let charges = [q.gate, q.drain, q.source, q.bulk];
             let prefix = if legacy { "f" } else { "" };
             for (index, terminal) in ["g", "d", "s", "b"].into_iter().enumerate() {
                 if axis == 0 {
@@ -141,12 +113,17 @@ fn native_terminal_values_and_physical_derivatives() -> TestResult {
                 ("l", ParameterValue::Real(length)),
                 ("w", ParameterValue::Real(width)),
                 ("nf", ParameterValue::Real(nf)),
+                ("ad", ParameterValue::Real(1e-12)),
+                ("as", ParameterValue::Real(1.2e-12)),
+                ("pd", ParameterValue::Real(10e-6)),
+                ("ps", ParameterValue::Real(11e-6)),
+                ("m", ParameterValue::Real(2.)),
             ]
             .into_iter()
             .chain(case.instance_inputs.iter().cloned()),
             1.,
         )?;
-        let prepared = model.prepare_native_intrinsic(&[instance], case.temperature)?;
+        let prepared = model.prepare_native_occurrences(&[instance], case.temperature)?;
         compared += Witness::new(&case)?.compare_point(&prepared[0])?;
     }
     assert_eq!(compared, 3024);

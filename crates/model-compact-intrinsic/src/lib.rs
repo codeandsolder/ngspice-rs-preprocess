@@ -53,6 +53,8 @@ mod bsim4_intrinsic;
 mod bsim4_material;
 mod bsim4_model;
 mod bsim4_native_channel;
+mod bsim4_native_device;
+mod bsim4_native_junction;
 mod bsim4_noise;
 mod bsim4_occurrence;
 mod bsim4_overlap;
@@ -85,6 +87,11 @@ pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_native_channel::{
     Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
 };
+pub use bsim4_native_device::{
+    Bsim4NativeBias, Bsim4NativeComponents, Bsim4NativeOccurrenceMetadata,
+    Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
+};
+pub use bsim4_native_junction::PreparedBsim4NativeJunctions;
 pub use bsim4_noise::{
     Bsim4NoisePartials, Bsim4NoiseSpectrum, Bsim4NoiseState, PreparedBsim4Noise,
 };

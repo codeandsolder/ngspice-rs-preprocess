@@ -67,7 +67,7 @@ impl Bsim4ModelDefaults {
 }
 
 impl PreparedBsim4Intrinsic {
-    fn new(
+    pub(crate) fn new(
         model: &Bsim4ModelDefaults,
         native: &Bsim4NativeChannel,
         oxide: Bsim4PhysicalOxide,

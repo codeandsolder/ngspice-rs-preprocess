@@ -300,6 +300,146 @@ mod native {
         card
     }
 
+    // Bind the independently authored native witness card through the typed
+    // setup catalog. This is a fixture parser only: all source conversion,
+    // omission handling and release selection remain in model preparation.
+    fn bind_card(
+        revision: Bsim4Revision,
+        card: &str,
+    ) -> TestResult<model_compact_intrinsic::Bsim4ModelDefaults> {
+        use model_compact_intrinsic::{Bsim4ModelDefaults, ParameterType, ParameterValue};
+        let inputs = card
+            .split_whitespace()
+            .filter_map(|word| {
+                if matches!(word, "nmos" | "pmos") {
+                    return Some(Ok((word, ParameterValue::Flag(true))));
+                }
+                let (name, value) = word.split_once('=')?;
+                if name == "level" {
+                    return None;
+                }
+                Some((|| {
+                    let kind = revision
+                        .model_parameter_type(name)
+                        .ok_or("unknown witness parameter")?;
+                    let value = match kind {
+                        ParameterType::Real => {
+                            let number = if let Some(micro) = value.strip_suffix('u') {
+                                micro.parse::<f64>()? * 1e-6
+                            } else {
+                                value.parse()?
+                            };
+                            ParameterValue::Real(number)
+                        }
+                        ParameterType::Integer => ParameterValue::Integer(value.parse()?),
+                        ParameterType::Text => ParameterValue::Text(value.to_owned()),
+                        _ => return Err("unsupported witness parameter kind".into()),
+                    };
+                    Ok((name, value))
+                })())
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        Ok(Bsim4ModelDefaults::prepare(revision, inputs, 300.15)?)
+    }
+
+    fn bound_junctions(
+        model: &model_compact_intrinsic::Bsim4ModelDefaults,
+        fingers: f64,
+        empty: bool,
+        temperature: f64,
+    ) -> TestResult<model_compact_intrinsic::PreparedBsim4NativeJunctions> {
+        use model_compact_intrinsic::{Bsim4InstanceDefaults, ParameterValue::Real};
+        let [drain, source] = [
+            geometry(true, fingers, empty),
+            geometry(false, fingers, empty),
+        ];
+        let occurrence = Bsim4InstanceDefaults::prepare(
+            model,
+            [
+                ("l", Real(1e-6)),
+                ("w", Real(2e-6 * fingers)),
+                ("nf", Real(fingers)),
+                ("ad", Real(drain.area_m2)),
+                ("as", Real(source.area_m2)),
+                ("pd", Real(drain.sidewall_lengths()?.sidewall_m)),
+                ("ps", Real(source.sidewall_lengths()?.sidewall_m)),
+            ],
+            1.,
+        )?;
+        Ok(occurrence.prepare_native_junctions(temperature)?)
+    }
+
+    #[test]
+    fn native_model_and_geometry_bind_to_qualified_junctions() -> TestResult {
+        for revision in REVISIONS {
+            for mode in 0..3 {
+                for polarity in ["nmos", "pmos"] {
+                    for tunneling in [false, true] {
+                        let card = model_card(revision, mode, polarity, tunneling);
+                        let model = bind_card(revision, &card)?;
+                        let laws = model.native_junction_models()?;
+                        for (index, law) in laws.into_iter().enumerate() {
+                            assert_eq!(law, coefficients(revision, mode, index == 0, tunneling));
+                        }
+                        for fingers in [1., 4.] {
+                            for empty in [false, true] {
+                                for temperature in [273.15, 300.15, 358.15] {
+                                    let bound =
+                                        bound_junctions(&model, fingers, empty, temperature)?;
+                                    for (index, law) in laws.into_iter().enumerate() {
+                                        let expected = geometry(index == 0, fingers, empty);
+                                        let actual = bound.diffusion.junctions[index];
+                                        close(
+                                            "junction area",
+                                            actual.area_m2,
+                                            expected.area_m2,
+                                            1e-14,
+                                            0.,
+                                        );
+                                        close(
+                                            "junction width",
+                                            actual.junction_width_per_finger_m,
+                                            expected.junction_width_per_finger_m,
+                                            1e-14,
+                                            0.,
+                                        );
+                                        close(
+                                            "junction perimeter",
+                                            actual.sidewall_lengths()?.sidewall_m,
+                                            expected.sidewall_lengths()?.sidewall_m,
+                                            1e-14,
+                                            0.,
+                                        );
+                                        let reference = law.prepare(expected, temperature)?;
+                                        for voltage in [-2.2, -0.3, 0., 0.3, 0.7] {
+                                            let got = bound.junctions[index].evaluate(voltage)?;
+                                            let want = reference.evaluate(voltage)?;
+                                            close(
+                                                "bound current",
+                                                got.current_a,
+                                                want.current_a,
+                                                1e-12,
+                                                1e-25,
+                                            );
+                                            close(
+                                                "bound charge",
+                                                got.charge_c,
+                                                want.charge_c,
+                                                1e-12,
+                                                1e-25,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn observe(deck: &str) -> TestResult<BTreeMap<String, f64>> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("witness.cir"), deck)?;
@@ -357,14 +497,14 @@ mod native {
             drain.sidewall_lengths()?.sidewall_m,
             source.sidewall_lengths()?.sidewall_m
         );
+        let model = bind_card(revision, &card)?;
+        let bound = bound_junctions(&model, fingers, empty, temp + 273.15)?;
         let asks = observe(&deck)?;
         assert_eq!(asks.len(), 8, "{deck}\n{asks:?}");
         let measured = [asks["vbs"] - asks["vds"], asks["vbs"]];
-        for (i, (geometry, voltage)) in [drain, source].into_iter().zip(measured).enumerate() {
+        for (i, voltage) in measured.into_iter().enumerate() {
             close("applied bias", voltage, bias[i], 1e-8, 1e-11);
-            let point = coefficients(revision, mode, i == 0, tunneling)
-                .prepare(geometry, temp + 273.15)?
-                .evaluate(voltage)?;
+            let point = bound.junctions[i].evaluate(voltage)?;
             let label = format!(
                 "{revision:?} mode={mode} sign={sign} temp={temp} nf={fingers} empty={empty} bias={bias:?} terminal={i}"
             );
