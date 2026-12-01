@@ -181,9 +181,10 @@ fn check_case(case: &Case, solver: &Path) -> Result<usize> {
         })
 }
 
-pub fn check(solver: &Path) -> Result<()> {
+pub fn check(solver: &Path, prefix: Option<&str>) -> Result<()> {
     let mut count = 0;
     let mut comparisons = 0;
+    let mut failures = Vec::new();
     for fixture in [
         include_str!("../../tests/fixtures/qspice-passive/static.json"),
         include_str!("../../tests/fixtures/qspice-passive/startup-static.json"),
@@ -192,11 +193,30 @@ pub fn check(solver: &Path) -> Result<()> {
         include_str!("../../tests/fixtures/qspice-passive/winding-bias-signed-loss.json"),
     ] {
         let cases: Vec<Case> = serde_json::from_str(fixture)?;
-        count += cases.len();
-        for case in &cases {
-            comparisons += check_case(case, solver).with_context(|| case.name.clone())?;
+        for case in cases
+            .iter()
+            .filter(|case| prefix.is_none_or(|p| case.name.starts_with(p)))
+        {
+            count += 1;
+            match check_case(case, solver) {
+                Ok(passed) => comparisons += passed,
+                Err(error) => failures.push(format!("{}: {error:#}", case.name)),
+            }
         }
     }
-    println!("QSPICE64 measured physical networks: {count} cases, {comparisons} comparisons");
+    ensure!(count > 0, "no measured case matches the requested prefix");
+    for failure in &failures {
+        eprintln!("{failure}");
+    }
+    println!(
+        "QSPICE64 measured physical networks: {}/{} cases passed, {comparisons} comparisons",
+        count - failures.len(),
+        count
+    );
+    ensure!(
+        failures.is_empty(),
+        "{} physical reference cases failed",
+        failures.len()
+    );
     Ok(())
 }

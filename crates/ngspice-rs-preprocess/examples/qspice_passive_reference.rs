@@ -257,20 +257,25 @@ fn transient(solver: &Path, reference: &Path) -> Result<()> {
     Ok(())
 }
 
+const USAGE: &str = "usage: qspice_passive_reference SPICE_RS NGSPICE [CASE_PREFIX]";
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let solver = fs::canonicalize(
-        args.next()
-            .context("usage: qspice_passive_reference SPICE_RS NGSPICE")?,
-    )?;
-    let reference = fs::canonicalize(
-        args.next()
-            .context("usage: qspice_passive_reference SPICE_RS NGSPICE")?,
-    )?;
-    ensure!(
-        args.next().is_none(),
-        "usage: qspice_passive_reference SPICE_RS NGSPICE"
-    );
+    let solver = fs::canonicalize(args.next().context(USAGE)?)?;
+    let reference = fs::canonicalize(args.next().context(USAGE)?)?;
+    let prefix = args
+        .next()
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("case prefix must be UTF-8"))
+        })
+        .transpose()?;
+    ensure!(args.next().is_none(), "{USAGE}");
+    if let Some(prefix) = prefix.as_deref() {
+        ensure!(!prefix.is_empty(), "case prefix must not be empty");
+        return vendor::check(&solver, Some(prefix));
+    }
     for (label, source, reference_deck) in [("capacitor", CAP, CAP_REF), ("inductor", IND, IND_REF)]
     {
         for (analysis, vectors) in [
@@ -313,5 +318,5 @@ fn main() -> Result<()> {
         &reference,
     )?;
     transient(&solver, &reference)?;
-    vendor::check(&solver)
+    vendor::check(&solver, None)
 }

@@ -14,7 +14,10 @@ source circuits and simulates the resulting native physical networks. It
 compares OP/DC/AC voltage and driving-source current. For noise, the
 source analysis card is replaced by an explicit native noise request after
 preparation, and native amplitude densities are squared for comparison
-with measured power densities at common frequencies. This is a physical
+with measured power densities at common frequencies. An optional third
+CLI argument selects a nonempty case-name prefix (no matches is an error);
+without it, all independent and measured cases run. Failed measured cases
+are all reported before a nonzero exit, allowing targeted residual replay. This is a physical
 network check, not an assertion of QSPICE `.noise` grammar, output name,
 analysis-grid endpoint or noise-integration equivalence.
 
