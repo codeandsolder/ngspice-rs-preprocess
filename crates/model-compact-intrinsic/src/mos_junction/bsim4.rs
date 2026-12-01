@@ -17,13 +17,13 @@ const MIN_EXP: f64 = 1.713_908_431e-15;
 const MAX_EXP: f64 = 5.834_617_425e14;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Bsim4JunctionRevision {
+pub enum Bsim4Revision {
     V450,
     V464,
     V470,
 }
 
-impl Bsim4JunctionRevision {
+impl Bsim4Revision {
     const fn zero_geometry_saturation(self) -> f64 {
         match self {
             Self::V450 => 1e-14,
@@ -502,7 +502,7 @@ impl Bsim4JunctionGeometry {
 /// share the tunnelling emission laws; v4.6.4 and v4.7 can differ.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim4JunctionModel {
-    pub revision: Bsim4JunctionRevision,
+    pub revision: Bsim4Revision,
     pub law: Bsim4DiodeLaw,
     pub nominal_temperature_k: f64,
     pub bandgap: MosJunctionBandgap,
@@ -541,9 +541,7 @@ impl Temperature {
         let operating_vt = KBOQ * operating;
         let delta = operating - nominal;
         let ratio_delta = delta / nominal;
-        if model.revision == Bsim4JunctionRevision::V450
-            && model.bandgap != MosJunctionBandgap::SILICON
-        {
+        if model.revision == Bsim4Revision::V450 && model.bandgap != MosJunctionBandgap::SILICON {
             return Err(ModelError::InvalidPhysicalParameter(
                 "BSIM4 4.5.0 silicon bandgap",
             ));
@@ -660,7 +658,7 @@ impl Bsim4JunctionModel {
         let measures = geometry.measures()?;
         let temperature = Temperature::prepare(self, operating_temperature_k)?;
         let width = finite(self.tunneling_width_m, "BSIM4 JTWEFF")?;
-        let gate_tunneling_factor = if self.revision == Bsim4JunctionRevision::V450 {
+        let gate_tunneling_factor = if self.revision == Bsim4Revision::V450 {
             if width != 0. {
                 return Err(ModelError::InvalidPhysicalParameter(
                     "BSIM4 4.5.0 does not support JTWEFF",

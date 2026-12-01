@@ -25,7 +25,7 @@ pub use berkeley::{
 };
 pub use bsim4::{
     Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
-    Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4Tunneling, PreparedBsim4Junction,
+    Bsim4JunctionPerimeter, Bsim4Revision, Bsim4Tunneling, PreparedBsim4Junction,
 };
 pub use bsim4_layout::{
     Bsim4DiffusionOverrides, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,

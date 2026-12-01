@@ -5,8 +5,7 @@
 //! differs by revision. No circuit nodes or artificial conductance are created.
 
 use super::{
-    Bsim4JunctionGeometry, Bsim4JunctionPerimeter, Bsim4JunctionRevision, finite, nonnegative,
-    positive,
+    Bsim4JunctionGeometry, Bsim4JunctionPerimeter, Bsim4Revision, finite, nonnegative, positive,
 };
 use crate::ModelError;
 
@@ -28,7 +27,7 @@ pub enum Bsim4PerimeterMode {
 /// Effective junction width, finger count, and contact spacings (all in SI).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim4NativeLayout {
-    pub revision: Bsim4JunctionRevision,
+    pub revision: Bsim4Revision,
     pub junction_width_per_finger_m: f64,
     pub fingers: f64,
     /// Native GEOMOD, 0 through 10.
@@ -284,7 +283,7 @@ impl Bsim4NativeLayout {
             let perimeter = match fields.perimeter_m {
                 Some(value) => {
                     let value = finite(value, "BSIM4 explicit perimeter")?;
-                    if self.revision != Bsim4JunctionRevision::V450 && value <= 0. {
+                    if self.revision != Bsim4Revision::V450 && value <= 0. {
                         result.reset_negative_perimeter[index] = value < 0.;
                         0.
                     } else if self.perimeter_mode == Bsim4PerimeterMode::IncludesGateEdge {
@@ -295,10 +294,9 @@ impl Bsim4NativeLayout {
                 }
                 None => perimeter,
             };
-            result.reset_negative_area[index] =
-                area < 0. && self.revision == Bsim4JunctionRevision::V470;
+            result.reset_negative_area[index] = area < 0. && self.revision == Bsim4Revision::V470;
             result.reset_negative_perimeter[index] |=
-                perimeter < 0. && self.revision != Bsim4JunctionRevision::V450;
+                perimeter < 0. && self.revision != Bsim4Revision::V450;
             let area = if result.reset_negative_area[index] {
                 0.
             } else {
