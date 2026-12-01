@@ -915,43 +915,46 @@ fn bound_validation_rejects_mutated_shapes_and_incomplete_zero_storage() -> Resu
         ac::AcPoint,
         taylor::{TaylorBuffer, TaylorCapability, TaylorInput},
     };
-    let x = [2., 1., 10.];
+    let coordinates = [2., 1., 10.];
     for witness in [
         MalformedPoint::ScalarShape,
         MalformedPoint::ZeroStorage,
         MalformedPoint::MissingZeroStorage,
     ] {
-        let mut d = descriptor()?;
+        let mut metadata = descriptor()?;
         if !matches!(witness, MalformedPoint::ScalarShape) {
-            d.charge = Capability::Zero;
+            metadata.charge = Capability::Zero;
         }
-        let a = Artifact::new(d, witness)?;
-        let p = a.prepare(&[2.], Temp::uniform(300.))?;
-        let mut out = PointBuffer::new(a.descriptor())?;
+        let artifact = Artifact::new(metadata, witness)?;
+        let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+        let mut out = PointBuffer::new(artifact.descriptor())?;
         let error = match witness {
             MalformedPoint::ScalarShape => Error::Shape("point dimensions"),
             MalformedPoint::ZeroStorage => Error::Domain("nonzero declared-zero storage".into()),
             _ => Error::Domain("incomplete storage or Jacobian".into()),
         };
-        assert_eq!(a.evaluate(&p, &x, &mut out.point()), Err(error));
+        assert_eq!(
+            artifact.evaluate(&prepared, &coordinates, &mut out.point()),
+            Err(error)
+        );
     }
-    let a = Artifact::new(descriptor()?, MalformedPoint::BatchShape)?;
-    let t = PreparedTile::new(&a, &[(&[2.], Temp::uniform(300.))])?;
-    let mut out = BatchOutput::new(a.descriptor(), 1)?;
+    let artifact = Artifact::new(descriptor()?, MalformedPoint::BatchShape)?;
+    let tile = PreparedTile::new(&artifact, &[(&[2.], Temp::uniform(300.))])?;
+    let mut out = BatchOutput::new(artifact.descriptor(), 1)?;
     assert_eq!(
-        t.evaluate(&x, &mut out),
+        tile.evaluate(&coordinates, &mut out),
         Err(Error::Shape("batch buffer dimensions"))
     );
     assert!(matches!(out.point(0), Err(Error::Shape(_))));
 
-    let mut d = descriptor()?;
-    d.taylor = TaylorCapability::Computed { max_order: 1 };
-    let a = Artifact::new(d, MalformedPoint::TaylorShape)?;
-    let p = a.prepare(&[2.], Temp::uniform(300.))?;
+    let mut metadata = descriptor()?;
+    metadata.taylor = TaylorCapability::Computed { max_order: 1 };
+    let artifact = Artifact::new(metadata, MalformedPoint::TaylorShape)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
     let mut buffer = TaylorBuffer::new(3, 1)?;
     assert_eq!(
-        a.evaluate_taylor(
-            &p,
+        artifact.evaluate_taylor(
+            &prepared,
             TaylorInput {
                 order: 1,
                 coefficients: &[2., 1., 10., 0., 0., 0.]
@@ -962,14 +965,14 @@ fn bound_validation_rejects_mutated_shapes_and_incomplete_zero_storage() -> Resu
     );
     assert!(buffer.point().guards.records().is_empty());
 
-    let a = Artifact::new(descriptor()?, MalformedPoint::AcShape)?;
-    let p = a.prepare(&[2.], Temp::uniform(300.))?;
+    let artifact = Artifact::new(descriptor()?, MalformedPoint::AcShape)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
     let mut real = [0.; 9];
     let mut imaginary = [0.; 9];
     assert_eq!(
-        a.evaluate_ac(
-            &p,
-            &x,
+        artifact.evaluate_ac(
+            &prepared,
+            &coordinates,
             1.,
             &mut AcPoint {
                 real: &mut real,
@@ -979,14 +982,14 @@ fn bound_validation_rejects_mutated_shapes_and_incomplete_zero_storage() -> Resu
         Err(Error::Shape("AC point dimensions"))
     );
 
-    let mut d = descriptor()?;
-    let a = Artifact::new(d.clone(), Linear)?;
-    let p = a.prepare(&[2.], Temp::uniform(300.))?;
-    let mut buffer = PointBuffer::new(&d)?;
-    a.evaluate(&p, &x, &mut buffer.point())?;
-    d.equations[2].kind = EquationKind::Electrical;
+    let mut metadata = descriptor()?;
+    let artifact = Artifact::new(metadata.clone(), Linear)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+    let mut buffer = PointBuffer::new(&metadata)?;
+    artifact.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+    metadata.equations[2].kind = EquationKind::Electrical;
     assert_eq!(
-        buffer.point().validate(&d),
+        buffer.point().validate(&metadata),
         Err(Error::Schema("physical residual layout domain"))
     );
     Ok(())

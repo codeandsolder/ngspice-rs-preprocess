@@ -93,21 +93,48 @@ fn probe(width: usize, mixed: bool) -> Result<(Descriptor, LinearProbe)> {
     ))
 }
 
+// Linux's scheduler runtime excludes time spent descheduled. Use it for
+// profiling on shared build workers; retain wall time on other platforms.
+fn scheduler_ns() -> Option<u64> {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 fn measure(count: u32, mut operation: impl FnMut() -> Result<()>) -> Result<f64> {
     for _ in 0..256 {
         operation()?;
     }
     let started = Instant::now();
+    let cpu_start = scheduler_ns();
     for _ in 0..count {
         operation()?;
     }
-    Ok(started.elapsed().as_secs_f64() * 1e9 / f64::from(count))
+    let elapsed = started.elapsed().as_secs_f64() * 1e9;
+    let cpu = cpu_start.zip(scheduler_ns()).and_then(|(start, end)| {
+        let ns = end.checked_sub(start)?;
+        // The individual measurement must be short enough for exact
+        // conversion to a double; these loops run for milliseconds.
+        Some(f64::from(u32::try_from(ns).ok()?))
+    });
+    Ok(cpu.unwrap_or(elapsed) / f64::from(count))
 }
 
 #[test]
 #[ignore = "on-demand release-mode prepared output overhead benchmark"]
 fn profile_dense_and_mixed_equation_validation() -> Result<()> {
     const LANES: usize = 32;
+    eprintln!(
+        "timing={}",
+        if scheduler_ns().is_some() {
+            "thread CPU"
+        } else {
+            "wall"
+        }
+    );
     for width in [2, 4, 7, 10, 16, 64] {
         for mixed in [false, true] {
             let (descriptor, kernel) = probe(width, mixed)?;
@@ -116,7 +143,7 @@ fn profile_dense_and_mixed_equation_validation() -> Result<()> {
             let x = vec![0.; width];
             let mut buffer = PointBuffer::new(artifact.descriptor())?;
             artifact.evaluate(&candidate, &x, &mut buffer.point())?;
-            let count = if width >= 32 { 10_000 } else { 100_000 };
+            let count = if width >= 32 { 20_000 } else { 200_000 };
             let validate = measure(count, || {
                 black_box(buffer.point()).validate(black_box(artifact.descriptor()))
             })?;
