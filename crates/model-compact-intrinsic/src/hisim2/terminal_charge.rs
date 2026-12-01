@@ -3,7 +3,8 @@
 
 use super::{
     HiSim2BiasDifferential, HiSim2ChannelSolution, HiSim2Geometry,
-    channel_charge::charge_coordinates, electrostatic::compose,
+    channel_charge::charge_coordinates,
+    electrostatic::{BiasSeed, compose},
 };
 use crate::differential::Jet;
 
@@ -28,8 +29,29 @@ pub(super) fn integrate(
     geometry: HiSim2Geometry,
     solution: &HiSim2ChannelSolution,
 ) -> HiSim2IntrinsicChargePoint {
-    let point = &solution.intrinsic;
-    let coordinates = charge_coordinates(solution.internal_bias[0].value, &point.electrostatics);
+    let local = integrate_intrinsic(
+        geometry,
+        solution.internal_bias[0].value,
+        &solution.intrinsic,
+        BiasSeed::Voltage,
+    );
+    let external = |field| solution.external_differential(field);
+    HiSim2IntrinsicChargePoint {
+        bulk: external(local.bulk),
+        inversion: external(local.inversion),
+        drain: external(local.drain),
+        source: external(local.source),
+        gate: external(local.gate),
+    }
+}
+
+pub(super) fn integrate_intrinsic(
+    geometry: HiSim2Geometry,
+    body: f64,
+    point: &super::HiSim2IntrinsicChannelPoint,
+    seed: BiasSeed,
+) -> HiSim2IntrinsicChargePoint {
+    let coordinates = charge_coordinates(body, &point.electrostatics, seed);
     let density = |field: super::HiSim2CoordinateDifferential<5>| -> Jet<f64, 3> {
         compose(field.value, field.partials, coordinates)
     };
@@ -38,12 +60,11 @@ pub(super) fn integrate(
     let bulk = density(point.charge.bulk) * area;
     let inversion = density(point.charge.inversion) * area;
     let drain = inversion * density(point.charge.drain_fraction);
-    let external = |field: Jet<f64, 3>| solution.external_differential(field.into());
     HiSim2IntrinsicChargePoint {
-        bulk: external(bulk),
-        inversion: external(inversion),
-        drain: external(drain),
-        source: external(inversion - drain),
-        gate: external(-bulk - inversion),
+        bulk: bulk.into(),
+        inversion: inversion.into(),
+        drain: drain.into(),
+        source: (inversion - drain).into(),
+        gate: (-bulk - inversion).into(),
     }
 }

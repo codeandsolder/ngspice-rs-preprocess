@@ -19,13 +19,13 @@ pub struct TerminalStorage<S = f64> {
     pub capacitance: [[S; 4]; 4],
 }
 
-pub fn branch<S: Scalar>(
-    rows: &mut [S; 4],
-    matrix: &mut [[S; 4]; 4],
+pub fn branch<S: Scalar, const N: usize>(
+    rows: &mut [S; N],
+    matrix: &mut [[S; N]; N],
     a: usize,
     b: usize,
     value: S,
-    gradient: [S; 4],
+    gradient: [S; N],
 ) {
     rows[a] = rows[a] + value;
     rows[b] = rows[b] - value;

@@ -103,6 +103,21 @@ impl HiSim2BiasPreparation {
         })
     }
 
+    // The external body voltage also changes the confinement slope used
+    // inside the symmetry law. This partial is at fixed internal VDS.
+    pub(super) fn external_symmetry_body_slope(
+        self,
+        body: HiSim2ConfinedBodyBias,
+        drain: f64,
+    ) -> f64 {
+        let (value, factor) = symmetry_polynomial(drain * body.evaluation_slope, self.symmetry_v);
+        if value < SYMMETRY_FLOOR {
+            0.
+        } else {
+            factor * body.curvature * drain
+        }
+    }
+
     /// Compute the native symmetry addition before evaluating surface potentials.
     ///
     /// Supply the internal, normalized drain bias after the series-resistance

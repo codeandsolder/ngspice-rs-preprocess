@@ -8,7 +8,7 @@ use super::{
     bias::symmetry_polynomial,
     channel::SILICON_PERMITTIVITY,
     channel_charge::charge_coordinates,
-    electrostatic::{jet, smooth_zero},
+    electrostatic::{BiasSeed, jet, smooth_zero},
     instance::positive,
     real,
     temperature::{ELECTRON_CHARGE, binned},
@@ -68,7 +68,16 @@ impl HiSim2ConductionInput {
         electrostatics: &HiSim2EnhancementPoint,
         charge: &HiSim2ChannelChargePoint,
     ) -> Self {
-        let coordinates = charge_coordinates(input.bias[0], electrostatics);
+        Self::from_channel_seeded(input, electrostatics, charge, BiasSeed::Voltage)
+    }
+
+    pub(super) fn from_channel_seeded(
+        input: HiSim2EnhancementInput,
+        electrostatics: &HiSim2EnhancementPoint,
+        charge: &HiSim2ChannelChargePoint,
+        seed: BiasSeed,
+    ) -> Self {
+        let coordinates = charge_coordinates(input.bias[0], electrostatics, seed);
         let compose = |field: super::HiSim2CoordinateDifferential<5>| -> HiSim2BiasDifferential {
             super::electrostatic::compose(field.value, field.partials, coordinates).into()
         };
@@ -171,7 +180,7 @@ fn positive_root_difference(linear: D, constant: D) -> D {
 }
 
 impl ChannelLength {
-    fn evaluate(self, input: &HiSim2ConductionInput, vt: f64) -> [D; 3] {
+    fn evaluate(self, input: &HiSim2ConductionInput, vt: f64, seed: BiasSeed) -> [D; 3] {
         let source = jet(input.source);
         let difference = jet(input.difference);
         let end = source + difference;
@@ -186,8 +195,8 @@ impl ChannelLength {
             ];
         }
         let [clm1, clm2, clm3] = self.coefficients;
-        let drain = D::coordinate(input.bias[1], 1);
-        let body = D::coordinate(input.bias[0], 0);
+        let drain = seed.coordinate(input.bias[1], 1);
+        let body = seed.coordinate(input.bias[0], 0);
         let gap = drain - difference;
         let enabled = clm2 >= NATIVE_EPSILON || clm3 >= NATIVE_EPSILON;
         let candidate = if enabled { gap * clm1 } else { D::constant(0.) };
@@ -266,17 +275,14 @@ impl Mobility {
 }
 
 impl Parasitic {
-    fn integral(self, input: &HiSim2ConductionInput, vt: f64) -> D {
+    fn integral(self, input: &HiSim2ConductionInput, vt: f64, seed: BiasSeed) -> D {
         let drop = jet(input.difference);
         if self.ptl == 0. && self.gdl == 0. {
             return D::constant(0.);
         }
-        let body = D::coordinate(input.bias[0], 0);
-        let drain = D::coordinate(input.bias[1], 1);
-        let shift = D {
-            value: input.symmetry.voltage,
-            gradient: [input.symmetry.body_slope, input.symmetry.drain_slope, 0.],
-        };
+        let body = seed.coordinate(input.bias[0], 0);
+        let drain = seed.coordinate(input.bias[1], 1);
+        let shift = seed.shift(input.symmetry);
         let shifted_body = body + shift;
         let shifted_drain = drain + shift * 2.;
         let cox = jet(input.oxide_capacitance);
@@ -313,6 +319,14 @@ impl HiSim2Conduction {
         self,
         input: &HiSim2ConductionInput,
     ) -> Result<HiSim2ConductionPoint, ModelError> {
+        self.evaluate_seeded(input, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        input: &HiSim2ConductionInput,
+        seed: BiasSeed,
+    ) -> Result<HiSim2ConductionPoint, ModelError> {
         if !input.bias.into_iter().all(f64::is_finite)
             || input.bias[1] < 0.
             || input.difference.value < 0.
@@ -336,7 +350,8 @@ impl HiSim2Conduction {
                 "channel conduction input",
             ));
         }
-        let [pinch_off, reduction, length] = self.length.evaluate(input, self.thermal_voltage);
+        let [pinch_off, reduction, length] =
+            self.length.evaluate(input, self.thermal_voltage, seed);
         let zero = D::constant(0.);
         let ([field, universal, longitudinal, mobility], drift, parasitic) =
             if input.zone == HiSim2SurfaceZone::Accumulation {
@@ -347,7 +362,7 @@ impl HiSim2Conduction {
                 (
                     fields,
                     jet(input.drift_diffusion) * factor,
-                    self.parasitic.integral(input, self.thermal_voltage) * factor,
+                    self.parasitic.integral(input, self.thermal_voltage, seed) * factor,
                 )
             };
         let current = drift + parasitic;

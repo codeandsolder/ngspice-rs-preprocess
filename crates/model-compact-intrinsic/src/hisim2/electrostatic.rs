@@ -2,7 +2,8 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    HiSim2Electrostatics, HiSim2Temperature, instance::positive, real, temperature::binned,
+    HiSim2Electrostatics, HiSim2SymmetryAddition, HiSim2Temperature, instance::positive, real,
+    temperature::binned,
 };
 use crate::{BoundParameters, ModelError, MosPolarity, differential::Jet};
 
@@ -35,6 +36,37 @@ pub(super) const fn jet(field: HiSim2BiasDifferential) -> Jet {
     Jet {
         value: field.value,
         gradient: field.gradient,
+    }
+}
+
+/// Select a local voltage Jacobian or an independent symmetry-voltage direction.
+/// The latter reuses the same constitutive equations at fixed physical voltages.
+#[derive(Clone, Copy)]
+pub(super) enum BiasSeed {
+    Voltage,
+    Symmetry,
+}
+
+impl BiasSeed {
+    pub(super) fn coordinate(self, value: f64, index: usize) -> Jet {
+        match self {
+            Self::Voltage => Jet::coordinate(value, index),
+            Self::Symmetry => Jet::constant(value),
+        }
+    }
+
+    pub(super) fn coordinates(self, bias: [f64; 3]) -> [Jet; 3] {
+        std::array::from_fn(|i| self.coordinate(bias[i], i))
+    }
+
+    pub(super) fn shift(self, symmetry: HiSim2SymmetryAddition) -> Jet {
+        match self {
+            Self::Voltage => Jet {
+                value: symmetry.voltage,
+                gradient: [symmetry.body_slope, symmetry.drain_slope, 0.],
+            },
+            Self::Symmetry => Jet::coordinate(symmetry.voltage, 0),
+        }
     }
 }
 
@@ -166,12 +198,20 @@ impl HiSim2GateElectrostatics {
     /// # Errors
     /// Nonfinite input, negative drain bias, or nonfinite constitutive output.
     pub fn evaluate(self, bias: [f64; 3]) -> Result<HiSim2GatePoint, ModelError> {
+        self.evaluate_seeded(bias, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        bias: [f64; 3],
+        seed: BiasSeed,
+    ) -> Result<HiSim2GatePoint, ModelError> {
         if bias[1] < 0. || !bias.into_iter().all(f64::is_finite) {
             return Err(ModelError::InvalidPhysicalParameter(
                 "gate electrostatic bias",
             ));
         }
-        let [body, drain, gate] = std::array::from_fn(|i| Jet::coordinate(bias[i], i));
+        let [body, drain, gate] = seed.coordinates(bias);
         let [saturation, weight] = self.symmetry(body, drain, gate);
         let (thickness, active) = self.oxide(body, gate);
         let inverse = thickness / self.permittivity;

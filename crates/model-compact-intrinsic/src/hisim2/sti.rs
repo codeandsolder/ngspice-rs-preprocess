@@ -3,8 +3,12 @@
 
 use super::{
     HiSim2BiasDifferential, HiSim2ChannelPreparation, HiSim2SymmetryAddition, HiSim2Temperature,
-    channel::SILICON_PERMITTIVITY, channel_charge::eighth_root_plus_one,
-    electrostatic::smooth_zero, instance::positive, integer, real, temperature::binned,
+    channel::SILICON_PERMITTIVITY,
+    channel_charge::eighth_root_plus_one,
+    electrostatic::{BiasSeed, smooth_zero},
+    instance::positive,
+    integer, real,
+    temperature::binned,
     threshold::reference_body_potential,
 };
 use crate::{BoundParameters, ModelError, differential::Jet};
@@ -168,11 +172,16 @@ impl HiSim2Sti {
     /// Nonfinite input/output, singular edge-potential approximation or
     /// nonpositive oxide capacitance/channel length.
     pub fn evaluate(self, input: &HiSim2StiInput) -> Result<HiSim2StiPoint, ModelError> {
-        let [body, drain, gate] = std::array::from_fn(|i| D::coordinate(input.bias[i], i));
-        let shift = D {
-            value: input.symmetry.voltage,
-            gradient: [input.symmetry.body_slope, input.symmetry.drain_slope, 0.],
-        };
+        self.evaluate_seeded(input, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        input: &HiSim2StiInput,
+        seed: BiasSeed,
+    ) -> Result<HiSim2StiPoint, ModelError> {
+        let [body, drain, gate] = seed.coordinates(input.bias);
+        let shift = seed.shift(input.symmetry);
         let shifted_body = body + shift;
         let shifted_drain = drain + shift * 2.;
         let shifted_gate = gate + shift;

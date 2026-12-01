@@ -4,8 +4,9 @@
 use super::{
     HiSim2BiasDifferential, HiSim2ChannelPoisson, HiSim2EffectiveDrain, HiSim2GateElectrostatics,
     HiSim2GatePoint, HiSim2PoissonInput, HiSim2PolyDepletion, HiSim2SurfaceZone,
-    HiSim2SymmetryAddition, HiSim2Threshold, HiSim2ThresholdInput, bias::symmetry_polynomial,
-    electrostatic::compose,
+    HiSim2SymmetryAddition, HiSim2Threshold, HiSim2ThresholdInput,
+    bias::symmetry_polynomial,
+    electrostatic::{BiasSeed, compose},
 };
 use crate::{ModelError, differential::Jet};
 
@@ -109,23 +110,19 @@ struct Trial {
 }
 
 impl HiSim2Enhancement {
-    fn prepare_bias(self, input: HiSim2EnhancementInput) -> Result<BiasState, ModelError> {
-        let oxide = self.gate.evaluate(input.bias)?;
-        let shift = D {
-            value: input.symmetry.voltage,
-            gradient: [
-                input.symmetry.body_slope,
-                input.symmetry.drain_slope,
-                0.,
-                0.,
-            ],
-        };
+    fn prepare_bias(
+        self,
+        input: HiSim2EnhancementInput,
+        seed: BiasSeed,
+    ) -> Result<BiasState, ModelError> {
+        let oxide = self.gate.evaluate_seeded(input.bias, seed)?;
+        let shift = lift(seed.shift(input.symmetry).into());
         if !shift.finite() || shift.value < 0. {
             return Err(ModelError::InvalidPhysicalParameter(
                 "enhancement symmetry shift",
             ));
         }
-        let [body, drain, gate] = std::array::from_fn(|i| D::coordinate(input.bias[i], i));
+        let [body, drain, gate] = seed.coordinates(input.bias).map(|field| lift(field.into()));
         let poly = self.poly.evaluate(collapse(gate + shift, [0.; 3]))?;
         Ok(BiasState {
             body,
@@ -324,7 +321,15 @@ impl HiSim2Enhancement {
         self,
         input: HiSim2EnhancementInput,
     ) -> Result<HiSim2EnhancementPoint, ModelError> {
-        let bias = self.prepare_bias(input)?;
+        self.evaluate_seeded(input, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        input: HiSim2EnhancementInput,
+        seed: BiasSeed,
+    ) -> Result<HiSim2EnhancementPoint, ModelError> {
+        let bias = self.prepare_bias(input, seed)?;
         let (trial, feedback) = self.feedback(&bias)?;
         Ok(HiSim2EnhancementPoint {
             gate: bias.oxide,

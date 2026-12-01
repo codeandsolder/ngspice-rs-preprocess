@@ -6,7 +6,7 @@ use super::{
     HiSim2EnhancementInput, HiSim2Geometry, HiSim2ImpactIonization, HiSim2SurfaceZone,
     HiSim2Temperature,
     channel_charge::charge_coordinates,
-    electrostatic::{compose, jet, smooth_zero},
+    electrostatic::{BiasSeed, compose, jet, smooth_zero},
     impact::prepare_impact,
     integer, real,
     temperature::{ELECTRON_CHARGE, binned},
@@ -146,12 +146,9 @@ struct Bias {
 }
 
 impl Bias {
-    fn new(input: HiSim2EnhancementInput) -> Self {
-        let [body, drain, gate] = std::array::from_fn(|i| D::coordinate(input.bias[i], i));
-        let shift = D {
-            value: input.symmetry.voltage,
-            gradient: [input.symmetry.body_slope, input.symmetry.drain_slope, 0.],
-        };
+    fn new(input: HiSim2EnhancementInput, seed: BiasSeed) -> Self {
+        let [body, drain, gate] = seed.coordinates(input.bias);
+        let shift = seed.shift(input.symmetry);
         Self {
             body,
             drain,
@@ -274,7 +271,15 @@ impl HiSim2Leakage {
     /// # Errors
     /// Invalid or nonfinite constitutive output.
     pub fn evaluate(self, input: &HiSim2LeakageInput) -> Result<HiSim2LeakagePoint, ModelError> {
-        let bias = Bias::new(input.bias);
+        self.evaluate_seeded(input, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        input: &HiSim2LeakageInput,
+        seed: BiasSeed,
+    ) -> Result<HiSim2LeakagePoint, ModelError> {
+        let bias = Bias::new(input.bias, seed);
         let zero = D::constant(0.);
         let [channel, source, drain, body] = self.gate.map_or([zero; 4], |law| {
             [
@@ -306,9 +311,21 @@ impl HiSim2Leakage {
         self,
         solution: &HiSim2ChannelSolution,
     ) -> Result<HiSim2LeakagePoint, ModelError> {
-        let p = &solution.intrinsic;
-        let bias = solution.internal_bias.map(|b| b.value);
-        let coordinates = charge_coordinates(bias[0], &p.electrostatics);
+        let point = self.evaluate_intrinsic(
+            solution.internal_bias.map(|b| b.value),
+            &solution.intrinsic,
+            BiasSeed::Voltage,
+        )?;
+        Ok(point.external(solution))
+    }
+
+    pub(super) fn evaluate_intrinsic(
+        self,
+        bias: [f64; 3],
+        p: &super::HiSim2IntrinsicChannelPoint,
+        seed: BiasSeed,
+    ) -> Result<HiSim2LeakagePoint, ModelError> {
+        let coordinates = charge_coordinates(bias[0], &p.electrostatics, seed);
         let input = HiSim2LeakageInput {
             bias: HiSim2EnhancementInput {
                 bias,
@@ -333,7 +350,7 @@ impl HiSim2Leakage {
             short_pocket_reduction: p.electrostatics.short_pocket_reduction,
             inverse_oxide: p.electrostatics.gate.inverse_oxide_capacitance,
         };
-        Ok(self.evaluate(&input)?.external(solution))
+        self.evaluate_seeded(&input, seed)
     }
 }
 

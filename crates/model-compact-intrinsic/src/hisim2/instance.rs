@@ -18,6 +18,7 @@ use super::{
     real, rules, slot,
     sti::{HiSim2Sti, prepare_sti},
     temperature::{HiSim2Temperature, prepare_temperature},
+    terminal_core::{HiSim2EnhancementCore, TerminalScale},
     threshold::{HiSim2Threshold, prepare_threshold},
 };
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
@@ -80,6 +81,7 @@ pub struct PreparedHiSim2Instance {
     conduction: Option<HiSim2Conduction>,
     sti: Option<HiSim2Sti>,
     auxiliary_currents: AuxiliaryCurrents,
+    terminal_scale: TerminalScale,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -219,6 +221,19 @@ impl PreparedHiSim2Instance {
             conduction: self.conduction?,
             sti: self.sti,
             resistance: self.resistance,
+        })
+    }
+
+    /// Prepare the physical enhancement channel and junction residual evaluator.
+    #[must_use = "the enhancement core supplies conservative physical residuals"]
+    pub fn enhancement_core(&self) -> Option<HiSim2EnhancementCore> {
+        Some(HiSim2EnhancementCore {
+            channel: self.enhancement_channel()?,
+            geometry: self.geometry,
+            impact: self.auxiliary_currents.impact,
+            leakage: self.auxiliary_currents.leakage,
+            junctions: self.junctions,
+            scale: self.terminal_scale,
         })
     }
 
@@ -667,6 +682,7 @@ pub fn prepare_hisim2_instance(
         threshold.flatband(),
     )?;
     Ok(PreparedHiSim2Instance {
+        terminal_scale: TerminalScale::new(model.polarity(), occurrence_real(&parameters, "m")?),
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
         geometry,

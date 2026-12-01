@@ -5,7 +5,7 @@ use super::{
     HiSim2BiasDifferential, HiSim2ChannelPreparation, HiSim2ChannelSolution,
     HiSim2EnhancementInput, HiSim2Geometry, HiSim2SurfaceZone, HiSim2Temperature,
     channel_charge::bulk_moment_ratio_delta,
-    electrostatic::{jet, smooth_zero},
+    electrostatic::{BiasSeed, jet, smooth_zero},
     integer, real,
     temperature::binned,
 };
@@ -108,6 +108,14 @@ impl HiSim2ImpactIonization {
     /// # Errors
     /// Returns an error for nonfinite input or nonfinite constitutive output.
     pub fn evaluate(self, input: &HiSim2ImpactInput) -> Result<HiSim2ImpactPoint, ModelError> {
+        self.evaluate_seeded(input, BiasSeed::Voltage)
+    }
+
+    pub(super) fn evaluate_seeded(
+        self,
+        input: &HiSim2ImpactInput,
+        seed: BiasSeed,
+    ) -> Result<HiSim2ImpactPoint, ModelError> {
         if matches!(
             input.zone,
             HiSim2SurfaceZone::Accumulation | HiSim2SurfaceZone::Depletion
@@ -115,17 +123,10 @@ impl HiSim2ImpactIonization {
             return Ok(HiSim2ImpactPoint::from_fields([D::constant(0.); 5]));
         }
         let [body, drain, _] = input.bias.bias;
-        let shift = D {
-            value: input.bias.symmetry.voltage,
-            gradient: [
-                input.bias.symmetry.body_slope,
-                input.bias.symmetry.drain_slope,
-                0.,
-            ],
-        };
-        let body = D::coordinate(body, 0);
+        let shift = seed.shift(input.bias.symmetry);
+        let body = seed.coordinate(body, 0);
         let shifted_body = body + shift;
-        let shifted_drain = shift * 2. + D::coordinate(drain, 1);
+        let shifted_drain = shift * 2. + seed.coordinate(drain, 1);
         let [gate_scale, body_scale, _, amplitude, activation] = self.substrate;
         let target = jet(input.effective_gate) * gate_scale;
         let overdrive = target - self.thermal_voltage - shifted_body * body_scale;
@@ -186,23 +187,38 @@ impl HiSim2ImpactIonization {
         self,
         solution: &HiSim2ChannelSolution,
     ) -> Result<HiSim2ImpactPoint, ModelError> {
-        let p = &solution.intrinsic;
-        let point = self.evaluate(&HiSim2ImpactInput {
-            bias: HiSim2EnhancementInput {
-                bias: solution.internal_bias.map(|b| b.value),
-                symmetry: p.symmetry,
-            },
-            effective_gate: p.electrostatics.effective_gate,
-            symmetric_surface: p.electrostatics.symmetric_surface,
-            source: p.electrostatics.source,
-            difference: p.electrostatics.difference,
-            threshold_reduction: p.electrostatics.threshold_reduction,
-            current: p.current,
-            mobility: p.conduction.mobility,
-            channel_length: p.conduction.channel_length,
-            zone: p.electrostatics.zone,
-        })?;
+        let point = self.evaluate_intrinsic(
+            solution.internal_bias.map(|b| b.value),
+            &solution.intrinsic,
+            BiasSeed::Voltage,
+        )?;
         Ok(point.external(solution))
+    }
+
+    pub(super) fn evaluate_intrinsic(
+        self,
+        bias: [f64; 3],
+        p: &super::HiSim2IntrinsicChannelPoint,
+        seed: BiasSeed,
+    ) -> Result<HiSim2ImpactPoint, ModelError> {
+        self.evaluate_seeded(
+            &HiSim2ImpactInput {
+                bias: HiSim2EnhancementInput {
+                    bias,
+                    symmetry: p.symmetry,
+                },
+                effective_gate: p.electrostatics.effective_gate,
+                symmetric_surface: p.electrostatics.symmetric_surface,
+                source: p.electrostatics.source,
+                difference: p.electrostatics.difference,
+                threshold_reduction: p.electrostatics.threshold_reduction,
+                current: p.current,
+                mobility: p.conduction.mobility,
+                channel_length: p.conduction.channel_length,
+                zone: p.electrostatics.zone,
+            },
+            seed,
+        )
     }
 }
 

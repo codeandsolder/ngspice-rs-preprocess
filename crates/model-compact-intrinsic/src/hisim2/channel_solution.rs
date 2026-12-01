@@ -7,13 +7,14 @@ use super::{
     HiSim2ConfinedBodyBias, HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint,
     HiSim2Resistance, HiSim2Sti, HiSim2StiInput, HiSim2StiPoint, HiSim2SurfaceZone,
     HiSim2SymmetryAddition,
-    electrostatic::{compose, jet},
+    electrostatic::{BiasSeed, compose, jet},
 };
 use crate::{ModelError, differential::Jet};
 
 type D = Jet<f64, 3>;
 const ROOT_ITERATIONS: usize = 128;
 const ROOT_PRECISION: f64 = 32. * f64::EPSILON;
+const ADJACENT_ROUNDING_BUDGET: f64 = 128. * f64::EPSILON;
 
 /// Series-resistance treatment selected by the native CORSRD model flag.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,31 +109,32 @@ pub struct HiSim2EnhancementChannel {
     pub(super) resistance: HiSim2Resistance,
 }
 
-fn drain_correct(current: D, drain: f64, resistance: f64) -> D {
+fn drain_correct(current: D, drain: D, resistance: f64) -> D {
     if resistance == 0. {
         return current;
     }
     // For VDS>0 the source is I/(1+Rd*I/VDS). Use its continuous
     // zero-voltage germ instead of the native 1e-50 denominator guard,
     // which incorrectly leaves the zero-drain conductance unattenuated.
-    if drain == 0. {
+    if drain.value == 0. {
         let conductance = current.gradient[1];
         return D {
             value: 0.,
-            gradient: [0., conductance / (resistance.mul_add(conductance, 1.)), 0.],
+            gradient: drain
+                .gradient
+                .map(|d| d * conductance / resistance.mul_add(conductance, 1.)),
         };
     }
-    let conductance = current.value / drain;
+    let conductance = current.value / drain.value;
     let attenuation = resistance.mul_add(conductance, 1.).recip();
     let corrected = conductance * attenuation;
     let square = attenuation * attenuation;
     D {
         value: current.value * attenuation,
-        gradient: [
-            current.gradient[0] * square,
-            resistance.mul_add(corrected * corrected, current.gradient[1] * square),
-            current.gradient[2] * square,
-        ],
+        gradient: std::array::from_fn(|i| {
+            (resistance * corrected * corrected)
+                .mul_add(drain.gradient[i], current.gradient[i] * square)
+        }),
     }
 }
 
@@ -140,7 +142,7 @@ fn identity_bias(bias: [f64; 3]) -> [HiSim2BiasDifferential; 3] {
     std::array::from_fn(|i| D::coordinate(bias[i], i).into())
 }
 
-fn current_slope(current: HiSim2BiasDifferential, resistance: [f64; 3]) -> f64 {
+pub(super) fn current_slope(current: HiSim2BiasDifferential, resistance: [f64; 3]) -> f64 {
     current
         .gradient
         .into_iter()
@@ -185,12 +187,28 @@ fn solve_series_bracket(
             lower.midpoint(upper)
         };
         if next <= lower || next >= upper {
-            // The interval has no representable interior. Account only for
-            // the rounding of the independent root coordinate.
-            if trial.residual.abs()
-                <= ROOT_PRECISION * trial.slope.abs().mul_add(coordinate.abs(), trial.scale)
+            // At adjacent floating-point endpoints, the channel evaluation
+            // also has rounding uncertainty from its internal voltage coordinates.
+            // Account for their local current sensitivity, not a fixed current
+            // tolerance (which would incorrectly accept weak-inversion errors).
+            let other_coordinate = if trial.residual > 0. { lower } else { upper };
+            let other = evaluate(other_coordinate)?;
+            let (best, x) = if other.residual.abs() < trial.residual.abs() {
+                (other, other_coordinate)
+            } else {
+                (trial, coordinate)
+            };
+            let voltage_condition = best
+                .state
+                .0
+                .into_iter()
+                .zip(best.state.1.current.gradient)
+                .map(|(voltage, partial)| (voltage * partial).abs())
+                .sum::<f64>();
+            let condition = best.slope.abs().mul_add(x.abs(), best.scale) + voltage_condition;
+            if condition.is_finite() && best.residual.abs() <= ADJACENT_ROUNDING_BUDGET * condition
             {
-                return Ok(trial.state);
+                return Ok(best.state);
             }
             break;
         }
@@ -207,9 +225,18 @@ impl HiSim2EnhancementChannel {
         input: HiSim2ChannelInput,
         bias: [f64; 3],
     ) -> Result<HiSim2IntrinsicChannelPoint, ModelError> {
+        self.intrinsic_seeded(input, bias, BiasSeed::Voltage)
+    }
+
+    pub(super) fn intrinsic_seeded(
+        &self,
+        input: HiSim2ChannelInput,
+        bias: [f64; 3],
+        seed: BiasSeed,
+    ) -> Result<HiSim2IntrinsicChannelPoint, ModelError> {
         let symmetry = self.bias.symmetry(input.body, bias[1])?;
         let internal = HiSim2EnhancementInput { bias, symmetry };
-        let electrostatics = self.electrostatics.evaluate(internal)?;
+        let electrostatics = self.electrostatics.evaluate_seeded(internal, seed)?;
         let charge = self.charge.evaluate(HiSim2ChannelChargeInput {
             body_v: bias[0],
             effective_gate_v: electrostatics.effective_gate.value,
@@ -217,19 +244,16 @@ impl HiSim2EnhancementChannel {
             source_v: electrostatics.source.value,
             difference_v: electrostatics.difference.value,
         })?;
-        let conduction = self
-            .conduction
-            .evaluate(&HiSim2ConductionInput::from_channel(
-                internal,
-                &electrostatics,
-                &charge,
-            ))?;
+        let conduction = self.conduction.evaluate_seeded(
+            &HiSim2ConductionInput::from_channel_seeded(internal, &electrostatics, &charge, seed),
+            seed,
+        )?;
         let main = if self.resistance.mode == HiSim2SeriesMode::DrainCorrection {
             // The source mode-2 law always uses the physical RD, even in
             // reverse orientation. Mode 1 instead swaps the two diffusions.
             drain_correct(
                 jet(conduction.current),
-                bias[1],
+                seed.coordinate(bias[1], 1),
                 self.resistance.series_resistance_ohm[0],
             )
         } else {
@@ -240,13 +264,18 @@ impl HiSim2EnhancementChannel {
         } else {
             self.sti
                 .map(|law| {
-                    law.evaluate(&HiSim2StiInput {
-                        bias,
-                        symmetry,
-                        inverse_oxide_capacitance: electrostatics.gate.inverse_oxide_capacitance,
-                        mobility: conduction.mobility,
-                        channel_length: conduction.channel_length,
-                    })
+                    law.evaluate_seeded(
+                        &HiSim2StiInput {
+                            bias,
+                            symmetry,
+                            inverse_oxide_capacitance: electrostatics
+                                .gate
+                                .inverse_oxide_capacitance,
+                            mobility: conduction.mobility,
+                            channel_length: conduction.channel_length,
+                        },
+                        seed,
+                    )
                 })
                 .transpose()?
         };
@@ -267,7 +296,7 @@ impl HiSim2EnhancementChannel {
         })
     }
 
-    fn implicit_resistance(&self, orientation: HiSim2Orientation) -> [f64; 3] {
+    pub(super) fn implicit_resistance(&self, orientation: HiSim2Orientation) -> [f64; 3] {
         if self.resistance.mode != HiSim2SeriesMode::Implicit {
             return [0.; 3];
         }

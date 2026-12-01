@@ -2323,3 +2323,268 @@ fn coupled_leakage_derivatives() -> TestResult {
     println!("{comparisons} coupled leakage derivatives, maximum scaled error {max_error:e}");
     Ok(())
 }
+
+fn assert_core_conservation(point: &model_compact_intrinsic::HiSim2CorePoint) {
+    for values in [point.current, point.charge] {
+        let scale = values.iter().map(|v| v.abs()).sum::<f64>();
+        assert!(values.iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+    }
+    for matrix in [point.conductance, point.capacitance] {
+        for row in matrix {
+            let scale = row.iter().map(|v| v.abs()).sum::<f64>();
+            assert!(row.iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+        }
+        for col in 0..6 {
+            let scale = matrix.iter().map(|row| row[col].abs()).sum::<f64>();
+            assert!(
+                matrix.iter().map(|row| row[col]).sum::<f64>().abs() <= 16. * f64::EPSILON * scale
+            );
+        }
+    }
+}
+
+const CORE_FIXTURES: [&str; 6] = [
+    include_str!("fixtures/hisim2/core_plain.txt"),
+    include_str!("fixtures/hisim2/core_disabled.txt"),
+    include_str!("fixtures/hisim2/core_external.txt"),
+    include_str!("fixtures/hisim2/core_implicit.txt"),
+    include_str!("fixtures/hisim2/core_corrected_pmos.txt"),
+    include_str!("fixtures/hisim2/core_nonunit.txt"),
+];
+
+#[test]
+fn native_physical_core_residual() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    let mut count = 0;
+    let mut max_error = [0_f64; 2];
+    let mut extrapolated = 0;
+    let mut failures = 0;
+    for (card, fixture) in CORE_FIXTURES.into_iter().enumerate() {
+        let mut bad = Vec::new();
+        let (instance, rows) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        for row in rows.lines() {
+            let values = row
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(values.len(), 35);
+            let voltages: [f64; 6] = values[..6].try_into()?;
+            let [source, drain, drop, channel_scale, substrate_scale]: [f64; 5] =
+                values[18..23].try_into()?;
+            // Native subtracts the absolute channel-end potentials to form
+            // Pds. The Rust law solves that difference directly. Account
+            // for the native conditioning only on affected current branches.
+            let drop_roundoff = if drop > 0. {
+                (32. * f64::EPSILON * (source.abs() + drain.abs()) / drop).min(1.)
+            } else {
+                0.
+            };
+            let sign = if fixture.contains("m pmos 1\n") {
+                -1.
+            } else {
+                1.
+            };
+            let high = if sign * (voltages[0] - voltages[2]) >= 0. {
+                0
+            } else {
+                2
+            };
+            let point = match core.evaluate(voltages, 1e-12) {
+                Ok(point) => point,
+                Err(error) => {
+                    println!("native card {card} error {error:?}: {row}");
+                    failures += 1;
+                    continue;
+                }
+            };
+            assert_core_conservation(&point);
+            if point.body_region == HiSim2BodyBiasRegion::ReverseExtrapolation {
+                extrapolated += 1;
+            }
+            for (kind, actual) in [point.current, point.charge].into_iter().enumerate() {
+                for (i, (a, &b)) in actual
+                    .into_iter()
+                    .zip(&values[6 + 6 * kind..12 + 6 * kind])
+                    .enumerate()
+                {
+                    let err = (a - b).abs();
+                    max_error[kind] = max_error[kind].max(err);
+                    let floor = 1e-28
+                        + if kind == 0 {
+                            drop_roundoff
+                                * match i {
+                                    0 | 2 => {
+                                        channel_scale + if i == high { substrate_scale } else { 0. }
+                                    }
+                                    3 => substrate_scale,
+                                    _ => 0.,
+                                }
+                        } else {
+                            0.
+                        };
+                    if err > 2e-7 * a.abs().max(b.abs()) + floor {
+                        failures += 1;
+                        bad.push((
+                            err / (a.abs().max(b.abs()).max(floor)),
+                            kind,
+                            i,
+                            point.body_region,
+                            a,
+                            b,
+                            row,
+                        ));
+                    }
+                    count += 1;
+                }
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "native card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(7)]
+        );
+    }
+    println!(
+        "{count} native physical current/charge comparisons; {extrapolated} extrapolated states; max absolute errors {max_error:?}"
+    );
+    assert_eq!(failures, 0);
+    Ok(())
+}
+
+#[test]
+fn core_exact_external_jacobians() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    let mut count = 0;
+    let mut forward_count = 0;
+    let mut max_error = [0_f64; 2];
+    let mut failures = 0;
+    for (card, fixture) in CORE_FIXTURES.into_iter().enumerate() {
+        let mut bad = Vec::new();
+        let (instance, _) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        let sign: f64 = if fixture.contains("m pmos 1\n") {
+            -1.
+        } else {
+            1.
+        };
+        for direction in [-1., 1.] {
+            for [body, drain, gate] in [
+                [-0.6, 0.07, -0.6],
+                [-0.3, 0.5, 1.7],
+                [0., 0.4, 1.],
+                [0.39, 1.5, 2.5],
+                [0.42, 0.02, 1.2],
+                [0.55, 0.06, 1.5],
+                [0.72, 0.05, 1.8],
+                [1.3, 0.5, 2.],
+                [-0.8, 2., -2.],
+            ] {
+                let vds = direction * drain;
+                let vgs = if direction > 0. { gate } else { gate - drain };
+                let vbs = if direction > 0. { body } else { body - drain };
+                let voltage = [vds, vgs, 0., vbs, vds - 0.2, -0.1].map(|v| sign.mul_add(v, 0.37));
+                let point = core.evaluate(voltage, 1e-12)?;
+                assert_core_conservation(&point);
+                assert_ne!(
+                    point.body_region,
+                    HiSim2BodyBiasRegion::ReverseExtrapolation
+                );
+                if point.body_region == HiSim2BodyBiasRegion::ForwardConfinement {
+                    forward_count += 1;
+                }
+                for col in 0..6 {
+                    let step = 1e-7 * voltage[col].abs().max(0.1);
+                    let mut high = voltage;
+                    let mut low = voltage;
+                    high[col] += step;
+                    low[col] -= step;
+                    let hi = core.evaluate(high, 1e-12)?;
+                    let lo = core.evaluate(low, 1e-12)?;
+                    for (kind, (v, m, h, l)) in [
+                        (point.current, point.conductance, hi.current, lo.current),
+                        (point.charge, point.capacitance, hi.charge, lo.charge),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        for i in 0..6 {
+                            let fd = (h[i] - l[i]) / (2. * step);
+                            let scale = m[i][col]
+                                .abs()
+                                .max(v[i].abs() / voltage[col].abs().max(0.1))
+                                .max(1e-280);
+                            let error = (fd - m[i][col]).abs() / scale;
+                            max_error[kind] = max_error[kind].max(error);
+                            if error > 5e-5 {
+                                failures += 1;
+                                bad.push((
+                                    error,
+                                    kind,
+                                    i,
+                                    col,
+                                    point.body_region,
+                                    voltage,
+                                    fd,
+                                    m[i][col],
+                                ));
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "derivative card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(7)]
+        );
+    }
+    println!(
+        "{count} physical voltage derivative checks, {forward_count} forward-confinement states; maximum scaled errors {max_error:?}"
+    );
+    assert_eq!(failures, 0);
+    Ok(())
+}
+
+#[test]
+fn core_series_reverse_convergence() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation};
+    let (instance, _) = prepare_fixture(CORE_FIXTURES[3])?;
+    let channel = instance.enhancement_channel().unwrap();
+    let [drain, source] = instance.resistance().series_resistance_ohm;
+    for (orientation, rs) in [
+        (HiSim2Orientation::Normal, source),
+        (HiSim2Orientation::Reverse, drain),
+    ] {
+        let input = HiSim2ChannelInput {
+            body: instance.bias().confine_body(-10.5)?,
+            drain_v: 4.,
+            gate_v: 5.,
+            orientation,
+        };
+        let state = channel.evaluate(input)?;
+        let current = state.current.value;
+        for ((bias, external), r) in state
+            .internal_bias
+            .into_iter()
+            .zip([input.body.confined_v, input.drain_v, input.gate_v])
+            .zip([rs, source + drain, rs])
+        {
+            let residual = current.mul_add(r, bias.value) - external;
+            let scale = bias.value.abs() + external.abs() + (current * r).abs();
+            assert!(
+                residual.abs() <= 128. * f64::EPSILON * scale,
+                "{orientation:?}: series equation residual {residual:e}"
+            );
+        }
+        println!(
+            "{orientation:?}: current {current:.17e}, biases {:?}",
+            state.internal_bias.map(|b| b.value)
+        );
+    }
+    Ok(())
+}
