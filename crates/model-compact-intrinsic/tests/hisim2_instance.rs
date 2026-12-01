@@ -81,7 +81,9 @@ fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
     }
 }
 
-fn witness(fixture: &str) -> TestResult {
+fn prepare_fixture(
+    fixture: &str,
+) -> Result<(PreparedHiSim2Instance, &str), Box<dyn std::error::Error>> {
     let (input, output) = fixture.split_once("--\n").unwrap();
     let mut lines = input.lines();
     let temperature = lines
@@ -117,6 +119,11 @@ fn witness(fixture: &str) -> TestResult {
         &source(ParameterScope::Instance, &occurrence)?,
         temperature,
     )?;
+    Ok((instance, output))
+}
+
+fn witness(fixture: &str) -> TestResult {
+    let (instance, output) = prepare_fixture(fixture)?;
     let mut count = 0;
     for line in output.lines() {
         let (name, expected) = line.split_once(' ').unwrap();
@@ -186,5 +193,82 @@ fn occurrence_given_bits_temperature_and_initial_state() -> TestResult {
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn native_junction_current_charge_and_derivatives() -> TestResult {
+    for fixture in [
+        include_str!("fixtures/hisim2/junction_nmos.txt"),
+        include_str!("fixtures/hisim2/junction_pmos.txt"),
+        include_str!("fixtures/hisim2/junction_depletion.txt"),
+        include_str!("fixtures/hisim2/junction_zero.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [gmin, bd, bs, ibd, ibs, gbd, gbs, qbd, qbs, capbd, capbs] = values.as_slice()
+            else {
+                panic!("unexpected junction fixture row");
+            };
+            let drain = instance.junctions()[0].evaluate(*bd, *gmin)?;
+            let source = instance.junctions()[1].evaluate(*bs, *gmin)?;
+            for (name, actual, expected, floor) in [
+                ("ibd", drain.current.value, *ibd, 1e-24),
+                ("ibs", source.current.value, *ibs, 1e-24),
+                ("gbd", drain.current.voltage, *gbd, 1e-24),
+                ("gbs", source.current.voltage, *gbs, 1e-24),
+                ("qbd", drain.charge.value, *qbd, 1e-28),
+                ("qbs", source.charge.value, *qbs, 1e-28),
+                ("capbd", drain.charge.voltage, *capbd, 1e-28),
+                ("capbs", source.charge.voltage, *capbs, 1e-28),
+            ] {
+                assert!(
+                    (actual - expected).abs() <= floor + 2e-11 * expected.abs(),
+                    "{name} at bd={bd}, bs={bs}: {actual:.17e} != {expected:.17e}"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 96);
+    }
+    Ok(())
+}
+
+#[test]
+fn junction_derivatives_match_constitutive_laws() -> TestResult {
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/junction_nmos.txt"))?;
+    let step = 1e-6;
+    for junction in instance.junctions() {
+        for voltage in [-3.0, -0.5, -0.02, 0.02, 0.5, 0.85, 1.5] {
+            let point = junction.evaluate(voltage, 1e-12)?;
+            let lower = junction.evaluate(voltage - step, 1e-12)?;
+            let upper = junction.evaluate(voltage + step, 1e-12)?;
+            for (derivative, finite_difference, floor) in [
+                (
+                    point.current.voltage,
+                    (upper.current.value - lower.current.value) / (2.0 * step),
+                    1e-20,
+                ),
+                (
+                    point.charge.voltage,
+                    (upper.charge.value - lower.charge.value) / (2.0 * step),
+                    1e-24,
+                ),
+            ] {
+                assert!(
+                    (derivative - finite_difference).abs() <= floor + 1e-7 * derivative.abs(),
+                    "derivative at {voltage}: {derivative:.17e} != {finite_difference:.17e}"
+                );
+            }
+        }
+        let zero = junction.evaluate(0., 0.)?;
+        assert_eq!(zero.current.value, 0.);
+        assert_eq!(zero.charge.value, 0.);
+    }
     Ok(())
 }

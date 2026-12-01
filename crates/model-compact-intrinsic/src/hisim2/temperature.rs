@@ -59,7 +59,7 @@ pub struct HiSim2Temperature {
     pub junction_temperature_factor: f64,
 }
 
-fn binned(values: &[Option<f64>], name: &str) -> Result<f64, ModelError> {
+pub(super) fn binned(values: &[Option<f64>], name: &str) -> Result<f64, ModelError> {
     let index = slot(name)?;
     values
         .get(usize::from(index))

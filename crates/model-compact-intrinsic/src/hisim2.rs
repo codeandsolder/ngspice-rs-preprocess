@@ -2,6 +2,8 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 mod instance;
+mod junction;
+pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};
 mod rules;
 mod temperature;
 pub use instance::{
