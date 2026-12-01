@@ -21,7 +21,7 @@ const SETUP_PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 
 /// One actual C model value and its given bit. Numeric zero initialization
 /// is the `GENmodel` allocation rule, not a fallback for a missing parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ModelField<T> {
     pub(super) value: T,
     pub(super) given: bool,
@@ -46,7 +46,7 @@ impl<S: Scalar> ModelField<S> {
 // the public keyword boundary. Integer selectors never inhabit f64 storage.
 macro_rules! define_model_values {
     (real { $(($real_name:literal, $real:ident),)* } integer { $(($integer_name:literal, $integer:ident),)* }) => {
-        #[derive(Debug, Clone, PartialEq, Default)]
+        #[derive(Debug, Clone, PartialEq, Eq, Default)]
         pub(super) struct ModelValues<S = f64> {
             $(pub(super) $real: ModelField<S>,)*
             $(pub(super) $integer: ModelField<i32>,)*
@@ -240,12 +240,6 @@ impl ModelDefaults {
         })
     }
 
-    /// Native physical revision retained from the source binding.
-    #[must_use = "the physical release selects constitutive equations"]
-    pub const fn revision(&self) -> Bsim3Revision {
-        self.revision
-    }
-
     pub(crate) fn scale_length(&self, length: f64) -> f64 {
         self.length_multiplier
             .map_or(length, |field| length * field.value)
@@ -394,6 +388,12 @@ impl ModelDefaults {
 }
 
 impl<S: Scalar> ModelDefaults<S> {
+    /// Native physical revision retained from the source binding.
+    #[must_use = "the physical release selects constitutive equations"]
+    pub const fn revision(&self) -> Bsim3Revision {
+        self.revision
+    }
+
     /// A numeric model field, including setup defaults and zero initialization.
     /// Flags and VERSION are exposed separately; aliases use the same C ID.
     #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
