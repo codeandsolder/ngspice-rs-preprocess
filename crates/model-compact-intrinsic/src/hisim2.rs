@@ -3,9 +3,11 @@
 
 mod instance;
 mod rules;
+mod temperature;
 pub use instance::{
     HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
 };
+pub use temperature::{HiSim2JunctionTemperature, HiSim2Temperature};
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,

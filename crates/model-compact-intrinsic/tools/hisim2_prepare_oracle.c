@@ -180,5 +180,25 @@ int main(int argc, char **argv) {
     OUT("gbps", device.HSM2_grbps);
     OUT("gbsb", device.HSM2_grbsb);
     OUT("gbpd", device.HSM2_grbpd);
+    OUT("nominal_kelvin", model.HSM2_ktnom);
+    OUT("thermal_voltage_v", device.HSM2_beta_inv);
+    OUT("nominal_thermal_voltage_v", 1.0 / device.HSM2_betatnom);
+    OUT("nominal_bandgap_ev", device.HSM2_egtnom);
+    OUT("bandgap_ev", device.HSM2_eg);
+    OUT("sqrt_bandgap", device.HSM2_sqrt_eg);
+    OUT("gate_tunneling_sqrt", device.HSM2_egp12);
+    OUT("gate_tunneling_power", device.HSM2_egp32);
+    OUT("intrinsic_carrier_density_m3", device.HSM2_nin);
+    OUT("saturation_velocity_m_s", device.HSM2_vmax);
+    OUT("drain_saturation_a", device.HSM2_isbd);
+    OUT("source_saturation_a", device.HSM2_isbs);
+    OUT("drain_secondary_saturation_a", device.HSM2_isbd2);
+    OUT("source_secondary_saturation_a", device.HSM2_isbs2);
+    OUT("drain_forward_knee_v", device.HSM2_vbdt);
+    OUT("source_forward_knee_v", device.HSM2_vbst);
+    OUT("drain_forward_knee_exp", device.HSM2_jd_expcd);
+    OUT("source_forward_knee_exp", device.HSM2_jd_expcs);
+    OUT("junction_inverse_thermal_voltage", device.HSM2_jd_nvtm_inv);
+    OUT("junction_temperature_factor", device.HSM2_exptemp);
     return 0;
 }

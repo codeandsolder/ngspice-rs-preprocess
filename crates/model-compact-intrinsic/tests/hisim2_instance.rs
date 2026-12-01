@@ -27,6 +27,7 @@ fn compare(actual: f64, expected: f64, label: &str) {
 fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
     let g = instance.geometry();
     let r = instance.resistance();
+    let t = instance.temperature();
     match name {
         "gate_length_m" => g.gate_length_m,
         "gate_width_per_finger_m" => g.gate_width_per_finger_m,
@@ -49,6 +50,26 @@ fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
         "gbps" => r.body_conductance_s.unwrap_or_default()[2],
         "gbsb" => r.body_conductance_s.unwrap_or_default()[3],
         "gbpd" => r.body_conductance_s.unwrap_or_default()[4],
+        "nominal_kelvin" => t.nominal_kelvin,
+        "thermal_voltage_v" => t.thermal_voltage_v,
+        "nominal_thermal_voltage_v" => t.nominal_thermal_voltage_v,
+        "nominal_bandgap_ev" => t.nominal_bandgap_ev,
+        "bandgap_ev" => t.bandgap_ev,
+        "sqrt_bandgap" => t.sqrt_bandgap,
+        "intrinsic_carrier_density_m3" => t.intrinsic_carrier_density_m3,
+        "saturation_velocity_m_s" => t.saturation_velocity_m_s,
+        "junction_inverse_thermal_voltage" => t.junction_inverse_thermal_voltage,
+        "junction_temperature_factor" => t.junction_temperature_factor,
+        "gate_tunneling_sqrt" => t.gate_tunneling_energy_powers[0],
+        "gate_tunneling_power" => t.gate_tunneling_energy_powers[1],
+        "drain_saturation_a" => t.junctions[0].saturation_a,
+        "drain_secondary_saturation_a" => t.junctions[0].secondary_saturation_a,
+        "drain_forward_knee_v" => t.junctions[0].forward_knee_v,
+        "drain_forward_knee_exp" => t.junctions[0].forward_knee_exp,
+        "source_saturation_a" => t.junctions[1].saturation_a,
+        "source_secondary_saturation_a" => t.junctions[1].secondary_saturation_a,
+        "source_forward_knee_v" => t.junctions[1].forward_knee_v,
+        "source_forward_knee_exp" => t.junctions[1].forward_knee_exp,
         _ => {
             let name = name.strip_prefix("bin:").unwrap();
             let slot = ModelVariant::HiSim2
@@ -102,7 +123,7 @@ fn witness(fixture: &str) -> TestResult {
         compare(value(&instance, name), expected.parse()?, name);
         count += 1;
     }
-    assert_eq!(count, 93);
+    assert_eq!(count, 113);
     Ok(())
 }
 
