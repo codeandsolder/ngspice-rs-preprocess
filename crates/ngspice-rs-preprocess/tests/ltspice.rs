@@ -361,7 +361,7 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
     let (pairs, remainder) = row[1..].as_chunks::<2>();
-    assert!(remainder.is_empty());
+    assert_eq!(remainder, &[] as &[f64]);
     for (actual, expected) in pairs.iter().zip([
         1.,
         -2.,
