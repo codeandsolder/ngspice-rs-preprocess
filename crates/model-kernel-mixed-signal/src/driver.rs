@@ -126,7 +126,7 @@ impl ComplementaryDriver {
             let slope = if command < 0. {
                 0.5 * ((command + self.crossover) / self.crossover)
             } else {
-                0.5 * (1. + command / self.crossover)
+                1_f64.midpoint(command / self.crossover)
             };
             (self.crossover, slope)
         }

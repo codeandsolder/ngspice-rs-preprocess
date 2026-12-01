@@ -310,3 +310,101 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
     }
     Ok(())
 }
+
+/// A one-ULP distance from either smooth endpoint must not be rounded away
+/// by forming a dimensionless ratio close to unity before subtracting.
+#[test]
+fn driver_retains_adjacent_crossover_and_compliance_slopes() -> TestResult {
+    for crossover in [0.003_f64, 0.17, 1e-300, 1e200] {
+        let resistance = crossover;
+        let driver = ComplementaryDriver::new(resistance, crossover, 0.37, 0.)?;
+        let command = (-crossover).next_up();
+        let slope = 0.5 * ((command + crossover) / crossover);
+        let source = driver.evaluate(command, 1., 1., true)?.source;
+        let expected_current = slope * slope;
+        let expected_gain = slope / resistance;
+        close(source.current / expected_current, 1., 8. * f64::EPSILON);
+        close(
+            source.command_derivative / expected_gain,
+            1.,
+            8. * f64::EPSILON,
+        );
+    }
+    for compliance in [0.37_f64, 0.13, 1e-150, 1e150] {
+        let driver = ComplementaryDriver::new(1., 0.01, compliance, 0.)?;
+        let drop = compliance.next_down();
+        let expected = 2. * ((compliance - drop) / compliance) / compliance;
+        let response = driver.evaluate(1., drop, compliance, true)?.source;
+        close(response.drop_derivative / expected, 1., 8. * f64::EPSILON);
+    }
+    Ok(())
+}
+
+#[test]
+fn driver_preserves_finite_extreme_scale_responses() -> TestResult {
+    // The branch gain is ~1e400 and the compliance ratio ~1e-400.
+    // Neither can be represented alone, but all three outputs are finite.
+    let response = ComplementaryDriver::new(1e-200, 1., 1e300, 0.)?
+        .evaluate(1e200, 1e-100, 1e300, true)?
+        .source;
+    for (actual, expected) in [
+        (response.current, 2.),
+        (response.command_derivative, 2e-200),
+        (response.drop_derivative, 2e100),
+    ] {
+        close(actual / expected, 1., 16. * f64::EPSILON);
+    }
+    // Below-rail compliance is unrepresentably large in isolation. Its
+    // products with the physical command value and derivative are finite.
+    let response = ComplementaryDriver::new(1e200, 1e-110, 1e-200, 0.)?
+        .evaluate(1e-100, -1e200, 1., true)?
+        .source;
+    for (actual, expected) in [
+        (response.current, -2e100),
+        (response.command_derivative, -2e200),
+        (response.drop_derivative, 2e-100),
+    ] {
+        close(actual / expected, 1., 16. * f64::EPSILON);
+    }
+    // Inactive branch with a compliance derivative that would overflow.
+    let response = ComplementaryDriver::new(1., 0.01, f64::from_bits(1), 0.125)?
+        .evaluate(-1., 0.5, 1., true)?
+        .source;
+    assert_eq!(response.current, 0.0625);
+    assert_eq!(response.command_derivative, 0.);
+    assert_eq!(response.drop_derivative, 0.125);
+    Ok(())
+}
+
+#[test]
+fn signed_driver_and_explicit_small_signal_tangents() -> TestResult {
+    let driver = ComplementaryDriver::new(-2., 0.1, 0.5, -0.01)?;
+    let source = driver.evaluate(1., 0.25, 1., true)?.source;
+    close(source.current, -0.3775, 2. * f64::EPSILON);
+    close(source.command_derivative, -0.375, 2. * f64::EPSILON);
+    close(source.drop_derivative, -1.01, 2. * f64::EPSILON);
+    let response = driver.evaluate(1., -0.25, 1., true)?;
+    let exact = driver.small_signal(1., -0.25, 1., true, Linearization::EXACT)?;
+    assert_eq!(
+        response.source.command_derivative,
+        exact.source.command_derivative
+    );
+    assert_eq!(
+        response.source.drop_derivative,
+        exact.source.drop_derivative
+    );
+    let alternative = driver.small_signal(
+        1.,
+        -0.25,
+        1.,
+        true,
+        Linearization {
+            clamp_negative_gain: true,
+            compliance_slope_scale: 2.,
+        },
+    )?;
+    assert_eq!(alternative.source.command_derivative, 0.);
+    close(alternative.source.drop_derivative, -4.01, 4. * f64::EPSILON);
+    assert_eq!(driver.evaluate(1., -0.25, 1., true)?, response);
+    Ok(())
+}

@@ -316,3 +316,14 @@ fn arbitrary_width_reduction_preserves_terminal_currents_and_power() {
         }
     }
 }
+
+#[test]
+fn signed_finite_switches_are_deterministic_not_thermal() {
+    // One internal node, terminated to reference with g=1. The active
+    // isolation conductance is -0.25 and the output shunt is -0.125.
+    let reduced = R2rLadder::disconnected(1, true, 1., -0.125, -0.25).unwrap();
+    assert!((reduced.reference_output - (-1. / 3.)).abs() <= f64::EPSILON);
+    assert_eq!(reduced.reference_return, 0.);
+    assert_eq!(reduced.return_output, -0.125);
+    assert!(R2rLadder::disconnected_with_thermal_noise(1, true, 1., -0.125, -0.25).is_err());
+}

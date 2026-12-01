@@ -52,6 +52,6 @@ fn split(value: f64) -> (f64, i32) {
     (mantissa, exponent - 1023 + adjustment)
 }
 
-const fn power_of_two(exponent: i32) -> f64 {
+fn power_of_two(exponent: i32) -> f64 {
     f64::from_bits(u64::from((exponent + 1023).cast_unsigned()) << 52)
 }
