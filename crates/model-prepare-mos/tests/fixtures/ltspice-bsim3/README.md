@@ -76,3 +76,26 @@ Trapezoid, maxstep 0.5/0.25 ps, reltol=1e-7, abstol=1e-13, vntol=1e-9,
 uncompressed ASCII raw. Nine interpolated samples from 100 to 900 ps,
 all four signed supply currents. Test integrates the artifact's affine
 deficit equation from zero equilibrium state, with no simulator integrator.
+
+## Full NQS AC matrix
+
+`nqs-ac-matrix.tsv`: both polarities, all four NQSMOD/ACNQSMOD combinations,
+four terminal excitations, and six frequencies from 1 MHz to 100 GHz.
+CAPMOD/XPART/temperature tuples match the NQS transient witnesses. Same
+synthetic model and reverse-body-bias point as the gate-only AC fixture.
+`nqs-derivatives-h1.tsv` and `nqs-derivatives-h2.tsv` are independent
+physical static conductance and charge gradients at those exact operating
+points, obtained using the earlier paired-ramp and five-point protocol.
+Both resolutions are checked for convergence. At CAPMOD 0 and 3, the
+vendor raw body/source charge gradient differs from the physical gradient.
+The correction is the measured physical gradient minus the raw QS stamp.
+The relaxation rate and partition are independently extracted from the
+1 GHz and 10 GHz transient-NQS-only gate-drive real response; the
+gradient correction is propagated through that measured single-pole
+transfer function. The ACNQS imaginary drain/source body-column sign
+defect is corrected by voltage-reference invariance using the other
+three measured columns; all other gauge sums and current sums are checked
+unchanged. This tests the complete physical matrix rather than reproducing
+the vendor's inconsistent derivative stamps. The error budget includes
+the observed convergence spread of the measured charge gradients times
+angular frequency. The original uncorrected gate-response test remains.

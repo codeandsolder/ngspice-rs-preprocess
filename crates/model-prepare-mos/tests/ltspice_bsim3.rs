@@ -658,6 +658,272 @@ fn vendor_nqs_ac_gate_response() -> Result<()> {
     Ok(())
 }
 
+type AcMatrix = [[[f64; 2]; 4]; 4];
+
+fn ac_matrix_witnesses() -> Result<BTreeMap<&'static str, BTreeMap<u64, AcMatrix>>> {
+    let mut cases = BTreeMap::<_, BTreeMap<_, AcMatrix>>::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in include_str!("fixtures/ltspice-bsim3/nqs-ac-matrix.tsv").lines() {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [name, frequency, d, g, s, b] = fields.as_slice() else {
+            anyhow::bail!("invalid NQS matrix witness {row}");
+        };
+        let (name, drive) = name.rsplit_once('_').context("missing NQS drive")?;
+        let column = match drive {
+            "d" => 0,
+            "g" => 1,
+            "s" => 2,
+            "b" => 3,
+            _ => anyhow::bail!("invalid NQS drive {drive}"),
+        };
+        let frequency = complex(frequency)?[0];
+        ensure!(frequency.is_finite() && frequency > 0.);
+        let key = frequency.to_bits();
+        ensure!(
+            seen.insert((name, key, column)),
+            "duplicate AC matrix column"
+        );
+        let matrix = cases.entry(name).or_default().entry(key).or_default();
+        for (row, raw) in [d, g, s, b].into_iter().enumerate() {
+            matrix[column][row] = complex(raw)?.map(|v| -v);
+        }
+    }
+    assert_eq!(seen.len(), 768);
+    ensure!(cases.values().all(|points| points.len() == 6));
+    Ok(cases)
+}
+
+fn correct_vendor_body_stamp(matrix: &mut AcMatrix, acnqs: bool, name: &str) {
+    // Gauge invariance supplies an independent identity for the body drive.
+    // The historical native ACNQS body-transconductance sign error violates
+    // this identity in the imaginary drain/source terms only. Do not copy
+    // it into the physical kernel. Check the rest of the matrix unchanged.
+    for row in 0..4 {
+        for part in 0..2 {
+            let sum: f64 = matrix.iter().map(|column| column[row][part]).sum();
+            if acnqs && part == 1 && matches!(row, 0 | 2) {
+                matrix[3][row][part] -= sum;
+            } else {
+                close_derivative(sum, 0., 1e-15, 0., name);
+            }
+        }
+    }
+    for column in matrix {
+        for part in 0..2 {
+            let sum: f64 = column.iter().map(|value| value[part]).sum();
+            close_derivative(sum, 0., 1e-15, 0., name);
+        }
+    }
+}
+
+fn ac_matrix(artifact: &HspiceBsim3Artifact, bias: [f64; 4], frequency: f64) -> Result<AcMatrix> {
+    let mut matrix = AcMatrix::default();
+    for (column, values) in matrix.iter_mut().enumerate() {
+        *values = reduced_ac_column(artifact, bias, std::f64::consts::TAU * frequency, column)?;
+    }
+    Ok(matrix)
+}
+
+// A separately observed, single-pole transfer law. Extract the pole and
+// equilibrium partition from the vendor's gate-drive response, not the
+// implementation under test. Correct only the independently measured
+// physical charge derivative discrepancy.
+struct RelaxationWitness {
+    rate: f64,
+    drain_fraction: f64,
+}
+
+impl RelaxationWitness {
+    fn from_raw(
+        points: &BTreeMap<u64, AcMatrix>,
+        static_points: &BTreeMap<u64, AcMatrix>,
+    ) -> Result<Self> {
+        let (&k1, m1) = points.iter().nth(3).context("missing 1 GHz pole witness")?;
+        let (&k2, m2) = points
+            .iter()
+            .nth(4)
+            .context("missing 10 GHz pole witness")?;
+        let w1 = std::f64::consts::TAU * f64::from_bits(k1);
+        let w2 = std::f64::consts::TAU * f64::from_bits(k2);
+        let a1 = m1[1][1][0];
+        let a2 = m2[1][1][0];
+        let rate = ((a2 - a1) / (a1 / w1.powi(2) - a2 / w2.powi(2))).sqrt();
+        let static_matrix = static_points
+            .get(&k2)
+            .context("missing static pole reference")?;
+        let drain_fraction = -(m2[1][0][0] - static_matrix[1][0][0]) / a2;
+        ensure!(rate.is_finite() && rate > 0. && drain_fraction.is_finite());
+        Ok(Self {
+            rate,
+            drain_fraction,
+        })
+    }
+
+    fn charge_correction(
+        &self,
+        nqs: bool,
+        acnqs: bool,
+        omega: f64,
+        delta: [f64; 4],
+    ) -> [[f64; 2]; 4] {
+        let x = omega / self.rate;
+        let h = 1. / x.mul_add(x, 1.);
+        if acnqs {
+            let filtered = |c| [omega * x * h * c, omega * h * c];
+            let d = filtered(delta[0]);
+            let s = filtered(delta[2]);
+            let b = omega * delta[3];
+            [d, [-d[0] - s[0], -d[1] - s[1] - b], s, [0., b]]
+        } else if nqs {
+            let equilibrium = -(delta[1] + delta[3]);
+            [self.drain_fraction, -1., 1. - self.drain_fraction, 0.].map(|p| {
+                let gain = p * self.rate * equilibrium;
+                [gain * x * x * h, gain * x * h]
+            })
+        } else {
+            delta.map(|v| [0., omega * v])
+        }
+    }
+}
+
+#[test]
+fn vendor_nqs_ac_frequency_dependence() -> Result<()> {
+    let cases = ac_matrix_witnesses()?;
+    let coarse = derivative_witnesses(include_str!(
+        "fixtures/ltspice-bsim3/nqs-derivatives-h1.tsv"
+    ))?;
+    let fine = derivative_witnesses(include_str!(
+        "fixtures/ltspice-bsim3/nqs-derivatives-h2.tsv"
+    ))?;
+    let mut count = 0;
+    for (&name, points) in &cases {
+        let parts = name.split('_').collect::<Vec<_>>();
+        let [polarity, nqs, acnqs, capmod, xpart, temperature] = parts.as_slice() else {
+            anyhow::bail!("invalid NQS matrix case {name}");
+        };
+        let (source_polarity, sign) = match *polarity {
+            "NMOS" => (SourcePolarity::Nmos, 1.),
+            "PMOS" => (SourcePolarity::Pmos, -1.),
+            _ => anyhow::bail!("invalid NQS polarity"),
+        };
+        let physical_name = format!("{polarity}_{capmod}_{xpart}_{temperature}");
+        let fine = fine
+            .get(physical_name.as_str())
+            .context("missing fine NQS physical derivative")?;
+        let coarse = coarse
+            .get(physical_name.as_str())
+            .context("missing coarse NQS physical derivative")?;
+        let static_name = format!("{polarity}_0_0_{capmod}_{xpart}_{temperature}");
+        let static_points = cases
+            .get(static_name.as_str())
+            .context("missing raw static reference")?;
+        let dynamic_name = format!("{polarity}_1_0_{capmod}_{xpart}_{temperature}");
+        let dynamic_points = cases
+            .get(dynamic_name.as_str())
+            .context("missing raw relaxation reference")?;
+        let relaxation = RelaxationWitness::from_raw(dynamic_points, static_points)?;
+        let (&static_key, raw_static) = static_points
+            .first_key_value()
+            .context("missing static AC frequencies")?;
+        let static_omega = std::f64::consts::TAU * f64::from_bits(static_key);
+        let model = format!(
+            "LEVEL=7 TOX=10n VTH0={} U0=400 NCH=1e17 NQSMOD={nqs} ACNQSMOD={acnqs} CAPMOD={capmod} XPART={xpart}",
+            sign * 0.5
+        );
+        let case = Case {
+            name,
+            polarity: source_polarity,
+            temperature: temperature.parse::<f64>()? + 273.15,
+            bias: [sign, sign * 1.2, 0., sign * (-0.2)],
+            instance: "L=1u W=10u",
+            model: &model,
+        };
+        let artifact = case.compile()?;
+        let meta = artifact.artifact.metadata(&artifact.prepared)?;
+        assert_eq!(meta.charge_mode.transient_nqs(), *nqs == "1");
+        assert_eq!(meta.charge_mode.ac_nqs(), *acnqs == "1");
+        assert_eq!(meta.deficit_row.is_some(), *nqs == "1");
+        if let Some(state) = meta.deficit_row {
+            let n = artifact.artifact.descriptor().equations.len();
+            let mut coordinates = case.bias.to_vec();
+            coordinates.resize(n, 0.);
+            let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
+            let mut point = buffer.point();
+            artifact
+                .artifact
+                .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+            let diagonal = state * n + state;
+            close_derivative(
+                point.conductance[diagonal] / point.capacitance[diagonal],
+                relaxation.rate,
+                1e-3,
+                1e-8,
+                name,
+            );
+            close_derivative(
+                point.conductance[state] / point.conductance[diagonal],
+                relaxation.drain_fraction,
+                1e-10,
+                1e-8,
+                name,
+            );
+        }
+        let mut charge_delta = [[0.; 4]; 4];
+        let mut uncertainty = [0.; 4];
+        for column in 0..4 {
+            for row in 0..4 {
+                let physical_g = fine[column].conductance[row];
+                close_derivative(
+                    physical_g,
+                    coarse[column].conductance[row],
+                    5e-14,
+                    5e-9,
+                    name,
+                );
+                close_derivative(physical_g, raw_static[column][row][0], 5e-14, 5e-9, name);
+                let physical_c = fine[column].capacitance[row];
+                let coarse_c = coarse[column].capacitance[row];
+                close_derivative(physical_c, coarse_c, 1e-21, 5e-6, name);
+                charge_delta[column][row] = physical_c - raw_static[column][row][1] / static_omega;
+                uncertainty[column] += (physical_c - coarse_c).abs();
+            }
+        }
+        for (&key, raw) in points {
+            let frequency = f64::from_bits(key);
+            let omega = std::f64::consts::TAU * frequency;
+            let mut expected = *raw;
+            correct_vendor_body_stamp(&mut expected, *acnqs == "1", name);
+            let actual = ac_matrix(&artifact, case.bias, frequency)?;
+            for column in 0..4 {
+                let correction = relaxation.charge_correction(
+                    *nqs == "1",
+                    *acnqs == "1",
+                    omega,
+                    charge_delta[column],
+                );
+                // Bound finite-ramp reference uncertainty by the observed
+                // two-resolution spread of all contributing charge rows.
+                let absolute = (4. * omega).mul_add(uncertainty[column], 1e-11);
+                for row in 0..4 {
+                    let label = format!("{name} f={frequency:e} [{row},{column}]");
+                    for part in 0..2 {
+                        close_derivative(
+                            actual[column][row][part],
+                            expected[column][row][part] + correction[row][part],
+                            absolute,
+                            1e-6,
+                            &label,
+                        );
+                    }
+                }
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 192);
+    Ok(())
+}
+
 #[test]
 fn vendor_nqs_pole_geometry_and_elm() -> Result<()> {
     let mut count = 0;
