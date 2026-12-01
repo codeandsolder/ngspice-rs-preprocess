@@ -633,6 +633,19 @@ impl<S: Scalar> AdjustedSize<S> {
                     "src/spicelib/devices/bsim3/b3check.c",
                 ));
             };
+            let check_scalar = |diagnostics: &mut Vec<Diagnostic>,
+                                fatal: &mut bool,
+                                checks: &[(&str, S, bool, &str)]| {
+                for &(name, value, invalid, description) in checks {
+                    if invalid {
+                        fail(
+                            diagnostics,
+                            format!("Fatal: {name} = {} {description}.", c_g(value)),
+                            fatal,
+                        );
+                    }
+                }
+            };
             let version = model.version.as_str();
             if model.revision() == Bsim3Revision::V33 && !version.starts_with("3.3") {
                 diagnostics.push(Diagnostic::warning(
@@ -677,55 +690,44 @@ impl<S: Scalar> AdjustedSize<S> {
                     &mut fatal,
                 );
             }
-            if binned.nch.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Nch = {} is not positive.", c_g(binned.nch)),
-                    &mut fatal,
-                );
-            }
-            if binned.nsub.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Nsub = {} is not positive.", c_g(binned.nsub)),
-                    &mut fatal,
-                );
-            }
-            if binned.ngate.value() < 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Ngate = {} is not positive.", c_g(binned.ngate)),
-                    &mut fatal,
-                );
-            }
-            if binned.ngate.value() > 1.0e25 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Ngate = {} is too high.", c_g(binned.ngate)),
-                    &mut fatal,
-                );
-            }
-            if binned.xj.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Xj = {} is not positive.", c_g(binned.xj)),
-                    &mut fatal,
-                );
-            }
-            if binned.dvt1.value() < 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Dvt1 = {} is negative.", c_g(binned.dvt1)),
-                    &mut fatal,
-                );
-            }
-            if binned.dvt1w.value() < 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Dvt1w = {} is negative.", c_g(binned.dvt1w)),
-                    &mut fatal,
-                );
-            }
+            check_scalar(
+                &mut diagnostics,
+                &mut fatal,
+                &[
+                    (
+                        "Nch",
+                        binned.nch,
+                        binned.nch.value() <= 0.,
+                        "is not positive",
+                    ),
+                    (
+                        "Nsub",
+                        binned.nsub,
+                        binned.nsub.value() <= 0.,
+                        "is not positive",
+                    ),
+                    (
+                        "Ngate",
+                        binned.ngate,
+                        binned.ngate.value() < 0.,
+                        "is not positive",
+                    ),
+                    (
+                        "Ngate",
+                        binned.ngate,
+                        binned.ngate.value() > 1e25,
+                        "is too high",
+                    ),
+                    ("Xj", binned.xj, binned.xj.value() <= 0., "is not positive"),
+                    ("Dvt1", binned.dvt1, binned.dvt1.value() < 0., "is negative"),
+                    (
+                        "Dvt1w",
+                        binned.dvt1w,
+                        binned.dvt1w.value() < 0.,
+                        "is negative",
+                    ),
+                ],
+            );
             if binned.w0.value() == -weff.value() {
                 fail(
                     &mut diagnostics,
@@ -747,47 +749,42 @@ impl<S: Scalar> AdjustedSize<S> {
                     &mut fatal,
                 );
             }
-            if thermal.u0temp.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!(
-                        "Fatal: u0 at current temperature = {} is not positive.",
-                        c_g(thermal.u0temp)
+            check_scalar(
+                &mut diagnostics,
+                &mut fatal,
+                &[
+                    (
+                        "u0 at current temperature",
+                        thermal.u0temp,
+                        thermal.u0temp.value() <= 0.,
+                        "is not positive",
                     ),
-                    &mut fatal,
-                );
-            }
-            if binned.delta.value() < 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Delta = {} is less than zero.", c_g(binned.delta)),
-                    &mut fatal,
-                );
-            }
-            if thermal.vsattemp.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!(
-                        "Fatal: Vsat at current temperature = {} is not positive.",
-                        c_g(thermal.vsattemp)
+                    (
+                        "Delta",
+                        binned.delta,
+                        binned.delta.value() < 0.,
+                        "is less than zero",
                     ),
-                    &mut fatal,
-                );
-            }
-            if binned.pclm.value() <= 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Pclm = {} is not positive.", c_g(binned.pclm)),
-                    &mut fatal,
-                );
-            }
-            if binned.drout.value() < 0.0 {
-                fail(
-                    &mut diagnostics,
-                    format!("Fatal: Drout = {} is negative.", c_g(binned.drout)),
-                    &mut fatal,
-                );
-            }
+                    (
+                        "Vsat at current temperature",
+                        thermal.vsattemp,
+                        thermal.vsattemp.value() <= 0.,
+                        "is not positive",
+                    ),
+                    (
+                        "Pclm",
+                        binned.pclm,
+                        binned.pclm.value() <= 0.,
+                        "is not positive",
+                    ),
+                    (
+                        "Drout",
+                        binned.drout,
+                        binned.drout.value() < 0.,
+                        "is negative",
+                    ),
+                ],
+            );
             if binned.pscbe2.value() <= 0.0 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Pscbe2 = {} is not positive.", c_g(binned.pscbe2)),

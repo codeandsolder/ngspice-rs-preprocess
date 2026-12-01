@@ -397,21 +397,7 @@ impl Kernel for Bsim3V0Kernel {
         let width = self.width();
         let [drain, gate, source, bulk] = self.rows();
         let deficit = self.deficit_row();
-        let voltage = [
-            input.coordinate(width, drain)?,
-            input.coordinate(width, gate)?,
-            input.coordinate(width, source)?,
-            input.coordinate(width, bulk)?,
-        ];
-        let vectors = width * (input.order + 1);
-        let matrices = vectors * width;
-        if out.current.len() != vectors
-            || out.charge.len() != vectors
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
-        {
-            return Err(Error::Shape("BSIM3v0 Taylor point"));
-        }
+        let voltage = super::taylor::terminal_germ(input, out, width, [drain, gate, source, bulk])?;
         let m = prepared.physical.multiplier;
         let series_branch = |a, b, conductance| -> Result<(usize, usize, Series, f64)> {
             let g = m * conductance;

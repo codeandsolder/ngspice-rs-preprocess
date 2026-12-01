@@ -1,8 +1,41 @@
 //! Shared coefficient-wise BSIM terminal stamping.
 use super::branch;
-use model_kernel_api::taylor::{TaylorPoint, arithmetic::Series};
+use model_kernel_api::{
+    Error, Result,
+    taylor::{TaylorInput, TaylorPoint, arithmetic::Series},
+};
 
 use model_compact_intrinsic::bsim3v33::{NqsPoint, TerminalPoint, TerminalStorage};
+
+/// Bind the four intrinsic voltage germs and check the caller's
+/// coefficient-major output layout before scattering physical equations.
+pub fn terminal_germ(
+    input: TaylorInput<'_>,
+    out: &TaylorPoint<'_>,
+    width: usize,
+    [drain, gate, source, bulk]: [usize; 4],
+) -> Result<[Series; 4]> {
+    let voltage = [
+        input.coordinate(width, drain)?,
+        input.coordinate(width, gate)?,
+        input.coordinate(width, source)?,
+        input.coordinate(width, bulk)?,
+    ];
+    let vectors = width
+        .checked_mul(input.order + 1)
+        .ok_or(Error::Shape("BSIM3 Taylor point"))?;
+    let matrices = vectors
+        .checked_mul(width)
+        .ok_or(Error::Shape("BSIM3 Taylor point"))?;
+    if out.current.len() != vectors
+        || out.charge.len() != vectors
+        || out.conductance.len() != matrices
+        || out.capacitance.len() != matrices
+    {
+        return Err(Error::Shape("BSIM3 Taylor point"));
+    }
+    Ok(voltage)
+}
 
 /// Borrow the exact-width physical equations, without padding/copying a
 /// four-terminal series into an augmented NQS point.
