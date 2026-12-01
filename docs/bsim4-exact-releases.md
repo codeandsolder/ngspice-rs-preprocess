@@ -169,3 +169,27 @@ mapped back into the original source-referenced coordinates. The tests
 also compare scalar and Taylor coefficient zero and qualify both
 one-sided germs at zero drain bias. This is a channel preparation and
 electrostatic stage, not a complete executable current/charge artifact.
+
+## Bias-dependent channel transport
+
+The occurrence's prepared channel transport composes the immutable bias
+stage with the bias-corrected effective width, internal RDS and GRDSW,
+ABULK0 and ABULK (including the pre-KETA noise value), mobility denominator
+and effective mobility. It exports the width/velocity/oxide product and
+the pre-overshoot saturation field-length product. Native 4.5.0 GRDSW
+does not multiply by NF; subsequent releases do. The older mobility
+Coulomb term, the regularized 4.6.4/4.7.0 terms and high-K mode 3 retain
+their exact release identity. The mode-3 reference overdrive uses the
+unsmoothed size-level zero-body/zero-drain slope, not an occurrence
+body-smoothing calculation. Only 4.7.0 gates the custom-material mobility
+shift on MTRLCOMPATMOD.
+
+The independent C witness contains 72 cases and 792 bias points with
+10 transport values per point and independently differentiated values
+using a four-point central stencil (100 uV increment). It compares all
+30,960 values and derivatives, excluding the central drain derivative
+at exactly zero drain voltage because it crosses the mode boundary.
+Scalar and Taylor values are compared independently. The older reference
+analytical Newton partials are not presumed to be derivatives of the
+actual equations. The width, bulk, resistance and mobility continuation
+branches are covered with model parameters selected to activate them.

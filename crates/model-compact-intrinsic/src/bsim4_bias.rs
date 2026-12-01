@@ -153,7 +153,7 @@ impl Bsim4InstanceDefaults<'_> {
 }
 
 impl PreparedBsim4Bias {
-    fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
+    pub(crate) fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
         let size = &native.size;
         let binned = &size.transport.binned;
         let get = |name| {
@@ -306,6 +306,22 @@ impl PreparedBsim4Bias {
             pocket,
             dits,
         })
+    }
+
+    pub(crate) fn threshold_overdrive(&self) -> Result<f64> {
+        // The size-level MOBMOD=3 reference uses the unsmoothed zero-body
+        // depletion width, not an occurrence-local evaluation of Vbseff.
+        let mut guards = GuardRecorder::disabled();
+        let width = self.body.width_per_root * self.body.sqrt_phi;
+        let length = width.sqrt() * self.body.length_factor;
+        let theta = theta(
+            self.body.short.exponent_numerator / length,
+            0,
+            false,
+            &mut guards,
+        );
+        let (n, _) = self.inversion.slope(0., 0., width, theta, &mut guards);
+        positive(self.inversion.overdrive(0., n, &mut guards), "VgsteffVth")
     }
 
     /// Exact native release associated with the prepared coefficients.
