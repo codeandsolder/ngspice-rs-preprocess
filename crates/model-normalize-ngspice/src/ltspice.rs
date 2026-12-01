@@ -5,6 +5,7 @@
 
 mod constants;
 mod functions;
+use functions::shadow::MacroBinding;
 mod numeric;
 pub(crate) use numeric::{parse_field_literal, percent_value as numeric_percent_value};
 pub use numeric::{parse_numeric_literal, parse_parameter_literal, substitute_parameter};
@@ -150,36 +151,6 @@ fn resistor_flags(statement: &lexical::Statement, edits: &mut Vec<Edit>) -> Resu
         );
         lexical::replace_span(statement, span, b"noisy=0", edits);
     }
-    Ok(())
-}
-
-fn reject_shadowed_helpers(statement: &lexical::Statement) -> Result<()> {
-    let fields = lexical::tokens(&statement.text)?;
-    let Some(name) = fields.get(1) else {
-        return Ok(());
-    };
-    let name = &statement.text[name.clone()];
-    let name = name.split(|byte| *byte == b'(').next().unwrap_or_default();
-    ensure!(
-        !HELPERS
-            .iter()
-            .any(|(helper, _)| name.eq_ignore_ascii_case(helper))
-            && ![
-                b"abs".as_slice(),
-                b"table",
-                b"floor",
-                b"ceil",
-                b"exp",
-                b"min",
-                b"max",
-                b"sgn",
-                b"ternary_fcn"
-            ]
-            .iter()
-            .any(|native| name.eq_ignore_ascii_case(native)),
-        "line {}: LTspice function definition shadows a dialect intrinsic",
-        statement.line
-    );
     Ok(())
 }
 
@@ -450,9 +421,6 @@ fn plan_rewrites(
             resistor_flags(&statement, &mut edits).with_context(location)?;
             flags_changed |= before != edits.len();
         }
-        if first.eq_ignore_ascii_case(b".func") {
-            reject_shadowed_helpers(&statement).with_context(location)?;
-        }
         if first.eq_ignore_ascii_case(b".model")
             && let Some(pass) = select_model(&statement, &mut edits).with_context(location)?
             && !model_passes.contains(&pass)
@@ -497,7 +465,7 @@ fn normalize_sources(
     dialects: SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
     target: NumericTarget,
-    budget: &WorkBudget,
+    macros: &mut MacroBinding,
 ) -> Result<SourceNormalization> {
     let title_lines = usize::from(title != 0);
     let artifact = if kind == crate::linked_source::RootKind::Deck {
@@ -512,7 +480,7 @@ fn normalize_sources(
         dialects,
         resources,
         target,
-        budget,
+        macros,
     )? {
         input.model.bytes.truncate(title);
         input.model.bytes.extend_from_slice(&lowered.bytes);
@@ -605,11 +573,34 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
+    let mut macros = MacroBinding::discover(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+        budget,
+    )?;
+    if let Some(bytes) = macros.project_cards(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+    )? {
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&bytes);
+    }
     let SourceNormalization {
         waveform_origins,
         lowered_parameters,
         static_functions,
-    } = normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
+    } = normalize_sources(
+        &mut input,
+        kind,
+        title,
+        dialects,
+        resources,
+        target,
+        &mut macros,
+    )?;
+    macros.emit(&mut input, title, title_lines)?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
@@ -630,7 +621,10 @@ fn normalize_with_origins(
         &input.input_lines[title_lines..],
         dialects,
         target,
-        &static_functions,
+        functions::PhaseFunctions {
+            static_only: &static_functions,
+            dispatch: &macros,
+        },
         budget,
     )? {
         input.model.bytes.truncate(title);

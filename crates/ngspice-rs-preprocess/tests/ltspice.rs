@@ -5,6 +5,8 @@ use ngspice_rs_preprocess::{
 };
 use std::{fs, path::Path, process::Command};
 
+#[path = "ltspice/macro_shadow.rs"]
+mod macro_shadow;
 #[path = "ltspice/trigger_phases.rs"]
 mod trigger_phases;
 
@@ -95,17 +97,15 @@ fn source_specific_edits_preserve_names_control_and_native_admission() -> Result
 }
 
 #[test]
-fn rejects_ambiguous_flags_and_shadowed_intrinsics() -> Result<()> {
+fn rejects_ambiguous_flags_and_malformed_intrinsics() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("bad.cir");
     for body in [
         "R1 a 0 1k noiseless noiseless",
         "R1 a 0 1k noiseless=1",
         "R1 a 0 1k noisy=1 noiseless",
-        ".func limit(x,y,z) {x}",
         ".backanno unexpected",
         ".model reactive C(Rser=1)",
-        ".func min(x,y) {x}",
         "B1 y 0 V=table(v(x),0,0,1)",
         "B1 y 0 V=limit(random(time),0,1)",
     ] {

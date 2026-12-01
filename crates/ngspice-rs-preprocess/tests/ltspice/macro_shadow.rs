@@ -1,0 +1,147 @@
+//! Native LTspice qualification of hygienic source-macro dispatch.
+
+use super::{
+    InputFormat, Result, bind_trigger_scalar, data, fs, native, prepared, trigger_reference_sample,
+};
+use anyhow::{Context, ensure};
+use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+use ngspice_rs_preprocess::{
+    Cancellation, ModelTarget, Options, Request, SourceInput, prepare, waveform::Forcing,
+};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+fn scope_id(library: &ModelLibrary, path: &[String]) -> Result<usize> {
+    let mut parent = 0;
+    for name in path {
+        let index = library
+            .scopes
+            .iter()
+            .position(|scope| {
+                scope.parent == Some(parent) && scope.name.as_deref() == Some(name.as_str())
+            })
+            .with_context(|| format!("missing definition scope {path:?}"))?;
+        parent = index;
+    }
+    Ok(parent)
+}
+
+fn qualified_source(
+    root: &Path,
+    target: ModelTarget,
+) -> Result<ngspice_rs_preprocess::PreparedBundle> {
+    prepare(
+        &Request {
+            format: InputFormat::LtspiceDeck,
+            input: SourceInput::File(root.to_owned()),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: target,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )
+}
+
+fn sample(root: &Path, scope: &str, target: ModelTarget) -> Result<f64> {
+    let bundle = qualified_source(root, target)?;
+    let path: Vec<String> = if scope == "root" {
+        Vec::new()
+    } else {
+        scope.split('/').map(str::to_owned).collect()
+    };
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let declaration = bundle
+        .independent_sources
+        .iter()
+        .find(|source| source.scope == path && source.source.eq_ignore_ascii_case("V1"))
+        .context("missing qualified source")?;
+    let scope = scope_id(&library, &declaration.scope)?;
+    let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &[]);
+    let waveform = declaration.resolve_waveform(resolve)?;
+    if let Forcing::Triggered { control, .. } = &waveform.forcing {
+        let active = bind_trigger_scalar(control, resolve)?;
+        trigger_reference_sample(&waveform, active)
+    } else {
+        waveform.startup()
+    }
+}
+
+fn native_sample(root: &Path) -> Result<f64> {
+    let bundle = prepared(root, InputFormat::LtspiceDeck)?;
+    let source = std::str::from_utf8(&bundle.primary.bytes)?;
+    let mut deck = Vec::new();
+    for line in source.lines() {
+        let first = line.split_ascii_whitespace().next().unwrap_or_default();
+        if ![".tran", ".meas", ".options", ".end"]
+            .iter()
+            .any(|keyword| first.eq_ignore_ascii_case(keyword))
+        {
+            deck.extend_from_slice(line.as_bytes());
+            deck.push(b'\n');
+        }
+    }
+    deck.extend_from_slice(b".control\nset numdgt=17\nset wr_singlescale\nop\nwrdata shadow.dat v(a)\nquit\n.endc\n.end\n");
+    let directory = root.parent().context("missing witness directory")?;
+    native(directory, &deck)?;
+    let rows = data(&directory.join("shadow.dat"))?;
+    let [row] = rows.as_slice() else {
+        anyhow::bail!("unexpected native observation {rows:?}");
+    };
+    let [_, value] = row.as_slice() else {
+        anyhow::bail!("unexpected native observation {row:?}");
+    };
+    Ok(*value)
+}
+
+#[test]
+fn shadowed_macros_match_native_reference_across_scopes_and_phases() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("shadow.cir");
+    let decks = include_str!("../fixtures/ltspice/function-shadow.cir")
+        .split("* witness: ")
+        .filter(|text| !text.trim().is_empty())
+        .map(|witness| witness.split_once('\n').context("missing witness title"))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let mut count = 0;
+    for row in include_str!("../fixtures/ltspice/function-shadow.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+    {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [name, scope, observer, expected] = fields.as_slice() else {
+            anyhow::bail!("invalid function-shadow reference row {row}");
+        };
+        fs::write(&root, decks.get(name).context("missing exact native deck")?)?;
+        if *observer == "native" {
+            let actual = native_sample(&root).with_context(|| format!("native observer {name}"))?;
+            let expected = expected.parse::<f64>()?;
+            ensure!(
+                (actual - expected).abs() <= 2e-7,
+                "{name}: {actual} != {expected}"
+            );
+        } else {
+            for target in [ModelTarget::NativeNgspice, ModelTarget::PreparedSolverV1] {
+                let actual = sample(&root, scope, target);
+                if *expected == "reject" {
+                    ensure!(
+                        actual.is_err(),
+                        "{name}: admitted invalid control: {actual:?}"
+                    );
+                    continue;
+                }
+                let actual = actual.with_context(|| format!("{name}, {target:?}"))?;
+                let expected = expected.parse::<f64>()?;
+                ensure!(
+                    (actual - expected).abs() <= 2e-7,
+                    "{name}, {target:?}: {actual} != {expected}"
+                );
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(count, decks.len());
+    Ok(())
+}

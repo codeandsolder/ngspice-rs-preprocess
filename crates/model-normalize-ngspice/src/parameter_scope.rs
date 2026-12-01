@@ -157,7 +157,7 @@ fn directive<'a>(source: &'a str, name: &str) -> Option<&'a str> {
 /// or dynamic behavioral variables. The C front end may silently substitute
 /// incorrect values for some of these (notably `pow`). Reject at source load.
 /// `LTspice` allows declarations to shadow its runtime variables.
-fn reserved_parameter(name: &str, dialect: SourceDialect) -> bool {
+pub(crate) fn reserved_parameter(name: &str, dialect: SourceDialect) -> bool {
     if dialect == SourceDialect::Ltspice && matches!(name, "time" | "temper" | "hertz") {
         return false;
     }

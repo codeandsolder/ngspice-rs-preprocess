@@ -1,0 +1,376 @@
+* witness: sin-static
+LTspice function shadow qualification
+.func sin(x) {1}
+V1 a 0 PWL(0 2 1 4) TRIGGER {sin(0)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: sin-runtime
+LTspice function shadow qualification
+.func sin(x) {1}
+V1 a 0 PWL(0 2 1 4) TRIGGER sin(0)
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: abs-static
+LTspice function shadow qualification
+.func abs(x) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: abs-runtime
+LTspice function shadow qualification
+.func abs(x) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER abs(-1)
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: local-declaration
+LTspice function shadow qualification
+.subckt cell p n
+.func abs(x) {0}
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+X1 a 0 cell
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: sibling-no-shadow
+LTspice function shadow qualification
+.subckt shadow p n
+.func abs(x) {0}
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+.subckt plain p n
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+X1 b 0 shadow
+X2 a 0 plain
+R1 a 0 1k
+R2 b 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: global-call-local-shadow
+LTspice function shadow qualification
+.func outer(x) {abs(x)}
+.subckt cell p n
+.func abs(x) {0}
+V1 p n PWL(0 2 1 4) TRIGGER {outer(-1)}
+.ends
+X1 a 0 cell
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: global-shadow-local-override
+LTspice function shadow qualification
+.func abs(x) {0}
+.func outer(x) {abs(x)}
+.subckt cell p n
+.func abs(x) {1}
+V1 p n PWL(0 2 1 4) TRIGGER {outer(-1)}
+.ends
+X1 a 0 cell
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: root-no-shadow
+LTspice function shadow qualification
+.subckt cell p n
+.func abs(x) {0}
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+X1 b 0 cell
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1)}
+R1 a 0 1k
+R2 b 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: nested-parent
+LTspice function shadow qualification
+.subckt parent p n
+.func abs(x) {0}
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: wrong-arity
+LTspice function shadow qualification
+.func abs(x,y) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: alternate-arity
+LTspice function shadow qualification
+.func abs(x,y) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1,2)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: static-min
+LTspice function shadow qualification
+.func min(x,y) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {min(1,2)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: static-limit
+LTspice function shadow qualification
+.func limit(x,y,z) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {limit(1,0,2)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: ordinary-b-runtime
+LTspice function shadow qualification
+.func abs(x) {0}
+Vctl ctl 0 -1
+B1 a 0 V=abs(V(ctl))
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: ordinary-b-braced
+LTspice function shadow qualification
+.func abs(x) {0}
+Vctl ctl 0 -1
+B1 a 0 V={abs(V(ctl))}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: waveform-scalar
+LTspice function shadow qualification
+.func abs(x) {4}
+V1 a 0 PWL(0 {abs(-1)} 1 {abs(-1)})
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: fallback-runtime-group
+LTspice function shadow qualification
+.func abs(x) {0}
+Vctl ctl 0 -1
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(V(ctl))}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: static-table
+LTspice function shadow qualification
+.func table(x,y,z) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {table(1,0,1)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: nested-parent-ordinary
+LTspice function shadow qualification
+.subckt parent p n
+.func f(x) {0}
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {f(-1)}
+.ends
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: caller-outside-lexical-scope
+LTspice function shadow qualification
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+.subckt parent p n
+.func abs(x) {0}
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: wrong-arity-nested
+LTspice function shadow qualification
+.func abs(x) {0}
+.subckt cell p n
+.func abs(x,y) {1}
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+X1 a 0 cell
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: nested-root-over-parent
+LTspice function shadow qualification
+.func abs(x) {1}
+.subckt parent p n
+.func abs(x) {0}
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: nested-root-over-parent-different
+LTspice function shadow qualification
+.func abs(x) {0}
+.subckt parent p n
+.func abs(x) {1}
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: local-call-global-macro
+LTspice function shadow qualification
+.func outer(x) {abs(x)}
+.subckt parent p n
+.func abs(x) {0}
+.subckt cell p n
+V1 p n PWL(0 2 1 4) TRIGGER {outer(-1)}
+.ends
+Xchild p n cell
+.ends
+X1 a 0 parent
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: wrong-arity-extra
+LTspice function shadow qualification
+.func abs(x) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1,2)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: shadow-runtime-operator
+LTspice function shadow qualification
+.func pow(x,y) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {2**2}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: name-table-arity
+LTspice function shadow qualification
+.subckt cell p n
+.func table(x,y,z) {0}
+V1 p n PWL(0 2 1 4) TRIGGER {table(1,0,1)}
+.ends
+X1 b 0 cell
+V1 a 0 PWL(0 2 1 4) TRIGGER {table(1,0,0,1,1)}
+R1 a 0 1k
+R2 b 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: symbol-macro-time
+LTspice function shadow qualification
+.func time(x) {0}
+V1 a 0 PWL(0 2 1 4) TRIGGER {time(1)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end
+
+* witness: overload
+LTspice function shadow qualification
+.func abs(x) {0}
+.func abs(x,y) {1}
+V1 a 0 PWL(0 2 1 4) TRIGGER {abs(-1)}
+R1 a 0 1k
+.tran 0 .75 0 .0001
+.meas tran a FIND V(a) AT=.5
+.options plotwinsize=0 measdgt=15
+.end

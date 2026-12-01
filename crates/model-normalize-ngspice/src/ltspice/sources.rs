@@ -1,5 +1,6 @@
 //! Source waveform normalization and mandatory occurrence-bound forcing.
 
+use super::MacroBinding;
 use crate::{
     IdentifierAllocator, lexical,
     linked_source::DataResources,
@@ -778,6 +779,7 @@ fn source_scalar_edits(
     target: super::NumericTarget,
     budget: &WorkBudget,
     edits: &mut Vec<lexical::Edit>,
+    macros: &mut MacroBinding,
 ) -> Result<()> {
     for (index, field) in fields.iter().enumerate().skip(3) {
         if excluded(field)
@@ -788,12 +790,22 @@ fn source_scalar_edits(
             continue;
         }
         let raw = std::str::from_utf8(&text[field.clone()])?;
-        match super::numeric::physical_field(raw, target, budget)? {
+        let projected = if raw.starts_with(['{', '\'']) {
+            macros.expression(raw)?
+        } else {
+            None
+        };
+        let projected_raw = projected.as_deref().unwrap_or(raw);
+        match super::numeric::physical_field(projected_raw, target, budget)? {
             Some(std::borrow::Cow::Owned(replacement)) => {
                 budget.charge(Resource::EmittedBytes, replacement.len())?;
                 edits.push((field.clone(), replacement.into_bytes()));
             }
-            Some(std::borrow::Cow::Borrowed(_)) => {}
+            Some(std::borrow::Cow::Borrowed(_)) => {
+                if let Some(replacement) = projected {
+                    edits.push((field.clone(), replacement.into_bytes()));
+                }
+            }
             None => {
                 let unsigned = raw.trim_start_matches(['+', '-']);
                 ensure!(
@@ -809,6 +821,7 @@ fn source_scalar_edits(
 }
 
 struct Bind<'a> {
+    macros: &'a mut MacroBinding,
     used: &'a mut IdentifierAllocator,
     budget: &'a WorkBudget,
     aliases: BTreeMap<String, String>,
@@ -833,6 +846,8 @@ impl Bind<'_> {
         if !(raw.starts_with('{') && raw.ends_with('}')) {
             return Err(error).with_context(|| format!("invalid LTspice waveform scalar {raw}"));
         }
+        let projected = self.macros.expression(raw)?;
+        let raw = projected.as_deref().unwrap_or(raw);
         if let Some(value) = super::constants::try_evaluate(raw, true, self.budget)? {
             return Ok(value.to_string());
         }
@@ -899,7 +914,10 @@ impl Bind<'_> {
     }
 
     fn trigger_group(&mut self, inner: &str) -> Result<TriggerPart> {
-        let static_valid = lower_ltspice(inner, LtspicePhase::StaticMacro, self.budget).is_ok();
+        let projected = self.macros.expression(inner)?;
+        let static_source = projected.as_deref().unwrap_or(inner);
+        let static_valid =
+            lower_ltspice(static_source, LtspicePhase::StaticMacro, self.budget).is_ok();
         self.budget.check()?;
         let declaration_len = self.declarations.len();
         let function_len = self.static_functions.len();
@@ -917,7 +935,7 @@ impl Bind<'_> {
         };
         let static_expression = if static_valid {
             let name = String::from_utf8(self.used.fresh(b"ltprep_trigger_static")?)?;
-            let line = format!(".func {name}() {{{inner}}}\n");
+            let line = format!(".func {name}() {{{static_source}}}\n");
             self.budget.charge(Resource::EmittedBytes, line.len())?;
             self.declarations.extend_from_slice(line.as_bytes());
             self.static_functions
@@ -953,6 +971,7 @@ impl Bind<'_> {
 
 struct SourcePass<'a, 'r> {
     body: &'a [u8],
+    macros: &'a mut MacroBinding,
     artifact: &'a str,
     used: IdentifierAllocator,
     budget: &'a WorkBudget,
@@ -1023,9 +1042,11 @@ impl SourcePass<'_, '_> {
             self.target,
             self.budget,
             &mut replacements,
+            self.macros,
         )?;
         if !triggers.is_empty() {
             let mut bind = Bind {
+                macros: self.macros,
                 used: &mut self.used,
                 budget: self.budget,
                 aliases: BTreeMap::new(),
@@ -1077,6 +1098,7 @@ impl SourcePass<'_, '_> {
         let budget = self.budget;
         let dc = dc_field(text, fields, &parsed)?;
         let mut bind = Bind {
+            macros: self.macros,
             used: &mut self.used,
             budget: self.budget,
             aliases: BTreeMap::new(),
@@ -1111,6 +1133,7 @@ impl SourcePass<'_, '_> {
             self.target,
             budget,
             &mut replacements,
+            bind.macros,
         )?;
         if let Some(reference) = reference {
             replacements.push((parsed.span, reference.into_bytes()));
@@ -1191,11 +1214,13 @@ pub(super) fn rewrite(
     dialects: crate::SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
     target: super::NumericTarget,
-    budget: &WorkBudget,
+    macros: &mut MacroBinding,
 ) -> Result<Option<SourceRewrite>> {
+    let budget = &macros.budget().clone();
     budget.charge(Resource::ScannedBytes, body.len())?;
     let mut pass = SourcePass {
         body,
+        macros,
         artifact,
         used: IdentifierAllocator::new(body, budget)?,
         budget,

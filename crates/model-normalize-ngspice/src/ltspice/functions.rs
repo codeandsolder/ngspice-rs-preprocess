@@ -2,6 +2,7 @@
 //! scope resolver. Native macro expansion retains the actual calling scope.
 
 use super::operators;
+pub(super) mod shadow;
 use crate::{
     IdentifierAllocator, expression_start, lexical,
     native_scalar::{LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT, LTSPICE_RUNTIME_VALUE},
@@ -68,10 +69,17 @@ fn first(text: &[u8]) -> &[u8] {
 }
 
 fn expression_calls(text: &[u8], start: usize) -> Vec<Range<usize>> {
-    let model_type = first(text).eq_ignore_ascii_case(b".model");
+    let keyword = first(text);
     lexical::function_calls(text, start)
         .into_iter()
-        .filter(|span| !model_type || span.start != start)
+        .filter(|span| {
+            span.start != start
+                || !(keyword.eq_ignore_ascii_case(b".model")
+                    || matches!(keyword.first(), Some(b'E' | b'e' | b'G' | b'g'))
+                        && [b"table".as_slice(), b"poly", b"value", b"vol", b"cur"]
+                            .iter()
+                            .any(|name| text[span.clone()].eq_ignore_ascii_case(name)))
+        })
         .collect()
 }
 
@@ -367,6 +375,11 @@ pub(super) struct Specialization {
     pub static_macros: BTreeSet<Vec<u8>>,
 }
 
+pub(super) struct PhaseFunctions<'a> {
+    pub static_only: &'a BTreeSet<Vec<u8>>,
+    pub dispatch: &'a shadow::MacroBinding,
+}
+
 /// Clone macros that directly or transitively have phase-sensitive bodies. Insert the
 /// static clone next to the original declaration, and rewrite static call
 /// sites. Each clone has a single physical line with its declaration origin.
@@ -376,10 +389,11 @@ pub(super) fn specialize(
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
     target: super::NumericTarget,
-    static_only: &BTreeSet<Vec<u8>>,
+    phases: PhaseFunctions<'_>,
     budget: &WorkBudget,
 ) -> Result<Option<Specialization>> {
-    let (names, declared) = specialized_names(input, body, origins, dialects, static_only, budget)?;
+    let (names, declared) =
+        specialized_names(input, body, origins, dialects, phases.static_only, budget)?;
     let projection = PhaseProjection {
         aliases: &names,
         declared: &declared,
@@ -406,14 +420,21 @@ pub(super) fn specialize(
             continue;
         };
         if keyword.eq_ignore_ascii_case(b".func") {
+            let span = name(text)?;
+            let identifier = &text[span.clone()];
             ensure!(
-                !expression_calls(text, start)
-                    .iter()
-                    .any(|call| reserved(&text[call.clone()])),
+                !expression_calls(text, start).iter().any(|call| {
+                    let called = &text[call.clone()];
+                    reserved(called)
+                        && !(called.eq_ignore_ascii_case(LTSPICE_INVALID_PHASE.as_bytes())
+                            && phases.dispatch.generated_dispatch(identifier))
+                }),
                 "source macro uses a reserved prepared LTspice phase operation"
             );
-            let span = name(text)?;
-            if static_only.contains(&text[span.clone()].to_ascii_uppercase()) {
+            if phases
+                .static_only
+                .contains(&identifier.to_ascii_uppercase())
+            {
                 for call in expression_calls(text, start) {
                     if let Some(alias) = names.get(&text[call.clone()].to_ascii_uppercase()) {
                         lexical::replace_span(&statement, call, alias, &mut edits);
