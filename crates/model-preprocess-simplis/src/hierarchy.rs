@@ -229,6 +229,12 @@ impl ParsedLibrary {
         );
         for identity in &self.device_identities {
             identity.validate()?;
+            if let Some(metadata) = &identity.simetrix {
+                ensure!(
+                    metadata.program_id.is_none(),
+                    "parsed library contains an external program identity"
+                );
+            }
         }
         if let Some(graph) = &self.source_graph {
             graph.validate(&self.scoped_statements, &self.source_names)?;
@@ -1767,6 +1773,12 @@ fn parsed_library_digest(parsed: &ParsedLibrary) -> String {
         if let Some(metadata) = &identity.simetrix {
             hasher.update([1]);
             hasher.update(metadata.separator.map_or(0, u32::from).to_be_bytes());
+            for id in [&metadata.definition_id, &metadata.owner_id] {
+                if let Some(id) = id {
+                    hasher.update(id.as_bytes());
+                }
+                hasher.update([0]);
+            }
             for schematic in &metadata.schematic_scopes {
                 hasher.update([u8::from(*schematic)]);
             }
@@ -1853,7 +1865,7 @@ fn normalize_definition(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-fn definition_scope_id(bytes: &[u8]) -> String {
+pub(crate) fn definition_scope_id(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"simplis-lexical-scope-v1\0");
     hasher.update(normalize_definition(bytes));
@@ -3469,6 +3481,7 @@ struct LinkedLibraryBuilder {
     dependencies: BTreeSet<String>,
     included_sources: BTreeSet<IncludedSource>,
     output: String,
+    scope_bindings: Vec<LinkedScopeBinding>,
 }
 
 /// A source resource actually selected by an executed include.
@@ -3478,6 +3491,20 @@ pub struct IncludedSource {
     pub source_id: String,
     /// Original path selected by relative include resolution.
     pub source_name: String,
+}
+
+/// Source lexical definition and the actual emitted specialization.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedScopeBinding {
+    /// Source program containing the definition.
+    pub program_id: String,
+    /// Content identity of the complete lexical definition.
+    pub definition_id: String,
+    /// Content identity of its lexical parent, if nested.
+    pub owner_id: Option<String>,
+    /// Actual native subcircuit name selected by specialization.
+    pub emitted: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -3492,6 +3519,8 @@ pub struct LinkedGeneratedLibrary {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LinkedPreprocessedNetlist {
+    pub root_program_id: String,
+    pub scope_bindings: Vec<LinkedScopeBinding>,
     pub root_bytes: Vec<u8>,
     pub included_sources: BTreeSet<IncludedSource>,
     pub libraries: Vec<LinkedGeneratedLibrary>,
@@ -4096,6 +4125,24 @@ fn emit_linked_unit(
     } = rewrite_linked_body(unit, bytes, &source_id, local, external)?;
     let builder = builders.entry(source_id.clone()).or_default();
     initialize_linked_builder(builder, &source_id, &source_name, local, external, captured)?;
+    if external.simulator == Some(LibrarySimulator::Simetrix) {
+        let definition = &unit.definition;
+        external.budget.charge(Resource::GeneratedNodes, 1)?;
+        for text in [&source_id, &definition.scope_id, &unit.emitted_name] {
+            external.budget.charge(Resource::EmittedBytes, text.len())?;
+        }
+        if let Some(owner) = &definition.owner_scope_id {
+            external
+                .budget
+                .charge(Resource::EmittedBytes, owner.len())?;
+        }
+        builder.scope_bindings.push(LinkedScopeBinding {
+            program_id: source_id.clone(),
+            definition_id: definition.scope_id.clone(),
+            owner_id: definition.owner_scope_id.clone(),
+            emitted: unit.emitted_name.clone(),
+        });
+    }
     builder.dependencies.extend(dependencies);
     builder
         .included_sources
@@ -4509,7 +4556,9 @@ pub fn preprocess_netlist_linked_at(
     }
 
     let mut libraries = Vec::new();
-    for (source_id, builder) in builders {
+    let mut scope_bindings = Vec::new();
+    for (source_id, mut builder) in builders {
+        scope_bindings.append(&mut builder.scope_bindings);
         let mut output = String::new();
         for statement in &builder.support_lines {
             external
@@ -4539,6 +4588,8 @@ pub fn preprocess_netlist_linked_at(
         .count();
     external.budget.check()?;
     Ok(LinkedPreprocessedNetlist {
+        root_program_id: root_source_id,
+        scope_bindings,
         root_bytes: root_output.into_bytes(),
         included_sources: explicit_sources,
         libraries,
