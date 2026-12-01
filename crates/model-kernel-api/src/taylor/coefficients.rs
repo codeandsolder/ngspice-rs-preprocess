@@ -85,7 +85,8 @@ pub fn compare(input: &[f64], boundary: f64) -> Option<Ordering> {
 
 /// Truncated product. A scalar factor uses direct multiplication; the
 /// constant coefficient uses scalar multiplication even for nonconstant inputs,
-/// preserving its IEEE signed-zero behavior.
+/// preserving its IEEE signed-zero behavior. Missing coefficients are not
+/// multiplied, even in the scalar-factor fast path.
 /// # Errors
 /// Empty or excessive input or output order.
 pub fn multiply(lhs: &[f64], rhs: &[f64], output: &mut [f64]) -> Result<()> {
@@ -107,7 +108,7 @@ pub(super) fn multiply_valid(lhs: &[f64], rhs: &[f64], output: &mut [f64]) {
         for (dst, &value) in prefix.iter_mut().zip(series) {
             *dst = factor * value;
         }
-        suffix.fill(factor * 0.);
+        suffix.fill(0.);
     } else {
         output[0] = lhs[0] * rhs[0];
         for (degree, dst) in output.iter_mut().enumerate().skip(1) {
@@ -134,8 +135,13 @@ pub(super) fn mul_add_valid(lhs: &[f64], rhs: &[f64], addend: &[f64], output: &m
         } else {
             (rhs[0], lhs)
         };
-        for (degree, dst) in output.iter_mut().enumerate() {
-            *dst = factor.mul_add(coefficient(series, degree), coefficient(addend, degree));
+        let common = output.len().min(series.len());
+        let (prefix, suffix) = output.split_at_mut(common);
+        for (degree, (dst, &value)) in prefix.iter_mut().zip(series).enumerate() {
+            *dst = factor.mul_add(value, coefficient(addend, degree));
+        }
+        for (degree, dst) in (common..).zip(suffix) {
+            *dst = coefficient(addend, degree);
         }
     } else {
         output[0] = lhs[0].mul_add(rhs[0], addend[0]);
@@ -184,7 +190,7 @@ pub(super) fn divide_valid(
         for (dst, &value) in prefix.iter_mut().zip(numerator) {
             *dst = value / leading;
         }
-        suffix.fill(0. / leading);
+        suffix.fill(0.);
     } else {
         output[0] = numerator[0] / leading;
         for degree in 1..output.len() {

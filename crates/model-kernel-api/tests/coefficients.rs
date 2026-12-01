@@ -242,6 +242,39 @@ fn explicit_shape_and_ieee_constant_contract() -> Result<()> {
 }
 
 #[test]
+fn scalar_fast_paths_do_not_evaluate_absent_coefficients() -> Result<()> {
+    for factor in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let series = [2., 0.];
+        let addend = [1., 2., -0., 7.];
+        for (lhs, rhs) in [(&[factor][..], &series[..]), (&series[..], &[factor][..])] {
+            let mut output = [0.; 4];
+            c::multiply(lhs, rhs, &mut output)?;
+            assert!(!output[0].is_finite());
+            assert!(output[1].is_nan());
+            bits_equal(&output[2..], &[0., 0.]);
+            c::mul_add(lhs, rhs, &addend, &mut output)?;
+            assert!(!output[0].is_finite());
+            assert!(output[1].is_nan());
+            bits_equal(&output[2..], &addend[2..]);
+        }
+    }
+    let mut output = [f64::NAN; 4];
+    c::multiply(&[-2.], &[1., 0.], &mut output)?;
+    bits_equal(&output, &[-2., -0., 0., 0.]);
+    c::divide(&[-0., 0.], &[-2.], &mut output)?;
+    bits_equal(&output, &[0., -0., 0., 0.]);
+    let fused = Series::constant(-2.).mul_add(
+        Series::constant(3.),
+        Series::from_coefficients([1., -0., 7.])?,
+    );
+    bits_equal(
+        &(0..=2).map(|k| fused.coefficient(k)).collect::<Vec<_>>(),
+        &[-5., -0., 7.],
+    );
+    Ok(())
+}
+
+#[test]
 fn fixed_series_uses_identical_active_coefficients() -> Result<()> {
     for order in 0..=MAX_ORDER {
         let mut lhs = polynomial(order + 1, 5);

@@ -66,8 +66,10 @@ constant coefficient uses ordinary scalar multiplication/FMA, including
 signed zero; comparison treats both signs of zero equally. Domain errors
 are returned for singular or nonfinite denominators, nonregular zero
 square roots and nonfinite tangent primals. Participating arithmetic
-terms follow IEEE propagation; coefficients outside the explicitly
-retained polynomial output are not evaluated. Nonfinite computed results
+terms follow IEEE propagation, including explicitly supplied zero
+coefficients. Absent operand coefficients contribute no terms, including
+scalar multiplication, fused addition and scalar-denominator division;
+coefficients beyond the requested output are not evaluated. Nonfinite computed results
 remain invalid at the existing physical evaluation boundary.
 
 The tangent recurrence uses the separately evaluated constant
