@@ -483,6 +483,13 @@ fn plan_rewrites(
     })
 }
 
+#[derive(Default)]
+struct SourceNormalization {
+    waveform_origins: Vec<usize>,
+    lowered_parameters: BTreeSet<Vec<u8>>,
+    static_functions: BTreeSet<Vec<u8>>,
+}
+
 fn normalize_sources(
     input: &mut MappedNormalization,
     kind: crate::linked_source::RootKind,
@@ -491,7 +498,7 @@ fn normalize_sources(
     resources: Option<&mut DataResources<'_>>,
     target: NumericTarget,
     budget: &WorkBudget,
-) -> Result<(Vec<usize>, BTreeSet<Vec<u8>>)> {
+) -> Result<SourceNormalization> {
     let title_lines = usize::from(title != 0);
     let artifact = if kind == crate::linked_source::RootKind::Deck {
         "deck.cir"
@@ -519,9 +526,13 @@ fn normalize_sources(
             .model
             .passes
             .push(NormalizationPass::LtspiceSourceWaveforms);
-        return Ok((waveform_origins, lowered.lowered_parameters));
+        return Ok(SourceNormalization {
+            waveform_origins,
+            lowered_parameters: lowered.lowered_parameters,
+            static_functions: lowered.static_functions,
+        });
     }
-    Ok((Vec::new(), BTreeSet::new()))
+    Ok(SourceNormalization::default())
 }
 
 /// Apply documented source-specific rewrites to a linked and normalized
@@ -594,8 +605,11 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
-    let (waveform_origins, lowered_parameters) =
-        normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
+    let SourceNormalization {
+        waveform_origins,
+        lowered_parameters,
+        static_functions,
+    } = normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
@@ -609,20 +623,21 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceOutputOptions);
     }
-    let mut static_macros = BTreeSet::new();
+    let mut static_macros = static_functions;
     if let Some(specialization) = functions::specialize(
         &input.model.bytes,
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
         dialects,
         target,
+        &static_macros,
         budget,
     )? {
         input.model.bytes.truncate(title);
         input.model.bytes.extend_from_slice(&specialization.bytes);
         input.input_lines.truncate(title_lines);
         input.input_lines.extend(specialization.origins);
-        static_macros = specialization.static_macros;
+        static_macros.extend(specialization.static_macros);
         input
             .model
             .passes

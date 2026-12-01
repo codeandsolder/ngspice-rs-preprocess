@@ -18,6 +18,14 @@ fn prepared(path: &Path, format: InputFormat) -> Result<ngspice_rs_preprocess::P
     )
 }
 
+fn bind_trigger_scalar(
+    control: &ngspice_rs_preprocess::waveform::TriggerControl,
+    resolve: impl Fn(&str) -> Result<f64>,
+) -> Result<f64> {
+    let budget = model_preprocess_command::WorkBudget::default();
+    control.bind(&budget, |expression| Ok(resolve(expression).ok()), &resolve)
+}
+
 #[test]
 fn links_whole_files_and_named_sections_with_original_line_mapping() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1522,23 +1530,11 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
     use ngspice_rs_preprocess::waveform::{Forcing, WaveformSpec};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER {gate(V(ctl)) & (I(Vsense)>0)} AC 2\nVwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>thr DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > thr\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER gate(V(ctl))\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
+    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER (V(ctl)>{thr}) & (I(Vsense)>0) AC 2\nVwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>{thr} DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > {thr}\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER V(ctl)>{thr}\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
     let lower = native.to_ascii_lowercase();
-    assert!(
-        lower.contains("branch_or_sampled_current(i(vsense))"),
-        "{native}"
-    );
-    assert!(lower.contains("gate(v(ctl))"), "{native}");
     assert!(!lower.contains(" trigger "), "{native}");
-    assert_eq!(
-        native
-            .lines()
-            .filter(|line| line.starts_with(".func ltprep_trigger"))
-            .count(),
-        5
-    );
     let drive = native
         .lines()
         .find(|line| line.starts_with("Vdrive "))
@@ -1572,11 +1568,15 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
             anyhow::bail!("missing typed trigger");
         };
         assert_eq!(wave.scope, ["cell"]);
-        let expression =
-            control.bind(|expression| Ok::<_, anyhow::Error>(expression.to_owned()))?;
-        assert!(expression.ends_with("()"));
-        let helper = expression.trim_end_matches("()");
-        assert!(native.contains(&format!(".func {helper}()")));
+        let expression = control.bind(
+            &model_preprocess_command::WorkBudget::default(),
+            |text| Ok(library.evaluate_scalar(scope, text, &[]).ok()),
+            |text| Ok(text.to_owned()),
+        )?;
+        if wave.source.eq_ignore_ascii_case("Vdrive") {
+            assert!(expression.to_ascii_lowercase().contains("i(vsense)"));
+            assert!(expression.to_ascii_lowercase().contains("v(ctl)"));
+        }
         let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
             serde_json::from_slice(&serde_json::to_vec(wave)?)?;
         assert_eq!(&decoded, wave);
@@ -1612,7 +1612,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         let Forcing::Triggered { control, .. } = static_control.forcing else {
             anyhow::bail!("missing static trigger control");
         };
-        near(control.bind(resolve)?, gain / 4.)?;
+        near(bind_trigger_scalar(&control, resolve)?, gain / 4.)?;
     }
     Ok(())
 }
@@ -2344,13 +2344,6 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
         .position(|scope| scope.name.as_deref() == Some("cell"))
         .context("missing cell scope")?;
     assert_eq!(bundle.independent_sources.len(), 6);
-    assert_eq!(
-        native
-            .lines()
-            .filter(|line| line.starts_with(".func ltprep_trigger"))
-            .count(),
-        13
-    );
     assert!(!native.to_ascii_lowercase().contains(" trigger "));
     let repeat = native
         .lines()
@@ -2370,11 +2363,15 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
                 anyhow::bail!("missing trigger");
             };
             let mut observed = Vec::new();
-            let active = control.bind(|expression| {
-                let value = resolve(expression)?;
-                observed.push(value);
-                Ok::<_, anyhow::Error>(value)
-            })?;
+            let active = control.bind(
+                &model_preprocess_command::WorkBudget::default(),
+                |expression| Ok(resolve(expression).ok()),
+                |expression| {
+                    let value = resolve(expression)?;
+                    observed.push(value);
+                    Ok::<_, anyhow::Error>(value)
+                },
+            )?;
             let ordered = match index {
                 0 => vec![0., 1.],
                 1 => vec![1., 0.],
@@ -2411,12 +2408,12 @@ fn superseded_voltage_triggers_still_require_occurrence_binding() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("invalid-trigger.cir");
     for control in [
-        "TRIGGER missing TRIGGER 1",
-        "TRIGGER 1 TRIGGER missing",
-        "TRIGGER missing_function(1) TRIGGER 1",
-        "TRIGGER 1 TRIGGER missing_function(1)",
-        "TRIGGER f(1,2) TRIGGER 1",
-        "TRIGGER 1 TRIGGER f(1,2)",
+        "TRIGGER {missing} TRIGGER 1",
+        "TRIGGER 1 TRIGGER {missing}",
+        "TRIGGER {missing_function(1)} TRIGGER 1",
+        "TRIGGER 1 TRIGGER {missing_function(1)}",
+        "TRIGGER {f(1,2)} TRIGGER 1",
+        "TRIGGER 1 TRIGGER {f(1,2)}",
     ] {
         fs::write(
             &root,
@@ -2435,9 +2432,12 @@ fn superseded_voltage_triggers_still_require_occurrence_binding() -> Result<()> 
         };
         assert_eq!(clauses.expressions().count(), 2);
         assert!(
-            clauses
-                .bind(|expression| library.evaluate_scalar(0, expression, &[]))
-                .is_err(),
+            bind_trigger_scalar(clauses, |expression| library.evaluate_scalar(
+                0,
+                expression,
+                &[]
+            ))
+            .is_err(),
             "{control}"
         );
     }
@@ -2562,7 +2562,7 @@ fn repeated_voltage_trigger_native_reference() -> Result<()> {
             let Forcing::Triggered { control, .. } = &waveform.forcing else {
                 anyhow::bail!("missing native reference trigger");
             };
-            let active = control.bind(resolve)?;
+            let active = bind_trigger_scalar(&control, resolve)?;
             let actual = trigger_reference_sample(&waveform, active)?;
             let expected: f64 = expected.parse()?;
             // Native transient measurements store single-precision voltage
@@ -2593,7 +2593,7 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
             anyhow::bail!("missing prefix trigger");
         };
         near(
-            control.bind(resolve)?,
+            bind_trigger_scalar(control, resolve)?,
             [1., 1_f64.sin(), 1. + 1_f64.sin(), 1., 1., 0.][index],
         )?;
         let resolved = declaration.resolve_waveform(resolve)?;
@@ -2642,7 +2642,10 @@ fn constant_voltage_triggers_are_validation_only_and_preserve_bias() -> Result<(
         for gate in [0., 1.] {
             let overrides = [(scope, "gate", gate)];
             let resolve = |expr: &str| library.evaluate_scalar(scope, expr, &overrides);
-            near(control.bind(resolve)?, [gate, 0., 1., 1.][index])?;
+            near(
+                bind_trigger_scalar(control, resolve)?,
+                [gate, 0., 1., 1.][index],
+            )?;
         }
         let decoded: PreparedSource = serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
         assert_eq!(&decoded, declaration);

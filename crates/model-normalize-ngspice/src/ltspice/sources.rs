@@ -4,11 +4,13 @@ use crate::{
     IdentifierAllocator, lexical,
     linked_source::DataResources,
     model_card::parse_spice_constant,
-    param_expression::{LtspicePhase, lower_ltspice, parse_ltspice_numeric_field},
+    param_expression::{
+        LtspicePhase, lower_ltspice, lower_ltspice_trigger, parse_ltspice_numeric_field,
+    },
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
         LtspiceSine, LtspiceWaveform, PreparedSource, PreparedSourceKind, PreparedWaveform,
-        TriggerControl, WaveformSpec,
+        TriggerControl, TriggerExpression, TriggerPart, WaveformSpec,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -811,6 +813,7 @@ struct Bind<'a> {
     budget: &'a WorkBudget,
     aliases: BTreeMap<String, String>,
     declarations: Vec<u8>,
+    static_functions: Vec<Vec<u8>>,
 }
 
 impl Bind<'_> {
@@ -851,21 +854,82 @@ impl Bind<'_> {
         Ok(name)
     }
 
-    fn trigger(&mut self, expression: &str) -> Result<String> {
-        // A scoped zero-argument runtime function participates in all the
-        // ordinary operator, intrinsic, macro and current-read passes.
-        let name = String::from_utf8(self.used.fresh(b"ltprep_trigger")?)?;
-        let expression = expression.trim();
-        let body = if expression.starts_with('{') && expression.ends_with('}') {
-            expression.to_owned()
-        } else {
-            format!("{{{expression}}}")
+    fn trigger(&mut self, expression: &str) -> Result<TriggerExpression> {
+        let _depth = self.budget.enter()?;
+        let text = expression.as_bytes();
+        let mut groups = Vec::new();
+        let mut end = 0;
+        for span in lexical::parameter_groups(text, 0..text.len(), self.budget)? {
+            if span.start < end {
+                continue;
+            }
+            end = span.end;
+            let name = String::from_utf8(self.used.fresh(b"ltprep_trigger_group")?)?;
+            let inner = std::str::from_utf8(&text[span.start + 1..span.end - 1])?;
+            groups.push((span, name, inner));
+        }
+        let placeholders = groups.iter().map(|(_, name, _)| name.clone()).collect();
+        let edits = groups
+            .iter()
+            .map(|(span, name, _)| (span.clone(), name.as_bytes().to_vec()))
+            .collect();
+        let rewritten = lexical::apply_budgeted_edits(text, edits, self.budget)?;
+        let runtime = lower_ltspice_trigger(
+            std::str::from_utf8(rewritten.as_deref().unwrap_or(text))?,
+            &placeholders,
+            self.budget,
+        )?;
+        let mut parts = Vec::new();
+        let mut tail = runtime.as_str();
+        // The shared operator renderer preserves source operand order and
+        // parentheses delimit the unique placeholders without prefix collisions.
+        for (_, name, inner) in groups {
+            self.budget.charge(Resource::ScannedBytes, tail.len())?;
+            let marker = format!("({name})");
+            let (before, after) = tail
+                .split_once(&marker)
+                .context("trigger substitution group occurs outside a scalar operand")?;
+            parts.push(TriggerPart::Runtime(before.to_owned()));
+            parts.push(self.trigger_group(inner)?);
+            tail = after;
+        }
+        parts.push(TriggerPart::Runtime(tail.to_owned()));
+        self.budget.charge(Resource::GeneratedNodes, parts.len())?;
+        Ok(TriggerExpression { parts })
+    }
+
+    fn trigger_group(&mut self, inner: &str) -> Result<TriggerPart> {
+        let static_valid = lower_ltspice(inner, LtspicePhase::StaticMacro, self.budget).is_ok();
+        self.budget.check()?;
+        let declaration_len = self.declarations.len();
+        let function_len = self.static_functions.len();
+        let fallback = match self.trigger(inner) {
+            Ok(program) => Some(Box::new(program)),
+            Err(error) => {
+                self.budget.check()?;
+                self.declarations.truncate(declaration_len);
+                self.static_functions.truncate(function_len);
+                if !static_valid {
+                    return Err(error);
+                }
+                None
+            }
         };
-        let line = format!(".func {name}() {body}\n");
-        self.budget.charge(Resource::GeneratedNodes, 1)?;
-        self.budget.charge(Resource::EmittedBytes, line.len())?;
-        self.declarations.extend_from_slice(line.as_bytes());
-        Ok(format!("{name}()"))
+        let static_expression = if static_valid {
+            let name = String::from_utf8(self.used.fresh(b"ltprep_trigger_static")?)?;
+            let line = format!(".func {name}() {{{inner}}}\n");
+            self.budget.charge(Resource::EmittedBytes, line.len())?;
+            self.declarations.extend_from_slice(line.as_bytes());
+            self.static_functions
+                .push(name.as_bytes().to_ascii_uppercase());
+            Some(format!("{name}()"))
+        } else {
+            None
+        };
+        Ok(TriggerPart::Substitute {
+            static_expression,
+            fallback,
+        })
     }
 
     fn controls(
@@ -899,6 +963,7 @@ struct SourcePass<'a, 'r> {
     independent_sources: Vec<PreparedSource>,
     waveform_rows: Vec<usize>,
     lowered_parameters: BTreeSet<Vec<u8>>,
+    static_functions: BTreeSet<Vec<u8>>,
     scope: Vec<String>,
 }
 
@@ -965,6 +1030,7 @@ impl SourcePass<'_, '_> {
                 budget: self.budget,
                 aliases: BTreeMap::new(),
                 declarations: Vec::new(),
+                static_functions: Vec::new(),
             };
             let control = bind
                 .controls(triggers, text, &mut replacements)?
@@ -978,6 +1044,7 @@ impl SourcePass<'_, '_> {
             };
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, declaration.source.len(), self.budget)?;
+            self.static_functions.extend(bind.static_functions);
             let declarations = bind.declarations;
             self.record_source(statement, declaration, declarations);
         }
@@ -1014,6 +1081,7 @@ impl SourcePass<'_, '_> {
             budget: self.budget,
             aliases: BTreeMap::new(),
             declarations: Vec::new(),
+            static_functions: Vec::new(),
         };
         parsed.spec.map_scalars(|raw| bind.scalar(raw))?;
         let reference = if bind.aliases.is_empty() && parsed.triggers.is_empty() {
@@ -1098,6 +1166,7 @@ impl SourcePass<'_, '_> {
                     .values()
                     .map(|name| name.as_bytes().to_ascii_uppercase()),
             );
+            self.static_functions.extend(bind.static_functions);
             let declarations = bind.declarations;
             self.record_source(statement, declaration, declarations);
         }
@@ -1112,6 +1181,7 @@ pub(super) struct SourceRewrite {
     pub independent_sources: Vec<PreparedSource>,
     pub waveform_origins: Vec<usize>,
     pub lowered_parameters: BTreeSet<Vec<u8>>,
+    pub static_functions: BTreeSet<Vec<u8>>,
 }
 
 pub(super) fn rewrite(
@@ -1136,6 +1206,7 @@ pub(super) fn rewrite(
         independent_sources: Vec::new(),
         waveform_rows: Vec::new(),
         lowered_parameters: BTreeSet::new(),
+        static_functions: BTreeSet::new(),
         scope: Vec::new(),
     };
     let mut control = false;
@@ -1210,6 +1281,7 @@ pub(super) fn rewrite(
         origins: mapped,
         independent_sources: pass.independent_sources,
         lowered_parameters: pass.lowered_parameters,
+        static_functions: pass.static_functions,
         waveform_origins: pass
             .waveform_rows
             .into_iter()

@@ -329,48 +329,136 @@ impl ExponentialDefaults {
     }
 }
 
-/// Ordered runtime controls of an independently clocked forcing law.
-///
-/// Each expression names a runtime function in the source's occurrence scope.
-/// Every clause must bind successfully through the ordinary behavioral
-/// expression path, but only the last clause controls the clock. Superseded
-/// clauses must be bound, not evaluated or used as event surfaces.
+/// A trigger program after lexical runtime admission, with deferred static
+/// substitutions. Runtime text belongs to the restricted LTspice trigger
+/// namespace, never the ordinary user-defined behavioral macro namespace.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerExpression {
+    pub(crate) parts: Vec<TriggerPart>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
+pub(crate) enum TriggerPart {
+    Runtime(String),
+    Substitute {
+        static_expression: Option<String>,
+        fallback: Option<Box<TriggerExpression>>,
+    },
+}
+
+impl TriggerExpression {
+    fn map_expressions(&mut self, map: &mut impl FnMut(&str) -> Result<String>) -> Result<()> {
+        for part in &mut self.parts {
+            if let TriggerPart::Substitute {
+                static_expression,
+                fallback,
+            } = part
+            {
+                if let Some(expression) = static_expression {
+                    *expression = map(expression)?;
+                }
+                if let Some(program) = fallback {
+                    program.map_expressions(map)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn render(
+        &self,
+        output: &mut String,
+        budget: &WorkBudget,
+        resolve_static: &mut impl FnMut(&str) -> Result<Option<f64>>,
+    ) -> Result<()> {
+        use std::fmt::Write as _;
+        let _depth = budget.enter()?;
+        ensure!(!self.parts.is_empty(), "empty trigger expression");
+        for part in &self.parts {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            match part {
+                TriggerPart::Runtime(text) => {
+                    budget.charge(Resource::EmittedBytes, text.len())?;
+                    output.push_str(text);
+                }
+                TriggerPart::Substitute {
+                    static_expression,
+                    fallback,
+                } => {
+                    let value = match static_expression {
+                        Some(expression) => resolve_static(expression)?,
+                        None => None,
+                    };
+                    if let Some(value) = value {
+                        let value = crate::ltspice::substitute_parameter(value)?;
+                        let start = output.len();
+                        write!(output, "ltspice_runtime_value({value:e})")?;
+                        budget.charge(Resource::EmittedBytes, output.len() - start)?;
+                    } else {
+                        let program = fallback.as_ref().context("LTspice trigger static substitution failed and no valid runtime alternative exists")?;
+                        budget.charge(Resource::EmittedBytes, 2)?;
+                        output.push('(');
+                        program.render(output, budget, resolve_static)?;
+                        output.push(')');
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Ordered runtime controls of an independently clocked forcing law, or
+/// validation-only controls attached to an ordinary constant voltage source.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerControl {
-    first: String,
-    following: Vec<String>,
+    first: TriggerExpression,
+    following: Vec<TriggerExpression>,
 }
 
 impl TriggerControl {
-    /// Preserve the required first control and subsequent clauses in source order.
-    #[must_use = "all clauses must be preserved until occurrence binding"]
-    pub const fn new(first: String, following: Vec<String>) -> Self {
+    pub(crate) const fn new(first: TriggerExpression, following: Vec<TriggerExpression>) -> Self {
         Self { first, following }
     }
 
-    /// Transform expression names during hierarchy specialization.
+    /// Transform only static helper references during hierarchy specialization.
     /// # Errors
     /// An expression cannot be rewritten in the specialized occurrence.
     pub fn map_expressions(&mut self, mut map: impl FnMut(&str) -> Result<String>) -> Result<()> {
-        self.first = map(&self.first)?;
+        self.first.map_expressions(&mut map)?;
         for expression in &mut self.following {
-            *expression = map(expression)?;
+            expression.map_expressions(&mut map)?;
         }
         Ok(())
     }
 
     /// The expressions in source order, including superseded clauses.
-    pub fn expressions(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.first.as_str()).chain(self.following.iter().map(String::as_str))
+    pub fn expressions(&self) -> impl Iterator<Item = &TriggerExpression> {
+        std::iter::once(&self.first).chain(&self.following)
     }
 
-    /// Bind every clause in the actual occurrence, returning only the last.
-    /// The callback admits syntax, lexical names and voltage-node references,
-    /// not a transient control value. Device-current references are resolved
-    /// on the returned final expression, including validation-only sources.
+    /// Substitute static groups and admit every clause in occurrence order.
+    /// Static resolution returns None only for a failed scalar substitution;
+    /// budget/cancellation failures must propagate. Runtime admission must
+    /// use intrinsic-only trigger scope and validate all voltage-node reads.
+    /// It must not evaluate the control or resolve current-device references
+    /// in superseded clauses. Resolve current reads on the returned last law.
     /// # Errors
-    /// Any clause fails to bind, even one superseded by a later clause.
-    pub fn bind<T, E>(&self, mut bind: impl FnMut(&str) -> Result<T, E>) -> Result<T, E> {
+    /// Failed substitution without runtime fallback, or failed admission.
+    pub fn bind<T>(
+        &self,
+        budget: &WorkBudget,
+        mut resolve_static: impl FnMut(&str) -> Result<Option<f64>>,
+        mut admit_runtime: impl FnMut(&str) -> Result<T>,
+    ) -> Result<T> {
+        let mut bind = |expression: &TriggerExpression| {
+            let mut output = String::new();
+            expression.render(&mut output, budget, &mut resolve_static)?;
+            admit_runtime(&output)
+        };
         let mut active = bind(&self.first)?;
         for expression in &self.following {
             active = bind(expression)?;
