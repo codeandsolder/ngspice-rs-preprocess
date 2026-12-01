@@ -116,10 +116,10 @@ is preserved. Heated PMOS in native B4SOIload omits polarity in several
 thermal capacitance matrix terms and incorrectly uses physical rather
 than normalized temperature partials in the companion RHS before the
 final polarity conversion. The independent correction script
-`tools/bsim_soi_transient_reference_correction.py` repairs only those signs
+`.github/scripts/bsim-soi/bsim_soi_transient_reference_correction.py` repairs only those signs
 in pinned ngspice revision 972dbf45db1e47d18bc4fda5d8bb829aff2d0e05.
 The corrected fixture is used only for the heated PMOS cases; no Rust
 charge law or acceptance tolerance is altered. Reproduce the native
-fixtures with `tools/bsim_soi_transient_reference.py OUTPUT --ngspice EXECUTABLE`
+fixtures with `.github/scripts/bsim-soi/bsim_soi_transient_reference.py OUTPUT --ngspice EXECUTABLE`
 using the raw or independently corrected native executable. The reference
 build configuration is documented in model-compact-intrinsic's README.

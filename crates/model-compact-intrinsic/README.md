@@ -1147,7 +1147,7 @@ exponential cutoff are retained. The API does not independently estimate
 channel electrostatics.
 
 The 720-case checked-in reference fixture is regenerated from the original
-pinned ngspice C branches using `tools/hisim_hv_gidl_reference.py`; it covers
+pinned ngspice C branches using `.github/scripts/hisim-hv/hisim_hv_gidl_reference.py`; it covers
 both versions, selector states, binning, multiplicity, field and body-bias
 regions, and temperatures. Tests check both currents and four partials,
 plus independent finite differences of the Rust values.
