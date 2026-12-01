@@ -2,6 +2,14 @@
 //! Derived from ngspice 47 soi3set.c and soi3temp.c, under the DERA terms
 //! retained in the package LICENSE. This is not a complete physical kernel.
 
+mod instance;
+mod temperature;
+pub use instance::{
+    PreparedSoi3Instance, Soi3CircuitDefaults, Soi3SeriesTerminal, Soi3ThermalStage,
+    bind_soi3_instance, prepare_soi3_instance,
+};
+pub use temperature::{Soi3JunctionCapacitance, Soi3JunctionTemperature, Soi3Temperature};
+
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterType,
     ParameterValue,
