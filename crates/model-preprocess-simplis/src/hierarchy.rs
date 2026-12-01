@@ -1782,14 +1782,20 @@ fn parsed_library_digest(parsed: &ParsedLibrary) -> String {
             for schematic in &metadata.schematic_scopes {
                 hasher.update([u8::from(*schematic)]);
             }
-            if let Some(names) = &metadata.pin_names {
-                hasher.update([1]);
-                for name in names {
-                    hasher.update(name.as_bytes());
+            match &metadata.subcircuit_pins {
+                Some(crate::source_dialect::SubcircuitPins::Named { names }) => {
+                    hasher.update([1]);
+                    for name in names {
+                        hasher.update(name.as_bytes());
+                        hasher.update([0]);
+                    }
+                }
+                Some(crate::source_dialect::SubcircuitPins::Ordinal { count }) => {
+                    hasher.update([2]);
+                    hasher.update(count.to_string().as_bytes());
                     hasher.update([0]);
                 }
-            } else {
-                hasher.update([0]);
+                None => hasher.update([0]),
             }
         } else {
             hasher.update([0]);
@@ -2544,6 +2550,20 @@ fn call_target(statement: &str) -> Result<Option<(&str, &str, bool)>> {
         return Ok(Some(call));
     }
     plain_call_target(trimmed, &tokens)
+}
+
+/// Count call-site port positions using the same model token as specialization.
+pub(crate) fn subcircuit_port_count(statement: &str) -> Result<Option<usize>> {
+    let Some((model, _, _)) = call_target(statement)? else {
+        return Ok(None);
+    };
+    let prefix = &statement[..model.as_ptr().addr() - statement.as_ptr().addr()];
+    let count = prefix
+        .split_whitespace()
+        .count()
+        .checked_sub(1)
+        .context("subcircuit call missing instance name")?;
+    Ok(Some(count))
 }
 
 fn plain_call_target<'a>(

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use model_preprocess_simplis::source_dialect::SubcircuitPins;
 use ngspice_rs_preprocess::{
     Cancellation, CodeModelRuntime, InputFormat, Options, PreparedBundle, Request, SourceInput,
     WorkBudget, WorkLimits,
@@ -496,11 +497,10 @@ fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()>
         assert_eq!(metadata.separator, Some(':'));
         assert_eq!(metadata.schematic_scopes, scope);
         assert_eq!(
-            metadata
-                .pin_names
-                .as_ref()
-                .map(|pins| pins.iter().map(String::as_str).collect::<Vec<_>>()),
-            pins
+            metadata.subcircuit_pins,
+            pins.map(|names| SubcircuitPins::Named {
+                names: names.into_iter().map(str::to_owned).collect(),
+            })
         );
     }
     assert_eq!(bundle.scope_bindings.len(), 2);
@@ -565,7 +565,9 @@ fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()>
         .simetrix
         .as_mut()
         .context("missing metadata")?
-        .pin_names = Some(vec!["Input".into(), "INPUT".into()]);
+        .subcircuit_pins = Some(SubcircuitPins::Named {
+        names: vec!["Input".into(), "INPUT".into()],
+    });
     assert!(validate(&invalid).is_err());
     Ok(())
 }
@@ -620,7 +622,7 @@ fn source_device_binding_distinguishes_nested_specializations() -> Result<()> {
     let output = dir.path().join("prepared");
     fs::write(
         &source,
-        b"* Repeated nested specialization\nV1 a 0 10\nX1 a x outer params: r=2k\nX2 a y outer params: r=3k\nR1 x 0 1k\nR2 y 0 1k\n.subckt outer p n\n*#hierarchy\n.subckt inner p n\nR1 p n {r}\n.ends\nX1 p n inner\n.ends\n.op\n.end\n",
+        b"* Repeated nested specialization\nV1 a 0 10\nX1 a x outer vars: r=2000\nX2 a y outer vars: r=3000\nR1 x 0 1k\nR2 y 0 1k\n.subckt outer p n vars: r=1000\n*#hierarchy\n.subckt inner p n vars: r=1000\nR1 p n {r}\n.ends\nX1 p n inner vars: r={r}\n.ends\n.op\n.end\n",
     )?;
     run("simetrix-deck", &source, &output, &[])?;
     let bundle = roundtrip(&output)?;
@@ -652,6 +654,47 @@ fn source_device_binding_distinguishes_nested_specializations() -> Result<()> {
             metadata.definition_id.as_deref()
         );
         assert_eq!(specialization.owner_id, metadata.owner_id);
+    }
+    Ok(())
+}
+
+#[test]
+fn source_pin_positions_survive_aliased_external_nodes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("aliased-pins.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        include_bytes!("fixtures/retention/aliased-pins.net"),
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    for (name, expected) in [
+        (
+            "named",
+            SubcircuitPins::Named {
+                names: vec!["InputA".into(), "InputB".into(), "Return".into()],
+            },
+        ),
+        ("ordinal", SubcircuitPins::Ordinal { count: 3 }),
+    ] {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|identity| identity.displayed == name)
+            .context("missing source device")?;
+        let metadata = bundle.device_identities[declaration]
+            .simetrix
+            .as_ref()
+            .context("missing source pin metadata")?;
+        assert_eq!(metadata.subcircuit_pins.as_ref(), Some(&expected));
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing source binding")?;
+        assert_eq!(binding.cards, [format!("X${name}")]);
+        assert!(binding.scope.is_none());
     }
     Ok(())
 }
