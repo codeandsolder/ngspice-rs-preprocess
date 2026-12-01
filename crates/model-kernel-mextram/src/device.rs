@@ -5,6 +5,7 @@
 
 use model_kernel_api::{
     Equation, Error, Result, TemperatureContext,
+    derivative::{Builder, Patterns},
     residual::{Incidence, Layout as ResidualLayout},
     taylor::arithmetic::Scalar,
 };
@@ -202,6 +203,93 @@ const STATIC_BRANCHES: [([Node; 2], usize); 16] = [
 const MAX_STATIC_TERMS: usize = 40;
 
 impl Layout {
+    // Temperature affects every physical law except the constant overlap
+    // capacitors. A dissipative branch also contributes heat at its own
+    // voltage, and the effective junction correction uses core controls.
+    fn support(
+        self,
+        builder: &mut Builder,
+        ends: [Node; 2],
+        controls: &[Node],
+        current: bool,
+        temperature: bool,
+    ) -> Result<()> {
+        let [Some(p), Some(n)] = ends.map(|node| self.node(node)) else {
+            return Ok(());
+        };
+        if p == n {
+            return Ok(());
+        }
+        let thermal = self.node(Thermal);
+        let columns = controls
+            .iter()
+            .filter_map(|&node| self.node(node))
+            .chain(thermal.filter(|_| temperature));
+        builder.branch(p, n, columns.clone())?;
+        if current && let Some(row) = thermal {
+            builder.row(row, columns.chain([p, n]))?;
+        }
+        Ok(())
+    }
+
+    fn patterns(self) -> Result<Patterns> {
+        let mut g = Builder::new(self.count())?;
+        let mut c = Builder::new(self.count())?;
+        let core = &[B2, E1, C1, C2];
+        let distributed = &[B1, B2, E1, C1, C2];
+        // Union over the permitted reverse gain and substrate selectors.
+        for ends in [
+            [E, E1],
+            [B, B1],
+            [C, C3],
+            [C3, C4],
+            [C4, C1],
+            [B1, E1],
+            [S, C1],
+        ] {
+            self.support(&mut g, ends, &ends, true, true)?;
+        }
+        for (ends, controls) in [
+            ([C1, C2], &[B2, C1, C2][..]),
+            ([C2, E1], &core[..]),
+            ([B2, E1], &core[..]),
+            ([B1, B2], &distributed[..]),
+            ([C2, B2], &core[..]),
+            ([B1, C4], &[B1, C4]),
+            ([B, C3], &[B, C3, S]),
+            ([B1, S], &[B1, C4, S]),
+            ([B, S], &[B, C3, S]),
+        ] {
+            self.support(&mut g, ends, controls, true, true)?;
+        }
+        for (ends, controls) in [
+            ([B2, E1], &core[..]),
+            ([B1, E1], &[B1, E1]),
+            ([B2, C2], &core[..]),
+            ([B1, B2], &distributed[..]),
+            ([B1, C4], &[B1, C4]),
+            ([B, C3], &[B, C3, S]),
+            ([S, C1], &[S, C1]),
+        ] {
+            self.support(&mut c, ends, controls, false, true)?;
+        }
+        for ends in [[B, E], [B, C]] {
+            self.support(&mut c, ends, &ends, false, false)?;
+        }
+        if let Some(row) = self.node(Thermal) {
+            g.row(
+                row,
+                core.iter().filter_map(|&node| self.node(node)).chain([row]),
+            )?;
+            c.insert(row, row)?;
+        }
+        Ok(Patterns {
+            conductance: g.finish(),
+            capacitance: c.finish(),
+            admittance: None,
+        })
+    }
+
     pub(crate) fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
         let thermal = self.node(Thermal);
         let mut terms = Vec::new();
@@ -222,7 +310,7 @@ impl Layout {
         if let Some(row) = thermal {
             terms.extend([Incidence::Owned { row }; 2]);
         }
-        ResidualLayout::dense(equations, terms, false)
+        ResidualLayout::new(equations, terms, self.patterns()?)
     }
 }
 

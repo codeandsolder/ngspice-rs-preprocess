@@ -51,12 +51,13 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
             let mut point = buffer.point();
             artifact.evaluate(&instance, &x, &mut point)?;
             for (index, row) in sample.iter().enumerate() {
-                let actual = point.capacitance[index * width..(index + 1) * width]
-                    .iter()
-                    .zip(&rate)
-                    .fold(point.current[index], |sum, (cap, rate)| {
-                        cap.mul_add(*rate, sum)
-                    });
+                let pattern = artifact.descriptor().residual.capacitance();
+                let mut actual = point.current[index];
+                for (column, &rate) in rate.iter().enumerate() {
+                    actual = pattern
+                        .value(point.capacitance, index, column)?
+                        .mul_add(rate, actual);
+                }
                 let expected = row[6].parse::<f64>()?;
                 let coarse_row = coarse_sample[index];
                 assert_eq!(&row[2..6], &coarse_row[2..6]);

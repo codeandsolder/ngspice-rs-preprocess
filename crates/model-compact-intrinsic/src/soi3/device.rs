@@ -6,6 +6,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Point, Prepared, Result, TemperatureContext,
+    derivative::{Builder, Patterns, SmallSlots},
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::TaylorCapability,
@@ -19,6 +20,9 @@ use super::{
     integer, polarity_sign, prepare_soi3_channel, prepare_soi3_junction_batch, real,
 };
 use crate::BoundParameters;
+
+// Six terminals, two series nodes, four additional ladder nodes.
+const MAX_ROWS: usize = 12;
 
 const DRAIN: usize = 0;
 const FRONT: usize = 1;
@@ -94,6 +98,50 @@ impl Layout {
         )
     }
 
+    fn patterns(self) -> Result<Patterns> {
+        let mut g = Builder::new(self.width)?;
+        let mut c = Builder::new(self.width)?;
+        let d = self.drain;
+        let s = self.source;
+        let controls = [FRONT, d, s, BODY, THERMAL];
+        // Channel and impact currents, including bipolar transport and
+        // junction currents, are supported on D/S/B, never either gate.
+        for row in [d, s, BODY, THERMAL] {
+            g.row(row, controls)?;
+        }
+        // Intrinsic charge and junction storage share these controls.
+        for row in [FRONT, d, s, BODY] {
+            c.row(row, controls)?;
+        }
+        for gate in [FRONT, BACK] {
+            for node in [d, s, BODY] {
+                c.branch(gate, node, [gate, node])?;
+            }
+        }
+        for (outer, inner) in [(DRAIN, d), (SOURCE, s)] {
+            g.branch(outer, inner, [outer, inner])?;
+        }
+        if let Some(branch) = self.constraint {
+            g.insert(THERMAL, branch)?;
+            g.insert(branch, THERMAL)?;
+        } else {
+            let thermal = &self.thermal[..self.stages];
+            for pair in thermal.windows(2) {
+                for builder in [&mut g, &mut c] {
+                    builder.branch(pair[0], pair[1], pair.iter().copied())?;
+                }
+            }
+            let last = thermal[self.stages - 1];
+            g.insert(last, last)?;
+            c.insert(last, last)?;
+        }
+        Ok(Patterns {
+            conductance: g.finish(),
+            capacitance: c.finish(),
+            admittance: None,
+        })
+    }
+
     fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
         let d = self.drain;
         let s = self.source;
@@ -126,7 +174,7 @@ impl Layout {
                 row: thermal[self.stages - 1],
             });
         }
-        ResidualLayout::dense(equations, terms, false)
+        ResidualLayout::new(equations, terms, self.patterns()?)
     }
 }
 
@@ -145,6 +193,8 @@ struct Device {
     channel: PreparedSoi3Channel,
     junction: PreparedSoi3JunctionInstance,
     layout: Layout,
+    conductance: SmallSlots<MAX_ROWS>,
+    capacitance: SmallSlots<MAX_ROWS>,
     sign: f64,
     multiplier: f64,
     ambient: f64,
@@ -250,17 +300,18 @@ impl Device {
 struct Rows<'a> {
     values: &'a mut [f64],
     jacobian: &'a mut [f64],
-    width: usize,
+    slots: &'a SmallSlots<MAX_ROWS>,
     residual: Option<std::slice::IterMut<'a, f64>>,
 }
 
 impl Rows<'_> {
-    fn add(&mut self, row: usize, value: f64, partials: &[(usize, f64)], scale: f64) {
+    fn add(&mut self, row: usize, value: f64, partials: &[(usize, f64)], scale: f64) -> Result<()> {
         self.values[row] = value.mul_add(scale, self.values[row]);
         for &(col, derivative) in partials {
-            let index = row * self.width + col;
+            let index = self.slots.index(row, col)?;
             self.jacobian[index] = derivative.mul_add(scale, self.jacobian[index]);
         }
+        Ok(())
     }
 
     fn record(&mut self, value: f64) -> Result<()> {
@@ -278,8 +329,7 @@ impl Rows<'_> {
         scale: f64,
     ) -> Result<()> {
         self.record(value * scale)?;
-        self.add(row, value, partials, scale);
-        Ok(())
+        self.add(row, value, partials, scale)
     }
 
     fn branch(
@@ -290,9 +340,8 @@ impl Rows<'_> {
         scale: f64,
     ) -> Result<()> {
         self.record(value * scale)?;
-        self.add(ends[0], value, partials, scale);
-        self.add(ends[1], value, partials, -scale);
-        Ok(())
+        self.add(ends[0], value, partials, scale)?;
+        self.add(ends[1], value, partials, -scale)
     }
 
     fn linear(&mut self, ends: [usize; 2], x: &[f64], coefficient: f64) -> Result<()> {
@@ -478,7 +527,7 @@ impl Device {
                 } else {
                     let rise = x[row] - ambient_rise;
                     f.owned(row, rise, &[(row, 1.0)], conductance)?;
-                    q.add(row, rise, &[(row, 1.0)], capacitance);
+                    q.add(row, rise, &[(row, 1.0)], capacitance)?;
                 }
             }
         }
@@ -556,8 +605,8 @@ impl Kernel for Soi3DeviceKernel {
         let n = d.layout.width;
         if out.current.len() != n
             || out.charge.len() != n
-            || out.conductance.len() != n * n
-            || out.capacitance.len() != n * n
+            || out.conductance.len() != d.conductance.slots()
+            || out.capacitance.len() != d.capacitance.slots()
         {
             return Err(Error::Shape("SOI3 device output"));
         }
@@ -577,13 +626,13 @@ impl Kernel for Soi3DeviceKernel {
         let mut f = Rows {
             values: out.current,
             jacobian: out.conductance,
-            width: n,
+            slots: &d.conductance,
             residual: Some(out.residual.values.iter_mut()),
         };
         let mut q = Rows {
             values: out.charge,
             jacobian: out.capacitance,
-            width: n,
+            slots: &d.capacitance,
             residual: None,
         };
         d.stamp_electrical(&eval, coordinates, &mut f, &mut q)?;
@@ -693,6 +742,8 @@ pub fn soi3_artifacts(
                 multiplier: real(p.parameters(), "m").map_err(|error| domain(&error))?,
                 junction,
                 layout,
+                conductance: SmallSlots::bind(residual.conductance())?,
+                capacitance: SmallSlots::bind(residual.capacitance())?,
                 sign: polarity_sign(model.polarity()),
                 ambient: circuit.temperature_kelvin,
                 gmin,

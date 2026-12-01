@@ -109,6 +109,29 @@ fn compare(actual: f64, expected: f64, floor: f64, label: &str, failures: &mut V
     }
 }
 
+// Every equation, including heat balance, is invariant under a common
+// electrical potential shift. Thermal coordinates are not shifted.
+fn verify_gauge(
+    descriptor: &model_kernel_api::Descriptor,
+    point: &model_kernel_api::Point<'_>,
+    thermal: Option<usize>,
+) -> Result<()> {
+    let residual = &descriptor.residual;
+    for row in 0..descriptor.equations.len() {
+        for (pattern, values) in [
+            (residual.conductance(), &*point.conductance),
+            (residual.capacitance(), &*point.capacitance),
+        ] {
+            let physical = (0..pattern.width())
+                .filter(|&col| Some(col) != thermal)
+                .map(|col| pattern.value(values, row, col))
+                .collect::<Result<Vec<_>>>()?;
+            conserved(&physical);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut failures = Vec::new();
@@ -176,14 +199,22 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                     &mut failures,
                 );
                 compare(
-                    point.conductance[row * width + column],
+                    artifact.descriptor().residual.conductance().value(
+                        point.conductance,
+                        row,
+                        column,
+                    )?,
                     g,
                     1e-15,
                     &format!("{label} G"),
                     &mut failures,
                 );
                 compare(
-                    point.capacitance[row * width + column],
+                    artifact.descriptor().residual.capacitance().value(
+                        point.capacitance,
+                        row,
+                        column,
+                    )?,
                     c,
                     1e-23,
                     &format!("{label} C"),
@@ -191,16 +222,7 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                 );
             }
         }
-        // Every equation, including heat balance, is invariant under a common
-        // electrical potential shift. Thermal coordinates are not shifted.
-        for row in 0..width {
-            conserved(&electrical(
-                &point.conductance[row * width..(row + 1) * width],
-            ));
-            conserved(&electrical(
-                &point.capacitance[row * width..(row + 1) * width],
-            ));
-        }
+        verify_gauge(artifact.descriptor(), &point, thermal)?;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
