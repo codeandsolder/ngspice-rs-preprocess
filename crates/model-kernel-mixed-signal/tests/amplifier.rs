@@ -13,7 +13,7 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-fn rail(compliance_voltage: f64, leakage: f64, limit: Option<CurrentLimit>) -> RailMaterial {
+const fn rail(compliance_voltage: f64, leakage: f64, limit: Option<CurrentLimit>) -> RailMaterial {
     RailMaterial {
         compliance_voltage,
         leakage,
