@@ -208,10 +208,9 @@ pub fn check(solver: &Path, prefix: Option<&str>) -> Result<()> {
     for failure in &failures {
         eprintln!("{failure}");
     }
+    let passed_cases = count - failures.len();
     println!(
-        "QSPICE64 measured physical networks: {}/{} cases passed, {comparisons} comparisons",
-        count - failures.len(),
-        count
+        "QSPICE64 measured physical networks: {passed_cases}/{count} cases passed, {comparisons} comparisons"
     );
     ensure!(
         failures.is_empty(),
