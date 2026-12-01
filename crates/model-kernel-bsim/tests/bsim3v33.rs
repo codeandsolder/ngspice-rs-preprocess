@@ -1,3 +1,6 @@
+#[path = "support/derivatives.rs"]
+mod derivatives;
+
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
     bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
@@ -126,8 +129,14 @@ fn sample(
     Ok(Sample {
         current: out.current.to_vec(),
         charge: out.charge.to_vec(),
-        conductance: out.conductance.to_vec(),
-        capacitance: out.capacitance.to_vec(),
+        conductance: derivatives::dense(
+            artifact.descriptor().residual.conductance(),
+            out.conductance,
+        ),
+        capacitance: derivatives::dense(
+            artifact.descriptor().residual.capacitance(),
+            out.capacitance,
+        ),
     })
 }
 
@@ -365,19 +374,21 @@ fn check_taylor_abi_case(
         .map_err(|error| format!("{context}: {error}"))?;
     assert!(out.guards.records().iter().any(|g| g.site == 18));
     let scalar = sample(artifact, prepared, voltage)?;
+    let g = derivatives::coefficients(
+        artifact.descriptor().residual.conductance(),
+        out.conductance,
+        MAX_ORDER,
+    );
+    let c = derivatives::coefficients(
+        artifact.descriptor().residual.capacitance(),
+        out.capacitance,
+        MAX_ORDER,
+    );
     for (actual, expected, abs) in [
         (&out.current[..width], scalar.current.as_slice(), 1e-17),
         (&out.charge[..width], scalar.charge.as_slice(), 1e-27),
-        (
-            &out.conductance[..width * width],
-            scalar.conductance.as_slice(),
-            1e-14,
-        ),
-        (
-            &out.capacitance[..width * width],
-            scalar.capacitance.as_slice(),
-            1e-25,
-        ),
+        (&g[..width * width], scalar.conductance.as_slice(), 1e-14),
+        (&c[..width * width], scalar.capacitance.as_slice(), 1e-25),
     ] {
         for (&a, &b) in actual.iter().zip(expected) {
             close(context, a, b, 2e-8, abs);
@@ -396,18 +407,8 @@ fn check_taylor_abi_case(
     for (array, expected, stride, abs) in [
         (&*out.current, scalar.current.as_slice(), width, 1e-17),
         (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
-        (
-            &*out.conductance,
-            scalar.conductance.as_slice(),
-            width * width,
-            1e-14,
-        ),
-        (
-            &*out.capacitance,
-            scalar.capacitance.as_slice(),
-            width * width,
-            1e-25,
-        ),
+        (&*g, scalar.conductance.as_slice(), width * width, 1e-14),
+        (&*c, scalar.capacitance.as_slice(), width * width, 1e-25),
     ] {
         for (i, &expected) in expected.iter().enumerate() {
             close(context, reconstruct(array, stride, i), expected, 2e-8, abs);
@@ -421,7 +422,7 @@ fn check_taylor_abi_case(
                 assert_eq!(out.charge[degree * width + row], 0.);
                 let offset = degree * width * width;
                 assert!(
-                    out.capacitance[offset + row * width..offset + (row + 1) * width]
+                    c[offset + row * width..offset + (row + 1) * width]
                         .iter()
                         .all(|v| *v == 0.)
                 );
@@ -541,7 +542,7 @@ fn check_dynamic_germ(
         assert!(out.guards.records().iter().all(|g| g.site < 180));
     }
     check_dynamic_scalar_samples(artifact, prepared, &coefficients, &out, order, label)?;
-    check_dynamic_chain_rule(&coefficients, &out, width, order, label)?;
+    check_dynamic_chain_rule(artifact.descriptor(), &coefficients, &out, order, label)?;
     Ok(partition_branches)
 }
 
@@ -554,6 +555,16 @@ fn check_dynamic_scalar_samples(
     label: &str,
 ) -> TestResult {
     let width = artifact.descriptor().equations.len();
+    let g = derivatives::coefficients(
+        artifact.descriptor().residual.conductance(),
+        out.conductance,
+        order,
+    );
+    let c = derivatives::coefficients(
+        artifact.descriptor().residual.capacitance(),
+        out.capacitance,
+        order,
+    );
     for target in [0., 0.025_f64, 0.0125] {
         let mut t = target;
         // A Taylor expansion is valid only on its executed smooth branch.
@@ -590,18 +601,8 @@ fn check_dynamic_scalar_samples(
         for (kind, (array, expected, stride, abs)) in [
             (&*out.current, scalar.current.as_slice(), width, 1e-17),
             (&*out.charge, scalar.charge.as_slice(), width, 1e-27),
-            (
-                &*out.conductance,
-                scalar.conductance.as_slice(),
-                width * width,
-                1e-14,
-            ),
-            (
-                &*out.capacitance,
-                scalar.capacitance.as_slice(),
-                width * width,
-                1e-25,
-            ),
+            (&*g, scalar.conductance.as_slice(), width * width, 1e-14),
+            (&*c, scalar.capacitance.as_slice(), width * width, 1e-25),
         ]
         .into_iter()
         .enumerate()
@@ -621,16 +622,28 @@ fn check_dynamic_scalar_samples(
 }
 
 fn check_dynamic_chain_rule(
+    descriptor: &model_kernel_api::Descriptor,
     coefficients: &[f64],
     out: &model_kernel_api::taylor::TaylorPoint<'_>,
-    width: usize,
     order: usize,
     label: &str,
 ) -> TestResult {
-    for (residual, jacobian, absolute) in [
-        (&*out.current, &*out.conductance, 1e-16),
-        (&*out.charge, &*out.capacitance, 1e-27),
+    let width = descriptor.equations.len();
+    for (residual, jacobian, pattern, absolute) in [
+        (
+            &*out.current,
+            &*out.conductance,
+            descriptor.residual.conductance(),
+            1e-16,
+        ),
+        (
+            &*out.charge,
+            &*out.capacitance,
+            descriptor.residual.capacitance(),
+            1e-27,
+        ),
     ] {
+        let stride = pattern.slots();
         for degree in 0..order {
             for row in 0..width {
                 let mut expected = 0.;
@@ -638,9 +651,10 @@ fn check_dynamic_chain_rule(
                     let k = degree - j + 1;
                     let scale = f64::from(u32::try_from(k)?);
                     for col in 0..width {
-                        expected = (jacobian[j * width * width + row * width + col]
-                            * coefficients[k * width + col])
-                            .mul_add(scale, expected);
+                        expected =
+                            (pattern.value(&jacobian[j * stride..(j + 1) * stride], row, col)?
+                                * coefficients[k * width + col])
+                                .mul_add(scale, expected);
                     }
                 }
                 let actual =
@@ -768,7 +782,6 @@ fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
                     ChargeRequirement::Dynamic,
                 )?;
                 let prepared = artifact.prepare(&values(&artifact), Temp::uniform(330.))?;
-                let width = artifact.descriptor().equations.len();
                 let state = artifact
                     .metadata(&prepared)?
                     .deficit_row
@@ -786,61 +799,80 @@ fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
                     for value in &mut voltage {
                         *value *= sign;
                     }
-                    let scalar = sample(&artifact, &prepared, &voltage)?;
-                    let mut shifted = voltage.clone();
-                    shifted[state] = f64::mul_add(sign, 2e-6, shifted[state]);
-                    let other = sample(&artifact, &prepared, &shifted)?;
-                    let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
-                    coefficients[..width].copy_from_slice(&voltage);
-                    for degree in 1..=MAX_ORDER {
-                        coefficients[degree * width + state] =
-                            sign * 1e-6 / f64::from(u32::try_from(degree)?);
-                    }
-                    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
-                    let mut out = buffer.point();
-                    artifact.evaluate_taylor(
-                        &prepared,
-                        TaylorInput {
-                            order: MAX_ORDER,
-                            coefficients: &coefficients,
-                        },
-                        &mut out,
-                    )?;
-                    for degree in 1..=MAX_ORDER {
-                        let dz = coefficients[degree * width + state];
-                        for row in 0..width {
-                            close(
-                                "affine state F",
-                                out.current[degree * width + row],
-                                scalar.conductance[row * width + state] * dz,
-                                2e-12,
-                                1e-20,
-                            );
-                            close(
-                                "affine state Q",
-                                out.charge[degree * width + row],
-                                scalar.capacitance[row * width + state] * dz,
-                                2e-12,
-                                1e-28,
-                            );
-                            for col in 0..width {
-                                let index = row * width + col;
-                                let expected = (other.conductance[index]
-                                    - scalar.conductance[index])
-                                    / (sign * 2e-6)
-                                    * dz;
-                                close(
-                                    "affine state G",
-                                    out.conductance[degree * width * width + index],
-                                    expected,
-                                    2e-8,
-                                    1e-16,
-                                );
-                                assert_eq!(out.capacitance[degree * width * width + index], 0.);
-                            }
-                        }
-                    }
+                    check_affine_deficit(&artifact, &prepared, &voltage, state, sign)?;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_affine_deficit(
+    artifact: &Artifact<Bsim3V33Kernel>,
+    prepared: &Prepared<Bsim3V33Kernel>,
+    voltage: &[f64],
+    state: usize,
+    sign: f64,
+) -> TestResult {
+    let width = voltage.len();
+    let scalar = sample(artifact, prepared, voltage)?;
+    let mut shifted = voltage.to_vec();
+    shifted[state] = f64::mul_add(sign, 2e-6, shifted[state]);
+    let other = sample(artifact, prepared, &shifted)?;
+    let mut coefficients = vec![0.; width * (MAX_ORDER + 1)];
+    coefficients[..width].copy_from_slice(voltage);
+    for degree in 1..=MAX_ORDER {
+        coefficients[degree * width + state] = sign * 1e-6 / f64::from(u32::try_from(degree)?);
+    }
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
+    let mut out = buffer.point();
+    artifact.evaluate_taylor(
+        prepared,
+        TaylorInput {
+            order: MAX_ORDER,
+            coefficients: &coefficients,
+        },
+        &mut out,
+    )?;
+    let g = derivatives::coefficients(
+        artifact.descriptor().residual.conductance(),
+        out.conductance,
+        MAX_ORDER,
+    );
+    let c = derivatives::coefficients(
+        artifact.descriptor().residual.capacitance(),
+        out.capacitance,
+        MAX_ORDER,
+    );
+    for degree in 1..=MAX_ORDER {
+        let dz = coefficients[degree * width + state];
+        for row in 0..width {
+            close(
+                "affine state F",
+                out.current[degree * width + row],
+                scalar.conductance[row * width + state] * dz,
+                2e-12,
+                1e-20,
+            );
+            close(
+                "affine state Q",
+                out.charge[degree * width + row],
+                scalar.capacitance[row * width + state] * dz,
+                2e-12,
+                1e-28,
+            );
+            for col in 0..width {
+                let index = row * width + col;
+                let expected =
+                    (other.conductance[index] - scalar.conductance[index]) / (sign * 2e-6) * dz;
+                close(
+                    "affine state G",
+                    g[degree * width * width + index],
+                    expected,
+                    2e-8,
+                    1e-16,
+                );
+                assert_eq!(c[degree * width * width + index], 0.);
             }
         }
     }
@@ -1545,8 +1577,14 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
                 let out = buffer.point();
                 assert_eq!(out.current, expected.current);
                 assert_eq!(out.charge, expected.charge);
-                assert_eq!(out.conductance, expected.conductance);
-                assert_eq!(out.capacitance, expected.capacitance);
+                assert_eq!(
+                    derivatives::dense(model.descriptor().residual.conductance(), out.conductance),
+                    expected.conductance
+                );
+                assert_eq!(
+                    derivatives::dense(model.descriptor().residual.capacitance(), out.capacitance),
+                    expected.capacitance
+                );
             }
         }
     }
@@ -1593,7 +1631,11 @@ fn check_static_bias(
         for row in 0..x.len() {
             close(
                 "static Jacobian",
-                out.conductance[row * x.len() + column],
+                static_model.descriptor().residual.conductance().value(
+                    out.conductance,
+                    row,
+                    column,
+                )?,
                 (p.current[row] - m.current[row]) / (2. * h),
                 2e-5,
                 1e-13,
@@ -1601,10 +1643,10 @@ fn check_static_bias(
         }
     }
     let hot = static_model.prepare(initial, Temp::uniform(360.))?;
-    let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
+    let changed = static_model.evaluate_observed(&hot, &x, &mut buffer.point())?;
     assert_ne!(changed.dc, point.dc);
     assert_eq!(
-        static_model.evaluate_observed(prepared, &x, &mut reference.point())?,
+        static_model.evaluate_observed(prepared, &x, &mut buffer.point())?,
         point
     );
     Ok(())
@@ -1790,6 +1832,8 @@ fn negative_partition_disables_storage_and_noise() -> TestResult {
     assert_eq!(artifact.descriptor().charge, Capability::Unavailable);
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().taylor, TaylorCapability::Unavailable);
+    assert_eq!(artifact.descriptor().residual.capacitance().slots(), 0);
+    assert!(artifact.descriptor().residual.admittance().is_none());
     let prepared = artifact.prepare(&values(&artifact), Temp::uniform(300.15))?;
     let mut buffer = TaylorBuffer::new(artifact.descriptor(), 0)?;
     assert!(matches!(
@@ -2373,9 +2417,13 @@ fn artifact_ac(
     voltage: &[f64],
     omega: f64,
 ) -> TestResult<(Vec<f64>, Vec<f64>)> {
-    let n = voltage.len();
-    let mut real = vec![0.; n * n];
-    let mut imaginary = vec![0.; n * n];
+    let ac = artifact
+        .descriptor()
+        .residual
+        .admittance()
+        .ok_or("AC pattern")?;
+    let mut real = vec![0.; ac.slots()];
+    let mut imaginary = vec![0.; ac.slots()];
     artifact.evaluate_ac(
         candidate,
         voltage,
@@ -2385,7 +2433,10 @@ fn artifact_ac(
             imaginary: &mut imaginary,
         },
     )?;
-    Ok((real, imaginary))
+    Ok((
+        derivatives::dense(ac, &real),
+        derivatives::dense(ac, &imaginary),
+    ))
 }
 
 fn compare_nqs_abi_ac(
@@ -2436,6 +2487,57 @@ fn compare_nqs_abi_ac(
     Ok(())
 }
 
+fn check_structure(
+    descriptor: &model_kernel_api::Descriptor,
+    rows: [usize; 4],
+    state: Option<usize>,
+    eliminate_ac: bool,
+) -> TestResult {
+    let residual = &descriptor.residual;
+    let series = usize::from(rows[0] != 0) + usize::from(rows[2] != 2);
+    assert_eq!(
+        residual.conductance().slots(),
+        if state.is_some() { 24 } else { 12 } + 3 * series
+    );
+    assert_eq!(
+        residual.capacitance().slots(),
+        if state.is_some() { 21 } else { 16 }
+    );
+    let ac = residual.admittance().ok_or("AC pattern")?;
+    assert_eq!(
+        ac.slots(),
+        match state {
+            Some(_) if eliminate_ac => 17,
+            Some(_) => 24,
+            None => 16,
+        } + 3 * series
+    );
+    for outer in [0, 2] {
+        if !rows.contains(&outer) {
+            for col in 0..descriptor.equations.len() {
+                assert!(residual.capacitance().slot(outer, col).is_none());
+                assert!(residual.capacitance().slot(col, outer).is_none());
+            }
+        }
+    }
+    if let Some(state) = state {
+        for row in rows {
+            assert!(residual.capacitance().slot(row, state).is_none());
+            assert!(residual.capacitance().slot(state, row).is_some());
+            assert_eq!(ac.slot(state, row).is_some(), !eliminate_ac);
+            assert_eq!(
+                ac.slot(row, state).is_some(),
+                !eliminate_ac && row != rows[3]
+            );
+        }
+    } else {
+        for col in 0..descriptor.equations.len() {
+            assert!(residual.conductance().slot(rows[1], col).is_none());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn prepared_nqs_modes_have_exact_state_layout_and_frequency_contract() -> TestResult {
     use model_kernel_api::{Binding, EquationKind};
@@ -2463,6 +2565,12 @@ fn prepared_nqs_modes_have_exact_state_layout_and_frequency_contract() -> TestRe
                     ChargeRequirement::Dynamic,
                 )?;
                 let meta = compiled.metadata(&candidate)?;
+                check_structure(
+                    compiled.descriptor(),
+                    meta.intrinsic_rows,
+                    meta.deficit_row,
+                    acnqs == 1,
+                )?;
                 assert_eq!(compiled.descriptor().charge, Capability::Computed);
                 assert_eq!(compiled.ac_capability(), Capability::Computed);
                 assert_eq!(meta.charge_mode.transient_nqs(), nqs == 1);

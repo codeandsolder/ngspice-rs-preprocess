@@ -260,7 +260,11 @@ fn verify_jacobian(
         let lo = sample(artifact, prepared, &lo)?;
         for row in 0..n {
             close(
-                point.conductance[row * n + column],
+                artifact.descriptor().residual.conductance().value(
+                    point.conductance,
+                    row,
+                    column,
+                )?,
                 (hi[row] - lo[row]) / (2. * step),
                 4e-5,
                 5e-13,
@@ -271,7 +275,11 @@ fn verify_jacobian(
             let roundoff =
                 8. * f64::EPSILON * (hi[row + n].abs() + lo[row + n].abs()) / (2. * step);
             close(
-                point.capacitance[row * n + column],
+                artifact.descriptor().residual.capacitance().value(
+                    point.capacitance,
+                    row,
+                    column,
+                )?,
                 (hi[row + n] - lo[row + n]) / (2. * step),
                 4e-5,
                 1e-22 + roundoff,
@@ -303,7 +311,10 @@ fn verify_artifact(
         .iter()
         .map(|p| p.default)
         .collect();
-    let a = artifact.prepare(&initial, 325.15)?;
+    let a = artifact.prepare(
+        &initial,
+        model_kernel_api::TemperatureContext::uniform(325.15),
+    )?;
     let sign = if polarity == MosPolarity::Nmos {
         1.
     } else {
@@ -325,7 +336,10 @@ fn verify_artifact(
         .position(|p| p.name == "w")
         .context("width slot")?;
     edited[width] *= 1.3;
-    let b = artifact.prepare(&edited, 365.15)?;
+    let b = artifact.prepare(
+        &edited,
+        model_kernel_api::TemperatureContext::uniform(365.15),
+    )?;
     let after = sample(&artifact, &b, &voltage)?;
     assert_ne!(before, after);
     // Compare the edited candidate against a freshly prepared physical
@@ -363,7 +377,14 @@ fn verify_artifact(
     assert_eq!(before, sample(&artifact, &a, &voltage)?);
     assert_eq!(
         before,
-        sample(&artifact, &artifact.prepare(&initial, 325.15)?, &voltage)?
+        sample(
+            &artifact,
+            &artifact.prepare(
+                &initial,
+                model_kernel_api::TemperatureContext::uniform(325.15)
+            )?,
+            &voltage
+        )?
     );
     Ok(())
 }
@@ -404,7 +425,10 @@ fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
         .context("nrd slot")?;
     edited[nrd] = 0.;
     assert!(matches!(
-        artifact.prepare(&edited, 325.15),
+        artifact.prepare(
+            &edited,
+            model_kernel_api::TemperatureContext::uniform(325.15)
+        ),
         Err(model_kernel_api::Error::Unsupported(_))
     ));
     Ok(())

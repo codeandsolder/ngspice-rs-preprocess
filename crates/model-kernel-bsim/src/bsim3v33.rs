@@ -27,7 +27,12 @@ use model_kernel_api::{
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
+use super::{
+    Layout, SeriesNodes,
+    noise::emit,
+    structure::{DynamicSlots, bsim3_patterns},
+    taylor::stamp_taylor_output,
+};
 
 /// Physical occurrence inputs and native setup history. Direct inputs
 /// have already resolved geometry; native v3.2 has an explicit setup pass.
@@ -83,6 +88,7 @@ pub struct Bsim3V33Kernel {
     layout: Layout,
     charge_mode: ChargeMode,
     dynamic: bool,
+    slots: DynamicSlots,
 }
 
 /// Temperature- and candidate-specific physical data.
@@ -245,7 +251,13 @@ pub fn artifact_with_policy(
     )
 }
 
-fn residual_layout(layout: Layout, equations: &[Equation], nqs: bool) -> Result<ResidualLayout> {
+fn residual_layout(
+    layout: Layout,
+    equations: &[Equation],
+    nqs: bool,
+    storage: bool,
+    eliminate_ac: bool,
+) -> Result<ResidualLayout> {
     let mut terms = vec![
         Incidence::branch(layout.drain, layout.source),
         Incidence::branch(layout.drain, 3),
@@ -261,7 +273,11 @@ fn residual_layout(layout: Layout, equations: &[Equation], nqs: bool) -> Result<
         ]);
     }
     layout.append_series(&mut terms);
-    ResidualLayout::dense(equations, terms, true)
+    ResidualLayout::new(
+        equations,
+        terms,
+        bsim3_patterns(layout, nqs, storage, eliminate_ac)?,
+    )
 }
 
 fn compile(
@@ -314,7 +330,14 @@ fn compile(
             binding: Binding::Hidden,
         });
     }
-    let residual = residual_layout(layout, &equations, dynamic && charge_mode.transient_nqs())?;
+    let residual = residual_layout(
+        layout,
+        &equations,
+        dynamic && charge_mode.transient_nqs(),
+        charge_mode.available() || dynamic,
+        charge_mode.ac_nqs(),
+    )?;
+    let slots = DynamicSlots::bind(&residual)?;
     let descriptor = Descriptor {
         family: reference.revision().artifact_family().into(),
         fingerprint,
@@ -352,6 +375,7 @@ fn compile(
             layout,
             charge_mode,
             dynamic,
+            slots,
         },
         Bsim3V33Prepared {
             physical: reference,
@@ -511,11 +535,10 @@ impl Kernel for Bsim3V33Kernel {
             }
         };
         let vectors = width * (input.order + 1);
-        let matrices = vectors * width;
         if out.current.len() != vectors
             || out.charge.len() != vectors
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
+            || out.conductance.len() != self.slots.conductance.len() * (input.order + 1)
+            || out.capacitance.len() != self.slots.capacitance.len() * (input.order + 1)
         {
             return Err(Error::Shape("BSIM3 Taylor point"));
         }
@@ -533,8 +556,15 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
-        Ok(())
+        stamp_taylor_output(
+            &self.slots,
+            out,
+            rows,
+            width,
+            input.order,
+            &physical,
+            &series,
+        )
     }
 
     fn evaluate_noise(
@@ -629,7 +659,6 @@ impl ObservedKernel for Bsim3V33Kernel {
     ) -> Result<Self::Observations> {
         let rows = self.rows();
         let voltage = rows.map(|row| coordinates[row]);
-        let width = coordinates.len();
         out.current.fill(0.);
         out.conductance.fill(0.);
         out.residual.electrical();
@@ -648,22 +677,20 @@ impl ObservedKernel for Bsim3V33Kernel {
             out.capacitance.fill(0.);
             let [d, g, s, b] = rows;
             let augmented = [d, g, s, b, deficit];
-            scatter(
+            self.slots.conductance.scatter(
                 out.current,
                 out.conductance,
-                width,
                 augmented,
                 point.current,
                 point.conductance,
-            );
-            scatter(
+            )?;
+            self.slots.capacitance.scatter(
                 out.charge,
                 out.capacitance,
-                width,
                 augmented,
                 point.charge,
                 point.capacitance,
-            );
+            )?;
             observation
         } else {
             let (point, observation) = if self.dynamic {
@@ -685,25 +712,23 @@ impl ObservedKernel for Bsim3V33Kernel {
                         .physical
                         .static_terminal_components(&observation.dc),
                 );
-            scatter(
+            self.slots.conductance.scatter(
                 out.current,
                 out.conductance,
-                width,
                 rows,
                 point.current,
                 point.conductance,
-            );
+            )?;
             if let Some(storage) = point.storage {
                 out.charge.fill(0.);
                 out.capacitance.fill(0.);
-                scatter(
+                self.slots.capacitance.scatter(
                     out.charge,
                     out.capacitance,
-                    width,
                     rows,
                     storage.charge,
                     storage.capacitance,
-                );
+                )?;
             }
             observation
         };
@@ -719,25 +744,16 @@ impl ObservedKernel for Bsim3V33Kernel {
                 out.residual.set(term, current)?;
                 term += 1;
             }
-            branch(out.current, out.conductance, external, inner, current, g);
+            self.slots.conductance.branch(
+                out.current,
+                out.conductance,
+                external,
+                inner,
+                current,
+                g,
+            )?;
         }
         Ok(observation)
-    }
-}
-
-fn scatter<const N: usize>(
-    residual: &mut [f64],
-    matrix: &mut [f64],
-    width: usize,
-    rows: [usize; N],
-    values: [f64; N],
-    derivatives: [[f64; N]; N],
-) {
-    for (i, row) in rows.into_iter().enumerate() {
-        residual[row] = values[i];
-        for (j, column) in rows.into_iter().enumerate() {
-            matrix[row * width + column] = derivatives[i][j];
-        }
     }
 }
 
@@ -759,7 +775,7 @@ impl AcKernel for Bsim3V33Kernel {
     ) -> Result<()> {
         let rows = self.rows();
         let voltage = rows.map(|r| coordinates[r]);
-        let width = coordinates.len();
+        let slots = self.slots.ac()?;
         out.real.fill(0.);
         out.imaginary.fill(0.);
         if let Some(deficit) = self.deficit_row() {
@@ -768,8 +784,13 @@ impl AcKernel for Bsim3V33Kernel {
             if self.charge_mode.ac_nqs() {
                 // The native ACNQS law eliminates the transient state; the
                 // reserved coordinate is pinned at its equilibrium value.
-                out.real[deficit * width + deficit] = prepared.physical.setup().multiplier;
-                self.scatter_ac(prepared, voltage, omega, width, out)?;
+                slots.set(
+                    out.real,
+                    deficit,
+                    deficit,
+                    prepared.physical.setup().multiplier,
+                )?;
+                self.scatter_ac(prepared, voltage, omega, out)?;
             } else {
                 let point = prepared
                     .physical
@@ -779,13 +800,13 @@ impl AcKernel for Bsim3V33Kernel {
                 let augmented = [d, g, s, b, deficit];
                 for (i, row) in augmented.into_iter().enumerate() {
                     for (j, col) in augmented.into_iter().enumerate() {
-                        out.real[row * width + col] = point.conductance[i][j];
-                        out.imaginary[row * width + col] = omega * point.capacitance[i][j];
+                        slots.set(out.real, row, col, point.conductance[i][j])?;
+                        slots.set(out.imaginary, row, col, omega * point.capacitance[i][j])?;
                     }
                 }
             }
         } else {
-            self.scatter_ac(prepared, voltage, omega, width, out)?;
+            self.scatter_ac(prepared, voltage, omega, out)?;
         }
         let setup = prepared.physical.setup();
         for (a, b, g) in [
@@ -795,7 +816,7 @@ impl AcKernel for Bsim3V33Kernel {
             if a != b {
                 let g = g * setup.multiplier;
                 for (row, col, value) in [(a, a, g), (b, b, g), (a, b, -g), (b, a, -g)] {
-                    out.real[row * width + col] += value;
+                    slots.add(out.real, row, col, value)?;
                 }
             }
         }
@@ -809,7 +830,6 @@ impl Bsim3V33Kernel {
         prepared: &Bsim3V33Prepared,
         voltage: [f64; 4],
         omega: f64,
-        width: usize,
         out: &mut AcPoint<'_>,
     ) -> Result<()> {
         let response = prepared
@@ -817,10 +837,11 @@ impl Bsim3V33Kernel {
             .ac_admittance(voltage, omega, prepared.gmin)
             .map_err(|error| physical_error(&error))?;
         let rows = self.rows();
+        let slots = self.slots.ac()?;
         for (i, row) in rows.into_iter().enumerate() {
             for (j, col) in rows.into_iter().enumerate() {
-                out.real[row * width + col] = response.real[i][j];
-                out.imaginary[row * width + col] = response.imaginary[i][j];
+                slots.set(out.real, row, col, response.real[i][j])?;
+                slots.set(out.imaginary, row, col, response.imaginary[i][j])?;
             }
         }
         Ok(())

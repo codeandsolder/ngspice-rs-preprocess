@@ -343,20 +343,6 @@ pub fn legacy_bsim_artifact(
     )
 }
 
-/// Conservative two-terminal branch contribution (current or stored charge).
-fn branch(rows: &mut [f64], jacobian: &mut [f64], a: usize, b: usize, value: f64, derivative: f64) {
-    if a == b {
-        return;
-    }
-    let width = rows.len();
-    rows[a] += value;
-    rows[b] -= value;
-    jacobian[a * width + a] += derivative;
-    jacobian[b * width + b] += derivative;
-    jacobian[a * width + b] -= derivative;
-    jacobian[b * width + a] -= derivative;
-}
-
 fn gradient(
     slots: &Slots,
     matrix: &mut [f64],
