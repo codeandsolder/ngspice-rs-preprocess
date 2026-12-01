@@ -84,3 +84,35 @@ The generated manifest contains 56 minimal selector admission cases
 terminal currents from the vendor executable before making selector
 qualification decisions. AC probes excite each terminal separately at
 two drawn geometries. The source temperature sweep is 27 and 77 °C.
+
+## Independent PSpice Lite 17.2 evidence
+
+The checked-in fixture `crates/model-normalize-ngspice/tests/fixtures/pspice-bsim3/lite-17.2.json`
+contains the printed numerical tables and diagnostic outcomes from the
+independently authored decks run with Cadence PSpice Lite 17.2.0
+(March 2016), NUMDGT=8. It contains 92 cases: 68 successful simulations,
+24 license-restricted cases, 2,008 numeric rows before exact table
+deduplication and 22 unique table sets. Current signs are those of the
+terminal voltage sources.
+
+All 14 tested level-6 version spellings (including omission) give identical
+printed DC curves within each polarity. Level 7 with omitted VERSION and
+explicit 3.1 gives identical DC, complex AC and transient tables across
+all 18 matched case pairs (plus the two paired DC sweeps).
+Every remaining level-7 selector triggers ORPSIM-15669 (the licensed
+edition is required for BSIM3.2). This confirms the older model selection
+but does not distinguish newer patch implementations. In particular,
+a printed VERSION field or a common license diagnostic is not evidence
+of an exact physical release. The v3.1 tables are useful for #119.
+
+Capture the results after running the generated decks in distinct
+directories named by deck stem, with the simulator output as probe.out:
+
+```sh
+uv run --no-project python crates/model-normalize-ngspice/tools/capture_pspice_bsim3_witnesses.py /external/research/directory/manifest.json /external/runs /external/fixture.json
+```
+
+The parser preserves the printed numeric strings, temperature, table
+column identity, warnings and errors. It requires the expected row count
+and completed simulation marker for successful cases and rejects partial
+numerical results accompanied by errors.
