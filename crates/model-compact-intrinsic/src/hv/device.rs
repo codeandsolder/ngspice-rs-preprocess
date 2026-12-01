@@ -1,0 +1,625 @@
+//! Physical HiSIM-HV residual and charge assembly, independent of solver history.
+use super::{
+    HiSimHvChannelTerminalCharges, HiSimHvChargeNetwork, HiSimHvDrainBias, HiSimHvDrainCurrent,
+    HiSimHvDrainOverlap, HiSimHvDriftBias, HiSimHvElectricalGradient, HiSimHvExplicitSeriesBias,
+    HiSimHvExternalBias, HiSimHvGateBodyConductances, HiSimHvImpactPoint, HiSimHvIntrinsicBias,
+    HiSimHvJunctionBias, HiSimHvJunctionCharge, HiSimHvJunctionCurrent, HiSimHvLeakagePoint,
+    HiSimHvNode as Node, HiSimHvNqsEquilibrium, HiSimHvNqsState, HiSimHvOptionalTerminal,
+    HiSimHvTopology, PreparedHiSimHvDepletionChannel, PreparedHiSimHvDrift,
+    PreparedHiSimHvExplicitSeries, PreparedHiSimHvInstance, PreparedHiSimHvModel,
+    PreparedHiSimHvNormalChannel, PreparedHiSimHvTransport, evaluate_hisim_hv_generated_heat,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_drift, prepare_hisim_hv_explicit_series,
+    prepare_hisim_hv_gate_body, prepare_hisim_hv_junction_charges,
+    prepare_hisim_hv_junction_diodes, prepare_hisim_hv_normal_channel, prepare_hisim_hv_topology,
+    prepare_hisim_hv_transport, topology::model_integer,
+};
+use crate::{ModelError, ModelVariant, MosPolarity, differential::Differential};
+use std::sync::Arc;
+
+mod coordinates;
+use coordinates::{Coordinates, Layout, pullback};
+
+/// Maximum independent local coordinates: six external and nine hidden.
+pub const HISIM_HV_MAX_COORDINATES: usize = 15;
+type Jet = Differential<HISIM_HV_MAX_COORDINATES>;
+
+/// One generalized physical equation: F + dQ/dt = 0.
+///
+/// Gradients are in the prepared device's node order. Electrical rows use
+/// A/C, thermal rows W/J, and internal charge rows A/C. Unused gradient
+/// entries are zero; only the active prefix is part of the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HiSimHvDeviceRow {
+    pub residual: Jet,
+    pub storage: Jet,
+}
+
+/// One complete, allocation-free local trial evaluation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiSimHvDevicePoint {
+    rows: [HiSimHvDeviceRow; HISIM_HV_MAX_COORDINATES],
+    count: usize,
+    /// Native source-referred series-noise spectra in physical D/S order.
+    pub series_noise_a2_per_hz: [f64; 2],
+}
+
+impl HiSimHvDevicePoint {
+    /// Residual/storage rows in the same order as the prepared node list.
+    #[must_use = "rows are the physical local equations"]
+    pub fn rows(&self) -> &[HiSimHvDeviceRow] {
+        &self.rows[..self.count]
+    }
+}
+
+#[derive(Debug)]
+enum Channel {
+    Enhancement(Box<PreparedHiSimHvNormalChannel>),
+    Depletion(Box<PreparedHiSimHvDepletionChannel>),
+}
+
+struct ChannelPoint {
+    current: HiSimHvDrainCurrent,
+    impact: HiSimHvImpactPoint,
+    leakage: HiSimHvLeakagePoint,
+    charges: HiSimHvChargeNetwork,
+    overlap: HiSimHvDrainOverlap,
+    nqs: Option<HiSimHvNqsEquilibrium>,
+}
+
+impl Channel {
+    fn evaluate(
+        &self,
+        c: &Coordinates,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<ChannelPoint, ModelError> {
+        let intrinsic = c.intrinsic_bias();
+        let external = c.external_bias();
+        let drop = c.drain_drop.value;
+        match self {
+            Self::Enhancement(prepared) => {
+                let p = prepared
+                    .evaluate_with_parasitics(intrinsic, external, drop, c.reversed, transport)?;
+                Ok(ChannelPoint {
+                    current: p.channel.access.current,
+                    impact: p.impact,
+                    leakage: p.leakage,
+                    charges: if p.nqs.is_some() {
+                        p.parasitic_charges
+                    } else {
+                        p.quasistatic_charge_network()?
+                    },
+                    overlap: p.physical_drain_overlap,
+                    nqs: p.nqs,
+                })
+            }
+            Self::Depletion(prepared) => {
+                let p = prepared
+                    .evaluate_with_parasitics(intrinsic, external, drop, c.reversed, transport)?;
+                Ok(ChannelPoint {
+                    current: p.channel.access.current,
+                    impact: p.impact,
+                    leakage: p.leakage,
+                    charges: if p.nqs.is_some() {
+                        p.parasitic_charges
+                    } else {
+                        p.quasistatic_charge_network()?
+                    },
+                    overlap: p.physical_drain_overlap,
+                    nqs: p.nqs,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Series {
+    None,
+    Conventional(PreparedHiSimHvExplicitSeries),
+    Drift(PreparedHiSimHvDrift),
+    /// CORDRIFT allocated primes before binning, but binned NOVER is zero.
+    /// Native CORSRD is reset, drift is disabled, and load uses RES_MIN.
+    InactiveDrift,
+}
+
+#[derive(Debug)]
+pub struct PreparedHiSimHvDevice {
+    model: Arc<PreparedHiSimHvModel>,
+    instance: PreparedHiSimHvInstance,
+    topology: HiSimHvTopology,
+    layout: Layout,
+    channel: Channel,
+    series: Series,
+    gate_body: HiSimHvGateBodyConductances,
+    polarity: f64,
+}
+
+impl PreparedHiSimHvDevice {
+    /// Active independent coordinates, external positions first.
+    ///
+    /// Temperature is local rise in kelvin (not absolute); NQS coordinates
+    /// are native polarity-normalized signed charge in coulombs.
+    #[must_use = "node order defines trial coordinates and result rows"]
+    pub fn nodes(&self) -> &[Node] {
+        self.layout.nodes()
+    }
+
+    /// The resolved source topology, including aliases and supplied ground.
+    #[must_use = "topology distinguishes aliases and independent states"]
+    pub const fn topology(&self) -> HiSimHvTopology {
+        self.topology
+    }
+}
+
+/// Bind the native physical device to an already prepared ordered occurrence.
+/// # Errors
+/// Invalid context, node combination or constitutive preparation.
+pub fn prepare_hisim_hv_device(
+    model: Arc<PreparedHiSimHvModel>,
+    instance: PreparedHiSimHvInstance,
+    fifth: HiSimHvOptionalTerminal,
+    sixth: HiSimHvOptionalTerminal,
+) -> Result<PreparedHiSimHvDevice, ModelError> {
+    let topology = prepare_hisim_hv_topology(&model, &instance, fifth, sixth)?;
+    let layout = Layout::new(topology, fifth, sixth);
+    let depletion =
+        model.variant() == ModelVariant::HiSimHv2 && model_integer(&model, "codep")? != 0;
+    let channel = if depletion {
+        Channel::Depletion(Box::new(prepare_hisim_hv_depletion_channel(
+            &model, &instance,
+        )?))
+    } else {
+        Channel::Enhancement(Box::new(prepare_hisim_hv_normal_channel(
+            &model, &instance,
+        )?))
+    };
+    let series = if let Some(drift) = prepare_hisim_hv_drift(&model, &instance)? {
+        Series::Drift(drift)
+    } else if let Some(conventional) = prepare_hisim_hv_explicit_series(&model, &instance)? {
+        Series::Conventional(conventional)
+    } else if model.variant() == ModelVariant::HiSimHv2 && model_integer(&model, "cordrift")? == 1 {
+        Series::InactiveDrift
+    } else {
+        Series::None
+    };
+    let gate_body = prepare_hisim_hv_gate_body(&model, &instance)?;
+    let polarity = if model.polarity() == MosPolarity::Nmos {
+        1.
+    } else {
+        -1.
+    };
+    Ok(PreparedHiSimHvDevice {
+        model,
+        instance,
+        topology,
+        layout,
+        channel,
+        series,
+        gate_body,
+        polarity,
+    })
+}
+
+struct Stamp<'a> {
+    layout: &'a Layout,
+    point: HiSimHvDevicePoint,
+}
+
+impl<'a> Stamp<'a> {
+    const fn new(layout: &'a Layout) -> Self {
+        Self {
+            layout,
+            point: HiSimHvDevicePoint {
+                rows: [HiSimHvDeviceRow {
+                    residual: Jet::constant(0.),
+                    storage: Jet::constant(0.),
+                }; HISIM_HV_MAX_COORDINATES],
+                count: layout.count,
+                series_noise_a2_per_hz: [0.; 2],
+            },
+        }
+    }
+
+    fn row(&mut self, node: Node, residual: Jet, storage: Jet) {
+        if let Some(index) = self.layout.index(node) {
+            let row = &mut self.point.rows[index];
+            row.residual = row.residual + residual;
+            row.storage = row.storage + storage;
+        }
+    }
+
+    fn pair(&mut self, first: Node, second: Node, residual: Jet, storage: Jet) {
+        if first != second {
+            self.row(first, residual, storage);
+            self.row(second, -residual, -storage);
+        }
+    }
+
+    fn current(&mut self, first: Node, second: Node, current: Jet) {
+        self.pair(first, second, current, Jet::constant(0.));
+    }
+
+    fn charge(&mut self, first: Node, second: Node, charge: Jet) {
+        self.pair(first, second, Jet::constant(0.), charge);
+    }
+
+    fn charges(
+        &mut self,
+        nodes: [Node; 4],
+        charges: HiSimHvChannelTerminalCharges,
+        coords: &[Jet; 4],
+        polarity: f64,
+    ) {
+        // The source is the conservative remainder, not an independent charge.
+        let [gate, drain, source, body] = nodes;
+        for (node, charge) in [
+            (gate, charges.gate),
+            (drain, charges.drain),
+            (body, charges.bulk),
+        ] {
+            self.charge(node, source, polarity * pullback(charge, coords));
+        }
+    }
+
+    fn finish(self) -> Result<HiSimHvDevicePoint, ModelError> {
+        for row in self.point.rows() {
+            row.residual.checked("HiSIM-HV assembled residual")?;
+            row.storage.checked("HiSIM-HV assembled storage")?;
+        }
+        Ok(self.point)
+    }
+}
+
+const fn current_jet(current: HiSimHvDrainCurrent) -> Differential<7> {
+    let g = current.electrical_derivative_a_per_v;
+    Differential {
+        value: current.current_a,
+        gradient: [
+            g.inner_vgs,
+            g.inner_vds,
+            g.inner_vbs,
+            current.temperature_derivative_a_per_kelvin,
+            g.outer_vgs,
+            g.outer_vds,
+            g.outer_vbs,
+        ],
+    }
+}
+
+const fn drain_current(jet: Differential<7>) -> HiSimHvDrainCurrent {
+    let [g, d, b, t, ge, de, be] = jet.gradient;
+    HiSimHvDrainCurrent {
+        current_a: jet.value,
+        electrical_derivative_a_per_v: HiSimHvElectricalGradient {
+            inner_vgs: g,
+            inner_vds: d,
+            inner_vbs: b,
+            outer_vgs: ge,
+            outer_vds: de,
+            outer_vbs: be,
+        },
+        temperature_derivative_a_per_kelvin: t,
+    }
+}
+
+impl PreparedHiSimHvDevice {
+    fn stamp_channel(
+        &self,
+        stamp: &mut Stamp<'_>,
+        c: &Coordinates,
+        p: &ChannelPoint,
+    ) -> HiSimHvDrainCurrent {
+        let [g, d, s, b] = c.inner_nodes;
+        let [_, de, se, _] = c.outer_nodes;
+        let impact = c.impact();
+        let channel = c.channel();
+        let mut current = current_jet(p.current);
+        let feedback = p.impact.bulk_feedback_current_a;
+        let hv1 = self.model.variant() == ModelVariant::HiSimHv1;
+        if hv1 {
+            let [g, d, b, t, ge, de, be, _] = feedback.gradient;
+            current = current
+                + Differential {
+                    value: feedback.value,
+                    gradient: [g, d, b, t, ge, de, be],
+                };
+        } else {
+            stamp.current(de, se, self.polarity * pullback(feedback, &impact));
+        }
+        stamp.current(d, s, self.polarity * pullback(current, &channel));
+        stamp.current(
+            d,
+            b,
+            self.polarity * pullback(p.impact.channel_current_a, &impact),
+        );
+        stamp.current(
+            if hv1 { d } else { de },
+            b,
+            self.polarity * pullback(p.impact.drift_current_a, &impact),
+        );
+        for (first, second, leakage) in [
+            (g, d, p.leakage.gate_to_drain),
+            (g, s, p.leakage.gate_to_source),
+            (g, b, p.leakage.gate_to_body),
+            (d, b, p.leakage.drain_to_body),
+            (s, b, p.leakage.source_to_body),
+        ] {
+            stamp.current(first, second, self.polarity * pullback(leakage, &c.inner));
+        }
+        drain_current(current)
+    }
+
+    fn stamp_charges(
+        &self,
+        stamp: &mut Stamp<'_>,
+        c: &Coordinates,
+        p: &ChannelPoint,
+    ) -> Result<(), ModelError> {
+        stamp.charges(c.inner_nodes, p.charges.intrinsic, &c.inner, self.polarity);
+        stamp.charges(c.outer_nodes, p.charges.external, &c.outer, self.polarity);
+        let [g, d, s, _] = c.outer_nodes;
+        stamp.charge(
+            g,
+            d,
+            self.polarity * pullback(p.charges.gate_drain_prime, &c.outer),
+        );
+        stamp.charge(
+            g,
+            s,
+            self.polarity * pullback(p.charges.gate_source_prime, &c.outer),
+        );
+        if let Some(nqs) = p.nqs {
+            let q = nqs.evaluate(HiSimHvNqsState {
+                inversion_charge_c: c.qi.value,
+                bulk_charge_c: c.qb.value,
+            })?;
+            let [g, d, s, b] = c.inner_nodes;
+            let coords = c.nqs();
+            // Partition the inversion charge between D/S and connect the
+            // bulk state directly to gate. This avoids numerical cancellation
+            // of a bulk-state perturbation in the source storage row.
+            for (node, charge) in [
+                (d, q.drain_charge_c),
+                (s, q.source_charge_c),
+                (b, q.body_charge_c),
+            ] {
+                stamp.charge(node, g, self.polarity * pullback(charge, &coords));
+            }
+            stamp.row(
+                Node::InversionCharge,
+                pullback(q.inversion_residual_a, &coords),
+                c.qi,
+            );
+            stamp.row(Node::BulkCharge, pullback(q.bulk_residual_a, &coords), c.qb);
+        }
+        Ok(())
+    }
+
+    fn stamp_series(
+        &self,
+        stamp: &mut Stamp<'_>,
+        c: &Coordinates,
+        p: &ChannelPoint,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<(), ModelError> {
+        let mut currents = [Jet::constant(0.); 2];
+        let mut noise = [0.; 2];
+        match &self.series {
+            Series::None => {}
+            Series::InactiveDrift => {
+                currents = [c.drain_drop / 1e-4, c.source_drop / 1e-4];
+            }
+            Series::Conventional(series) => {
+                let bias = HiSimHvExplicitSeriesBias {
+                    gate_source: c.physical_outer[0].value,
+                    drain_source: c.physical_outer[1].value,
+                    body_source: c.physical_outer[2].value,
+                    drain_drop: c.drain_drop.value,
+                    source_drop: c.source_drop.value,
+                    substrate_voltage: c.substrate.map(|v| v.value),
+                };
+                let point = series.evaluate(bias, &transport.temperature)?;
+                for (i, branch) in [point.drain, point.source].into_iter().enumerate() {
+                    if let Some(branch) = branch {
+                        currents[i] = pullback(branch.current_a, &c.explicit_series());
+                        noise[i] = branch.noise_a2_per_hz;
+                    }
+                }
+            }
+            Series::Drift(series) => {
+                let point = series.evaluate(
+                    HiSimHvDriftBias {
+                        intrinsic: c.intrinsic_bias(),
+                        external: c.external_bias(),
+                        reversed: c.reversed,
+                        drain_drop_v: c.drain_drop.value,
+                        source_drop_v: c.source_drop.value,
+                        substrate_voltage_v: c.substrate.map(|v| v.value),
+                    },
+                    p.overlap,
+                    &transport.temperature,
+                )?;
+                let coords = c.drift();
+                currents = [
+                    pullback(point.drain_current_a, &coords),
+                    pullback(point.source_current_a, &coords),
+                ];
+                noise = [point.drain_noise_a2_per_hz, point.source_noise_a2_per_hz];
+            }
+        }
+        for (i, (external, prime)) in [
+            (Node::External(0), self.topology.drain_prime),
+            (Node::External(2), self.topology.source_prime),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if external != prime {
+                stamp.current(external, prime, self.polarity * currents[i]);
+                stamp.point.series_noise_a2_per_hz[i] = noise[i];
+            }
+        }
+        Ok(())
+    }
+
+    fn stamp_junctions(
+        &self,
+        stamp: &mut Stamp<'_>,
+        c: &Coordinates,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<(), ModelError> {
+        let bias = HiSimHvJunctionBias {
+            bulk_source_v: c.junction[1].value,
+            bulk_drain_v: c.junction[0].value,
+        };
+        let currents = prepare_hisim_hv_junction_diodes(&self.model, &self.instance, transport)?
+            .evaluate(bias)?;
+        let charges = prepare_hisim_hv_junction_charges(&self.model, &self.instance, transport)?
+            .evaluate(bias)?;
+        for (i, (body, terminal, current, charge)) in [
+            (
+                self.topology.drain_body,
+                Node::External(0),
+                currents.bulk_drain,
+                charges.bulk_drain,
+            ),
+            (
+                self.topology.source_body,
+                Node::External(2),
+                currents.bulk_source,
+                charges.bulk_source,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            stamp.pair(
+                body,
+                terminal,
+                self.polarity * junction_current(current, c.junction[i], c.temperature),
+                self.polarity * junction_charge(charge, c.junction[i], c.temperature),
+            );
+        }
+        Ok(())
+    }
+
+    fn stamp_gate_body(&self, stamp: &mut Stamp<'_>, c: &Coordinates) {
+        let t = self.topology;
+        if let Some(gate) = self.gate_body.gate_siemens {
+            stamp.current(Node::External(1), t.gate_prime, gate * c.gate_drop);
+        }
+        if let Some(body) = self.gate_body.body {
+            for ((target, conductance), drop) in [
+                (Node::External(3), body.contact),
+                (t.drain_body, body.drain),
+                (t.source_body, body.source),
+            ]
+            .into_iter()
+            .zip(c.body_drop)
+            {
+                stamp.current(t.body_prime, target, conductance * drop);
+            }
+        }
+    }
+
+    fn stamp_heat(
+        &self,
+        stamp: &mut Stamp<'_>,
+        c: &Coordinates,
+        current: HiSimHvDrainCurrent,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<(), ModelError> {
+        if let Some(node) = self.topology.temperature {
+            let heat = evaluate_hisim_hv_generated_heat(
+                transport,
+                HiSimHvDrainBias {
+                    inner_vds_v: c.inner[1].value,
+                    outer_vds_v: c.outer[1].value,
+                },
+                current,
+            )?
+            .ok_or(ModelError::MismatchedPreparedContext)?;
+            let thermal = transport
+                .thermal_branch
+                .ok_or(ModelError::MismatchedPreparedContext)?;
+            let p = heat.generated_power_electrical_derivative_w_per_v;
+            let power = drain_current_jet(
+                heat.generated_power_w,
+                p,
+                heat.generated_power_temperature_derivative_w_per_kelvin,
+            );
+            let residual =
+                thermal.conductance_w_per_kelvin * c.temperature - pullback(power, &c.channel());
+            stamp.row(
+                node,
+                residual,
+                thermal.heat_capacity_j_per_kelvin * c.temperature,
+            );
+        }
+        Ok(())
+    }
+
+    /// Evaluate physical residuals, charges, and analytic Jacobians.
+    ///
+    /// Trial electrical voltages are unnormalized. Circuit temperature is
+    /// ambient kelvin; the thermal coordinate is temperature rise. Solver
+    /// gmin, limiting, integration, and accepted history remain external.
+    /// # Errors
+    /// Invalid coordinate shape or nonphysical trial.
+    pub fn evaluate(
+        &self,
+        coordinates: &[f64],
+        circuit_temperature_kelvin: f64,
+    ) -> Result<HiSimHvDevicePoint, ModelError> {
+        let c = Coordinates::new(&self.layout, self.topology, self.polarity, coordinates)?;
+        let transport = prepare_hisim_hv_transport(
+            &self.model,
+            &self.instance,
+            circuit_temperature_kelvin,
+            c.temperature.value,
+        )?;
+        let channel = self.channel.evaluate(&c, &transport)?;
+        let mut stamp = Stamp::new(&self.layout);
+        let current = self.stamp_channel(&mut stamp, &c, &channel);
+        self.stamp_charges(&mut stamp, &c, &channel)?;
+        self.stamp_series(&mut stamp, &c, &channel, &transport)?;
+        self.stamp_junctions(&mut stamp, &c, &transport)?;
+        self.stamp_gate_body(&mut stamp, &c);
+        self.stamp_heat(&mut stamp, &c, current, &transport)?;
+        stamp.finish()
+    }
+}
+
+const fn drain_current_jet(value: f64, g: HiSimHvElectricalGradient, t: f64) -> Differential<7> {
+    current_jet(HiSimHvDrainCurrent {
+        current_a: value,
+        electrical_derivative_a_per_v: g,
+        temperature_derivative_a_per_kelvin: t,
+    })
+}
+
+fn junction_current(current: HiSimHvJunctionCurrent, voltage: Jet, temperature: Jet) -> Jet {
+    pullback(
+        Differential {
+            value: current.current_a,
+            gradient: [
+                current.conductance_siemens,
+                current.temperature_derivative_a_per_kelvin,
+            ],
+        },
+        &[voltage, temperature],
+    )
+}
+
+fn junction_charge(charge: HiSimHvJunctionCharge, voltage: Jet, temperature: Jet) -> Jet {
+    pullback(
+        Differential {
+            value: charge.charge_coulomb,
+            gradient: [
+                charge.capacitance_farad,
+                charge.charge_temperature_derivative_coulomb_per_kelvin,
+            ],
+        },
+        &[voltage, temperature],
+    )
+}

@@ -14,6 +14,7 @@ mod depletion_channel;
 mod depletion_drain;
 mod depletion_surface;
 mod depletion_transport;
+mod device;
 mod drain_smoothing;
 mod drift;
 mod edge_tunneling;
@@ -91,6 +92,10 @@ pub use depletion_surface::{
 pub use depletion_transport::{
     HiSimHvDepletionCarrierMobility, HiSimHvDepletionChannelCoefficients,
     HiSimHvDepletionChannelInputs, HiSimHvDepletionChannelPoint,
+};
+pub use device::{
+    HISIM_HV_MAX_COORDINATES, HiSimHvDevicePoint, HiSimHvDeviceRow, PreparedHiSimHvDevice,
+    prepare_hisim_hv_device,
 };
 pub use drain_smoothing::{
     HiSimHvDrainSmoothingInputs, HiSimHvDrainSmoothingPoint, evaluate_hisim_hv_drain_smoothing,

@@ -1217,7 +1217,17 @@ model-level load gating and the positive-resistance threshold, geometry,
 multiplicity, and GBMIN laws. They are qualified by 512 native circuit
 operating points (2,048 branch-current comparisons), including low-resistance
 conductance floors. The native noise routines omit separate gate/body
-resistor noise. Full device equation and electrothermal assembly remain work.
+resistor noise. The prepared physical device now assembles F/Q rows and
+analytic Jacobians in an allocation-free, topology-resolved node order,
+including channel/impact/leakage, drain/source resistance, junctions,
+gate/body resistance, separate intrinsic/external charge, NQS, and heat
+balance. All 928 native DC operating points and 11,872 independent
+full-coordinate finite differences pass, including reversed PMOS, drift,
+ground-referenced thermal and NQS charge states, and CORDRIFT disabled
+after NOVER binning. The largest equilibrium state-charge discrepancy is
+3.36e-26 C (within the existing channel-charge tolerance). Full multiport AC
+qualification, source-referred noise assembly and the artifact boundary
+remain work.
 
 ## Reference test coverage
 
