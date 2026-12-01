@@ -193,20 +193,10 @@ impl Bsim4InstanceDefaults<'_> {
 
     pub(crate) fn native_layout(&self, width: f64, fingers: f64) -> Result<Bsim4NativeLayout> {
         let model = self.model();
-        let geometry_mode = match self.required("geomod")? {
-            v @ (0. | 1. | 2. | 3. | 4. | 5. | 6. | 7. | 8. | 9. | 10.) => {
-                // All values above are exact integers in the u8 range.
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "the selector is matched against the complete nonnegative integer domain"
-                )]
-                {
-                    v as u8
-                }
-            }
-            _ => return Err(ModelError::InvalidPhysicalParameter("GEOMOD")),
-        };
+        let geomod = self.required("geomod")?;
+        let geometry_mode = (0..=10u8)
+            .find(|&value| f64::from(value) == geomod)
+            .ok_or(ModelError::InvalidPhysicalParameter("GEOMOD"))?;
         let perimeter_mode = match model.required("permod")? {
             0. => Bsim4PerimeterMode::SidewallOnly,
             1. => Bsim4PerimeterMode::IncludesGateEdge,
