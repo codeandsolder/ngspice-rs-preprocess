@@ -946,6 +946,7 @@ impl<'a, 'd> Binder<'a, 'd> {
                 self.source,
                 &self.source.scopes[scope].ports,
                 &actual_nodes,
+                instance.0,
                 self.contexts[line].language,
                 self.budget,
             )?;
@@ -1126,11 +1127,23 @@ impl<'a, 'd> Binder<'a, 'd> {
             return names.calls(text);
         }
         if let Some(transfer) = self.bind_transfer(line, names, multiplier)? {
+            if !self.digital.is_empty() {
+                self.digital_topology
+                    .observe_analog(self.source, &transfer, None, self.budget)?;
+            }
             return Ok(transfer);
         }
         self.bind_waveform(line, names)?;
         let context = self.contexts[line];
         let bound = self.model_reference(owner, text, context.language)?;
+        if !self.digital.is_empty() {
+            self.digital_topology.observe_analog(
+                self.source,
+                &bound.text,
+                bound.value_start,
+                self.budget,
+            )?;
+        }
         let bound = bound.bind(context, names, self.limit, self.budget)?;
         multiplier_card(&bound, multiplier)
     }
@@ -1229,9 +1242,13 @@ impl<'a, 'd> Binder<'a, 'd> {
             ModelBindingKind::PreparedBsim4 => bsim4.models.contains_key(&binding.alias),
             _ => true,
         });
+        let analog = self.digital_topology.analog(self.source, self.budget)?;
+        let event_graph = digital::graph::Graph::build(&digital, &analog, self.budget)?;
         Ok(BoundRows {
             rows: result,
             digital,
+            analog,
+            event_graph,
             waveforms: self.bound_waveforms,
             bsim3,
             bsim4,
@@ -1283,6 +1300,8 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
 
 struct BoundRows<'a> {
     digital: Vec<digital::Occurrence<'a>>,
+    analog: BTreeSet<digital::Connection>,
+    event_graph: digital::graph::Graph,
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
     bsim3: HspiceMosDeck,
@@ -1292,6 +1311,8 @@ struct BoundRows<'a> {
 
 pub(super) struct BoundExpansion<'a> {
     pub digital: Vec<digital::Occurrence<'a>>,
+    pub analog: BTreeSet<digital::Connection>,
+    pub event_graph: digital::graph::Graph,
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
@@ -1452,6 +1473,8 @@ fn project_bound_rows<'a>(
     }
     Ok(BoundExpansion {
         digital: bound.digital,
+        analog: bound.analog,
+        event_graph: bound.event_graph,
         bytes: output,
         origins: mapped,
         dialects,

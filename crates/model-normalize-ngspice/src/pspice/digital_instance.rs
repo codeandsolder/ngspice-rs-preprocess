@@ -289,7 +289,7 @@ impl Primitive {
 struct PinGroup(PinRole, usize);
 
 /// Source electrical or digital port role.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PinRole {
     /// Digital supply.

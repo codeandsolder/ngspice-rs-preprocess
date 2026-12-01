@@ -8,7 +8,7 @@ use model_normalize_ngspice::{
         digital_instance::PinRole,
         digital_options::DigitalOptions,
         digital_source::{BoundDigital, DigitalDeclaration, Location},
-        nodes::{NodeKind, NodeReference},
+        nodes::{NodeKind, NodeReference, analog_node_operands},
     },
 };
 use model_preprocess_command::{Resource, WorkBudget};
@@ -51,20 +51,26 @@ pub(in crate::dialect::hspice) struct BoundPin {
 
 #[derive(Default)]
 struct Frame {
-    id: usize,
     ports: BTreeMap<String, Connection>,
+    children: BTreeMap<String, usize>,
 }
 
 pub(super) struct Topology {
     frames: Vec<Frame>,
+    active: Vec<usize>,
+    probes: Vec<(usize, String)>,
     serial: usize,
+    analog: BTreeSet<Connection>,
 }
 
 impl Default for Topology {
     fn default() -> Self {
         Self {
             frames: vec![Frame::default()],
+            active: vec![0],
+            probes: Vec::new(),
             serial: 0,
+            analog: BTreeSet::new(),
         }
     }
 }
@@ -79,23 +85,44 @@ impl Topology {
         Ok(self.serial)
     }
 
-    fn named(&self, source: &ModelLibrary, name: &str) -> Result<Connection> {
-        let frame = self
-            .frames
+    fn current(&self) -> Result<usize> {
+        self.active
             .last()
-            .context("missing electrical occurrence frame")?;
+            .copied()
+            .context("missing electrical occurrence frame")
+    }
+
+    fn named_at(&self, source: &ModelLibrary, frame: usize, name: &str) -> Connection {
         let name = name.to_ascii_lowercase();
         let name = if name == "gnd" { "0".to_owned() } else { name };
-        Ok(if source.is_global_node(&name) || frame.id == 0 {
+        if source.is_global_node(&name) || frame == 0 {
             Connection::Electrical(Node::Global(name))
-        } else if let Some(connection) = frame.ports.get(&name) {
+        } else if let Some(connection) = self.frames[frame].ports.get(&name) {
             connection.clone()
         } else {
-            Connection::Electrical(Node::Local {
-                frame: frame.id,
-                name,
-            })
-        })
+            Connection::Electrical(Node::Local { frame, name })
+        }
+    }
+
+    fn named(&self, source: &ModelLibrary, name: &str) -> Result<Connection> {
+        Ok(self.named_at(source, self.current()?, name))
+    }
+
+    fn probe(&self, source: &ModelLibrary, owner: usize, name: &str) -> Connection {
+        // Explicit global names take priority over a path-like spelling.
+        if source.is_global_node(name) {
+            return self.named_at(source, owner, name);
+        }
+        let mut frame = owner;
+        let mut remaining = name;
+        while let Some((child, rest)) = remaining.split_once('.') {
+            let Some(&next) = self.frames[frame].children.get(&child.to_ascii_lowercase()) else {
+                break;
+            };
+            frame = next;
+            remaining = rest;
+        }
+        self.named_at(source, frame, remaining)
     }
 
     fn resolve(
@@ -119,14 +146,11 @@ impl Topology {
     }
 
     pub(super) fn root_alias(&mut self, alias: &str, name: &str) -> Result<()> {
-        self.frames
-            .last_mut()
-            .context("missing root-terminal frame")?
-            .ports
-            .insert(
-                alias.to_ascii_lowercase(),
-                Connection::Electrical(Node::Global(name.to_ascii_lowercase())),
-            );
+        let frame = self.current()?;
+        self.frames[frame].ports.insert(
+            alias.to_ascii_lowercase(),
+            Connection::Electrical(Node::Global(name.to_ascii_lowercase())),
+        );
         Ok(())
     }
 
@@ -135,6 +159,7 @@ impl Topology {
         source: &ModelLibrary,
         formals: &[String],
         actuals: &[String],
+        instance: &str,
         language: SourceDialect,
         budget: &WorkBudget,
     ) -> Result<()> {
@@ -142,10 +167,9 @@ impl Topology {
             formals.len() == actuals.len(),
             "electrical port arity mismatch"
         );
-        let mut frame = Frame {
-            id: self.fresh(budget)?,
-            ports: BTreeMap::new(),
-        };
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(Resource::EmittedBytes, instance.len())?;
+        let mut frame = Frame::default();
         for (formal, actual) in formals.iter().zip(actuals) {
             let node = if language == SourceDialect::Pspice {
                 NodeReference::parse(actual)?
@@ -165,17 +189,63 @@ impl Topology {
                 "duplicate electrical formal {formal}"
             );
         }
+        let parent = self.current()?;
+        let id = self.frames.len();
+        anyhow::ensure!(
+            self.frames[parent]
+                .children
+                .insert(instance.to_ascii_lowercase(), id)
+                .is_none(),
+            "duplicate subcircuit occurrence {instance}"
+        );
         self.frames.push(frame);
+        self.active.push(id);
         Ok(())
     }
 
     pub(super) fn leave(&mut self) -> Result<()> {
         anyhow::ensure!(
-            self.frames.len() > 1,
+            self.active.len() > 1,
             "cannot leave root electrical occurrence"
         );
-        self.frames.pop();
+        self.active.pop();
         Ok(())
+    }
+
+    pub(super) fn observe_analog(
+        &mut self,
+        source: &ModelLibrary,
+        text: &str,
+        bjt_model_end: Option<usize>,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        for row in text.lines() {
+            budget.charge(Resource::ScannedBytes, row.len())?;
+            let operands = analog_node_operands(row, bjt_model_end)?;
+            for node in operands.terminals {
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                budget.charge(Resource::EmittedBytes, node.len())?;
+                self.analog.insert(self.named(source, node)?);
+            }
+            for node in operands.probes {
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                budget.charge(Resource::EmittedBytes, node.len())?;
+                self.probes.push((self.current()?, node.to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn analog(
+        mut self,
+        source: &ModelLibrary,
+        budget: &WorkBudget,
+    ) -> Result<BTreeSet<Connection>> {
+        for (frame, name) in std::mem::take(&mut self.probes) {
+            budget.charge(Resource::EvaluationSteps, name.len())?;
+            self.analog.insert(self.probe(source, frame, &name));
+        }
+        Ok(self.analog)
     }
 
     pub(super) fn pins(
@@ -208,6 +278,8 @@ impl Topology {
             .collect()
     }
 }
+
+pub(super) mod graph;
 
 pub(super) type ScopeFrame = (usize, Arc<Scope>);
 
@@ -480,6 +552,188 @@ Xtop c leaf
         assert!(
             !String::from_utf8_lossy(&bound.bytes).contains("$D_"),
             "reserved node spelling escaped into native hierarchy"
+        );
+        Ok(())
+    }
+    #[test]
+    fn mixed_domain_incidence_tracks_physical_occurrences_and_forward_probes() -> Result<()> {
+        let source = "digital incidence witness
+.model t UGATE(TPLHTY=1n TPHLTY=1n)
+.model io UIO()
+.model np NPN(IS=1e-14)
+.subckt cell in out
+U1 BUF $G_DPWR $G_DGND in middle t io
+U2 BUF $G_DPWR $G_DGND middle out t io
+Q1 collector base 0 substrate np
+U3 BUF $G_DPWR $G_DGND substrate np t io
+U4 BUF $G_DPWR $G_DGND $D_HI probed t io
+.ends
+B1 observation 0 V={V(X1.probed)}
+V1 a 0 1
+X1 a b cell
+X2 c d cell
+R1 b 0 1k
+.end
+";
+        let budget = WorkBudget::default();
+        let limit = 1 << 20;
+        let lowered = lower(source, &budget, limit)?;
+        let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
+        let analog = |path: &[&str], role| -> Result<bool> {
+            let occurrence = bound
+                .digital
+                .iter()
+                .find(|occurrence| {
+                    occurrence
+                        .path
+                        .iter()
+                        .map(String::as_str)
+                        .eq(path.iter().copied())
+                })
+                .context("missing occurrence")?;
+            Ok(bound.analog.contains(
+                &occurrence
+                    .pins
+                    .iter()
+                    .find(|pin| pin.role == role)
+                    .context("missing pin")?
+                    .connection,
+            ))
+        };
+        use PinRole::{Input, Output};
+        assert!(analog(&["X1", "U1"], Input)?);
+        assert!(!analog(&["X2", "U1"], Input)?);
+        assert!(analog(&["X1", "U2"], Output)?);
+        assert!(!analog(&["X2", "U2"], Output)?);
+        for call in ["X1", "X2"] {
+            assert!(!analog(&[call, "U1"], Output)?);
+            assert!(analog(&[call, "U3"], Input)?);
+            assert!(
+                !analog(&[call, "U3"], Output)?,
+                "model name misclassified as analog node"
+            );
+        }
+        assert!(analog(&["X1", "U4"], Output)?);
+        assert!(!analog(&["X2", "U4"], Output)?);
+        let graph = &bound.event_graph;
+        assert_eq!(graph.interfaces.len(), 5);
+        assert_eq!(
+            graph.nets.iter().filter(|net| net.is_none()).count(),
+            graph.interfaces.len()
+        );
+        let interface_nets: BTreeSet<_> = graph
+            .interfaces
+            .iter()
+            .map(|interface| interface.event)
+            .collect();
+        assert_eq!(interface_nets.len(), graph.interfaces.len());
+        assert_eq!(
+            graph
+                .interfaces
+                .iter()
+                .filter(|interface| interface.direction == graph::InterfaceDirection::Drive)
+                .count(),
+            2
+        );
+        for interface in &graph.interfaces {
+            let pin = &bound.digital[interface.terminal.occurrence].pins[interface.terminal.pin];
+            assert!(bound.analog.contains(&pin.connection));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn event_lanes_preserve_shared_physical_inputs_and_complementary_laws() -> Result<()> {
+        use graph::Operation;
+        use model_normalize_ngspice::pspice::digital_instance::{Gate, Sequential};
+        let source = "digital lane witness
+.model t UGATE(TPLHTY=1n TPHLTY=1n)
+.model tri UTGATE(TPLHTY=1n TPHLTY=1n)
+.model ff UEFF(TPCLKQLHTY=1n TPCLKQHLTY=1n)
+.model io UIO(INLD=2p)
+U1 AND3A(2,2) p g a b c d en y z tri io
+U2 AO(2,2) p g a b c d o t io
+U3 DFF(2) p g pre clr clk d0 d1 q0 q1 qb0 qb1 ff io
+U4 JKFFDE(1) p g pre clr clk pos neg j k jq jqb ff io
+U5 PULLUP(2) p g a b io
+.end
+";
+        let budget = WorkBudget::default();
+        let limit = 1 << 20;
+        let lowered = lower(source, &budget, limit)?;
+        let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
+        let graph = &bound.event_graph;
+        assert_eq!(graph.lanes.len(), 11);
+        assert!(graph.interfaces.is_empty());
+        let lanes = |occurrence| {
+            graph
+                .lanes
+                .iter()
+                .filter(move |lane| lane.output.occurrence == occurrence)
+                .collect::<Vec<_>>()
+        };
+        let tri = lanes(0);
+        assert_eq!(tri.len(), 2);
+        assert_eq!(tri[0].inputs[2].net, tri[1].inputs[2].net);
+        assert_eq!(tri[0].inputs[2].capacitance, 2e-12);
+        assert_eq!(tri[1].inputs[2].capacitance, 0.);
+        assert_eq!(
+            tri[0].operation,
+            Operation::Gate {
+                operation: Gate::And,
+                group_width: None,
+                tristate: true
+            }
+        );
+        let compound = lanes(1);
+        assert_eq!(compound.len(), 1);
+        assert_eq!(compound[0].inputs.len(), 4);
+        assert_eq!(
+            compound[0].operation,
+            Operation::Gate {
+                operation: Gate::AndOr,
+                group_width: Some(2),
+                tristate: false
+            }
+        );
+        let d = lanes(2);
+        assert_eq!(d.len(), 4);
+        assert_eq!(d[0].inputs[0].net, d[1].inputs[0].net);
+        assert!(!d[0].inputs[0].inverted);
+        assert!(d[1].inputs[0].inverted);
+        assert_eq!(d[0].inputs[2].net, d[1].inputs[3].net);
+        assert_eq!(
+            d[0].operation,
+            Operation::Sequential {
+                operation: Sequential::Dff,
+                complementary: false
+            }
+        );
+        assert_eq!(
+            d[1].operation,
+            Operation::Sequential {
+                operation: Sequential::Dff,
+                complementary: true
+            }
+        );
+        assert_eq!(
+            d.iter()
+                .flat_map(|lane| &lane.inputs)
+                .filter(|input| input.capacitance > 0.)
+                .count(),
+            5
+        );
+        let jk = lanes(3);
+        assert_eq!(jk[0].inputs[0].net, jk[1].inputs[1].net);
+        assert_eq!(jk[0].inputs[1].net, jk[1].inputs[0].net);
+        assert_eq!(jk[0].inputs[3].net, jk[1].inputs[3].net);
+        assert_eq!(jk[0].inputs[4].net, jk[1].inputs[4].net);
+        assert_eq!(jk[0].inputs[5].net, jk[1].inputs[6].net);
+        assert_eq!(lanes(4).len(), 2);
+        assert!(
+            lanes(4)
+                .iter()
+                .all(|lane| lane.operation == Operation::Constant(true) && lane.inputs.is_empty())
         );
         Ok(())
     }

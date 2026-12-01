@@ -1489,6 +1489,8 @@ fn prepare_expansion(
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
         digital,
+        analog: _,
+        event_graph,
         mut bytes,
         mut origins,
         mut dialects,
@@ -1499,9 +1501,12 @@ fn prepare_expansion(
     } = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
     if let Some(occurrence) = digital.first() {
         anyhow::bail!(
-            "PSpice digital occurrence {} ({:?}) requires native electrical interface and event emission",
+            "PSpice digital occurrence {} ({:?}): {} event lanes, {} nets and {} electrical interfaces require native event emission",
             occurrence.path.join("."),
-            occurrence.device.declaration.instance.declaration.primitive
+            occurrence.device.declaration.instance.declaration.primitive,
+            event_graph.lanes.len(),
+            event_graph.nets.len(),
+            event_graph.interfaces.len(),
         );
     }
     drop(digital);

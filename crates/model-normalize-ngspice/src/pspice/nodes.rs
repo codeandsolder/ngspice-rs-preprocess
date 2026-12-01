@@ -195,6 +195,113 @@ fn probe_nodes(text: &str) -> Vec<Range<usize>> {
     result
 }
 
+// The physical projection emits code-model ports with explicit types.
+fn code_model_analog_nodes(text: &str) -> Result<Vec<&str>> {
+    let spans = lexical::waveform_tokens(text.as_bytes())?;
+    ensure!(spans.len() >= 3, "missing code-model terminals");
+    let mut fields = spans[1..spans.len() - 1]
+        .iter()
+        .map(|span| &text[span.clone()]);
+    let mut nodes = Vec::new();
+    while let Some(field) = fields.next() {
+        let marker = field
+            .strip_prefix('%')
+            .context("unqualified physical code-model port")?;
+        let end = marker.find(['(', '[']).unwrap_or(marker.len());
+        let kind = &marker[..end];
+        let operand = if end == marker.len() {
+            fields.next().context("missing typed code-model operand")?
+        } else {
+            &marker[end..]
+        };
+        let operands = if let Some(group) = operand
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .or_else(|| operand.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+        {
+            group
+        } else {
+            operand
+        };
+        match kind.to_ascii_lowercase().as_str() {
+            "d" | "vnam" => {}
+            "v" | "vd" | "i" | "id" | "g" | "gd" => {
+                for node in operands
+                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter(|node| !node.is_empty())
+                {
+                    nodes.push(node.trim_start_matches('~'));
+                }
+            }
+            _ => anyhow::bail!("unqualified code-model port type %{kind}"),
+        }
+    }
+    Ok(nodes)
+}
+
+/// Electrical terminal operands and explicit voltage observations.
+#[derive(Debug, Default)]
+pub struct AnalogOperands<'a> {
+    /// Actual physical terminal names, in statement order.
+    pub terminals: Vec<&'a str>,
+    /// Voltage-probe names; these may address a nested occurrence.
+    pub probes: Vec<&'a str>,
+}
+
+/// Analog electrical operands of a normalized actual device row.
+/// The optional BJT model boundary is supplied by the lexical model
+/// resolver, avoiding any guess between a substrate node and a model name.
+/// Includes explicit voltage probes in behavioral expressions.
+/// X lines are handled by the actual-to-formal connection binder.
+///
+/// # Errors
+/// Malformed card, missing model boundary, or unqualified code-model port.
+pub fn analog_node_operands(
+    text: &str,
+    bjt_model_end: Option<usize>,
+) -> Result<AnalogOperands<'_>> {
+    let text = text.trim();
+    let first = text.split_ascii_whitespace().next().unwrap_or_default();
+    if first.is_empty() || first.starts_with('*') || first.starts_with(['x', 'X']) {
+        return Ok(AnalogOperands::default());
+    }
+    if first.starts_with(['a', 'A']) {
+        return Ok(AnalogOperands {
+            terminals: code_model_analog_nodes(text)?,
+            probes: Vec::new(),
+        });
+    }
+    if first.starts_with('.')
+        && !first.eq_ignore_ascii_case(".ic")
+        && !first.eq_ignore_ascii_case(".nodeset")
+    {
+        return Ok(AnalogOperands::default());
+    }
+    let spans = if first.starts_with(['q', 'Q']) {
+        let end = bjt_model_end.context("missing bound BJT model boundary")?;
+        let (fields, _) = positional_prefix(&text[..end]);
+        ensure!(
+            matches!(fields.len(), 5 | 6),
+            "invalid bound BJT model boundary"
+        );
+        fields
+            .iter()
+            .skip(1)
+            .take(fields.len() - 2)
+            .map(|(node, end)| end - node.len()..*end)
+            .collect()
+    } else {
+        positional_nodes(text)?
+    };
+    Ok(AnalogOperands {
+        terminals: spans.into_iter().map(|span| &text[span]).collect(),
+        probes: probe_nodes(text)
+            .into_iter()
+            .map(|span| &text[span])
+            .collect(),
+    })
+}
+
 pub(super) fn implicit_global(node: &str) -> bool {
     node.get(..3)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("$G_"))
@@ -288,4 +395,29 @@ pub(super) fn rewrite(
     Ok(String::from_utf8(
         lexical::apply_edits(text.as_bytes(), edits).unwrap_or_else(|| text.as_bytes().to_vec()),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_operands_exclude_model_names_and_branch_references() -> Result<()> {
+        let row = "Q1 c b e substrate model AREA=2";
+        let operands = analog_node_operands(row, row.find(" AREA"))?;
+        assert_eq!(operands.terminals, ["c", "b", "e", "substrate"]);
+        let row = "Q1 c b e model AREA=2";
+        assert_eq!(
+            analog_node_operands(row, row.find(" AREA"))?.terminals,
+            ["c", "b", "e"]
+        );
+        let operands = analog_node_operands("A1 %gd(c 0) %gd(out hi) model", None)?;
+        assert_eq!(operands.terminals, ["c", "0", "out", "hi"]);
+        let operands = analog_node_operands("A1 %vnam(Vsense) %vd(p n) %d(q) model", None)?;
+        assert_eq!(operands.terminals, ["p", "n"]);
+        let operands = analog_node_operands("B1 out 0 V={V(X1.internal)-V(p,n)+I(Vsense)}", None)?;
+        assert_eq!(operands.terminals, ["out", "0"]);
+        assert_eq!(operands.probes, ["X1.internal", "p", "n"]);
+        Ok(())
+    }
 }
