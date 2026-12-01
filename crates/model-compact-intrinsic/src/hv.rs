@@ -21,6 +21,7 @@ mod effective;
 mod electrostatic_material;
 mod explicit_series;
 mod fringing;
+mod gate_body;
 mod gate_tunneling;
 mod gidl;
 mod heat;
@@ -112,6 +113,9 @@ pub use explicit_series::{
     HiSimHvExplicitSeriesScalar, PreparedHiSimHvExplicitSeries, prepare_hisim_hv_explicit_series,
 };
 pub use fringing::{HiSimHvFringingCharges, PreparedHiSimHvFringing, prepare_hisim_hv_fringing};
+pub use gate_body::{
+    HiSimHvBodyConductances, HiSimHvGateBodyConductances, prepare_hisim_hv_gate_body,
+};
 pub use gate_tunneling::{
     HiSimHvGateChannelState, HiSimHvGateTunnelingCurrents, PreparedHiSimHvGateTunneling,
     prepare_hisim_hv_gate_tunneling,

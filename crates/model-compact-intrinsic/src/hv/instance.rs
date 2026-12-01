@@ -476,6 +476,7 @@ pub fn prepare_hisim_hv_instance(
 }
 
 /// Prepare all occurrences sharing one model, in native setup traversal order.
+///
 /// HV1 may assign a tiny positive shared RD when an earlier occurrence
 /// allocates a drain prime. Both later topology and each occurrence's
 /// binned RD reflect that assignment at the original point in setup.

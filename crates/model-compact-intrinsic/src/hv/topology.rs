@@ -30,7 +30,9 @@ pub enum HiSimHvNode {
     BulkCharge,
 }
 
-/// Resolved native node aliases and hidden unknowns. Required external
+/// Resolved native node aliases and hidden unknowns.
+///
+/// Required external
 /// terminals are numbered D/G/S/B (0–3); optional terminals retain their
 /// original positions even when the fifth terminal is the thermal contact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +48,7 @@ pub struct HiSimHvTopology {
     pub nqs: Option<[HiSimHvNode; 2]>,
 }
 
-fn model_integer(model: &PreparedHiSimHvModel, name: &str) -> Result<i32, ModelError> {
+pub(super) fn model_integer(model: &PreparedHiSimHvModel, name: &str) -> Result<i32, ModelError> {
     let slot = lookup_slot(model.variant(), name)?;
     match model.get_slot(slot) {
         Some(ParameterValue::Integer(value)) => Ok(*value),
@@ -54,7 +56,10 @@ fn model_integer(model: &PreparedHiSimHvModel, name: &str) -> Result<i32, ModelE
     }
 }
 
-fn local_slot(instance: &PreparedHiSimHvInstance, name: &str) -> Result<u16, ModelError> {
+pub(super) fn local_slot(
+    instance: &PreparedHiSimHvInstance,
+    name: &str,
+) -> Result<u16, ModelError> {
     instance
         .variant()
         .parameter(ParameterScope::Instance, name)
@@ -120,6 +125,16 @@ const fn optional_node(terminal: HiSimHvOptionalTerminal, index: u8) -> Option<H
     }
 }
 
+pub(super) fn gate_body_nodes(
+    model: &PreparedHiSimHvModel,
+    instance: &PreparedHiSimHvInstance,
+) -> Result<[bool; 2], ModelError> {
+    Ok([
+        local_integer(instance, "corg")? == 1 && model_real(model, "rshg")? > 0.,
+        local_integer(instance, "corbnet")? == 1,
+    ])
+}
+
 /// Resolve native setup topology using actual optional-terminal presence,
 /// including a supplied ground terminal (which differs from an omitted one).
 /// # Errors
@@ -133,8 +148,7 @@ pub fn prepare_hisim_hv_topology(
 ) -> Result<HiSimHvTopology, ModelError> {
     model.validate_instance(instance)?;
     let [drain, source] = instance.series_prime_nodes;
-    let gate = local_integer(instance, "corg")? == 1 && model_real(model, "rshg")? > 0.;
-    let body = local_integer(instance, "corbnet")? == 1;
+    let [gate, body] = gate_body_nodes(model, instance)?;
     let mut substrate = optional_node(fifth, 4);
     let mut temperature = optional_node(sixth, 5);
     if substrate.is_none() && temperature.is_some() {

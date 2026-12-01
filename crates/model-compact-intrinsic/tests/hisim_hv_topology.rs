@@ -15,7 +15,7 @@ const CARDS: [[f64; 5]; 5] = [
     [0., 0., 0., 0., 0.01],
 ];
 
-fn optional(value: i32) -> Result<OptionalTerminal, ModelError> {
+const fn optional(value: i32) -> Result<OptionalTerminal, ModelError> {
     match value {
         0 => Ok(OptionalTerminal::Absent),
         1 => Ok(OptionalTerminal::Ground),

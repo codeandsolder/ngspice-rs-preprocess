@@ -1209,7 +1209,15 @@ independent NQS unknowns. Ordered `prepare_hisim_hv_instances` preserves
 HV1's shared RD correction and each occurrence's binned value at native
 setup traversal time; the prepared model card remains immutable. All 3,000
 native node inventories pass, including pre-binning versus binned resistance
-choices. Full device equation and electrothermal assembly remain work.
+choices. A grounded substrate is retained as a supplied ground terminal, but
+native load uses zero substrate bias and no independent substrate derivative
+unless its node number is positive. Native constant gate and body-network
+conductances share the topology allocation flags, retaining the distinct
+model-level load gating and the positive-resistance threshold, geometry,
+multiplicity, and GBMIN laws. They are qualified by 512 native circuit
+operating points (2,048 branch-current comparisons), including low-resistance
+conductance floors. The native noise routines omit separate gate/body
+resistor noise. Full device equation and electrothermal assembly remain work.
 
 ## Reference test coverage
 
