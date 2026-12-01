@@ -1,21 +1,21 @@
 //! Complementary driver current and explicit local derivatives.
-use super::require;
+use super::{require, scaled};
 use model_kernel_api::Result;
 
-/// Local derivatives used by a complementary output stage.
+/// Explicit small-signal derivative policy for a complementary output stage.
 ///
 /// The exact nonlinear derivative is always available. Alternate analysis
 /// policies must be explicitly selected rather than changing Newton stamps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Linearization {
-    /// Suppress negative command gain outside a supply rail.
+    /// Suppress the command derivative where rail compliance is negative.
     pub clamp_negative_gain: bool,
     /// Multiplier of the nonlinear rail compliance derivative.
     pub compliance_slope_scale: f64,
 }
 
 impl Linearization {
-    /// Exact derivative of the nonlinear DC current.
+    /// Small-signal tangent equal to the exact nonlinear DC derivative.
     pub const EXACT: Self = Self {
         clamp_negative_gain: false,
         compliance_slope_scale: 1.,
@@ -43,6 +43,33 @@ pub struct DriverResponse {
     pub sink: BranchResponse,
 }
 
+/// One rail branch's small-signal tangent, without a nonlinear current.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BranchTangent {
+    /// Derivative with respect to the local requested voltage difference.
+    pub command_derivative: f64,
+    /// Derivative with respect to the local rail-to-output voltage drop.
+    pub drop_derivative: f64,
+}
+
+impl From<BranchResponse> for BranchTangent {
+    fn from(response: BranchResponse) -> Self {
+        Self {
+            command_derivative: response.command_derivative,
+            drop_derivative: response.drop_derivative,
+        }
+    }
+}
+
+/// Both rail tangents for the selected small-signal analysis policy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverTangents {
+    /// Positive rail to output.
+    pub source: BranchTangent,
+    /// Output to negative rail.
+    pub sink: BranchTangent,
+}
+
 /// Prepared complementary output material.
 ///
 /// All physical scales are explicit inputs. The local branch current is a
@@ -58,6 +85,8 @@ pub struct ComplementaryDriver {
 
 impl ComplementaryDriver {
     /// Construct a validated driver from physical scales.
+    /// Signed finite resistance and leakage are supported for deterministic
+    /// active-material models; crossover and compliance widths are positive.
     /// # Errors
     /// Invalid or unrepresentable resistance, transition or leakage values.
     pub fn new(
@@ -69,13 +98,12 @@ impl ComplementaryDriver {
         let conductance = resistance.recip();
         require(
             conductance.is_finite()
-                && conductance > 0.
+                && conductance != 0.
                 && crossover.is_finite()
                 && crossover > 0.
                 && compliance_voltage.is_finite()
                 && compliance_voltage > 0.
-                && leakage.is_finite()
-                && leakage >= 0.,
+                && leakage.is_finite(),
             "invalid complementary driver material",
         )?;
         Ok(Self {
@@ -92,8 +120,15 @@ impl ComplementaryDriver {
         } else if command <= -self.crossover {
             (0., 0.)
         } else {
-            let slope = 0.5 * (1. + command / self.crossover);
-            (self.crossover * slope * slope, slope)
+            // Near the negative crossover, form the small distance in
+            // voltage coordinates before dividing. 1 + command/crossover
+            // would lose significant bits of both the value and derivative.
+            let slope = if command < 0. {
+                0.5 * ((command + self.crossover) / self.crossover)
+            } else {
+                0.5 * (1. + command / self.crossover)
+            };
+            (self.crossover, slope)
         }
     }
 
@@ -105,7 +140,11 @@ impl ComplementaryDriver {
             if drop <= 0. {
                 (2. * x, 2. / self.compliance_voltage)
             } else {
-                (x * (2. - x), 2. * (1. - x) / self.compliance_voltage)
+                (
+                    x * (2. - x),
+                    2. * ((self.compliance_voltage - drop) / self.compliance_voltage)
+                        / self.compliance_voltage,
+                )
             }
         }
     }
@@ -118,20 +157,43 @@ impl ComplementaryDriver {
         linearization: Linearization,
     ) -> Result<BranchResponse> {
         let leakage = self.leakage * drop;
-        let result = if powered {
-            let (command_value, command_slope) = self.positive_command(command);
+        let result = if powered && command > -self.crossover {
+            // The positive-part value is scale*slope^2. Form the scale
+            // with conductance first: an unscaled positive-part voltage can
+            // underflow even if its corresponding branch current does not.
+            let (scale, slope) = self.positive_command(command);
+            let branch_current = (scale * self.conductance) * slope * slope;
+            let command_gain = slope * self.conductance;
             let (compliance, compliance_slope) = self.compliance(drop);
-            let branch_current = command_value * self.conductance;
+            let drop_gain = branch_current * compliance_slope;
             let response = if linearization.clamp_negative_gain {
                 compliance.max(0.)
             } else {
                 compliance
             };
-            BranchResponse {
+            let ordinary = branch_current.is_normal()
+                && command_gain.is_normal()
+                && (drop == 0. || compliance.is_normal())
+                && (drop >= self.compliance_voltage
+                    || (compliance_slope.is_normal() && drop_gain.is_normal()));
+            let response = BranchResponse {
                 current: branch_current.mul_add(compliance, leakage),
-                command_derivative: command_slope * self.conductance * response,
-                drop_derivative: (branch_current * compliance_slope)
+                command_derivative: command_gain * response,
+                drop_derivative: drop_gain
                     .mul_add(linearization.compliance_slope_scale, self.leakage),
+            };
+            if ordinary
+                && [
+                    response.current,
+                    response.command_derivative,
+                    response.drop_derivative,
+                ]
+                .iter()
+                .all(|value| value.is_finite())
+            {
+                response
+            } else {
+                self.scaled_branch(scale, slope, drop, linearization, leakage)
             }
         } else {
             BranchResponse {
@@ -153,6 +215,96 @@ impl ComplementaryDriver {
         Ok(result)
     }
 
+    /// Reorder the rare extreme-scale products by combining their binary
+    /// exponents. The nonlinear law is unchanged; neither a compliance
+    /// ratio nor the unsmoothed branch gain needs to be representable alone.
+    #[cold]
+    fn scaled_branch(
+        self,
+        scale: f64,
+        slope: f64,
+        drop: f64,
+        linearization: Linearization,
+        leakage: f64,
+    ) -> BranchResponse {
+        let g = self.conductance;
+        let v = self.compliance_voltage;
+        let factor = linearization.compliance_slope_scale;
+        let (current, command_derivative, drop_derivative) = if drop >= v {
+            (
+                scaled::ratio(&[g, scale, slope, slope], &[]),
+                scaled::ratio(&[g, slope], &[]),
+                0.,
+            )
+        } else {
+            let shape = if drop <= 0. { 2. } else { 2. - drop / v };
+            let current = scaled::ratio(&[g, scale, slope, slope, drop, shape], &[v]);
+            let command_derivative = if linearization.clamp_negative_gain && drop < 0. {
+                0.
+            } else {
+                scaled::ratio(&[g, slope, drop, shape], &[v])
+            };
+            let drop_derivative = if drop <= 0. {
+                scaled::ratio(&[g, scale, slope, slope, 2., factor], &[v])
+            } else {
+                scaled::ratio(&[g, scale, slope, slope, 2., v - drop, factor], &[v, v])
+            };
+            (current, command_derivative, drop_derivative)
+        };
+        BranchResponse {
+            current: current + leakage,
+            command_derivative,
+            drop_derivative: drop_derivative + self.leakage,
+        }
+    }
+
+    /// Evaluate both complementary rail branches with exact derivatives.
+    ///
+    /// `command` is desired minus actual output voltage. The source drop
+    /// is positive rail minus output, and sink drop is output minus negative
+    /// rail. The sink branch uses the negative of command.
+    ///
+    /// The nonlinear evaluator has no alternate tangent argument.
+    /// Use [Self::small_signal] explicitly for an analysis-specific tangent.
+    /// # Errors
+    /// Nonfinite input or unrepresentable response.
+    pub fn evaluate(
+        self,
+        command: f64,
+        source_drop: f64,
+        sink_drop: f64,
+        powered: bool,
+    ) -> Result<DriverResponse> {
+        self.evaluate_with_policy(
+            command,
+            source_drop,
+            sink_drop,
+            powered,
+            Linearization::EXACT,
+        )
+    }
+
+    /// Evaluate only the rail tangents for an explicitly selected
+    /// small-signal analysis policy. No altered nonlinear response is
+    /// exposed to the consumer.
+    /// # Errors
+    /// Nonfinite input, invalid derivative policy or unrepresentable response.
+    pub fn small_signal(
+        self,
+        command: f64,
+        source_drop: f64,
+        sink_drop: f64,
+        powered: bool,
+        linearization: Linearization,
+    ) -> Result<DriverTangents> {
+        let response =
+            self.evaluate_with_policy(command, source_drop, sink_drop, powered, linearization)?;
+        Ok(DriverTangents {
+            source: response.source.into(),
+            sink: response.sink.into(),
+        })
+    }
+
     /// Evaluate both complementary rail branches.
     ///
     /// `command` is the desired output voltage minus the actual output.
@@ -160,7 +312,7 @@ impl ComplementaryDriver {
     /// supply. The sink branch's local command is the negative of command.
     /// # Errors
     /// Nonfinite input, invalid derivative policy or unrepresentable response.
-    pub fn evaluate(
+    fn evaluate_with_policy(
         self,
         command: f64,
         source_drop: f64,

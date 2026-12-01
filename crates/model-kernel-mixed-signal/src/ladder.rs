@@ -67,6 +67,8 @@ impl R2rLadder {
     ///
     /// The caller supplies the conductances of the off switches; their
     /// dependence on simulation policy belongs to source preparation.
+    /// Signed finite switch conductances are allowed in deterministic
+    /// execution when the reduction is nonsingular and representable.
     /// # Errors
     /// Invalid dimensions or nonrepresentable/singular network elimination.
     pub fn disconnected(
@@ -82,9 +84,7 @@ impl R2rLadder {
             unit.is_finite()
                 && unit != 0.
                 && off_conductance.is_finite()
-                && off_conductance >= 0.
-                && isolation_conductance.is_finite()
-                && isolation_conductance >= 0.,
+                && isolation_conductance.is_finite(),
             "invalid disconnected R-2R network",
         )?;
         Self::disconnected_network(

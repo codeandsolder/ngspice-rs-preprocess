@@ -8,6 +8,7 @@
 
 pub mod driver;
 pub mod ladder;
+mod scaled;
 
 use model_kernel_api::{Error, Result};
 

@@ -155,7 +155,6 @@ fn complementary_driver_dc_reference() -> TestResult {
             dd - output,
             output - ss,
             true,
-            Linearization::EXACT,
         )?;
         for (actual, expected) in [
             (-response.source.current, idd),
@@ -175,9 +174,9 @@ fn exact_derivatives_match_the_current_not_the_alternate_tangent() -> TestResult
     let eps = 1e-7;
     for command in [-0.3, -0.002, -0.001, 0., 0.001, 0.002, 0.3] {
         for drop in [-0.1, 0., 0.01, 0.299, 0.3, 0.7] {
-            let at = driver.evaluate(command, drop, drop, true, Linearization::EXACT)?;
-            let plus = driver.evaluate(command + eps, drop, drop, true, Linearization::EXACT)?;
-            let minus = driver.evaluate(command - eps, drop, drop, true, Linearization::EXACT)?;
+            let at = driver.evaluate(command, drop, drop, true)?;
+            let plus = driver.evaluate(command + eps, drop, drop, true)?;
+            let minus = driver.evaluate(command - eps, drop, drop, true)?;
             close(
                 (plus.source.current - minus.source.current) / (2. * eps),
                 at.source.command_derivative,
@@ -188,10 +187,8 @@ fn exact_derivatives_match_the_current_not_the_alternate_tangent() -> TestResult
                 -at.sink.command_derivative,
                 4e-6,
             );
-            let plus =
-                driver.evaluate(command, drop + eps, drop + eps, true, Linearization::EXACT)?;
-            let minus =
-                driver.evaluate(command, drop - eps, drop - eps, true, Linearization::EXACT)?;
+            let plus = driver.evaluate(command, drop + eps, drop + eps, true)?;
+            let minus = driver.evaluate(command, drop - eps, drop - eps, true)?;
             close(
                 (plus.source.current - minus.source.current) / (2. * eps),
                 at.source.drop_derivative,
@@ -202,7 +199,7 @@ fn exact_derivatives_match_the_current_not_the_alternate_tangent() -> TestResult
                 at.sink.drop_derivative,
                 4e-7,
             );
-            let off = driver.evaluate(command, drop, drop, false, Linearization::EXACT)?;
+            let off = driver.evaluate(command, drop, drop, false)?;
             assert_eq!(off.source.current, 1e-8 * drop);
             assert_eq!(off.source.command_derivative, 0.);
             assert_eq!(off.source.drop_derivative, 1e-8);
@@ -254,7 +251,7 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
         let ladder = R2rLadder::reduce(word, 12, *lsb == "1", 1000.)?;
         let total = ladder.reference_output + ladder.return_output;
         let target = (ladder.reference_output * reference + ladder.return_output * ss) / total;
-        let response = ComplementaryDriver::new(buffer, 0.001, 0.5, 1e-15)?.evaluate(
+        let response = ComplementaryDriver::new(buffer, 0.001, 0.5, 1e-15)?.small_signal(
             target - output,
             dd - output,
             output - ss,
