@@ -41,6 +41,7 @@ pub struct PreparedHiSimHvInstance {
     transport_geometry: HiSimHvTransportGeometry,
     binned: Box<[Option<f64>]>,
     initial_conditions: [f64; 3],
+    pub(super) series_prime_nodes: [bool; 2],
     pub(super) model_identity: Arc<()>,
     pub(super) identity: Arc<()>,
 }
@@ -424,10 +425,17 @@ fn bin_geometry(
 fn bin_values(
     model: &PreparedHiSimHvModel,
     geometry: HiSimHvBinningGeometry,
+    drain_base: f64,
 ) -> Result<Box<[Option<f64>]>, ModelError> {
     let mut binned = vec![None; model.parameters().values.len()].into_boxed_slice();
+    let drain_slot = lookup_slot(model.variant(), "rd")?;
     for rule in binning_rules(model.variant())? {
-        let value = source_real_at(model, rule.parameter)?
+        let base = if rule.parameter == drain_slot {
+            drain_base
+        } else {
+            source_real_at(model, rule.parameter)?
+        };
+        let value = base
             + source_real_at(model, rule.length)? / geometry.length_bin
             + source_real_at(model, rule.width)? / geometry.width_bin
             + source_real_at(model, rule.cross)? / (geometry.length_bin * geometry.width_bin);
@@ -464,13 +472,44 @@ pub fn prepare_hisim_hv_instance(
     model: &PreparedHiSimHvModel,
     raw: &BoundParameters,
 ) -> Result<PreparedHiSimHvInstance, ModelError> {
+    prepare_instance_in_order(model, raw, &mut model_real(model, "rd")?)
+}
+
+/// Prepare all occurrences sharing one model, in native setup traversal order.
+/// HV1 may assign a tiny positive shared RD when an earlier occurrence
+/// allocates a drain prime. Both later topology and each occurrence's
+/// binned RD reflect that assignment at the original point in setup.
+/// The source model card remains immutable.
+/// # Errors
+/// Invalid occurrence scope, physical geometry, or missing source default.
+pub fn prepare_hisim_hv_instances(
+    model: &PreparedHiSimHvModel,
+    inputs: &[BoundParameters],
+) -> Result<Vec<PreparedHiSimHvInstance>, ModelError> {
+    let mut drain_base = model_real(model, "rd")?;
+    inputs
+        .iter()
+        .map(|raw| prepare_instance_in_order(model, raw, &mut drain_base))
+        .collect()
+}
+
+fn prepare_instance_in_order(
+    model: &PreparedHiSimHvModel,
+    raw: &BoundParameters,
+    drain_base: &mut f64,
+) -> Result<PreparedHiSimHvInstance, ModelError> {
     if raw.variant() != model.variant() || raw.scope() != ParameterScope::Instance {
         return Err(ModelError::WrongModelScope);
     }
     let initial_conditions = initial_voltages(raw)?;
     let values = apply_instance_defaults(model, raw)?;
     let geometry = bin_geometry(model, &values)?;
-    let binned = bin_values(model, geometry)?;
+    let series_prime_nodes =
+        super::topology::setup_series_prime_nodes(model, &values, *drain_base)?;
+    if model.variant() == ModelVariant::HiSimHv1 && series_prime_nodes[0] && *drain_base == 0. {
+        *drain_base = 1e-50;
+    }
+    let binned = bin_values(model, geometry, *drain_base)?;
     let effective_geometry = prepare_effective_geometry(model, &values, geometry, &binned)?;
     let transport_geometry =
         prepare_transport_geometry(model, raw, &values, geometry, effective_geometry, &binned)?;
@@ -487,6 +526,7 @@ pub fn prepare_hisim_hv_instance(
         transport_geometry,
         binned,
         initial_conditions,
+        series_prime_nodes,
         model_identity: Arc::clone(&model.identity),
         identity: Arc::new(()),
     })

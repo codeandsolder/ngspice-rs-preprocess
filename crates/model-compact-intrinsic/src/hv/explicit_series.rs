@@ -316,7 +316,13 @@ impl Binding<'_> {
         }
     }
 
-    fn side(&self, source: bool, area: f64, length: f64) -> Result<Side, ModelError> {
+    fn side(
+        &self,
+        source: bool,
+        present: bool,
+        area: f64,
+        length: f64,
+    ) -> Result<Side, ModelError> {
         let (r, squares, l1, l2, overlap) = if source {
             ("rs", "nrs", "ldrift1s", "ldrift2s", "lovers")
         } else {
@@ -329,21 +335,7 @@ impl Binding<'_> {
         let sheet = self.real("rsh")?.max(0.) * squares;
         let second = l2.mul_add(self.real("rdslp2")?, self.real("rdict2")?);
         let geometry = l1.mul_add(self.binned("rdslp1")?, self.binned("rdict1")?) * second;
-        // Topology is allocated before binning in the native setup.
-        let setup_geometry = l1.mul_add(self.real("rdslp1")?, self.real("rdict1")?) * second;
-        let raw_base = self.real(r)?;
-        let setup_base = if source {
-            raw_base
-        } else {
-            raw_base + self.real("rdvd")?
-        };
-        let present = sheet.mul_add(self.local("nf")?, setup_base * setup_geometry) > 0.;
-        let mut base = self.binned(r)?;
-        // HV1's setup substitutes a tiny positive RD for an allocated drain
-        // prime with zero model RD (before computing binned coefficients).
-        if !source && present && self.model.variant() == ModelVariant::HiSimHv1 && raw_base == 0. {
-            base += 1e-50;
-        }
+        let base = self.binned(r)?;
         let base_geometry = geometry * (1. + self.real("rds")? / area.powf(self.real("rdsp")?));
         let voltage_geometry = geometry
             * (1. + self.real("rdvds")? / area.powf(self.real("rdvdsp")?))
@@ -413,8 +405,9 @@ pub fn prepare_hisim_hv_explicit_series(
     let g = instance.geometry();
     let length = g.gate_length_m * 1e6;
     let area = length * g.gate_width_per_finger_m * 1e6;
-    let drain = b.side(false, area, length)?;
-    let source = b.side(true, area, length)?;
+    let [drain_prime, source_prime] = instance.series_prime_nodes;
+    let drain = b.side(false, drain_prime, area, length)?;
+    let source = b.side(true, source_prime, area, length)?;
     let cotemp = b.integer("cotemp")?;
     let result = PreparedHiSimHvExplicitSeries {
         drain,

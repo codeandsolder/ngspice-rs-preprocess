@@ -41,6 +41,7 @@ mod sti;
 mod surface;
 mod temperature;
 mod threshold;
+mod topology;
 mod transport;
 
 pub use access_correction::{
@@ -124,7 +125,10 @@ pub use heat::{
     HiSimHvThermalJacobianRow, evaluate_hisim_hv_generated_heat,
 };
 pub use impact::{HiSimHvImpactPoint, HiSimHvImpactScalar};
-pub use instance::{HiSimHvBinningGeometry, PreparedHiSimHvInstance, prepare_hisim_hv_instance};
+pub use instance::{
+    HiSimHvBinningGeometry, PreparedHiSimHvInstance, prepare_hisim_hv_instance,
+    prepare_hisim_hv_instances,
+};
 pub use junction::{
     HiSimHvJunctionBias, HiSimHvJunctionCharge, HiSimHvJunctionCharges,
     PreparedHiSimHvJunctionCharges, prepare_hisim_hv_junction_charges,
@@ -153,6 +157,9 @@ pub use quantum_oxide::{
 pub use surface::{HiSimHvSurfaceInputs, HiSimHvSurfacePoint, evaluate_hisim_hv_surface};
 pub use temperature::{PreparedHiSimHvTemperature, prepare_hisim_hv_temperature};
 pub use threshold::{HiSimHvThresholdPoint, PreparedHiSimHvThreshold, prepare_hisim_hv_threshold};
+pub use topology::{
+    HiSimHvNode, HiSimHvOptionalTerminal, HiSimHvTopology, prepare_hisim_hv_topology,
+};
 pub use transport::{
     HiSimHvDepletionTransport, HiSimHvThermalBranch, HiSimHvTransportGeometry,
     PreparedHiSimHvTransport, prepare_hisim_hv_transport,

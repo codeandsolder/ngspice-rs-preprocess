@@ -1202,8 +1202,14 @@ zero inversion voltage, with solver-owned relaxation coordinates. Native
 paired measurements cover 1,680 lateral-charge points, 3,360 forward and
 1,920 reversed overlap points, and 5,760 NQS AC responses; all pass the
 ordinary existing criteria. Independent electrical, thermal and charge-state
-derivatives also pass. Full device topology and electrothermal assembly
-remain work.
+derivatives also pass. The setup-stage topology now resolves conventional
+and drift drain/source primes, gate/body networks, optional substrate and
+thermal contacts (including the HV1/HV2 grounded-fifth distinction), and
+independent NQS unknowns. Ordered `prepare_hisim_hv_instances` preserves
+HV1's shared RD correction and each occurrence's binned value at native
+setup traversal time; the prepared model card remains immutable. All 3,000
+native node inventories pass, including pre-binning versus binned resistance
+choices. Full device equation and electrothermal assembly remain work.
 
 ## Reference test coverage
 
