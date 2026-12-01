@@ -8,7 +8,7 @@ pub(crate) use model_analysis_plan::arguments;
 pub use model_analysis_plan::{
     AnalysisDialect, AnalysisKind, AnalysisPlan, BoundCoordinate, BoundIndependentSweeps,
     BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind, graph,
-    measurement, sweep, timing,
+    measurement, retention, sweep, timing,
 };
 use model_normalize_ngspice::ltspice::transient::TransientIntent;
 use model_preprocess_command::{Resource, WorkBudget};
@@ -246,6 +246,9 @@ fn option_disposition(name: &str, dialect: AnalysisDialect) -> Disposition {
             .any(|source| name.eq_ignore_ascii_case(source))
     {
         return Circuit;
+    }
+    if dialect == AnalysisDialect::Simetrix && retention::is_option(name) {
+        return RequiresBinding;
     }
     match (dialect, name) {
         (
@@ -565,6 +568,14 @@ fn classify(
     use Disposition::{Circuit, Initialization, Metadata, RequiresBinding, Unsupported};
     if let Some(directive) = dialect_directive(name, statement, dialect, scoped)? {
         return Ok(directive);
+    }
+    if dialect == AnalysisDialect::Simetrix && name == ".KEEP" {
+        return Ok((
+            Directive::Retention {
+                intent: retention::RetentionIntent::parse(statement)?,
+            },
+            RequiresBinding,
+        ));
     }
     if matches!(
         dialect,
