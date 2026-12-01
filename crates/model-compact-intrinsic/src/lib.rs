@@ -57,6 +57,7 @@ mod bsim4_native_channel;
 mod bsim4_native_device;
 mod bsim4_native_gate;
 mod bsim4_native_junction;
+mod bsim4_native_nqs;
 mod bsim4_native_series;
 mod bsim4_noise;
 mod bsim4_occurrence;
@@ -100,6 +101,9 @@ pub use bsim4_native_gate::{
     Bsim4NativeGateBranch, Bsim4NativeGatePoint, Bsim4NativeGateVoltages, PreparedBsim4NativeGate,
 };
 pub use bsim4_native_junction::PreparedBsim4NativeJunctions;
+pub use bsim4_native_nqs::{
+    Bsim4NativeNqsAc, Bsim4NativeNqsPoint, Bsim4NativeNqsTransient, PreparedBsim4NativeNqs,
+};
 pub use bsim4_native_series::{Bsim4NativeSeriesPoint, PreparedBsim4NativeSeries};
 pub use bsim4_noise::{
     Bsim4NoisePartials, Bsim4NoiseSpectrum, Bsim4NoiseState, PreparedBsim4Noise,

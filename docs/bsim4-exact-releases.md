@@ -476,3 +476,33 @@ values across 192 circuits. The legacy midgate OP reference can stall at
 excessively tight solver tolerances; the gate witness uses a convergent
 solver configuration while retaining the same comparison thresholds. The
 reference GCRG ask includes M, unlike the physical prepared conductance.
+
+### Native transient and AC non-quasi-static laws
+
+Transient NQS introduces the independent normalized deficit coordinate
+`qdef` with physical charge `z = 1e-9 * qdef`. The state residual uses
+`F = rate * z`, `Q = z - Qeq`, where `Qeq = -(Qg + Qb)` and
+`rate = gcrg / CoxWL`. The intrinsic terminal storage is replaced by
+this relaxation law; overlap and junction storage remain independent
+instantaneous branches. Original-side drain/source fractions come from
+the native charge partition with the small-charge XPART fallback and
+reverse-mode complement.
+
+ACNQS instead delays channel-current and mobile-charge derivatives by
+`1/(1+j*omega/rate)`, with instantaneous bulk storage and leakage.
+This is not the transient state's AC Schur complement. Instantaneous
+current uses the original leakage branches directly, without subtracting
+the channel current from a rounded terminal total. Disabled intrinsic
+charge with enabled NQS is rejected because there is no qualified
+dynamic state equation.
+
+Independent ngspice 47 qualification: 36 transient circuits, 25,704
+scalar comparisons including a separate RK4 integration of mobile
+charge; 108 AC excitations across five frequencies, 4,320 real/imaginary
+comparisons. V464's GTAU observation alone omits M while V450 and V470
+include it; the physical state stamp includes M in every release. The
+V450 AC oracle isolates the native pole using its native QS stamp,
+rather than treating the previously documented historical AC derivative
+discrepancy as the physical derivative. V464/V470 directly validate
+the physical derivative admittance. Second-order state and charge
+conservation and strict lint pass.

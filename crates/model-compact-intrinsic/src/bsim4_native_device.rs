@@ -6,7 +6,7 @@ use crate::{
     Bsim4Bias, Bsim4ChargePoint, Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults,
     Bsim4NativeBodyNetwork, Bsim4OverlapPoint, Bsim4Revision, Bsim4TerminalCurrents, ModelError,
     MosJunctionPoint, MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeGate,
-    PreparedBsim4NativeJunctions, PreparedBsim4NativeSeries,
+    PreparedBsim4NativeJunctions, PreparedBsim4NativeNqs, PreparedBsim4NativeSeries,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -126,6 +126,7 @@ pub struct PreparedBsim4NativeOccurrence {
     series: PreparedBsim4NativeSeries,
     gate: PreparedBsim4NativeGate,
     body: Option<Bsim4NativeBodyNetwork>,
+    nqs: Option<PreparedBsim4NativeNqs>,
 }
 
 impl Bsim4ModelDefaults {
@@ -203,6 +204,12 @@ impl Bsim4ModelDefaults {
                     metadata.body,
                     native.size.transport.binned.size,
                 )?;
+                let nqs = PreparedBsim4NativeNqs::prepare(
+                    self,
+                    native,
+                    metadata.transient_nqs,
+                    metadata.ac_nqs,
+                )?;
                 Ok(PreparedBsim4NativeOccurrence {
                     intrinsic,
                     junctions,
@@ -210,6 +217,7 @@ impl Bsim4ModelDefaults {
                     series,
                     gate,
                     body,
+                    nqs,
                 })
             })
             .collect()
@@ -317,6 +325,12 @@ impl PreparedBsim4NativeOccurrence {
     #[must_use = "the body network determines the local junction contact connectivity"]
     pub const fn body(&self) -> Option<&Bsim4NativeBodyNetwork> {
         self.body.as_ref()
+    }
+
+    /// Optional native channel charge-relaxation law.
+    #[must_use = "NQS analysis requires the prepared physical state equation"]
+    pub const fn nqs(&self) -> Option<&PreparedBsim4NativeNqs> {
+        self.nqs.as_ref()
     }
 
     /// Evaluate each physical law at its own coordinates, recording the

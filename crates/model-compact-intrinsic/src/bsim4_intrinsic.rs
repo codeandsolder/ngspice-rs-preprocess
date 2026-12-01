@@ -112,7 +112,8 @@ impl PreparedBsim4Intrinsic {
             .leakage
             .evaluate(bias, saturation.transport.bias, guards)?;
         let charges = self.charge.evaluate(bias, saturation.transport, guards)?;
-        let currents = Bsim4TerminalCurrents::assemble(channel, gate_tunneling, edge_leakage)?;
+        let currents =
+            Bsim4TerminalCurrents::assemble(&channel, &gate_tunneling, &edge_leakage, true)?;
         Ok(Bsim4IntrinsicPoint {
             channel,
             gate_tunneling,
@@ -124,10 +125,11 @@ impl PreparedBsim4Intrinsic {
 }
 
 impl<S: Scalar> Bsim4TerminalCurrents<S> {
-    fn assemble(
-        channel: Bsim4CurrentPoint<S>,
-        gate: Bsim4GateCurrentPoint<S>,
-        edge: Bsim4GidlPoint<S>,
+    pub(crate) fn assemble(
+        channel: &Bsim4CurrentPoint<S>,
+        gate: &Bsim4GateCurrentPoint<S>,
+        edge: &Bsim4GidlPoint<S>,
+        include_channel: bool,
     ) -> Result<Self> {
         let gate_drain = gate.gate_to_drain_channel_a + gate.gate_to_drain_edge_a;
         let gate_source = gate.gate_to_source_channel_a + gate.gate_to_source_edge_a;
@@ -139,6 +141,7 @@ impl<S: Scalar> Bsim4TerminalCurrents<S> {
             } else {
                 (channel.drain_current_a, channel.substrate_current_a, zero)
             };
+        let drain_channel = if include_channel { drain_channel } else { zero };
         // Accumulate each terminal from the incident physical branches, not
         // a residual of large currents that might lose small leakage terms.
         let drain_bulk = drain_impact + edge.drain_to_bulk_a;
