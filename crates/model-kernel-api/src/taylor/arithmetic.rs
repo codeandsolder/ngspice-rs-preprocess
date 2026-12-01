@@ -746,11 +746,12 @@ mod parameter_tests {
 
     #[test]
     fn varying_exponent_uses_the_same_scalar_law() -> Result<()> {
-        let base = Tangent::from_coefficients([2., 0.3])?;
+        let x = 2.3_f64;
+        let base = Tangent::from_coefficients([x, 0.3])?;
         let exponent = Tangent::from_coefficients([1.7, -0.4])?;
         let result = base.pow(exponent);
-        let expected = 2_f64.powf(1.7);
-        let derivative = expected * (1.7_f64.mul_add(0.3 / 2., -0.4 * 2_f64.ln()));
+        let expected = x.powf(1.7);
+        let derivative = expected * (1.7_f64.mul_add(0.3 / x, -0.4 * x.ln()));
         assert_eq!(result.value().to_bits(), expected.to_bits());
         assert!((result.coefficient(1) - derivative).abs() < 1e-14);
         assert!(std::mem::size_of::<Tangent>() < std::mem::size_of::<Series>());
