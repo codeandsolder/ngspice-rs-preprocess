@@ -126,8 +126,11 @@ impl Setup<'_> {
 
     #[expect(
         clippy::imprecise_flops,
+        reason = "Native setup uses a rounded log argument; preserve reference arithmetic"
+    )]
+    #[expect(
         clippy::suboptimal_flops,
-        reason = "Native setup uses rounded log arguments and separately rounded overlap products; preserve the reference arithmetic and cancellation boundaries"
+        reason = "Native setup uses separately rounded overlap products; preserve cancellation boundaries"
     )]
     fn dependent(&mut self, polarity: MosPolarity, pd: bool) -> Result<f64, ModelError> {
         let nmos = polarity == MosPolarity::Nmos;
