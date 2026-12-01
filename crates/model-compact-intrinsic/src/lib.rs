@@ -63,6 +63,10 @@ pub use hisim2::{
     HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
     prepare_hisim2_instance, prepare_hisim2_model,
 };
+pub use hisim2::{
+    HiSim2DepletionDrain, HiSim2DepletionDrainDifferential, HiSim2DepletionDrainInput,
+    HiSim2DepletionDrainPoint,
+};
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,
     LegacyBsimChannel, LegacyBsimGeometry, LegacyBsimIntrinsicPoint, LegacyBsimJunction,

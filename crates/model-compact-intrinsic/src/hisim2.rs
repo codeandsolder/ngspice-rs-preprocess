@@ -2,9 +2,14 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 mod channel;
+mod depletion_drain;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Mobility,
+};
+pub use depletion_drain::{
+    HiSim2DepletionDrain, HiSim2DepletionDrainDifferential, HiSim2DepletionDrainInput,
+    HiSim2DepletionDrainPoint,
 };
 mod instance;
 mod junction;
