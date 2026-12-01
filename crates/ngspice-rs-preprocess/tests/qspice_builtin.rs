@@ -641,3 +641,63 @@ fn transformer_physical_defaults_and_explicit_rejections() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn prepared_transformer_projection_preserves_lexical_inputs_and_identity() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelTarget, Provenance};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("transformers.lib");
+    fs::write(
+        &root,
+        "\u{feff}.param a__qspice_transformer=1 __qspice_transformer_model=2\n.subckt FIRST p n s t params: scale=2\n×T «p n s t» TURNS=1 {scale}\n+ L={scale*1m} CPAR=1n\n.ends FIRST\n.subckt SECOND p n s t\n×T «p n s t» TURNS=3 4\n.ends SECOND\n",
+    )?;
+    let prepared = prepare(
+        &Request {
+            format: InputFormat::QspiceLibrary,
+            input: SourceInput::File(root.clone()),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let [first, second] = prepared.device_identities.as_slice() else {
+        bail!("expected two transformer identities");
+    };
+    assert_eq!(first.scope, ["first"]);
+    assert_eq!(second.scope, ["second"]);
+    assert_eq!(first.declared, "×T");
+    assert_eq!(second.declared, "×T");
+    assert_ne!(first.linked, second.linked);
+    assert_ne!(first.linked.to_ascii_lowercase(), "a__qspice_transformer");
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
+        bail!("missing native line map");
+    };
+    assert_eq!(text.lines().count(), lines.len());
+    let mut models = 0;
+    for (line, origin) in text.lines().zip(lines) {
+        if line.starts_with(&first.linked) || line.starts_with(&second.linked) {
+            assert_eq!(origin.source, root.canonicalize()?);
+            assert!(line.contains("%gd[(p n) (s t)]"));
+        }
+        if line.contains("prepared_qspice_transformer(") {
+            models += 1;
+            assert_eq!(origin.source, root.canonicalize()?);
+            if origin.line == 3 {
+                assert!(line.contains("turns=[{1} {scale}]"), "{line}");
+                assert!(line.contains("l={scale*1m}"), "{line}");
+                assert!(line.contains("c={1n}"), "{line}");
+            } else {
+                assert_eq!(origin.line, 7);
+                assert!(line.contains("turns=[{3} {4}]"), "{line}");
+            }
+        }
+    }
+    assert_eq!(models, 2);
+    assert!(prepare_library(&root).is_err());
+    Ok(())
+}

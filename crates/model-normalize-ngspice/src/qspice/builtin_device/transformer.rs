@@ -7,7 +7,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, fmt::Write as _, ops::Range};
+
+/// Prepared native source bridge; lexical values are bound before physical preparation.
+pub const PREPARED_TRANSFORMER_MODEL: &str = "prepared_qspice_transformer";
 
 /// Documented scalar transformer attributes (aliases share one identity).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -37,8 +40,10 @@ pub enum TransformerParameter {
 }
 
 impl TransformerParameter {
-    fn parse(name: &str) -> Result<Self> {
-        Ok(match name.to_ascii_lowercase().as_str() {
+    /// Resolve a source attribute or a documented alias.
+    #[must_use = "the resolved attribute identifies the source physical setting"]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
             "c" | "cpar" => Self::Capacitance,
             "isat" => Self::SaturationCurrent,
             "k" => Self::Coupling,
@@ -50,8 +55,26 @@ impl TransformerParameter {
             "rparleak" => Self::LeakageParallelResistance,
             "rser" => Self::SeriesResistance,
             "satfrac" => Self::SaturationFraction,
-            _ => anyhow::bail!("unqualified transformer attribute {name}"),
+            _ => return None,
         })
+    }
+
+    /// Canonical source setter for the prepared native model declaration.
+    #[must_use = "canonical spelling preserves the shared parameter identity"]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Capacitance => "c",
+            Self::SaturationCurrent => "isat",
+            Self::Coupling => "k",
+            Self::Inductance => "l",
+            Self::Leakage => "leak",
+            Self::SaturatedInductance => "lsat",
+            Self::HipotResistance => "rhipot",
+            Self::ParallelResistance => "rpar",
+            Self::LeakageParallelResistance => "rparleak",
+            Self::SeriesResistance => "rser",
+            Self::SaturationFraction => "satfrac",
+        }
     }
 }
 
@@ -63,15 +86,34 @@ impl TransformerParameter {
 pub struct TransformerRecipe<'a> {
     declaration: &'a BuiltinDeclaration,
     windings: &'a [TransformerWinding],
-    turns: Vec<SpiceExpression>,
-    parameters: BTreeMap<TransformerParameter, SpiceExpression>,
+    turns: Vec<StaticValue>,
+    parameters: BTreeMap<TransformerParameter, StaticValue>,
+}
+
+#[derive(Clone, Debug)]
+struct StaticValue {
+    text: String,
+    expression: SpiceExpression,
+}
+
+impl StaticValue {
+    fn native(&self) -> &str {
+        let text = self.text.trim();
+        text.strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .or_else(|| {
+                text.strip_prefix('\'')
+                    .and_then(|inner| inner.strip_suffix('\''))
+            })
+            .unwrap_or(text)
+    }
 }
 
 /// Ordered winding with its occurrence-resolved signed turns.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BoundTransformerWinding<'a> {
-    /// Original source terminals in positive/negative order.
-    pub terminals: &'a TransformerWinding,
+pub struct TransformerWindingBinding<T> {
+    /// Caller-owned terminal identity, in positive/negative order.
+    pub terminals: T,
     /// Absolute signed number of turns, not normalized to the primary.
     pub turns: f64,
 }
@@ -80,7 +122,7 @@ pub struct BoundTransformerWinding<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundTransformer<'a> {
     /// Winding order and polarity remain intact.
-    pub windings: Vec<BoundTransformerWinding<'a>>,
+    pub windings: Vec<TransformerWindingBinding<&'a TransformerWinding>>,
     /// Explicit scalar attributes; missing values retain their absent state.
     pub parameters: BTreeMap<TransformerParameter, f64>,
 }
@@ -93,9 +135,9 @@ pub struct BoundTransformer<'a> {
 /// capacitance is across the external primary. The series branch precedes
 /// the core and its magnetizing shunt.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PhysicalTransformer<'a> {
+pub struct PhysicalTransformer<T> {
     /// Effective signed turns, including coupling polarity.
-    pub windings: Vec<BoundTransformerWinding<'a>>,
+    pub windings: Vec<TransformerWindingBinding<T>>,
     /// Adjacent normalized-voltage constraint resistance, in ohms.
     pub edge_resistance: f64,
     /// Differential shunt conductance of each core winding.
@@ -157,9 +199,11 @@ fn conductance(resistance: f64) -> Result<f64> {
     Ok(value)
 }
 
-impl BoundTransformer<'_> {
+struct AttributeValues<'a>(&'a BTreeMap<TransformerParameter, f64>);
+
+impl AttributeValues<'_> {
     fn parameter(&self, parameter: TransformerParameter) -> f64 {
-        self.parameters.get(&parameter).copied().unwrap_or(0.)
+        self.0.get(&parameter).copied().unwrap_or(0.)
     }
 
     fn saturation(&self, inductance: f64) -> Result<Option<Saturation>> {
@@ -244,34 +288,56 @@ impl BoundTransformer<'_> {
     }
 }
 
-impl<'a> BoundTransformer<'a> {
-    fn prepare(mut self) -> Result<PhysicalTransformer<'a>> {
+impl<T> PhysicalTransformer<T> {
+    /// Prepare a material independently of the caller's terminal identity.
+    ///
+    /// Source and solver occurrence binders use the same physical rules.
+    /// `T=()` describes material before an instance owns any electrical nodes.
+    /// # Errors
+    /// Invalid winding dimensions, nonfinite attributes or turns, incompatible
+    /// leakage specifications, singular or nonrepresentable magnetic laws.
+    pub fn prepare(
+        mut windings: Vec<TransformerWindingBinding<T>>,
+        parameters: &BTreeMap<TransformerParameter, f64>,
+    ) -> Result<Self> {
         use TransformerParameter as P;
-        let inductance = self.parameter(P::Inductance);
-        let coupling = self.parameter(P::Coupling);
-        let series = self.series(inductance, coupling)?;
+        ensure!(
+            windings.len() >= 2
+                && windings
+                    .iter()
+                    .all(|w| w.turns.is_finite() && w.turns != 0.),
+            "invalid transformer winding dimensions or turns"
+        );
+        ensure!(
+            parameters.values().all(|v| v.is_finite()),
+            "nonfinite transformer attribute"
+        );
+        let values = AttributeValues(parameters);
+        let inductance = values.parameter(P::Inductance);
+        let coupling = values.parameter(P::Coupling);
+        let series = values.series(inductance, coupling)?;
         let magnetization = if inductance > 0. {
             Some(Magnetization {
                 inductance,
-                saturation: self.saturation(inductance)?,
-                parallel_conductance: conductance(self.parameter(P::ParallelResistance))?,
+                saturation: values.saturation(inductance)?,
+                parallel_conductance: conductance(values.parameter(P::ParallelResistance))?,
             })
         } else {
             None
         };
-        let capacitance = self.parameter(P::Capacitance).max(0.);
-        let insulation_conductance = conductance(self.parameter(P::HipotResistance).max(0.))?;
+        let capacitance = values.parameter(P::Capacitance).max(0.);
+        let insulation_conductance = conductance(values.parameter(P::HipotResistance).max(0.))?;
         // Negative coupling reverses the relative polarity of all secondary
         // windings, including when |K| >= 1 and there is no derived leakage.
         // Reversing the primary alone is electrically equivalent to reversing
         // all secondaries because the core law is invariant to global sign.
         if coupling < 0. {
-            self.windings[0].turns = -self.windings[0].turns;
+            windings[0].turns = -windings[0].turns;
         }
-        let edges = u32::try_from(self.windings.len() - 1)
+        let edges = u32::try_from(windings.len() - 1)
             .context("transformer winding count exceeds qualified dimensions")?;
-        Ok(PhysicalTransformer {
-            windings: self.windings,
+        Ok(Self {
+            windings,
             edge_resistance: 1e-9 / f64::from(edges),
             winding_shunt_conductance: 1e-9,
             capacitance,
@@ -309,10 +375,36 @@ impl<'a> TransformerRecipe<'a> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<PhysicalTransformer<'a>> {
+    ) -> Result<PhysicalTransformer<&'a TransformerWinding>> {
         self.evaluate(context, budget)
-            .and_then(BoundTransformer::prepare)
+            .and_then(|bound| PhysicalTransformer::prepare(bound.windings, &bound.parameters))
             .map_err(|error| source_error(self.declaration, &error))
+    }
+
+    /// Emit the source-neutral lexical binding inputs without resolving scope.
+    ///
+    /// The prepared bridge consumes the same canonical attribute identities
+    /// as `PhysicalTransformer::prepare`; expression groups remain explicit.
+    /// # Errors
+    /// Exhausted emission budget.
+    pub fn native_parameters(&self, budget: &WorkBudget) -> Result<String> {
+        let mut output = String::from("turns=[");
+        for index in 0..self.windings.len() {
+            if index != 0 {
+                output.push(' ');
+            }
+            if let Some(value) = self.turns.get(index) {
+                write!(output, "{{{}}}", value.native())?;
+            } else {
+                output.push('1');
+            }
+        }
+        output.push(']');
+        for (parameter, value) in &self.parameters {
+            write!(output, " {}={{{}}}", parameter.name(), value.native())?;
+        }
+        budget.charge(Resource::EmittedBytes, output.len())?;
+        Ok(output)
     }
 
     fn evaluate(
@@ -332,13 +424,16 @@ impl<'a> TransformerRecipe<'a> {
                 let turns = self
                     .turns
                     .get(index)
-                    .map_or_else(|| Ok(1.), |expr| expr.evaluate_with_budget(context, budget))
+                    .map_or_else(
+                        || Ok(1.),
+                        |value| value.expression.evaluate_with_budget(context, budget),
+                    )
                     .with_context(|| format!("winding {} turns", index + 1))?;
                 ensure!(
                     turns.is_finite() && turns != 0.,
                     "winding turns must be finite and nonzero"
                 );
-                Ok(BoundTransformerWinding { terminals, turns })
+                Ok(TransformerWindingBinding { terminals, turns })
             })
             .collect::<Result<Vec<_>>>()?;
         let parameters = self
@@ -346,6 +441,7 @@ impl<'a> TransformerRecipe<'a> {
             .iter()
             .map(|(&key, expr)| {
                 let value = expr
+                    .expression
                     .evaluate_with_budget(context, budget)
                     .with_context(|| format!("transformer parameter {key:?}"))?;
                 Ok((key, value))
@@ -399,9 +495,11 @@ impl Assignments {
                     start < index,
                     "missing value for transformer attribute {name}"
                 );
-                selected
-                    .parameters
-                    .insert(TransformerParameter::parse(name)?, start);
+                selected.parameters.insert(
+                    TransformerParameter::from_name(name)
+                        .with_context(|| format!("unqualified transformer attribute {name}"))?,
+                    start,
+                );
             }
         }
         Ok(selected)
@@ -438,16 +536,20 @@ impl BuiltinDeclaration {
         let fields = waveform_tokens(text.as_bytes())?;
         budget.charge(Resource::GeneratedNodes, fields.len())?;
         let assignments = Assignments::select(text, &fields, windings.len())?;
-        let compile = |index: usize| -> Result<SpiceExpression> {
+        let compile = |index: usize| -> Result<StaticValue> {
             let raw = &text[fields[index].clone()];
             let normalized = numeric::scalar_expression(raw, &self.origin, budget)?;
-            SpiceExpression::parse_with_budget(&normalized, budget)
+            let expression = SpiceExpression::parse_with_budget(&normalized, budget)?;
+            Ok(StaticValue {
+                text: normalized,
+                expression,
+            })
         };
         let turns = assignments
             .turns
             .map(|index| {
                 let expr = compile(index)?;
-                if let Some(value) = expr.known_value(budget)? {
+                if let Some(value) = expr.expression.known_value(budget)? {
                     ensure!(
                         value.is_finite() && value != 0.,
                         "winding turns must be finite and nonzero"
@@ -461,7 +563,7 @@ impl BuiltinDeclaration {
             .into_iter()
             .map(|(key, index)| {
                 let expr = compile(index)?;
-                if let Some(value) = expr.known_value(budget)? {
+                if let Some(value) = expr.expression.known_value(budget)? {
                     ensure!(value.is_finite(), "nonfinite transformer parameter {key:?}");
                 }
                 Ok((key, expr))
