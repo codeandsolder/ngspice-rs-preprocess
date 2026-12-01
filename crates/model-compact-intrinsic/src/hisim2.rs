@@ -11,10 +11,7 @@ pub use channel::{
     HiSim2Mobility,
 };
 mod channel_charge;
-pub use channel_charge::{
-    HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint,
-    HiSim2ChargeDifferential,
-};
+pub use channel_charge::{HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint};
 mod conduction;
 pub use conduction::{HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint};
 mod coupled;
@@ -40,14 +37,30 @@ pub use instance::{
     HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
 };
 pub use temperature::{HiSim2JunctionTemperature, HiSim2Temperature};
-pub use threshold::{
-    HiSim2Threshold, HiSim2ThresholdDifferential, HiSim2ThresholdInput, HiSim2ThresholdPoint,
-};
+pub use threshold::{HiSim2Threshold, HiSim2ThresholdInput, HiSim2ThresholdPoint};
 pub use transport::HiSim2TransportPreparation;
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
 };
+
+/// Constitutive value and independent-coordinate partial derivatives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiSim2CoordinateDifferential<const N: usize> {
+    /// Physical value in the units of the containing field.
+    pub value: f64,
+    /// Partial derivatives in the coordinate order of the associated law.
+    pub partials: [f64; N],
+}
+
+impl<const N: usize> From<crate::differential::Jet<f64, N>> for HiSim2CoordinateDifferential<N> {
+    fn from(value: crate::differential::Jet<f64, N>) -> Self {
+        Self {
+            value: value.value,
+            partials: value.gradient,
+        }
+    }
+}
 
 /// Prepared source-unit `HiSIM2` model-card parameters, before size binning.
 #[derive(Clone, Debug, PartialEq)]

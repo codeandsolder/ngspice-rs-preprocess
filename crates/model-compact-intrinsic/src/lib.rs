@@ -59,16 +59,16 @@ pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use hisim2::{
     HiSim2BiasDifferential, HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ChannelCharge,
     HiSim2ChannelChargeInput, HiSim2ChannelChargePoint, HiSim2ChannelPoisson,
-    HiSim2ChannelPreparation, HiSim2ChargeDifferential, HiSim2Conduction, HiSim2ConductionInput,
-    HiSim2ConductionPoint, HiSim2ConfinedBodyBias, HiSim2DepletionMode, HiSim2Doping,
+    HiSim2ChannelPreparation, HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint,
+    HiSim2ConfinedBodyBias, HiSim2CoordinateDifferential, HiSim2DepletionMode, HiSim2Doping,
     HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2Electrostatics,
     HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint, HiSim2GateElectrostatics,
     HiSim2GatePoint, HiSim2Geometry, HiSim2Junction, HiSim2JunctionDifferential,
     HiSim2JunctionPoint, HiSim2JunctionTemperature, HiSim2Mobility, HiSim2PoissonInput,
     HiSim2PolyDepletion, HiSim2Resistance, HiSim2SurfacePoint, HiSim2SurfaceZone,
-    HiSim2SymmetryAddition, HiSim2Temperature, HiSim2Threshold, HiSim2ThresholdDifferential,
-    HiSim2ThresholdInput, HiSim2ThresholdPoint, HiSim2TransportPreparation, PreparedHiSim2Instance,
-    PreparedHiSim2Model, prepare_hisim2_instance, prepare_hisim2_model,
+    HiSim2SymmetryAddition, HiSim2Temperature, HiSim2Threshold, HiSim2ThresholdInput,
+    HiSim2ThresholdPoint, HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
+    prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,
