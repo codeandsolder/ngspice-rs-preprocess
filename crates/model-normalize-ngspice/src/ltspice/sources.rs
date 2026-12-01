@@ -4,7 +4,9 @@ use crate::{
     IdentifierAllocator, lexical,
     linked_source::DataResources,
     model_card::parse_spice_constant,
-    param_expression::{LtspicePhase, lower_ltspice, parse_ltspice_numeric_field},
+    param_expression::{
+        LtspicePhase, lower_ltspice, ltspice_runtime_reference, parse_ltspice_numeric_field,
+    },
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
         LtspiceSine, LtspiceWaveform, PreparedWaveform, TriggerControl, WaveformSpec,
@@ -614,12 +616,17 @@ fn parse_pwl(
     })
 }
 
+enum ParsedSource {
+    Waveform(ParsedWaveform),
+    Constant(Vec<TriggerClause>),
+}
+
 fn parse_waveform(
     text: &[u8],
     fields: &[Span],
     load_file: &mut impl FnMut(&str, Span) -> Result<Vec<LtspicePoint>>,
     budget: &WorkBudget,
-) -> Result<Option<ParsedWaveform>> {
+) -> Result<ParsedSource> {
     // A voltage TRIGGER is an ordinary source option and may precede the
     // waveform. Consume it before recognizing shape keywords so EXP/SIN
     // calls inside an unquoted control are not mistaken for waveforms.
@@ -654,9 +661,9 @@ fn parse_waveform(
         };
         prefix.append(&mut parsed.triggers);
         parsed.triggers = prefix;
-        return Ok(Some(parsed));
+        return Ok(ParsedSource::Waveform(parsed));
     }
-    Ok(None)
+    Ok(ParsedSource::Constant(prefix))
 }
 
 // Admit the same FILE grammar as the waveform parser, replacing only the
@@ -805,6 +812,7 @@ struct Bind<'a> {
     budget: &'a WorkBudget,
     aliases: BTreeMap<String, String>,
     declarations: Vec<u8>,
+    functions: &'a BTreeSet<Vec<u8>>,
 }
 
 impl Bind<'_> {
@@ -846,10 +854,44 @@ impl Bind<'_> {
     }
 
     fn trigger(&mut self, expression: &str) -> Result<String> {
-        // A scoped zero-argument runtime function participates in all the
-        // ordinary operator, intrinsic, macro and current-read passes.
-        let name = String::from_utf8(self.used.fresh(b"ltprep_trigger")?)?;
+        // Explicit static substitutions are resolved in occurrence scope.
+        // LTspice's trigger runtime grammar does not expand source macros.
         let expression = expression.trim();
+        let raw = expression.as_bytes();
+        let groups = lexical::parameter_groups(raw, 0..raw.len(), self.budget)?;
+        let mut static_groups = Vec::<Span>::new();
+        for group in groups {
+            if static_groups
+                .last()
+                .is_some_and(|outer| outer.contains(&group.start))
+            {
+                continue;
+            }
+            if raw[group.start] == b'{' && !ltspice_runtime_reference(&raw[group.clone()]) {
+                static_groups.push(group);
+            }
+        }
+        for call in lexical::function_calls(raw, 0) {
+            self.budget.charge(Resource::EvaluationSteps, 1)?;
+            ensure!(
+                !self
+                    .functions
+                    .contains(&raw[call.clone()].to_ascii_uppercase())
+                    || static_groups
+                        .iter()
+                        .any(|group| group.contains(&call.start)),
+                "LTspice trigger runtime expression does not expand source function {}",
+                std::str::from_utf8(&raw[call])?
+            );
+        }
+        let mut edits = Vec::new();
+        for group in static_groups {
+            let alias = self.scalar(std::str::from_utf8(&raw[group.clone()])?)?;
+            edits.push((group, format!("({alias})").into_bytes()));
+        }
+        let projected = lexical::apply_budgeted_edits(raw, edits, self.budget)?;
+        let expression = std::str::from_utf8(projected.as_deref().unwrap_or(raw))?;
+        let name = String::from_utf8(self.used.fresh(b"ltprep_trigger")?)?;
         let body = if expression.starts_with('{') && expression.ends_with('}') {
             expression.to_owned()
         } else {
@@ -862,13 +904,12 @@ impl Bind<'_> {
         Ok(format!("{name}()"))
     }
 
-    fn prepared_spec(
+    fn controls(
         &mut self,
-        waveform: LtspiceWaveform,
         triggers: Vec<TriggerClause>,
         text: &[u8],
         replacements: &mut Vec<lexical::Edit>,
-    ) -> Result<WaveformSpec> {
+    ) -> Result<Option<TriggerControl>> {
         let mut expressions = Vec::with_capacity(triggers.len());
         for trigger in triggers {
             expressions.push(self.trigger(&trigger.expression)?);
@@ -876,14 +917,9 @@ impl Bind<'_> {
             replacements.push((start..trigger.span.end, Vec::new()));
         }
         let mut expressions = expressions.into_iter();
-        Ok(if let Some(first) = expressions.next() {
-            WaveformSpec::LtspiceTriggered {
-                waveform,
-                control: TriggerControl::new(first, expressions.collect()),
-            }
-        } else {
-            WaveformSpec::Ltspice(waveform)
-        })
+        Ok(expressions
+            .next()
+            .map(|first| TriggerControl::new(first, expressions.collect())))
     }
 }
 
@@ -900,13 +936,14 @@ struct SourcePass<'a, 'r> {
     waveform_rows: Vec<usize>,
     lowered_parameters: BTreeSet<Vec<u8>>,
     scope: Vec<String>,
+    functions: BTreeSet<Vec<u8>>,
 }
 
 impl SourcePass<'_, '_> {
     fn source(&mut self, statement: &lexical::Statement, linked_line: usize) -> Result<()> {
         let (fields, end) = source_fields(&statement.text)?;
         let text = &statement.text[..end];
-        let mut replacements = (end < statement.text.len())
+        let replacements = (end < statement.text.len())
             .then(|| {
                 (
                     text.trim_ascii_end().len()..statement.text.len(),
@@ -916,7 +953,7 @@ impl SourcePass<'_, '_> {
             .into_iter()
             .collect::<Vec<_>>();
         let budget = self.budget;
-        let Some(parsed) = parse_waveform(
+        let parsed = parse_waveform(
             text,
             &fields,
             &mut |path, _| {
@@ -928,20 +965,83 @@ impl SourcePass<'_, '_> {
                 file_points(&source, budget)
             },
             budget,
-        )?
-        else {
-            source_scalar_edits(
-                text,
-                &fields,
-                |_| false,
-                self.target,
-                budget,
-                &mut replacements,
-            )?;
-            lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
-            return Ok(());
-        };
-        self.lower_waveform(statement, text, &fields, parsed, replacements)
+        )?;
+        match parsed {
+            ParsedSource::Waveform(parsed) => {
+                self.lower_waveform(statement, text, &fields, parsed, replacements)
+            }
+            ParsedSource::Constant(triggers) => {
+                self.lower_constant(statement, text, &fields, triggers, replacements)
+            }
+        }
+    }
+
+    fn lower_constant(
+        &mut self,
+        statement: &lexical::Statement,
+        text: &[u8],
+        fields: &[Span],
+        triggers: Vec<TriggerClause>,
+        mut replacements: Vec<lexical::Edit>,
+    ) -> Result<()> {
+        source_scalar_edits(
+            text,
+            fields,
+            |field| {
+                triggers
+                    .iter()
+                    .any(|trigger| trigger.span.contains(&field.start))
+            },
+            self.target,
+            self.budget,
+            &mut replacements,
+        )?;
+        if !triggers.is_empty() {
+            let name = scalar(text, &fields[0])?;
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
+            let mut bind = Bind {
+                used: &mut self.used,
+                budget: self.budget,
+                aliases: BTreeMap::new(),
+                declarations: Vec::new(),
+                functions: &self.functions,
+            };
+            let control = bind
+                .controls(triggers, text, &mut replacements)?
+                .context("missing validation-only trigger clauses")?;
+            self.lowered_parameters.extend(
+                bind.aliases
+                    .values()
+                    .map(|name| name.as_bytes().to_ascii_uppercase()),
+            );
+            let declarations = bind.declarations;
+            let declaration = PreparedWaveform {
+                artifact: self.artifact.to_owned(),
+                scope: self.scope.clone(),
+                source: name,
+                spec: WaveformSpec::LtspiceValidationOnly { control },
+                dc_override: None,
+                idle_in_pop: "0".to_owned(),
+            };
+            self.register(statement, declaration, declarations);
+        }
+        lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
+        Ok(())
+    }
+
+    fn register(
+        &mut self,
+        statement: &lexical::Statement,
+        declaration: PreparedWaveform,
+        declarations: Vec<u8>,
+    ) {
+        let count = declarations.split_inclusive(|byte| *byte == b'\n').count();
+        self.inserted.insert(statement.line, count);
+        self.edits
+            .push((statement.start..statement.start, declarations));
+        self.waveforms.push(declaration);
+        self.waveform_rows.push(statement.line);
     }
 
     fn lower_waveform(
@@ -959,6 +1059,7 @@ impl SourcePass<'_, '_> {
             budget: self.budget,
             aliases: BTreeMap::new(),
             declarations: Vec::new(),
+            functions: &self.functions,
         };
         parsed.spec.map_scalars(|raw| bind.scalar(raw))?;
         let reference = if bind.aliases.is_empty() && parsed.triggers.is_empty() {
@@ -1007,7 +1108,13 @@ impl SourcePass<'_, '_> {
             let name = scalar(text, &fields[0])?;
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
-            let spec = bind.prepared_spec(parsed.spec, parsed.triggers, text, &mut replacements)?;
+            let spec = match bind.controls(parsed.triggers, text, &mut replacements)? {
+                Some(control) => WaveformSpec::LtspiceTriggered {
+                    waveform: parsed.spec,
+                    control,
+                },
+                None => WaveformSpec::Ltspice(parsed.spec),
+            };
             let declaration = PreparedWaveform {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),
@@ -1035,15 +1142,8 @@ impl SourcePass<'_, '_> {
                     .values()
                     .map(|name| name.as_bytes().to_ascii_uppercase()),
             );
-            let count = bind
-                .declarations
-                .split_inclusive(|byte| *byte == b'\n')
-                .count();
-            self.inserted.insert(statement.line, count);
-            self.edits
-                .push((statement.start..statement.start, bind.declarations));
-            self.waveforms.push(declaration);
-            self.waveform_rows.push(statement.line);
+            let declarations = bind.declarations;
+            self.register(statement, declaration, declarations);
         }
         lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
         Ok(())
@@ -1068,6 +1168,19 @@ pub(super) fn rewrite(
     budget: &WorkBudget,
 ) -> Result<Option<SourceRewrite>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
+    let statements = lexical::statements(body)?;
+    let mut functions = BTreeSet::new();
+    for statement in &statements {
+        budget.charge(Resource::Statements, 1)?;
+        let text = &statement.text;
+        if text
+            .split(u8::is_ascii_whitespace)
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(b".func"))
+        {
+            functions.insert(text[super::functions::name(text)?].to_ascii_uppercase());
+        }
+    }
     let mut pass = SourcePass {
         body,
         artifact,
@@ -1081,9 +1194,10 @@ pub(super) fn rewrite(
         waveform_rows: Vec::new(),
         lowered_parameters: BTreeSet::new(),
         scope: Vec::new(),
+        functions,
     };
     let mut control = false;
-    for statement in lexical::statements(body)? {
+    for statement in statements {
         budget.charge(Resource::Statements, 1)?;
         let first = statement
             .text

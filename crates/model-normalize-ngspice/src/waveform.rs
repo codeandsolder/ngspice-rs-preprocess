@@ -38,7 +38,7 @@ pub struct PreparedWaveform {
     pub idle_in_pop: Scalar,
 }
 
-/// Time-domain source specification, prior to occurrence parameter binding.
+/// Prepared source specification, prior to occurrence parameter binding.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "kebab-case")]
 pub enum WaveformSpec {
@@ -48,6 +48,10 @@ pub enum WaveformSpec {
     Ltspice(LtspiceWaveform),
     LtspiceTriggered {
         waveform: LtspiceWaveform,
+        control: TriggerControl,
+    },
+    /// Constant voltage source: validate all controls without adding a forcing law or clock.
+    LtspiceValidationOnly {
         control: TriggerControl,
     },
     Pulse(PulseSpec),
@@ -288,7 +292,7 @@ impl ExponentialDefaults {
     }
 }
 
-/// Ordered runtime controls of an independently clocked forcing law.
+/// Ordered controls of an independently clocked law or a validation-only source.
 ///
 /// Each expression names a runtime function in the source's occurrence scope.
 /// Every clause must bind successfully through the ordinary behavioral
@@ -323,6 +327,14 @@ impl TriggerControl {
             active = bind(expression)?;
         }
         Ok(active)
+    }
+
+    /// Validate every clause without selecting an active control.
+    ///
+    /// # Errors
+    /// Any clause fails to bind in the actual occurrence.
+    pub fn validate<E>(&self, validate: impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
+        self.bind(validate)
     }
 
     /// An exact threshold comparison defines the trigger's Boolean value.
@@ -669,6 +681,9 @@ impl WaveformSpec {
                 control: control.clone(),
                 waveform: Box::new(waveform.resolve(&mut resolve)?),
             }),
+            Self::LtspiceValidationOnly { .. } => {
+                anyhow::bail!("validation-only voltage source has no prepared forcing law")
+            }
             Self::Pulse(spec) => pulse_forcing(spec, &mut resolve),
             Self::Saw {
                 first,
@@ -910,6 +925,19 @@ pub fn validate_artifact(
             .iter()
             .map(|name| name.to_ascii_lowercase())
             .collect::<Vec<_>>();
+        if matches!(declaration.spec, WaveformSpec::LtspiceValidationOnly { .. }) {
+            ensure!(
+                declaration
+                    .source
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'v'))
+                    && declaration.dc_override.is_none()
+                    && declaration.idle_in_pop == "0",
+                "invalid validation-only voltage source declaration {}",
+                declaration.source
+            );
+        }
         let key = (scope, declaration.source.to_ascii_lowercase());
         ensure!(
             expected.insert(key, false).is_none(),

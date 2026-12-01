@@ -1519,7 +1519,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
     use ngspice_rs_preprocess::waveform::{Forcing, WaveformSpec};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER {gate(V(ctl)) & (I(Vsense)>0)} AC 2\nVwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>thr DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > thr\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER gate(V(ctl))\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
+    fs::write(&root, b"title\n.param ltprep_trigger=12\n.subckt cell p n ctl params: gain=2 thr=0.25\n.func gate(x) {x > thr}\nVsense ctl local 0\nVdrive p n DC {gain*3} PWL (-1 7 0 2 3 {gain}) TRIGGER {(V(ctl)>thr) & (I(Vsense)>0)} AC 2\nVwave n p SINE(3 2 .25 0 0 90) TRIGGER=V(ctl)>thr DC 8\nVrepeat r n PWL REPEAT FOREVER (0 7 1 2 2 5) ENDREPEAT TRIGGER V(ctl) > thr\nVexp e n EXP(1 3 -10p 0 1u 20n) TRIGGER V(ctl)>thr\nVstatic s n PULSE(3 2 0 .1 .1 1 2) TRIGGER {gain/4}\n.ends cell\nX1 a 0 c cell\nX2 b 0 d cell gain=4\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
     let lower = native.to_ascii_lowercase();
@@ -1527,7 +1527,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         lower.contains("branch_or_sampled_current(i(vsense))"),
         "{native}"
     );
-    assert!(lower.contains("gate(v(ctl))"), "{native}");
+    assert!(lower.contains("v(ctl)"), "{native}");
     assert!(!lower.contains(" trigger "), "{native}");
     assert_eq!(
         native
@@ -2408,8 +2408,8 @@ fn superseded_voltage_triggers_still_require_occurrence_binding() -> Result<()> 
         "TRIGGER 1 TRIGGER missing",
         "TRIGGER missing_function(1) TRIGGER 1",
         "TRIGGER 1 TRIGGER missing_function(1)",
-        "TRIGGER f(1,2) TRIGGER 1",
-        "TRIGGER 1 TRIGGER f(1,2)",
+        "TRIGGER {f(1,2)} TRIGGER 1",
+        "TRIGGER 1 TRIGGER {f(1,2)}",
     ] {
         fs::write(
             &root,
@@ -2605,5 +2605,143 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
         b"title\nV1 a 0 TRIGGER V(ctl)> PWL(0 2 1 4) TRIGGER 1\n.end\n",
     )?;
     assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
+    Ok(())
+}
+
+#[test]
+fn constant_voltage_trigger_is_validation_only_and_preserves_native_source() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::WaveformSpec;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("constant-trigger.cir");
+    fs::write(&root, b"title\nV1 a 0 2 TRIGGER 0 TRIGGER 1\nV2 b 0 TRIGGER 0 DC 2 TRIGGER 1\nV3 c 0 DC 2 TRIGGER 0 AC 3 TRIGGER 1 Rser=5\nI1 d 0 2 TRIGGER missing_function(1) AC 3\n.subckt cell p n params: gate=1 trigger=1\n.func threshold(x) {x>0.5}\nV4 p n DC {gate+2} TRIGGER {trigger} TRIGGER={threshold(gate)} AC 4\n.ends cell\nX1 e 0 cell gate=1\nX2 f 0 cell gate=0\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("cell"))
+        .context("missing cell scope")?;
+    let [first, second, third, scoped] = bundle.waveforms.as_slice() else {
+        anyhow::bail!("missing validation-only declarations");
+    };
+    for (declaration, expected) in [
+        (first, "V1 a 0 2"),
+        (second, "V2 b 0 DC 2"),
+        (third, "V3 c 0 DC 2 AC 3 pn_rseries=5"),
+    ] {
+        let WaveformSpec::LtspiceValidationOnly { control } = &declaration.spec else {
+            anyhow::bail!("unexpected forcing law");
+        };
+        let mut values = Vec::new();
+        control.validate(|expression| {
+            values.push(library.evaluate_scalar(0, expression, &[])?);
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert_eq!(values, [0., 1.]);
+        assert!(declaration.resolve(|_| Ok(0.)).is_err());
+        let line = native
+            .lines()
+            .find(|line| line.starts_with(&declaration.source))
+            .context("missing source")?;
+        assert_eq!(
+            line.split_ascii_whitespace().collect::<Vec<_>>(),
+            expected.split_ascii_whitespace().collect::<Vec<_>>()
+        );
+        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+            serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
+        assert_eq!(&decoded, declaration);
+    }
+    let WaveformSpec::LtspiceValidationOnly { control } = &scoped.spec else {
+        anyhow::bail!("missing scoped controls");
+    };
+    for gate in [0., 1.] {
+        let mut values = Vec::new();
+        control.validate(|expression| {
+            values.push(library.evaluate_scalar(scope, expression, &[(scope, "gate", gate)])?);
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert_eq!(values, [1., gate]);
+    }
+    assert!(
+        native
+            .lines()
+            .any(|line| line.split_ascii_whitespace().eq(["I1", "d", "0", "2"]))
+    );
+    Ok(())
+}
+
+#[test]
+fn trigger_runtime_rejects_source_macros_but_accepts_static_groups_and_intrinsics() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("trigger-phase.cir");
+    for source in ["2", "PWL(0 1 1 2)"] {
+        for expression in [
+            "threshold(gate)",
+            "threshold(V(ctl))",
+            "{threshold(V(ctl))}",
+        ] {
+            fs::write(
+                &root,
+                format!(
+                    "title\n.param gate=1\n.func threshold(x) {{x>0.5}}\nV1 a 0 {source} TRIGGER {expression}\nVctl ctl 0 1\n.end\n"
+                ),
+            )?;
+            assert!(
+                prepared(&root, InputFormat::LtspiceDeck).is_err(),
+                "{source} {expression}"
+            );
+        }
+        for expression in [
+            "{threshold(gate)}",
+            "sin(V(ctl))",
+            "V(trigger)",
+            "{trigger}",
+        ] {
+            fs::write(
+                &root,
+                format!(
+                    "title\n.param gate=1 trigger=1\n.func threshold(x) {{x>0.5}}\nV1 a 0 {source} TRIGGER {expression}\nVctl ctl 0 1\nVother trigger 0 1\n.end\n"
+                ),
+            )?;
+            let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+            assert_eq!(bundle.waveforms.len(), 1, "{source} {expression}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn constant_voltage_trigger_validates_superseded_and_final_symbols() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::WaveformSpec;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("constant-trigger-invalid.cir");
+    for expression in [
+        "missing TRIGGER 1",
+        "1 TRIGGER missing",
+        "missing_function(1) TRIGGER 1",
+        "1 TRIGGER missing_function(1)",
+    ] {
+        fs::write(
+            &root,
+            format!("title\nV1 a 0 2 TRIGGER {expression}\n.end\n"),
+        )?;
+        let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        let [declaration] = bundle.waveforms.as_slice() else {
+            anyhow::bail!("missing constant trigger declaration");
+        };
+        let WaveformSpec::LtspiceValidationOnly { control } = &declaration.spec else {
+            anyhow::bail!("missing validation-only controls");
+        };
+        assert!(
+            control
+                .validate(|value| library.evaluate_scalar(0, value, &[]).map(|_| ()))
+                .is_err(),
+            "{expression}"
+        );
+    }
     Ok(())
 }
