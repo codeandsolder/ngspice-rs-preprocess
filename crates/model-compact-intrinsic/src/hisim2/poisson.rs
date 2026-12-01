@@ -4,6 +4,8 @@
 use super::{HiSim2Electrostatics, HiSim2Temperature, instance::positive};
 use crate::{ModelError, differential::Jet};
 
+mod drop;
+
 pub(super) const POLYNOMIAL_LIMIT: f64 = 5.;
 pub(super) const WEAK_ZONE_LIMIT: f64 = 3.;
 // Published source polynomial coefficients, matched to the high-chi law at 5.
@@ -71,8 +73,8 @@ pub struct HiSim2SurfacePoint {
     pub potential_v: f64,
     /// Partials in body, effective drain, effective gate, scale, minimum order.
     ///
-    /// The nonnegative branch uses the implicit Poisson-law derivatives,
-    /// including at the native minimum-offset guard.
+    /// Implicit Poisson-law derivatives, with the minimum-offset guard
+    /// differentiated as a bound of the returned value.
     pub partials: [f64; 5],
     /// Constitutive branch.
     pub zone: HiSim2SurfaceZone,
@@ -144,6 +146,25 @@ pub(super) fn charge_components(chi: f64, log_carrier: f64) -> ChargeComponents 
     }
 }
 
+pub(super) fn charge_jets<const N: usize>(
+    chi: Jet<f64, N>,
+    log_carrier: Jet<f64, N>,
+) -> [Jet<f64, N>; 2] {
+    let c = charge_components(chi.value, log_carrier.value);
+    let bulk = Jet {
+        value: c.bulk,
+        gradient: chi.gradient.map(|d| d * c.bulk_slope),
+    };
+    let inversion = Jet {
+        value: c.inversion,
+        gradient: std::array::from_fn(|i| {
+            c.inversion_slope
+                .mul_add(chi.gradient[i], 0.5 * c.inversion * log_carrier.gradient[i])
+        }),
+    };
+    [bulk, inversion]
+}
+
 fn depletion_charge(chi: f64, log_carrier: f64) -> Charge {
     let c = charge_components(chi, log_carrier);
     let root = c.bulk.hypot(c.inversion);
@@ -183,20 +204,31 @@ fn solve_offset(
     thermal_voltage: f64,
     charge: impl Fn(f64) -> Charge,
 ) -> Result<f64, ModelError> {
-    let mut lower = 0.;
-    let mut upper = target;
     let inverse_thermal = thermal_voltage.recip();
     let evaluate = |offset: f64| {
         let q = charge(offset * inverse_thermal);
         (
             scale.mul_add(q.value, offset - target),
             (scale * inverse_thermal).mul_add(q.chi_slope, 1.),
+            target,
         )
     };
-    let mut offset = target / ((scale * inverse_thermal).mul_add(DEPLETION[0], 1.));
-    let (mut residual, mut derivative) = evaluate(offset);
+    let initial = target / ((scale * inverse_thermal).mul_add(DEPLETION[0], 1.));
+    solve_bracketed(target, initial, evaluate)
+}
+
+fn solve_bracketed(
+    mut upper: f64,
+    mut offset: f64,
+    evaluate: impl Fn(f64) -> (f64, f64, f64),
+) -> Result<f64, ModelError> {
+    let mut lower = 0.;
+    let (mut residual, mut derivative, mut reference) = evaluate(offset);
     for _ in 0..ROOT_ITERATIONS {
-        if residual.abs() <= ROOT_RELATIVE_PRECISION * target {
+        if residual.is_finite()
+            && reference.is_finite()
+            && residual.abs() <= ROOT_RELATIVE_PRECISION * reference
+        {
             return Ok(offset);
         }
         if residual > 0. || !residual.is_finite() {
@@ -216,11 +248,12 @@ fn solve_offset(
             // lies near a bracket endpoint. In strong inversion an ordinary
             // Newton step only reduces a large exponential residual by e;
             // insist on an eightfold reduction before accepting such a step.
-            let (next_residual, next_derivative) = evaluate(candidate);
+            let (next_residual, next_derivative, next_reference) = evaluate(candidate);
             if next_residual.abs() <= 0.125 * residual.abs() {
                 offset = candidate;
                 residual = next_residual;
                 derivative = next_derivative;
+                reference = next_reference;
                 continue;
             }
             // Even a rejected finite trial provides a tighter physical bracket.
@@ -233,11 +266,17 @@ fn solve_offset(
         } else {
             offset = midpoint;
         }
-        (residual, derivative) = evaluate(offset);
+        (residual, derivative, reference) = evaluate(offset);
     }
     Err(ModelError::InvalidPhysicalParameter(
         "surface-potential convergence",
     ))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RawSourceOffset {
+    pub(super) value: f64,
+    pub(super) partials: [f64; 5],
 }
 
 impl HiSim2ChannelPoisson {
@@ -267,41 +306,56 @@ impl HiSim2ChannelPoisson {
         })
     }
 
-    fn depletion(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
+    fn depletion(
+        self,
+        input: HiSim2PoissonInput,
+    ) -> Result<(HiSim2SurfacePoint, RawSourceOffset), ModelError> {
         let beta = self.thermal_voltage.recip();
         let log_carrier =
             (input.body - input.effective_drain).mul_add(beta, self.log_carrier_ratio);
         let charge = |chi| depletion_charge(chi, log_carrier);
-        let offset = solve_offset(
+        let raw_offset = solve_offset(
             input.effective_gate - input.body,
             input.poisson_scale,
             self.thermal_voltage,
             charge,
-        )?
-        .max(MINIMUM_SURFACE_OFFSET);
-        let chi = offset * beta;
-        let q = charge(chi);
+        )?;
+        let q = charge(raw_offset * beta);
         let inverse = (input.poisson_scale * beta)
             .mul_add(q.chi_slope, 1.)
             .recip();
         let carrier = input.poisson_scale * beta * q.log_carrier_slope * inverse;
-        Ok(HiSim2SurfacePoint {
-            potential_v: input.body + offset,
-            partials: [
+        let raw = RawSourceOffset {
+            value: raw_offset,
+            partials: [-inverse - carrier, carrier, inverse, -q.value * inverse, 0.],
+        };
+        let offset = raw_offset.max(MINIMUM_SURFACE_OFFSET);
+        let chi = offset * beta;
+        let partials = if raw_offset < MINIMUM_SURFACE_OFFSET {
+            [1., 0., 0., 0., 0.]
+        } else {
+            [
                 1. - inverse - carrier,
                 carrier,
                 inverse,
                 -q.value * inverse,
                 0.,
-            ],
-            zone: if chi < WEAK_ZONE_LIMIT {
-                HiSim2SurfaceZone::Depletion
-            } else if chi < POLYNOMIAL_LIMIT {
-                HiSim2SurfaceZone::Transition
-            } else {
-                HiSim2SurfaceZone::Inversion
+            ]
+        };
+        Ok((
+            HiSim2SurfacePoint {
+                potential_v: input.body + offset,
+                partials,
+                zone: if chi < WEAK_ZONE_LIMIT {
+                    HiSim2SurfaceZone::Depletion
+                } else if chi < POLYNOMIAL_LIMIT {
+                    HiSim2SurfaceZone::Transition
+                } else {
+                    HiSim2SurfaceZone::Inversion
+                },
             },
-        })
+            raw,
+        ))
     }
 
     /// Solve the source or drain channel-end Poisson equation.
@@ -314,6 +368,13 @@ impl HiSim2ChannelPoisson {
     /// # Errors
     /// Invalid input, singular scale, nonfinite output or failed root convergence.
     pub fn evaluate(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
+        self.evaluate_with_offset(input).map(|(point, _)| point)
+    }
+
+    pub(super) fn evaluate_with_offset(
+        self,
+        input: HiSim2PoissonInput,
+    ) -> Result<(HiSim2SurfacePoint, Option<RawSourceOffset>), ModelError> {
         if !input.coordinates().into_iter().all(f64::is_finite)
             || input.effective_drain < 0.
             || input.poisson_scale <= 0.
@@ -322,16 +383,17 @@ impl HiSim2ChannelPoisson {
                 "surface-potential input",
             ));
         }
-        let point = if input.effective_gate < input.body {
+        let (point, raw) = if input.effective_gate < input.body {
             if input.minimum_surface_potential == 0. {
                 return Err(ModelError::InvalidPhysicalParameter("accumulation limit"));
             }
-            self.accumulation(input)?
+            (self.accumulation(input)?, None)
         } else {
-            self.depletion(input)?
+            let (point, raw) = self.depletion(input)?;
+            (point, Some(raw))
         };
         if point.potential_v.is_finite() && point.partials.into_iter().all(f64::is_finite) {
-            Ok(point)
+            Ok((point, raw))
         } else {
             Err(ModelError::InvalidPhysicalParameter(
                 "surface-potential output",

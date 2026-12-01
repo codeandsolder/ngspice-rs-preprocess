@@ -3,7 +3,7 @@
 
 use super::{
     HiSim2Electrostatics, HiSim2SurfaceZone, HiSim2Temperature,
-    poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_component, charge_components},
+    poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_component, charge_jets},
 };
 use crate::{ModelError, differential::Jet};
 
@@ -110,38 +110,6 @@ fn bulk_moments(chi: D, bulk: D) -> BulkMoments {
     }
 }
 
-fn charge_jets(chi: D, log_carrier: D) -> (D, D) {
-    let c = charge_components(chi.value, log_carrier.value);
-    let bulk = D {
-        value: c.bulk,
-        gradient: chi.gradient.map(|d| d * c.bulk_slope),
-    };
-    let inversion = D {
-        value: c.inversion,
-        gradient: std::array::from_fn(|i| {
-            c.inversion_slope
-                .mul_add(chi.gradient[i], 0.5 * c.inversion * log_carrier.gradient[i])
-        }),
-    };
-    (bulk, inversion)
-}
-
-fn charge_hypot(bulk: D, inversion: D) -> D {
-    let root = bulk.value.hypot(inversion.value);
-    if root == 0. {
-        return D::constant(0.);
-    }
-    D {
-        value: root,
-        gradient: std::array::from_fn(|i| {
-            (bulk.value / root).mul_add(
-                bulk.gradient[i],
-                inversion.value / root * inversion.gradient[i],
-            )
-        }),
-    }
-}
-
 fn eighth_root_plus_one(x: D) -> [D; 4] {
     let square = x * x;
     let fourth = square * square;
@@ -186,10 +154,10 @@ impl HiSim2ChannelCharge {
             std::array::from_fn(|i| D::coordinate(input.coordinates()[i], i));
         let chi = (source - body) / self.thermal_voltage;
         let log_carrier = body / self.thermal_voltage + self.log_carrier_ratio;
-        let (bulk, inversion) = charge_jets(chi, log_carrier);
+        let [bulk, inversion] = charge_jets(chi, log_carrier);
         let source_moments = bulk_moments(chi, bulk);
         let source_bulk = source_moments.root * self.bulk_coefficient;
-        let root = charge_hypot(bulk, inversion);
+        let root = bulk.hypot(inversion);
         let source_inversion =
             inversion * (inversion / (root + source_moments.root)) * self.bulk_coefficient;
         let zone = if chi.value < WEAK_ZONE_LIMIT {
