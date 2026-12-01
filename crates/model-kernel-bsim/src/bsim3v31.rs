@@ -1,19 +1,14 @@
 //! Native BSIM3 v3.1 adapter to the common early-release artifact.
 use super::{
-    bsim3_early::{self, EarlyKernel, EarlyModel, EarlyPrepared, IntrinsicMetadata},
+    bsim3_early::{self, EarlyKernel, EarlyLaw, EarlyModel, EarlyPrepared, IntrinsicMetadata},
     domain,
 };
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
-    bsim3v31::{
-        Bias, ModelDefaults, ModelSetup, NoiseDensities, NqsPoint, PreparedInstance, TerminalSample,
-    },
+    bsim3v31::{Bias, ModelDefaults, ModelSetup, NoiseDensities, PreparedInstance, TerminalSample},
     bsim3v33::TerminalPoint,
 };
-use model_kernel_api::{
-    Error, Result,
-    taylor::{GuardRecorder, arithmetic::Series},
-};
+use model_kernel_api::{Error, Result};
 
 pub type Bsim3V31Kernel = EarlyKernel<ModelDefaults>;
 pub type Bsim3V31Prepared = EarlyPrepared<ModelDefaults>;
@@ -69,6 +64,13 @@ impl EarlyModel for ModelDefaults {
     const FAMILY: &'static str = "bsim3v31";
     type Physical = PreparedInstance;
     type Sample = TerminalSample;
+    type NativeError = model_compact_intrinsic::bsim3v33::Error;
+    const LAW: EarlyLaw<Self::Physical, Self::Sample, Self::NativeError> = EarlyLaw {
+        terminal: PreparedInstance::terminal_sample,
+        nqs: PreparedInstance::nqs_sample,
+        terminal_taylor: PreparedInstance::terminal_taylor,
+        nqs_taylor: PreparedInstance::nqs_taylor,
+    };
     fn prepare_occurrence<'a>(
         &self,
         source: impl IntoIterator<Item = (&'a str, ParameterValue)>,
@@ -104,14 +106,6 @@ impl EarlyModel for ModelDefaults {
     fn nqs_enabled(p: &Self::Physical) -> bool {
         p.nqs_enabled()
     }
-    fn terminal_sample(
-        p: &Self::Physical,
-        voltage: [f64; 4],
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self::Sample> {
-        p.terminal_sample(voltage, guards)
-            .map_err(|e| physical_error(&e))
-    }
     fn terminal(sample: &Self::Sample) -> &TerminalPoint {
         &sample.terminal
     }
@@ -128,38 +122,6 @@ impl EarlyModel for ModelDefaults {
             ],
             reverse,
         )
-    }
-    fn nqs_sample(
-        p: &Self::Physical,
-        voltage: [f64; 4],
-        deficit: f64,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<(NqsPoint, Self::Sample)> {
-        p.nqs_sample(voltage, deficit, guards)
-            .map_err(|e| physical_error(&e))
-    }
-    fn terminal_taylor(
-        p: &Self::Physical,
-        voltage: &[Series; 4],
-        guards: &mut GuardRecorder<'_>,
-        write: impl FnOnce(&TerminalPoint<Series>) -> Result<()>,
-    ) -> Result<()> {
-        let point = p
-            .terminal_taylor(voltage, guards)
-            .map_err(|e| physical_error(&e))?;
-        write(&point)
-    }
-    fn nqs_taylor(
-        p: &Self::Physical,
-        voltage: &[Series; 4],
-        deficit: &Series,
-        guards: &mut GuardRecorder<'_>,
-        write: impl FnOnce(&NqsPoint<Series>) -> Result<()>,
-    ) -> Result<()> {
-        let point = p
-            .nqs_taylor(voltage, deficit, guards)
-            .map_err(|e| physical_error(&e))?;
-        write(&point)
     }
     fn noise(p: &Self::Physical, [drain, gate, source, bulk]: [f64; 4]) -> Result<NoiseDensities> {
         let sign = if p.polarity() == MosPolarity::Nmos {

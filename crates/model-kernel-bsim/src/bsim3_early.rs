@@ -25,6 +25,28 @@ use std::sync::Arc;
 
 const MAX_WIDTH: usize = 7;
 
+type TerminalEvaluator<P, S, E> =
+    fn(&P, [f64; 4], &mut GuardRecorder<'_>) -> std::result::Result<S, E>;
+type NqsEvaluator<P, S, E> =
+    fn(&P, [f64; 4], f64, &mut GuardRecorder<'_>) -> std::result::Result<(NqsPoint, S), E>;
+type TerminalGerm<P, E> =
+    fn(&P, &[Series; 4], &mut GuardRecorder<'_>) -> std::result::Result<TerminalPoint<Series>, E>;
+type NqsGerm<P, E> = fn(
+    &P,
+    &[Series; 4],
+    &Series,
+    &mut GuardRecorder<'_>,
+) -> std::result::Result<NqsPoint<Series>, E>;
+
+/// Monomorphized native evaluators; the common adapter owns error conversion
+/// and borrows large Taylor outputs directly for stamping.
+pub struct EarlyLaw<P, S, E> {
+    pub terminal: TerminalEvaluator<P, S, E>,
+    pub nqs: NqsEvaluator<P, S, E>,
+    pub terminal_taylor: TerminalGerm<P, E>,
+    pub nqs_taylor: NqsGerm<P, E>,
+}
+
 /// A release-specific physical adapter. The artifact owns only binding,
 /// local equation layout and numerical scattering, never compact-model laws.
 pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
@@ -32,6 +54,8 @@ pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
     const FAMILY: &'static str;
     type Physical: std::fmt::Debug + Send + Sync + 'static;
     type Sample;
+    type NativeError: std::fmt::Display;
+    const LAW: EarlyLaw<Self::Physical, Self::Sample, Self::NativeError>;
     /// Prepare a fresh occurrence from its ordered setters.
     /// # Errors
     /// Invalid source binding or physical preparation.
@@ -49,7 +73,9 @@ pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
         physical: &Self::Physical,
         voltage: [f64; 4],
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self::Sample>;
+    ) -> Result<Self::Sample> {
+        (Self::LAW.terminal)(physical, voltage, guards).map_err(|e| Error::Domain(e.to_string()))
+    }
     fn terminal(sample: &Self::Sample) -> &TerminalPoint;
     /// The five oriented static D->S, D->B, S->B, B->D, B->S
     /// normalized currents and the channel orientation, from the same
@@ -64,7 +90,10 @@ pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
         voltage: [f64; 4],
         deficit: f64,
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<(NqsPoint, Self::Sample)>;
+    ) -> Result<(NqsPoint, Self::Sample)> {
+        (Self::LAW.nqs)(physical, voltage, deficit, guards)
+            .map_err(|e| Error::Domain(e.to_string()))
+    }
     /// Evaluate the exact quasi-static germ.
     /// # Errors
     /// Invalid or unrepresentable physical law.
@@ -73,7 +102,11 @@ pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
         voltage: &[Series; 4],
         guards: &mut GuardRecorder<'_>,
         write: impl FnOnce(&TerminalPoint<Series>) -> Result<()>,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        let point = (Self::LAW.terminal_taylor)(physical, voltage, guards)
+            .map_err(|e| Error::Domain(e.to_string()))?;
+        write(&point)
+    }
     /// Evaluate the exact augmented deficit germ and borrow its result.
     /// # Errors
     /// Invalid or unrepresentable physical law.
@@ -83,7 +116,11 @@ pub trait EarlyModel: Clone + std::fmt::Debug + Send + Sync + 'static {
         deficit: &Series,
         guards: &mut GuardRecorder<'_>,
         write: impl FnOnce(&NqsPoint<Series>) -> Result<()>,
-    ) -> Result<()>;
+    ) -> Result<()> {
+        let point = (Self::LAW.nqs_taylor)(physical, voltage, deficit, guards)
+            .map_err(|e| Error::Domain(e.to_string()))?;
+        write(&point)
+    }
     /// Evaluate source-level spectral coefficients.
     /// # Errors
     /// Invalid operating point or source density.

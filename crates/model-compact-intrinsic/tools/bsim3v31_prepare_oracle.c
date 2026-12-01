@@ -93,17 +93,8 @@ static int inputs(BSIM3v1model *model, BSIM3v1instance *device) {
 /* MODEINITSMSIG uses the supplied state without trial limiting.
  * Only NQS's small-signal preparation calls the integrator; no transient
  * history is involved. Return zero integration coefficients in that mode. */
-double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
-double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
-double DEVpnjlim(double a, double b, double c, double d, int *check) {
-    (void)a; (void)b; (void)c; (void)d; (void)check; abort();
-}
-int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
-    if (ckt->CKTmode != MODEINITSMSIG || (cap != 0. && cap != 1.) || state < 0)
-        abort();
-    *geq = *ceq = 0.;
-    return OK;
-}
+#define BSIM3_ORACLE_STATES BSIM3v1numStates
+#include "bsim3_oracle_common.h"
 
 /* Observation-only instrumentation in a temporary copy of b3v1ld.c. */
 static double captured_ids, captured_isub;
@@ -140,16 +131,8 @@ char *tprintf(const char *format, ...) { (void)format; abort(); }
 
 static int noise_at(BSIM3v1model *model, CKTcircuit *ckt, double frequency) {
     double density[BSIM3v1NSRCS] = {0};
-    NOISEAN job = {0};
-    Ndata data = {0};
     double total = 0.;
-    job.NstartFreq = frequency;
-    ckt->CKTcurJob = (JOB *)&job;
-    data.freq = frequency;
-    data.prtSummary = 1;
-    data.outpVector = density;
-    if (BSIM3v1noise(N_DENS, N_CALC, (GENmodel *)model, ckt, &data, &total)) return 1;
-    if (data.outNumber != BSIM3v1NSRCS) return 1;
+    if (observe_noise((GENmodel *)model, ckt, frequency, density, BSIM3v1NSRCS, &total, BSIM3v1noise)) return 1;
     OUT("noise_rd", density[BSIM3v1RDNOIZ]);
     OUT("noise_rs", density[BSIM3v1RSNOIZ]);
     OUT("noise_id", density[BSIM3v1IDNOIZ]);

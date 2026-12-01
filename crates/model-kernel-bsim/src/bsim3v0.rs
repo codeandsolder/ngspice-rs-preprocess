@@ -1,19 +1,16 @@
 //! Native BSIM3 v3.0 adapter to the common early-release artifact.
 use super::{
-    bsim3_early::{self, EarlyKernel, EarlyModel, EarlyPrepared, IntrinsicMetadata},
+    bsim3_early::{self, EarlyKernel, EarlyLaw, EarlyModel, EarlyPrepared, IntrinsicMetadata},
     domain,
 };
 use model_compact_intrinsic::{
     ModelVariant, MosPolarity, ParameterValue,
     bsim3v0::{
         Bsim3V0Bias, Bsim3V0InstanceSetup, Bsim3V0ModelSetup, Bsim3V0TerminalSample,
-        NoiseDensities, NqsPoint, TerminalPoint,
+        NoiseDensities, TerminalPoint,
     },
 };
-use model_kernel_api::{
-    Error, Result,
-    taylor::{GuardRecorder, arithmetic::Series},
-};
+use model_kernel_api::{Error, Result};
 
 pub type Bsim3V0Kernel = EarlyKernel<Bsim3V0ModelSetup>;
 pub type Bsim3V0Prepared = EarlyPrepared<Bsim3V0ModelSetup>;
@@ -74,6 +71,13 @@ impl EarlyModel for Bsim3V0ModelSetup {
     const FAMILY: &'static str = "bsim3v0";
     type Physical = Bsim3V0InstanceSetup;
     type Sample = Bsim3V0TerminalSample;
+    type NativeError = model_compact_intrinsic::ModelError;
+    const LAW: EarlyLaw<Self::Physical, Self::Sample, Self::NativeError> = EarlyLaw {
+        terminal: Bsim3V0InstanceSetup::terminal_sample,
+        nqs: Bsim3V0InstanceSetup::nqs_sample,
+        terminal_taylor: Bsim3V0InstanceSetup::terminal_taylor,
+        nqs_taylor: Bsim3V0InstanceSetup::nqs_taylor,
+    };
     fn prepare_occurrence<'a>(
         &self,
         source: impl IntoIterator<Item = (&'a str, ParameterValue)>,
@@ -98,13 +102,6 @@ impl EarlyModel for Bsim3V0ModelSetup {
     fn nqs_enabled(p: &Self::Physical) -> bool {
         p.nqs_enabled()
     }
-    fn terminal_sample(
-        p: &Self::Physical,
-        voltage: [f64; 4],
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self::Sample> {
-        p.terminal_sample(voltage, guards).map_err(|e| domain(&e))
-    }
     fn terminal(sample: &Self::Sample) -> &TerminalPoint {
         &sample.terminal
     }
@@ -120,36 +117,6 @@ impl EarlyModel for Bsim3V0ModelSetup {
             ],
             c.reverse,
         )
-    }
-    fn nqs_sample(
-        p: &Self::Physical,
-        voltage: [f64; 4],
-        deficit: f64,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<(NqsPoint, Self::Sample)> {
-        p.nqs_sample(voltage, deficit, guards)
-            .map_err(|e| domain(&e))
-    }
-    fn terminal_taylor(
-        p: &Self::Physical,
-        voltage: &[Series; 4],
-        guards: &mut GuardRecorder<'_>,
-        write: impl FnOnce(&TerminalPoint<Series>) -> Result<()>,
-    ) -> Result<()> {
-        let point = p.terminal_taylor(voltage, guards).map_err(|e| domain(&e))?;
-        write(&point)
-    }
-    fn nqs_taylor(
-        p: &Self::Physical,
-        voltage: &[Series; 4],
-        deficit: &Series,
-        guards: &mut GuardRecorder<'_>,
-        write: impl FnOnce(&NqsPoint<Series>) -> Result<()>,
-    ) -> Result<()> {
-        let point = p
-            .nqs_taylor(voltage, deficit, guards)
-            .map_err(|e| domain(&e))?;
-        write(&point)
     }
     fn noise(p: &Self::Physical, [drain, gate, source, bulk]: [f64; 4]) -> Result<NoiseDensities> {
         let sign = if p.polarity == MosPolarity::Nmos {
