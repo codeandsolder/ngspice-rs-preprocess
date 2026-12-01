@@ -553,6 +553,30 @@ fn project_physical_network(
     Ok(())
 }
 
+fn project_macro_calls(
+    input: &mut MappedNormalization,
+    title: usize,
+    title_lines: usize,
+    dialects: SourceDialects<'_>,
+    budget: &WorkBudget,
+) -> Result<MacroBinding> {
+    let mut macros = MacroBinding::discover(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+        budget,
+    )?;
+    if let Some(bytes) = macros.project_cards(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+    )? {
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&bytes);
+    }
+    Ok(macros)
+}
+
 fn normalize_with_origins(
     mut input: MappedNormalization,
     kind: crate::linked_source::RootKind,
@@ -573,20 +597,7 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
-    let mut macros = MacroBinding::discover(
-        &input.model.bytes[title..],
-        &input.input_lines[title_lines..],
-        dialects,
-        budget,
-    )?;
-    if let Some(bytes) = macros.project_cards(
-        &input.model.bytes[title..],
-        &input.input_lines[title_lines..],
-        dialects,
-    )? {
-        input.model.bytes.truncate(title);
-        input.model.bytes.extend_from_slice(&bytes);
-    }
+    let mut macros = project_macro_calls(&mut input, title, title_lines, dialects, budget)?;
     let SourceNormalization {
         waveform_origins,
         lowered_parameters,

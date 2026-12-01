@@ -1,4 +1,4 @@
-//! Native LTspice qualification of hygienic source-macro dispatch.
+//! Native `LTspice` qualification of hygienic source-macro dispatch.
 
 use super::{
     InputFormat, Result, bind_trigger_scalar, data, fs, native, prepared, trigger_reference_sample,
@@ -143,5 +143,75 @@ fn shadowed_macros_match_native_reference_across_scopes_and_phases() -> Result<(
         count += 1;
     }
     assert_eq!(count, decks.len());
+    Ok(())
+}
+
+#[test]
+fn mixed_occurrences_keep_trigger_intrinsics_and_definition_local_macros() -> Result<()> {
+    use ngspice_rs_preprocess::waveform::PreparedSourceKind;
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("root.sp");
+    fs::write(
+        directory.path().join("lt.lib"),
+        r#"*#LTSPICE
+.func abs(x) {1}
+.func global(x) {abs(x)}
+.func sin(x) {1}
+.subckt parent p q n
+.func abs(x) {0}
+Vparent p n PWL(0 2 1 4) TRIGGER {global(-1)}
+Xleaf q n leaf
+.ends parent
+.subckt leaf p n
+Vleaf p n PWL(0 2 1 4) TRIGGER {global(-1)}
+.ends leaf
+.subckt arity p n
+.func abs(x,y) {0}
+Varity p n PWL(0 2 1 4) TRIGGER {abs(-1)}
+.ends arity
+Vstatic static 0 PWL(0 2 1 4) TRIGGER {sin(0)}
+Vruntime runtime 0 PWL(0 2 1 4) TRIGGER sin(0)
+Vconstant constant 0 2 TRIGGER {sin(0)} TRIGGER sin(0)
+"#,
+    )?;
+    fs::write(
+        &root,
+        "Mixed trigger namespaces\n.option parhier=global\n.inc lt.lib\nXparent a b 0 parent\nXarity c 0 arity\n.end\n",
+    )?;
+    let bundle = prepared(&root, InputFormat::HspiceDeck)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut actual = BTreeMap::new();
+    for declaration in &bundle.independent_sources {
+        let resolve = |expression: &str| library.evaluate_scalar(0, expression, &[]);
+        let value = match &declaration.kind {
+            PreparedSourceKind::Waveform(_) => {
+                let waveform = declaration.resolve_waveform(resolve)?;
+                let Forcing::Triggered { control, .. } = &waveform.forcing else {
+                    anyhow::bail!("missing clocked waveform");
+                };
+                trigger_reference_sample(&waveform, bind_trigger_scalar(control, resolve)?)?
+            }
+            PreparedSourceKind::ValidateVoltageControls(control) => {
+                bind_trigger_scalar(control, resolve)?
+            }
+        };
+        assert!(
+            actual
+                .insert(declaration.source.to_ascii_lowercase(), value)
+                .is_none(),
+            "duplicate source identity"
+        );
+    }
+    assert_eq!(
+        actual,
+        BTreeMap::from([
+            ("varity".to_owned(), 3.),
+            ("vconstant".to_owned(), 0.),
+            ("vleaf".to_owned(), 3.),
+            ("vparent".to_owned(), 2.),
+            ("vruntime".to_owned(), 2.),
+            ("vstatic".to_owned(), 3.),
+        ])
+    );
     Ok(())
 }

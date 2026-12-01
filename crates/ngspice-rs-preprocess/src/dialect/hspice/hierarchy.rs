@@ -480,7 +480,15 @@ impl<'a> Binder<'a> {
         for name in definitions.keys() {
             names.insert(name.clone(), self.fresh('p')?);
         }
-        let scope = self.bind_scope(scope, names, Some(parent))?;
+        // LTspice macro visibility is definition-local plus main-circuit,
+        // even when a caller's local parameters are otherwise inherited.
+        // Actual arguments still resolve in the caller's full scope.
+        let function_parent = if self.definition_language(scope) == SourceDialect::Ltspice {
+            root
+        } else {
+            parent
+        };
+        let scope = self.bind_scope(scope, names, Some(function_parent))?;
         for (name, parameter) in definitions {
             let visible = if parameter.actual { caller } else { &scope };
             let expression = visible.expression(&parameter.value)?;

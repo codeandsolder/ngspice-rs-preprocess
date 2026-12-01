@@ -1283,39 +1283,45 @@ pub(super) fn rewrite(
             }
         }
     }
-    ensure!(
-        pass.scope.is_empty(),
-        "unterminated LTspice subcircuit scope"
-    );
-    let Some(bytes) = lexical::apply_budgeted_edits(body, pass.edits, budget)? else {
-        return Ok(None);
-    };
-    let mut mapped = Vec::new();
-    for (index, origin) in origins.iter().copied().enumerate() {
-        if let Some(count) = pass.inserted.get(&(index + 1)) {
-            mapped.extend(std::iter::repeat_n(origin, *count));
+    pass.finish(origins)
+}
+
+impl SourcePass<'_, '_> {
+    fn finish(self, origins: &[usize]) -> Result<Option<SourceRewrite>> {
+        ensure!(
+            self.scope.is_empty(),
+            "unterminated LTspice subcircuit scope"
+        );
+        let Some(bytes) = lexical::apply_budgeted_edits(self.body, self.edits, self.budget)? else {
+            return Ok(None);
+        };
+        let mut mapped = Vec::new();
+        for (index, origin) in origins.iter().copied().enumerate() {
+            if let Some(count) = self.inserted.get(&(index + 1)) {
+                mapped.extend(std::iter::repeat_n(origin, *count));
+            }
+            mapped.push(origin);
         }
-        mapped.push(origin);
+        ensure!(
+            mapped.len() == bytes.split_inclusive(|byte| *byte == b'\n').count(),
+            "waveform source mapping is inconsistent"
+        );
+        Ok(Some(SourceRewrite {
+            bytes,
+            origins: mapped,
+            independent_sources: self.independent_sources,
+            lowered_parameters: self.lowered_parameters,
+            static_functions: self.static_functions,
+            waveform_origins: self
+                .waveform_rows
+                .into_iter()
+                .map(|line| {
+                    origins
+                        .get(line - 1)
+                        .copied()
+                        .context("missing waveform declaration origin")
+                })
+                .collect::<Result<Vec<_>>>()?,
+        }))
     }
-    ensure!(
-        mapped.len() == bytes.split_inclusive(|byte| *byte == b'\n').count(),
-        "waveform source mapping is inconsistent"
-    );
-    Ok(Some(SourceRewrite {
-        bytes,
-        origins: mapped,
-        independent_sources: pass.independent_sources,
-        lowered_parameters: pass.lowered_parameters,
-        static_functions: pass.static_functions,
-        waveform_origins: pass
-            .waveform_rows
-            .into_iter()
-            .map(|line| {
-                origins
-                    .get(line - 1)
-                    .copied()
-                    .context("missing waveform declaration origin")
-            })
-            .collect::<Result<Vec<_>>>()?,
-    }))
 }

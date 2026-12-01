@@ -1,6 +1,6 @@
 //! Hygienic projection of source macros that collide with native intrinsics.
 //!
-//! LTspice expands macros in the calling definition's local/global namespace.
+//! `LTspice` expands macros in the calling definition's local/global namespace.
 //! Give each source declaration an implementation identity and each explicit
 //! call (name, arity) a dispatch identity. Local dispatchers override global
 //! dispatchers; nested definitions mask enclosing local declarations.
@@ -419,6 +419,7 @@ impl MacroBinding {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Target<'a> {
     Call(&'a [u8]),
     Invalid,

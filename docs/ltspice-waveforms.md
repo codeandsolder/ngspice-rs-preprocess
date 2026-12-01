@@ -164,9 +164,19 @@ parameter groups can resolve user parameters and functions in occurrence
 scope; a failed static group may use its independently admitted runtime
 alternative. Bare user parameters and user-function calls are not available
 at runtime. Builtin runtime functions retain their native meaning even if
-a source macro has the same name. Nested static substitutions are evaluated
-with LTspice's static-to-runtime numeric conversion. Runtime text retains
-electrical reads and stateful intrinsic calls without evaluating them.
+a source macro has the same name. Explicit static calls resolve a
+definition-local macro first, then a main-circuit macro, then the
+intrinsic if neither declaration is visible. A global macro expands in
+the calling definition's scope. An enclosing subcircuit's local macro
+does not leak into a nested definition or a separately defined callee.
+Macro names are case-insensitive; a duplicate declaration in one scope
+is an error even at a different arity. An arity mismatch is a failed
+static substitution, not an unconditional rejection of the independent
+runtime alternative. Source macro calls are hygienically renamed before
+operator lowering, so generated operations such as power cannot be
+shadowed. Nested static substitutions are evaluated with LTspice's
+static-to-runtime numeric conversion. Runtime text retains electrical
+reads and stateful intrinsic calls without evaluating them.
 
 The prepared `TriggerControl` owns the ordered nonempty sequence. Its `bind`
 method accepts separate static resolution and runtime admission callbacks;
@@ -189,6 +199,12 @@ occurrence-overridden PWL, repeated PWL, SINE, PULSE and EXP, and braced static
 functions in local and global lexical scope. Measurements are at 0.5 s with
 0.1 ms integration cap. Independent LTspice 24.0.12 probes also qualify the
 constant-source grammar, superseded controls, and static/runtime vocabulary.
+The 30 exact native decks in `function-shadow.cir` and their measurements
+in `function-shadow.tsv` additionally qualify builtin shadowing, definition
+scope, static arity fallback, ordinary behavioral macro calls, and waveform
+scalar substitution. The test compares the portable and prepared targets
+against the native observations, without using emitted function names as
+a semantic oracle.
 
 A numerical control is enabled strictly when greater than 0.5. Initially
 enabled sources start their local clock at zero; a disabled source holds

@@ -375,6 +375,7 @@ pub(super) struct Specialization {
     pub static_macros: BTreeSet<Vec<u8>>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct PhaseFunctions<'a> {
     pub static_only: &'a BTreeSet<Vec<u8>>,
     pub dispatch: &'a shadow::MacroBinding,
