@@ -59,8 +59,13 @@ Do not run the placeholder deck as a stand-alone reference.
   unchanged. The generated equations retain occurrence parameter binding,
   and positive-Q/Frequency constraints are enforced at evaluation. Symbolic
   or conflicting LFT and deck-wide LFT in standalone libraries remain
-  diagnostic. Signed parasitic-resistance noise needs magnitude-selecting
-  physical loss policies (not yet qualified by this adapter). Do not equate LFT=0 with a zero-ohm shunt. In
+  diagnostic. The electrical sign of a parasitic resistor is preserved;
+  the thermal generator uses its conductance magnitude. An exactly-zero
+  resolved winding series loss selects an aggregate bias-only resistance
+  numerically equal to configured GMIN, independent of multiplicity, unless
+  explicit IC selects its own constraint. Nonzero signed series loss is
+  unchanged. Neither policy adds a physical resistor to the AC/transient
+  equation; the bias-only term does not generate thermal noise. Do not equate LFT=0 with a zero-ohm shunt. In
   particular, R=, C=, Q= and Flux= are not interchangeable with static
   positional values.
 - Explicit capacitor IC selects an aggregate 1000 S bias at the storage
@@ -73,8 +78,8 @@ Do not run the placeholder deck as a stand-alone reference.
   current. Steady IC capacitor reporting is leakage only. Non-UIC history
   is the solved finite-bias state; UIC history is the exact prescribed IC.
   The synthetic QSPICE UIC zero-time reporting row remains unqualified,
-  as do two-point AC sweep endpoint semantics and inconsistent DC bias in
-  AC-only circuits.
+  as do two-point AC sweep endpoint semantics. A zero configured GMIN
+  leaves inconsistent ideal voltage/winding loops singular.
 - Idealized diode and smooth switch laws require their own model binding.
   QSPICE's nonzero default soft-recovery parameter VP changes the diffusion
   charge law when TT is nonzero. Explicit literal `VP=0` opts into the

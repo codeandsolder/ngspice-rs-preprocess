@@ -111,6 +111,7 @@ impl WindingLoss {
         &self,
         nominal: &str,
         lft: Option<f64>,
+        explicit_ic: bool,
         origin: &SourceOrigin,
         budget: &WorkBudget,
     ) -> Result<Vec<String>> {
@@ -126,6 +127,9 @@ impl WindingLoss {
             {
                 fields.push(format!("{key}={value}"));
             }
+        }
+        if !explicit_ic {
+            loss.bias_resistance(&mut fields);
         }
         let implicit = loss.parallel.is_none() && lft != Some(0.);
         if implicit || loss.conductance.is_some() {
@@ -147,6 +151,18 @@ impl WindingLoss {
 }
 
 impl ResolvedLoss {
+    // QSPICE's exactly lossless winding uses the numerical value of the
+    // configured GMIN as an aggregate resistance in the bias equation only.
+    // The resolved loss, including Qser, must be tested at occurrence binding.
+    fn bias_resistance(&self, fields: &mut Vec<String>) {
+        let series = self.series.as_deref().map_or("0", inner_scalar);
+        match literal(series.as_bytes()) {
+            Some(0.) => fields.push("pn_bias_rseries_gmin=1".to_owned()),
+            Some(_) => {}
+            None => fields.push(format!("pn_bias_rseries_gmin={{({series})==0}}")),
+        }
+    }
+
     fn damping(&self, nominal: &str, lft: Option<f64>, implicit: bool, fields: &mut Vec<String>) {
         let inverse_tau = std::f64::consts::TAU.recip();
         let laws = match lft {
