@@ -1,4 +1,4 @@
-//! Independent source setup witnesses for HiSIM2 occurrence preparation.
+//! Independent source setup witnesses for `HiSIM2` occurrence preparation.
 use model_compact_intrinsic::{
     BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterType, ParameterValue,
     PreparedHiSim2Instance, prepare_hisim2_instance, prepare_hisim2_model,
@@ -24,10 +24,10 @@ fn compare(actual: f64, expected: f64, label: &str) {
     );
 }
 
-fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
+fn value(instance: &PreparedHiSim2Instance, name: &str) -> Result<f64, Box<dyn std::error::Error>> {
     let g = instance.geometry();
     let r = instance.resistance();
-    match name {
+    Ok(match name {
         "gate_length_m" => g.gate_length_m,
         "gate_width_per_finger_m" => g.gate_width_per_finger_m,
         "effective_length_m" => g.effective_length_m,
@@ -50,43 +50,51 @@ fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
         "gbsb" => r.body_conductance_s.unwrap_or_default()[3],
         "gbpd" => r.body_conductance_s.unwrap_or_default()[4],
         _ => {
-            let name = name.strip_prefix("bin:").unwrap();
+            let name = name
+                .strip_prefix("bin:")
+                .ok_or_else(|| format!("unknown witness field: {name}"))?;
             let slot = ModelVariant::HiSim2
                 .parameter(ParameterScope::Model, name)
-                .unwrap()
+                .ok_or_else(|| format!("unknown binned parameter: {name}"))?
                 .slot;
-            instance.binned_model_slot(slot).unwrap()
+            instance
+                .binned_model_slot(slot)
+                .ok_or_else(|| format!("missing binned parameter: {name}"))?
         }
-    }
+    })
 }
 
 fn witness(fixture: &str) -> TestResult {
-    let (input, output) = fixture.split_once("--\n").unwrap();
+    let (input, output) = fixture
+        .split_once("--\n")
+        .ok_or("missing witness section separator")?;
     let mut lines = input.lines();
     let temperature = lines
         .next()
-        .unwrap()
+        .ok_or("missing witness temperature")?
         .strip_prefix("temperature ")
-        .unwrap()
+        .ok_or("invalid witness temperature")?
         .parse::<f64>()?;
     let mut model = Vec::new();
     let mut occurrence = Vec::new();
     for line in lines {
         let mut fields = line.split_whitespace();
-        let scope = fields.next().unwrap();
-        let name = fields.next().unwrap();
-        let raw = fields.next().unwrap();
-        let (scope, destination) = if scope == "m" {
-            (ParameterScope::Model, &mut model)
-        } else {
-            (ParameterScope::Instance, &mut occurrence)
+        let scope = fields.next().ok_or("missing parameter scope")?;
+        let name = fields.next().ok_or("missing parameter name")?;
+        let raw = fields.next().ok_or("missing parameter value")?;
+        let (scope, destination) = match scope {
+            "m" => (ParameterScope::Model, &mut model),
+            "i" => (ParameterScope::Instance, &mut occurrence),
+            _ => return Err(format!("unknown witness scope: {scope}").into()),
         };
-        let spec = ModelVariant::HiSim2.parameter(scope, name).unwrap();
+        let spec = ModelVariant::HiSim2
+            .parameter(scope, name)
+            .ok_or_else(|| format!("unknown parameter: {name}"))?;
         let parameter = match spec.kind {
             ParameterType::Real => ParameterValue::Real(raw.parse()?),
             ParameterType::Integer => ParameterValue::Integer(raw.parse()?),
             ParameterType::Flag => ParameterValue::Flag(raw.parse::<f64>()? != 0.),
-            _ => panic!("unexpected field: {name}"),
+            _ => return Err(format!("unexpected field: {name}").into()),
         };
         destination.push((name, parameter));
     }
@@ -98,8 +106,10 @@ fn witness(fixture: &str) -> TestResult {
     )?;
     let mut count = 0;
     for line in output.lines() {
-        let (name, expected) = line.split_once(' ').unwrap();
-        compare(value(&instance, name), expected.parse()?, name);
+        let (name, expected) = line
+            .split_once(' ')
+            .ok_or("missing witness value separator")?;
+        compare(value(&instance, name)?, expected.parse()?, name);
         count += 1;
     }
     assert_eq!(count, 93);
