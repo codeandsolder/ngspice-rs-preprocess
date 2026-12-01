@@ -163,12 +163,29 @@ pub fn bind_instance<'a>(
 /// Immutable occurrence at a particular operating temperature. Model and
 /// temperature tables are shared; the size-dependent state is occurrence-local.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedInstance {
-    model: Arc<ModelDefaults>,
-    temperature: Arc<TemperatureModel>,
-    setup: InstanceSetup,
+pub struct PreparedInstance<P = f64, J = crate::PreparedMosJunction> {
+    model: Arc<ModelDefaults<P>>,
+    temperature: Arc<TemperatureModel<P>>,
+    setup: InstanceSetup<P, J>,
     junction_noise_compatible: bool,
 }
+
+/// Independent source coordinate of a prepared physical parameter germ.
+/// The slots are the canonical model/instance catalogue identities; aliases
+/// therefore select exactly the same derivative. Temperature is in kelvin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParameterDirection {
+    Model(u16),
+    Instance(u16),
+    Temperature,
+}
+
+/// Prepared native v3.3 parameter coefficients, differentiated at source
+/// binding and through the same temperature/geometry/check/size equations.
+pub type ParameterInstance = PreparedInstance<
+    model_kernel_api::taylor::arithmetic::Tangent,
+    crate::PreparedBsim3Junction<model_kernel_api::taylor::arithmetic::Tangent>,
+>;
 
 /// Resolved physical storage mode. Unsupported storage does not invalidate
 /// the separately qualified DC equations.
@@ -243,12 +260,14 @@ pub struct Point {
     pub charge: Option<ChargeEvaluation>,
 }
 
-impl PreparedInstance {
+impl<P, J> PreparedInstance<P, J> {
     #[must_use = "the prepared geometry and diagnostics describe this occurrence"]
-    pub const fn setup(&self) -> &InstanceSetup {
+    pub const fn setup(&self) -> &InstanceSetup<P, J> {
         &self.setup
     }
+}
 
+impl PreparedInstance {
     /// The physical release used for this occurrence.
     #[must_use = "physical revision is part of the model identity"]
     pub fn revision(&self) -> Bsim3Revision {
