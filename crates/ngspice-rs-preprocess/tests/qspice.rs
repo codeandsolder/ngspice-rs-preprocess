@@ -69,9 +69,8 @@ fn diagnostics_preserve_original_resource_and_line() -> Result<()> {
     let part = dir.path().join("part.lib");
     fs::write(&root, b"Title\n.lib part.lib\n.end\n")?;
     for (content, feature) in [
-        (&b"* comment\nL1 a b 1u\n"[..], Feature::PassiveParasitics),
         (
-            &b"* comment\nL1 a b 1u Rpar=1k\n"[..],
+            &b"* comment\nL1 a b 1u Rpar=1k Rser=\n"[..],
             Feature::PassiveParasitics,
         ),
         (
@@ -162,9 +161,11 @@ fn reference(dir: &Path, circuit: &str, control: &str) -> Result<Vec<Vec<f64>>> 
     let source = dir.join("source.cir");
     fs::write(&source, circuit)?;
     let bundle = prepare_file(&source, InputFormat::QspiceDeck, Vec::new())?;
-    let deck = std::str::from_utf8(&bundle.primary.bytes)?
-        .strip_suffix(".end\n")
-        .context("missing end")?;
+    native_reference(dir, std::str::from_utf8(&bundle.primary.bytes)?, control)
+}
+
+fn native_reference(dir: &Path, deck: &str, control: &str) -> Result<Vec<Vec<f64>>> {
+    let deck = deck.strip_suffix(".end\n").context("missing end")?;
     fs::write(
         dir.join("reference.cir"),
         format!(
@@ -195,6 +196,136 @@ fn reference(dir: &Path, circuit: &str, control: &str) -> Result<Vec<Vec<f64>>> 
 }
 
 #[test]
+fn explicit_global_ideal_inductor_damping_preserves_scope_and_options() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        dir.path().join("coil.lib"),
+        ".subckt coil a b Lval=1m\nLw a b {Lval}\n.ends coil\n",
+    )?;
+    fs::write(
+        &root,
+        "Title\n.lib coil.lib\nV1 a 0 AC 1\nX1 a b coil Lval=2m\nR1 b 0 10\n.option GMIN=1n\n+ LFT=0\n.ac lin 3 100 300\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
+    ensure!(
+        text.contains("GMIN=1n") && text.contains("Lw a b {Lval}"),
+        "{text}"
+    );
+    // The prepared winding carries an independent bias-only resistance;
+    // ngspice has no such coefficient. This explicit native circuit is the
+    // independent AC witness (zero DC drive) rather than an ABI parser test.
+    ensure!(text.contains("pn_bias_rseries_gmin=1"), "{text}");
+    let rows = native_reference(
+        dir.path(),
+        "Title\nV1 a 0 AC 1\nLw a b 2m\nR1 b 0 10\n.option GMIN=1n\n.ac lin 3 100 300\n.end\n",
+        "run\nwrdata witness.dat v(b)",
+    )?;
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let [frequency, real, imaginary] = row.as_slice() else {
+            bail!("invalid AC trace");
+        };
+        let x = std::f64::consts::TAU * frequency * 0.002 / 10.;
+        let denominator = x.mul_add(x, 1.);
+        ensure!((real - 1. / denominator).abs() < 1e-10, "{row:?}");
+        ensure!((imaginary + x / denominator).abs() < 1e-10, "{row:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn damping_option_does_not_override_written_shunt_or_timing_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for options in [".option LFT={frequency}", ".option LFT", ".option LFT=-1"] {
+        fs::write(&root, format!("Title\nL1 a 0 1m\n{options}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .context("unqualified LFT accepted")?;
+        assert_eq!(
+            error
+                .downcast_ref::<Unsupported>()
+                .context("missing diagnostic")?
+                .feature,
+            Feature::PassiveParasitics
+        );
+    }
+    fs::write(&root, "Title\nL1 a 0 1m Rpar=1k\n.option LFT=0\n.end\n")?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(
+        text.contains("pn_rparallel=1k"),
+        "explicit shunt lost: {text}"
+    );
+    ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
+    fs::write(
+        &root,
+        "Title\nL1 a 0 1m\n.option LFT=0 MAXSTEP=1u\n.tran 1m\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(
+        !text.contains("LFT=") && !text.contains("MAXSTEP="),
+        "{text}"
+    );
+    ensure!(text.contains(".tran 1u 1m 0 1u"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn damping_options_preserve_precedence_and_reject_unbound_losses() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for (device, option) in [
+        ("L1 a 0 1m", ".option LFT={1-1}"),
+        ("L1 a 0 1m Rpar=0", ".option LFT=1k"),
+        ("L1 a 0 1m", ".option LFT=0\n.option LFT=-0"),
+    ] {
+        fs::write(&root, format!("Title\n{device}\n{option}\n.end\n"))?;
+        let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        ensure!(text.contains("L1 a 0 1m"), "{text}");
+        ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
+    }
+    for (device, option) in [
+        ("L1 a 0 1m", ".option LFT=0\n.option LFT=1k"),
+        ("L1 a 0 1m Q=10", ".option LFT=0"),
+        ("L1 a 0 1m Qser=10", ".option LFT=0"),
+    ] {
+        fs::write(&root, format!("Title\n{device}\n{option}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .context("unqualified loss law accepted")?;
+        assert_eq!(
+            error
+                .downcast_ref::<Unsupported>()
+                .context("missing diagnostic")?
+                .feature,
+            Feature::PassiveParasitics
+        );
+    }
+    let lib = dir.path().join("source.lib");
+    fs::write(
+        &lib,
+        ".option LFT=0\n.subckt coil a b\nL1 a b 1m\n.ends coil\n",
+    )?;
+    let error = prepare_file(&lib, InputFormat::QspiceLibrary, Vec::new())
+        .err()
+        .context("deck-wide option discarded from standalone library")?;
+    assert_eq!(
+        error
+            .downcast_ref::<Unsupported>()
+            .context("missing diagnostic")?
+            .feature,
+        Feature::PassiveParasitics
+    );
+    Ok(())
+}
+
+#[test]
 fn native_reference_matches_dc_ac_and_transient_laws() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(
@@ -213,9 +344,23 @@ fn native_reference_matches_dc_ac_and_transient_laws() -> Result<()> {
         };
         ensure!((output - voltage * 0.5).abs() < 1e-10, "DC: {row:?}");
     }
-    let rows = reference(
-        dir.path(),
+    let source = dir.path().join("winding.cir");
+    fs::write(
+        &source,
         "* RL lowpass\nV1 a 0 AC 1\nL1 a b 1m Rpar=0 Rser=0\nR1 b 0 10\n.ac lin 9 100 8100\n.end\n",
+    )?;
+    let bundle = prepare_file(&source, InputFormat::QspiceDeck, Vec::new())?;
+    let prepared = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(
+        prepared.contains("L1 a b 1m pn_bias_rseries_gmin=1"),
+        "{prepared}"
+    );
+    // The independent C reference has zero DC drive, so its ideal winding
+    // is electrically equivalent for this AC measurement. The prepared
+    // coefficient itself is exercised by the measured-deck replay example.
+    let rows = native_reference(
+        dir.path(),
+        "* RL lowpass\nV1 a 0 AC 1\nL1 a b 1m\nR1 b 0 10\n.ac lin 9 100 8100\n.end\n",
         "run\nwrdata witness.dat v(b)",
     )?;
     assert_eq!(rows.len(), 9);
@@ -742,5 +887,570 @@ fn boolean_xor_is_not_mistaken_for_exponentiation_or_node_identity() -> Result<(
         assert_eq!(diagnostic.feature, Feature::ExpressionLaw);
         assert_eq!(diagnostic.line, 2);
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, parameter_scope::ModelLibrary, source_statements,
+        statement_comma_field_spans, statement_token_spans,
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=\n+ 2u\n+ Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let statements = source_statements(
+        &bundle.primary.bytes,
+        RootKind::Deck,
+        &model_preprocess_command::WorkBudget::default(),
+    )?;
+    for (name, expected) in [
+        (
+            "C1",
+            vec![
+                ("pn_rseries", 17.),
+                ("pn_rstorage_shunt", 113.),
+                ("m", 2.),
+                ("pn_storage_tnom", 27.),
+            ],
+        ),
+        (
+            "L1",
+            vec![
+                ("pn_rseries", 17.),
+                ("pn_rparallel", 113.),
+                ("pn_cparallel", 3e-9),
+                ("m", 2.),
+                ("temp", 77.),
+                ("pn_storage_tnom", 27.),
+            ],
+        ),
+        ("C2", vec![("pn_rseries", 17.)]),
+        ("L2", vec![("pn_rseries", 0.), ("m", 2.)]),
+        ("C3", vec![("pn_rseries", 0.), ("m", 0.)]),
+        ("C4", vec![("pn_rseries", 17.)]),
+        ("L3", vec![("pn_rparallel", 113.)]),
+    ] {
+        let card = statements
+            .iter()
+            .find(|card| card.text.starts_with(format!("{name} ").as_bytes()))
+            .with_context(|| format!("missing {name}: {text}"))?;
+        let fields = statement_token_spans(std::str::from_utf8(&card.text)?)?;
+        for (key, value) in expected {
+            let index = fields
+                .iter()
+                .position(|span| card.text[span.clone()].eq_ignore_ascii_case(key.as_bytes()))
+                .with_context(|| format!("missing {key}: {text}"))?;
+            let scalar = std::str::from_utf8(&card.text[fields[index + 2].clone()])?;
+            let actual = library.evaluate_scalar(
+                1,
+                scalar,
+                &[
+                    (1, "loss", 17.),
+                    (1, "shunt", 113.),
+                    (1, "copies", 2.),
+                    (1, "alpha", 0.01),
+                    (1, "beta", 0.0001),
+                    (1, "nominal", 27.),
+                ],
+            )?;
+            ensure!(
+                (actual - value).abs() <= 1e-14 * value.abs().max(1e-20),
+                "{name} {key}: {actual} != {value}"
+            );
+        }
+        if matches!(name, "C1" | "L1") {
+            let index = fields
+                .iter()
+                .position(|span| card.text[span.clone()] == *b"pn_storage_tc")
+                .context("missing polynomial")?;
+            let raw = &card.text[fields[index + 2].clone()];
+            let raw = raw
+                .strip_prefix(b"(")
+                .and_then(|value| value.strip_suffix(b")"))
+                .context("unparenthesized coefficient vector")?;
+            let coefficients = statement_comma_field_spans(std::str::from_utf8(raw)?)?;
+            ensure!(coefficients.len() == 2, "{raw:?}");
+            for (span, expected) in coefficients.into_iter().zip([0.01, 0.0001]) {
+                let actual = library.evaluate_scalar(
+                    1,
+                    std::str::from_utf8(&raw[span])?,
+                    &[(1, "alpha", 0.01), (1, "beta", 0.0001)],
+                )?;
+                ensure!(
+                    (actual - expected).abs() < 1e-15,
+                    "thermal coefficient: {actual}"
+                );
+            }
+        }
+        let card = std::str::from_utf8(&card.text)?;
+        if name.starts_with('C') {
+            ensure!(
+                card.contains("pn_report_dc=1") && !card.contains("pn_control="),
+                "missing capacitor terminal-current identity: {card}"
+            );
+            ensure!(
+                !card.contains("pn_rparallel="),
+                "wrong capacitor topology: {card}"
+            );
+        }
+        if name.starts_with('L') {
+            ensure!(
+                !card.contains("pn_rstorage_shunt="),
+                "wrong winding topology: {card}"
+            );
+        }
+    }
+    ensure!(!text.to_ascii_lowercase().contains("lft="), "{text}");
+    let Provenance::Native { lines, .. } = &bundle.primary.provenance else {
+        bail!("missing source map");
+    };
+    assert_eq!(lines.len(), text.lines().count());
+    Ok(())
+}
+
+#[test]
+fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for card in [
+        "C1 a 0 1u Rpar= Rser=10",
+        "C1 a 0 Capacitance=1u Capacitance=2u",
+        "C1 a 0 1u Rpar=3 RPAR=4",
+        "C1 a 0 1u TC= Rpar=2",
+        "L1 a 0 1m Rpar=0 TC=1m noisy=",
+        "L1 a 0 1m M=-1",
+        "L1 a 0 1m Rpar=0 IC=",
+        "C1 a 0 1u IC=0 ic=1",
+        "C1 a 0 1u Rpar=2 W=1u",
+        "L1 a 0 1m Rpar=0 Q=10",
+    ] {
+        fs::write(&root, format!("Physical network\n{card}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .with_context(|| format!("accepted {card}"))?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .with_context(|| format!("{card}: {error:#}"))?;
+        assert_eq!(diagnostic.feature, Feature::PassiveParasitics, "{card}");
+        assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_damping_uses_nominal_occurrence_value_and_independent_phases() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for (option, phases) in [
+        (
+            "",
+            [
+                ("pn_gterminal_dc_gmin", 10.),
+                ("pn_gterminal_ac_gmin", 1.),
+                ("pn_gterminal_tran_gmin", 10.),
+                ("pn_gterminal_noise_gmin", 10.),
+            ],
+        ),
+        (
+            ".option LFT=37",
+            [
+                ("pn_gterminal_dc", 1. / 37.),
+                ("pn_gterminal_ac", 1. / 37.),
+                ("pn_gterminal_tran", 1. / 37.),
+                ("pn_gterminal_noise_g", 1. / 37.),
+            ],
+        ),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Title\n.param winding=1m\nL1 a 0 {{winding}} M=2 TC1=.01 TEMP=77\nL2 b 0 1m Rpar=0\nL3 c 0 1m Rpar=113\n{option}\n.end\n"
+            ),
+        )?;
+        let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        let library = ModelLibrary::parse_source(
+            &bundle.primary.bytes,
+            model_normalize_ngspice::linked_source::RootKind::Deck,
+        )?;
+        let winding = text
+            .lines()
+            .find(|line| line.starts_with("L1 "))
+            .context("missing winding")?;
+        let fields = statement_token_spans(winding)?;
+        for (key, factor) in phases {
+            let index = fields
+                .iter()
+                .position(|span| &winding[span.clone()] == key)
+                .with_context(|| format!("missing {key}: {winding}"))?;
+            let scalar = &winding[fields[index + 2].clone()];
+            for nominal in [-1e-3, 0., 3e-6, 2e-3] {
+                let expected = if nominal > 0. {
+                    factor / (std::f64::consts::TAU * nominal)
+                } else {
+                    0.
+                };
+                let actual = library.evaluate_scalar(0, scalar, &[(0, "winding", nominal)])?;
+                ensure!(
+                    (actual - expected).abs() <= 1e-12 * expected.abs(),
+                    "{key} nominal={nominal}: {actual} != {expected}"
+                );
+            }
+        }
+        ensure!(
+            winding.contains("pn_control=0")
+                && winding.contains("pn_report_dc=1")
+                && winding.contains("pn_gterminal_noise=1"),
+            "{winding}"
+        );
+        for line in text
+            .lines()
+            .filter(|line| line.starts_with("L2 ") || line.starts_with("L3 "))
+        {
+            ensure!(
+                !line.contains("pn_gterminal_"),
+                "explicit Rpar overridden: {line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn passive_noise_and_temperature_setters_preserve_source_order() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param noiseoff=.5\nC1 a 0 1u Rpar=113 TC=0.01,0.0001 TC1=.02 NOISELESS\nL1 b 0 1m Rser=11 TC1=.02 TC=.01,.0001 NOISELESS={noiseoff} VERBOSE=1\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(text.contains("pn_storage_tc=(.02 0.0001)"), "{text}");
+    assert!(text.contains("pn_storage_tc=(.01 .0001)"), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("verbose"), "{text}");
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let winding = text
+        .lines()
+        .find(|line| line.starts_with("L1 "))
+        .context("missing winding")?;
+    let fields = statement_token_spans(winding)?;
+    let index = fields
+        .iter()
+        .position(|span| &winding[span.clone()] == "pn_noiseless")
+        .context("missing noise selector")?;
+    let scalar = &winding[fields[index + 2].clone()];
+    for (value, expected) in [(-1., 0.), (0., 0.), (0.5, 0.), (0.51, 1.), (2., 1.)] {
+        let actual = library.evaluate_scalar(0, scalar, &[(0, "noiseoff", value)])?;
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_quality_loss_resolves_at_each_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param winding=1m loss=.1 shunt=113 freq=1k quality=10 seriesq=20\nL1 a 0 {winding} Rser=loss Rpar=shunt Q=quality Frequency=freq\nL2 b 0 {winding} Rser=loss Rpar=shunt Q=quality Qser=seriesq Frequency=freq\nL3 c 0 {winding} Rser=loss Qser=seriesq Q=quality Frequency=freq\n.option LFT=37\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, overrides: &[(usize, &str, f64)]| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing winding")?;
+        let fields = statement_token_spans(card)?;
+        let Some(index) = fields.iter().position(|span| &card[span.clone()] == key) else {
+            return Ok(0.);
+        };
+        library.evaluate_scalar(0, &card[fields[index + 2].clone()], overrides)
+    };
+    for (l, f, rs, rp, q, qs) in [
+        (0.001_f64, 1000., 0.1, 113., 10., 20.),
+        (0.003, 2500., 0.5, 500., 2., 4.),
+        (0.001, 1000., 17., 10., 10., 20.),
+        (0.001, 1000., 0., 0., 10., 20.),
+    ] {
+        let x = std::f64::consts::TAU * l * f;
+        let overrides = [
+            (0, "winding", l),
+            (0, "freq", f),
+            (0, "loss", rs),
+            (0, "shunt", rp),
+            (0, "quality", q),
+            (0, "seriesq", qs),
+        ];
+        let (g, explicit) = if rs == 0. || x / rs >= q {
+            (1. / (q * x) - rs / (x * x), 0.)
+        } else {
+            (0., rp)
+        };
+        let r = if rp == 0. || rp / x >= qs {
+            x / qs - if rp == 0. { 0. } else { x * x / rp }
+        } else {
+            rs
+        };
+        for (name, key, expected) in [
+            ("L1 ", "pn_gterminal_ac", g),
+            ("L1 ", "pn_rparallel", explicit),
+            ("L2 ", "pn_rseries", r),
+            ("L2 ", "pn_rparallel", rp),
+            (
+                "L3 ",
+                "pn_gterminal_ac",
+                if rs == 0. || x / rs >= q {
+                    g
+                } else {
+                    1. / (std::f64::consts::TAU * 37. * l)
+                },
+            ),
+        ] {
+            let actual = value(name, key, &overrides)?;
+            ensure!(
+                (actual - expected).abs() <= 1e-12 * expected.abs().max(1e-10),
+                "{name}{key}: {actual} != {expected}"
+            );
+        }
+    }
+    for overrides in [
+        [(0, "quality", 0.)],
+        [(0, "freq", 0.)],
+        [(0, "quality", -1.)],
+    ] {
+        ensure!(value("L1 ", "pn_gterminal_ac", &overrides).is_err());
+    }
+    ensure!(value("L2 ", "pn_rseries", &[(0, "quality", 0.)]).is_err());
+    for card in [
+        "L1 a 0 1m Q=0 Frequency=1k",
+        "L1 a 0 1m Qser=-1 Frequency=1k",
+        "L1 a 0 1m Q=10 Frequency=0",
+        "L1 a 0 1m Q=0 Qser=10 Frequency=1k",
+    ] {
+        fs::write(&root, format!("Title\n{card}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .context("invalid quality setter accepted")?;
+        assert_eq!(
+            error
+                .downcast_ref::<Unsupported>()
+                .context("missing diagnostic")?
+                .feature,
+            Feature::PassiveParasitics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn initial_storage_bias_preserves_aggregate_target_and_report_identity() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param initial=.1 series=17 copies=2\nC1 a 0 1u Rser=series Rpar=113 M=copies IC=initial\nC2 b 0 1u IC=0\nL1 c 0 1m IC=initial M=copies Rpar=0\nL2 d 0 1m Rpar=0\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    for (name, initial, series, copies, expected) in [
+        ("C1 ", -0.1, 0., 4., 2.),
+        ("C1 ", 0.2, 17., 0.5, 1.),
+        ("C2 ", 0.1, 17., 2., 2.),
+        ("L1 ", -0.1, 17., 4., 1.),
+    ] {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing storage card")?;
+        let fields = statement_token_spans(card)?;
+        let overrides = [
+            (0, "initial", initial),
+            (0, "series", series),
+            (0, "copies", copies),
+        ];
+        let value = |key: &str| -> Result<f64> {
+            let index = fields
+                .iter()
+                .position(|span| &card[span.clone()] == key)
+                .with_context(|| format!("missing {key}: {card}"))?;
+            library.evaluate_scalar(0, &card[fields[index + 2].clone()], &overrides)
+        };
+        assert_eq!(value("ic")?, if name == "C2 " { 0. } else { initial });
+        assert_eq!(value("pn_storage_bias_aggregate")?, 1.);
+        for phase in ["op", "dc", "ac", "noise", "tran"] {
+            assert_eq!(
+                value(&format!("pn_bias_{phase}"))?,
+                if name.starts_with('C') { 1000. } else { 1e-7 }
+            );
+        }
+        if name.starts_with('C') {
+            assert_eq!(value("pn_report_dc")?, 2.);
+            assert_eq!(value("pn_report_dc_rstorage_factor")?, 1.);
+            assert_eq!(value("pn_report_init")?, expected);
+            assert_eq!(value("pn_report_init_rstorage_factor")?, expected - 1.);
+            assert_eq!(value("pn_storage_bias_exclude_shunt")?, 1.);
+        } else {
+            assert_eq!(value("pn_report_dc")?, 1.);
+            assert_eq!(value("pn_control")?, 0.);
+        }
+    }
+    let omitted = text
+        .lines()
+        .find(|line| line.starts_with("L2 "))
+        .context("missing omitted initial condition")?;
+    ensure!(
+        omitted.contains("pn_bias_rseries_gmin=1")
+            && ["op", "dc", "ac", "noise", "tran"]
+                .iter()
+                .all(|phase| !omitted.contains(&format!("pn_bias_{phase}=")))
+            && !omitted.contains("ic="),
+        "{omitted}"
+    );
+    Ok(())
+}
+
+#[test]
+fn nonpositive_capacitor_copies_are_removed_and_noisy_is_not_a_noise_selector() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param copies=2 flag=1\nC1 a 0 1u M=copies Rser=17 Rpar=113 IC=.1 NOISY=flag\nC2 b 0 1u M=-.5 NOISELESS NOISY=0\nL1 c 0 1m M=copies Rser=17 NOISY NOISELESS=flag\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, copies: f64| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing card")?;
+        let fields = statement_token_spans(card)?;
+        let index = fields
+            .iter()
+            .position(|span| &card[span.clone()] == key)
+            .context("missing setter")?;
+        library.evaluate_scalar(
+            0,
+            &card[fields[index + 2].clone()],
+            &[(0, "copies", copies)],
+        )
+    };
+    for copies in [-2., 0., 0.5, 2.] {
+        assert_eq!(value("C1 ", "m", copies)?, copies.max(0.));
+        if copies < 0. {
+            ensure!(value("L1 ", "m", copies).is_err());
+        } else {
+            assert_eq!(value("L1 ", "m", copies)?, copies);
+        }
+    }
+    assert_eq!(value("C2 ", "m", 1.)?, 0.);
+    assert_eq!(value("C2 ", "pn_noiseless", 1.)?, 1.);
+    assert_eq!(value("L1 ", "pn_noiseless", 1.)?, 1.);
+    ensure!(!text.to_ascii_lowercase().contains("noisy"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn bias_resistance_uses_resolved_series_loss_and_independent_noise_sites() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param loss=0 winding=1m quality=20 shunt=113 freq=1k\nL1 a 0 1m Rpar=0\nL2 b 0 1m Rser=loss Rpar=0\nL3 c 0 1m Rser=0 Rpar=0 IC=.1\nL4 d 0 {winding} Rser=loss Rpar=shunt Qser=quality Frequency=freq\nL5 e 0 1m Rser=-1p Rpar=0\nL6 f 0 1m\nC1 g 0 1u Rser=loss Rpar=-113\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, overrides: &[(usize, &str, f64)]| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing card")?;
+        let fields = statement_token_spans(card)?;
+        let Some(index) = fields.iter().position(|span| &card[span.clone()] == key) else {
+            return Ok(0.);
+        };
+        library.evaluate_scalar(0, &card[fields[index + 2].clone()], overrides)
+    };
+    let bias = "pn_bias_rseries_gmin";
+    for (name, expected) in [
+        ("L1 ", 1.),
+        ("L2 ", 1.),
+        ("L3 ", 0.),
+        ("L5 ", 0.),
+        ("L6 ", 1.),
+        ("C1 ", 0.),
+    ] {
+        assert_eq!(value(name, bias, &[])?, expected);
+    }
+    for loss in [-1e-15, 0., 1e-15] {
+        assert_eq!(
+            value("L2 ", bias, &[(0, "loss", loss)])?,
+            if loss == 0. { 1. } else { 0. }
+        );
+    }
+    for (winding, shunt, loss) in [
+        (0., 113., 1.),
+        (1e-3, 113., 0.),
+        (1e-3, 1., 0.),
+        (1e-3, 1., 17.),
+    ] {
+        let overrides = [
+            (0, "winding", winding),
+            (0, "shunt", shunt),
+            (0, "loss", loss),
+        ];
+        let series = value("L4 ", "pn_rseries", &overrides)?;
+        assert_eq!(
+            value("L4 ", bias, &overrides)?,
+            if series == 0. { 1. } else { 0. }
+        );
+    }
+    for name in ["L1 ", "L2 ", "L3 ", "L4 ", "L5 ", "L6 ", "C1 "] {
+        assert_eq!(value(name, "pn_rseries_noise_abs", &[])?, 1.);
+        assert_eq!(
+            value(name, "pn_rstorage_shunt_noise_abs", &[])?,
+            if name.starts_with('C') { 1. } else { 0. }
+        );
+        assert_eq!(
+            value(name, "pn_rparallel_noise_abs", &[])?,
+            if name.starts_with('L') { 1. } else { 0. }
+        );
+    }
+    assert_eq!(value("L6 ", "pn_gterminal_noise_abs", &[])?, 1.);
+    assert_eq!(value("L1 ", "pn_gterminal_noise_abs", &[])?, 0.);
     Ok(())
 }

@@ -6,6 +6,7 @@ pub mod builtin_device;
 /// Source-only declarations and unresolved module dependency metadata.
 pub mod external_module;
 mod numeric;
+mod passive;
 mod source_declarations;
 mod sources;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     parameter_scope::declarations::Declarations,
     waveform::{PreparedWaveform, WaveformSpec},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::{
     borrow::Cow,
@@ -289,97 +290,6 @@ fn literal(field: &[u8]) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn assignment(text: &[u8], fields: &[Range<usize>], index: usize) -> Option<Range<usize>> {
-    if index + 2 >= fields.len() || text[fields[index + 1].clone()] != *b"=" {
-        return None;
-    }
-    Some(fields[index].start..fields[index + 2].end)
-}
-
-fn lower_passive(
-    statement: &Statement,
-    origin: &SourceOrigin,
-    fields: &[Range<usize>],
-    edits: &mut Vec<Edit>,
-    input: &[u8],
-) -> Result<()> {
-    let text = &statement.text;
-    let designator = text[0].to_ascii_lowercase();
-    if fields.get(3..5).is_some_and(|pair| {
-        text[pair[1].clone()] == *b"="
-            && [b"r".as_slice(), b"c", b"l", b"q", b"flux"]
-                .iter()
-                .any(|key| text[pair[0].clone()].eq_ignore_ascii_case(key))
-    }) {
-        return Err(reject(
-            origin,
-            Feature::ModelLaw,
-            "behavioral resistance/reactance requires a qualified Norton, Thevenin, charge or flux law",
-        ));
-    }
-    if designator == b'r' {
-        return Ok(());
-    }
-    let mut parallel = false;
-    let mut series = false;
-    let mut removed = Vec::new();
-    let mut index = 4;
-    while index < fields.len() {
-        let key = &text[fields[index].clone()];
-        if let Some(span) = assignment(text, fields, index) {
-            let value = &text[fields[index + 2].clone()];
-            let is_parallel = key.eq_ignore_ascii_case(b"rpar");
-            let is_series = key.eq_ignore_ascii_case(b"rser");
-            if key.eq_ignore_ascii_case(b"ic")
-                || key.eq_ignore_ascii_case(b"cpar")
-                || key.eq_ignore_ascii_case(b"lser")
-            {
-                return Err(reject(
-                    origin,
-                    Feature::PassiveParasitics,
-                    "initial condition or additional parasitic requires a qualified device contract",
-                ));
-            }
-            if is_parallel || is_series {
-                let seen = if is_parallel {
-                    &mut parallel
-                } else {
-                    &mut series
-                };
-                ensure!(
-                    !*seen,
-                    "{}:{}: duplicate passive resistance assignment",
-                    origin.path.display(),
-                    origin.line
-                );
-                *seen = true;
-                // A zero parallel resistance disables QSPICE's implicit shunt;
-                // a zero series resistance denotes an ideal series branch.
-                if literal(value) != Some(0.0) {
-                    return Err(reject(
-                        origin,
-                        Feature::PassiveParasitics,
-                        "nonzero or symbolic Rpar/Rser requires a qualified physical device representation",
-                    ));
-                }
-                removed.push(span);
-            }
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    if designator == b'l' && !parallel {
-        return Err(reject(
-            origin,
-            Feature::PassiveParasitics,
-            "implicit inductor Rpar depends on analysis; specify Rpar=0 for an ideal inductor",
-        ));
-    }
-    remove_spans(statement, input, &removed, edits);
-    Ok(())
-}
-
 fn check_recovery(
     model: &ModelCard,
     statement: &Statement,
@@ -533,7 +443,6 @@ fn lower_statement(
             Feature::Directive,
             "analysis or output directive needs source-specific qualification",
         )),
-        [b'r' | b'l' | b'c', ..] => lower_passive(statement, origin, fields, edits, input),
         [b'b', ..]
             if fields.get(3..5).is_some_and(|pair| {
                 text[pair[0].clone()].eq_ignore_ascii_case(b"r") && text[pair[1].clone()] == *b"="
@@ -562,6 +471,31 @@ pub struct Lowered {
     pub waveforms: Vec<PreparedWaveform>,
 }
 
+fn lower_numeric(
+    linked: &LinkedSource,
+    title_len: usize,
+    source_statements: Vec<Statement>,
+    declarations: &Declarations,
+    budget: &WorkBudget,
+) -> Result<Option<Vec<u8>>> {
+    let mut numeric_edits = Vec::new();
+    for statement in source_statements {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        let line = statement.line + usize::from(title_len != 0);
+        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
+            continue;
+        }
+        let origin = linked
+            .origin(line)
+            .context("missing QSPICE source location")?;
+        external_module::reject_unqualified(&statement, origin, budget)?;
+        builtin_device::reject_unqualified(&statement, origin, budget)?;
+        numeric::rewrite(&statement, origin, declarations, &mut numeric_edits)?;
+    }
+    apply_budgeted_edits(&linked.bytes[title_len..], numeric_edits, budget)
+}
+
 /// Apply the source-specific pass to a linked graph. Rewrites preserve the
 /// physical line count, so every subsequent native pass retains provenance.
 /// # Errors
@@ -588,22 +522,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                 |origin| reject(origin, Feature::Binding, &format!("{:#}", failure.error)),
             )
     })?;
-    let mut numeric_edits = Vec::new();
-    for statement in source_statements {
-        budget.charge(Resource::Statements, 1)?;
-        budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        let line = statement.line + usize::from(title_len != 0);
-        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
-            continue;
-        }
-        let origin = linked
-            .origin(line)
-            .context("missing QSPICE source location")?;
-        external_module::reject_unqualified(&statement, origin, budget)?;
-        builtin_device::reject_unqualified(&statement, origin, budget)?;
-        numeric::rewrite(&statement, origin, &declarations, &mut numeric_edits)?;
-    }
-    let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
+    let lowered = lower_numeric(linked, title_len, source_statements, &declarations, budget)?;
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
     let mut waveforms = Vec::new();
@@ -650,6 +569,23 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             continue;
         }
         bindings::rewrite(&statement, origin, &declarations, &fields, &mut edits, body)?;
+        if fields.first().is_some_and(|field| {
+            matches!(
+                statement.text[field.start].to_ascii_lowercase(),
+                b'r' | b'c' | b'l'
+            )
+        }) {
+            passive::rewrite(
+                &statement,
+                origin,
+                &fields,
+                &declarations,
+                settings.inductor_lft(),
+                body,
+                &mut edits,
+            )?;
+            continue;
+        }
         lower_statement(&statement, origin, &fields, &mut edits, body)
             .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
     }
