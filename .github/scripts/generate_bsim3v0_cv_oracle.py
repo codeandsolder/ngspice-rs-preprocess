@@ -1,16 +1,13 @@
 """Generate v3.0 storage and junction witnesses with the direct pinned C load."""
 
-import argparse
 import itertools
 import math
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-FIXTURES = (
-    Path(__file__).resolve().parents[2]
-    / "crates/model-compact-intrinsic/tests/fixtures/bsim3v0"
-)
+from bsim3v0_oracle_cli import oracle_arguments
+
 STEP = 1e-5
 # Native selector 1 is abrupt; 0, 2 and 3 select the same smooth law.
 CASES = [
@@ -122,15 +119,9 @@ def witness(oracle: Path, case: tuple[str, int, float, str, float]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oracle", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=FIXTURES)
-    args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
+    oracle, output = oracle_arguments(__doc__)
     for case in CASES:
-        (args.output / f"{case[0]}-cv.txt").write_text(
-            witness(args.oracle.resolve(), case)
-        )
+        (output / f"{case[0]}-cv.txt").write_text(witness(oracle, case))
         print(case[0], "generated")
 
 

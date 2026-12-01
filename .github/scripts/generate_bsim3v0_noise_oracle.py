@@ -1,15 +1,12 @@
 """Generate independent v3.0 noise source densities from the pinned C routine."""
 
-import argparse
 import itertools
 import math
 import subprocess
 from pathlib import Path
 
-FIXTURES = (
-    Path(__file__).resolve().parents[2]
-    / "crates/model-compact-intrinsic/tests/fixtures/bsim3v0"
-)
+from bsim3v0_oracle_cli import oracle_arguments
+
 CASES = [
     ("basic-nmos", 1, "nmos", 300.15, 1),
     ("basic-pmos", 3, "pmos", 340.15, 4),
@@ -78,15 +75,9 @@ def witness(oracle: Path, case: tuple[str, int, str, float, int]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oracle", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=FIXTURES)
-    args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=True)
+    oracle, output = oracle_arguments(__doc__)
     for case in CASES:
-        (args.output / f"{case[0]}-noise.txt").write_text(
-            witness(args.oracle.resolve(), case)
-        )
+        (output / f"{case[0]}-noise.txt").write_text(witness(oracle, case))
         print(case[0], "generated")
 
 

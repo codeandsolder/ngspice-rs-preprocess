@@ -1,15 +1,12 @@
 """Generate native v3.0 charge-deficit witnesses from the pinned C load."""
 
-import argparse
 import itertools
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-FIXTURES = (
-    Path(__file__).resolve().parents[2]
-    / "crates/model-compact-intrinsic/tests/fixtures/bsim3v0"
-)
+from bsim3v0_oracle_cli import oracle_arguments
+
 STEP = 1e-5
 
 
@@ -85,10 +82,7 @@ i ps 2e-6
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--oracle", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=FIXTURES)
-    args = parser.parse_args()
+    oracle, output = oracle_arguments(__doc__)
     for polarity in ("nmos", "pmos"):
         for capmod, xpart, temp, elm, mult in [
             (1, 0, 300.15, 5, 1),
@@ -96,8 +90,8 @@ def main() -> None:
             (2, 1, 270.15, 8, 2),
         ]:
             name = f"{polarity}-cap{capmod}-nqs.txt"
-            (args.output / name).write_text(
-                witness(args.oracle.resolve(), polarity, capmod, xpart, temp, elm, mult)
+            (output / name).write_text(
+                witness(oracle, polarity, capmod, xpart, temp, elm, mult)
             )
             print(name, "generated")
 
