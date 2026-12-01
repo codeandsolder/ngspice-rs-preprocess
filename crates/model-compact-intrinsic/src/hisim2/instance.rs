@@ -2,12 +2,26 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    PreparedHiSim2Model,
+    HiSim2EnhancementChannel, HiSim2SeriesMode, PreparedHiSim2Model,
+    additional_charge::{AdditionalCharge, prepare_additional_charge},
+    bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
+    channel_charge::{HiSim2ChannelCharge, prepare_charge},
+    conduction::{HiSim2Conduction, prepare_conduction},
+    coupled::HiSim2Enhancement,
+    electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
+    impact::HiSim2ImpactIonization,
     integer,
     junction::{HiSim2Junction, prepare_junctions},
+    leakage::{AuxiliaryCurrents, HiSim2Leakage, prepare_auxiliary_currents},
+    nqs::{NqsPreparation, prepare_nqs},
+    poisson::{HiSim2ChannelPoisson, prepare_poisson},
+    post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
+    sti::{HiSim2Sti, prepare_sti},
     temperature::{HiSim2Temperature, prepare_temperature},
+    terminal_core::{HiSim2EnhancementCore, TerminalScale},
+    threshold::{HiSim2Threshold, prepare_threshold},
 };
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
 
@@ -33,6 +47,8 @@ pub struct HiSim2Geometry {
 /// Original source passive-network parameters, including explicit topology.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2Resistance {
+    /// Native series-resistance treatment.
+    pub mode: HiSim2SeriesMode,
     /// Drain and source prime-node allocation, respectively.
     pub series_prime: [bool; 2],
     /// Drain and source external series conductance in siemens.
@@ -60,6 +76,20 @@ pub struct PreparedHiSim2Instance {
     temperature: HiSim2Temperature,
     junctions: [HiSim2Junction; 2],
     channel: HiSim2ChannelPreparation,
+    bias: HiSim2BiasPreparation,
+    gate: HiSim2GateElectrostatics,
+    poisson: Option<HiSim2ChannelPoisson>,
+    charge: Option<HiSim2ChannelCharge>,
+    conduction: Option<HiSim2Conduction>,
+    sti: Option<HiSim2Sti>,
+    auxiliary_currents: AuxiliaryCurrents,
+    terminal_scale: TerminalScale,
+    additional_charge: AdditionalCharge,
+    nqs: Option<NqsPreparation>,
+    poly: HiSim2PolyDepletion,
+    drain: Option<HiSim2EffectiveDrain>,
+    threshold: HiSim2Threshold,
+    surface_symmetry: f64,
     initial_conditions: [Option<f64>; 3],
 }
 
@@ -116,6 +146,125 @@ impl PreparedHiSim2Instance {
     #[must_use = "these coefficients define the surface-potential and transport equations"]
     pub const fn channel(&self) -> &HiSim2ChannelPreparation {
         &self.channel
+    }
+
+    /// Frozen native bias-confinement and symmetry coefficients.
+    #[must_use = "the coefficients determine bias-dependent surface-potential evaluation"]
+    pub const fn bias(&self) -> HiSim2BiasPreparation {
+        self.bias
+    }
+
+    /// Frozen gate oxide and symmetry electrostatics.
+    #[must_use = "the coefficients determine the bias-dependent gate electrostatics"]
+    pub const fn gate(&self) -> HiSim2GateElectrostatics {
+        self.gate
+    }
+
+    /// Channel-end Poisson coefficients for enhancement-mode devices.
+    #[must_use = "depletion-mode devices use a distinct electrostatic equation"]
+    pub const fn poisson(&self) -> Option<HiSim2ChannelPoisson> {
+        self.poisson
+    }
+
+    /// Frozen polysilicon depletion law.
+    #[must_use = "the voltage drop contributes to the effective gate bias"]
+    pub const fn poly_depletion(&self) -> HiSim2PolyDepletion {
+        self.poly
+    }
+
+    /// Enhancement-mode effective drain-voltage law.
+    #[must_use = "the drain-end Poisson equation uses the effective drain bias"]
+    pub const fn effective_drain(&self) -> Option<HiSim2EffectiveDrain> {
+        self.drain
+    }
+
+    /// Frozen short-channel, pocket and narrow-width threshold laws.
+    #[must_use = "these corrections determine the effective gate bias"]
+    pub const fn threshold(&self) -> HiSim2Threshold {
+        self.threshold
+    }
+
+    /// Complete coupled electrostatic law for enhancement-mode occurrences.
+    #[must_use = "depletion-mode occurrences use a different physical law"]
+    pub fn enhancement(&self) -> Option<HiSim2Enhancement> {
+        Some(HiSim2Enhancement {
+            gate: self.gate,
+            threshold: self.threshold,
+            poly: self.poly,
+            drain: self.drain?,
+            poisson: self.poisson?,
+            surface_symmetry: self.surface_symmetry,
+        })
+    }
+
+    /// Intrinsic enhancement-mode channel charge and drift-diffusion integrals.
+    #[must_use = "depletion-mode occurrences use a different physical charge law"]
+    pub const fn channel_charge(&self) -> Option<HiSim2ChannelCharge> {
+        self.charge
+    }
+
+    /// Frozen enhancement-mode channel-length modulation and mobility law.
+    #[must_use = "depletion-mode occurrences require their own transport law"]
+    pub const fn conduction(&self) -> Option<HiSim2Conduction> {
+        self.conduction
+    }
+
+    /// Optional enhancement-mode STI edge-channel law.
+    #[must_use = "the edge current is added before intrinsic series resistance is solved"]
+    pub const fn sti(&self) -> Option<HiSim2Sti> {
+        self.sti
+    }
+
+    /// Complete enhancement channel and intrinsic series-resistance solver.
+    #[must_use = "depletion-mode occurrences require a distinct channel law"]
+    pub fn enhancement_channel(&self) -> Option<HiSim2EnhancementChannel> {
+        Some(HiSim2EnhancementChannel {
+            bias: self.bias,
+            electrostatics: self.enhancement()?,
+            charge: self.charge?,
+            conduction: self.conduction?,
+            sti: self.sti,
+            resistance: self.resistance,
+        })
+    }
+
+    /// Prepare the physical enhancement channel and junction residual evaluator.
+    #[must_use = "the enhancement core supplies conservative physical residuals"]
+    pub fn enhancement_core(&self) -> Option<HiSim2EnhancementCore> {
+        Some(HiSim2EnhancementCore {
+            channel: self.enhancement_channel()?,
+            geometry: self.geometry,
+            impact: self.auxiliary_currents.impact,
+            leakage: self.auxiliary_currents.leakage,
+            junctions: self.junctions,
+            scale: self.terminal_scale,
+            additional_charge: self.additional_charge,
+            nqs: self.nqs,
+        })
+    }
+
+    /// Optional enhancement-mode impact-ionization and bulk-potential correction law.
+    #[must_use = "impact ionization contributes to substrate and channel currents"]
+    pub const fn impact(&self) -> Option<HiSim2ImpactIonization> {
+        self.auxiliary_currents.impact
+    }
+
+    /// Frozen gate and gate-induced junction leakage laws.
+    #[must_use = "leakage currents contribute to the terminal residuals"]
+    pub const fn leakage(&self) -> HiSim2Leakage {
+        self.auxiliary_currents.leakage
+    }
+
+    /// Integrate intrinsic quasi-static channel charges over the metallurgical area.
+    ///
+    /// The result excludes overlap, junction, lateral-field and NQS terms.
+    /// The supplied solution must belong to this occurrence.
+    #[must_use = "terminal charge is needed for conservative transient stamping"]
+    pub fn intrinsic_terminal_charges(
+        &self,
+        solution: &super::HiSim2ChannelSolution,
+    ) -> super::HiSim2IntrinsicChargePoint {
+        super::terminal_charge::integrate(self.geometry, solution)
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -401,6 +550,12 @@ fn resistance(
         return Err(ModelError::InvalidPhysicalParameter("resistance network"));
     }
     Ok(HiSim2Resistance {
+        mode: match mode {
+            1 => HiSim2SeriesMode::Implicit,
+            2 => HiSim2SeriesMode::DrainCorrection,
+            mode if mode < 0 => HiSim2SeriesMode::External,
+            _ => HiSim2SeriesMode::Ignored,
+        },
         series_prime,
         series_conductance_s,
         series_resistance_ohm,
@@ -409,6 +564,67 @@ fn resistance(
         gate_conductance_s,
         body_conductance_s,
     })
+}
+
+fn occurrence_initial_conditions(source: &BoundParameters) -> Result<[Option<f64>; 3], ModelError> {
+    let mut initial_conditions = [None; 3];
+    if let Some(ParameterValue::RealVector(values)) = source.get_slot(instance_slot("ic")?) {
+        if !(1..=3).contains(&values.len()) {
+            return Err(ModelError::InvalidInitialConditions(values.len()));
+        }
+        for (target, &value) in initial_conditions.iter_mut().zip(values) {
+            *target = Some(value);
+        }
+    }
+    Ok(initial_conditions)
+}
+
+fn occurrence_temperature(
+    source: &BoundParameters,
+    parameters: &BoundParameters,
+    circuit_temperature_kelvin: f64,
+) -> Result<f64, ModelError> {
+    positive(
+        if source.get_slot(instance_slot("temp")?).is_some() {
+            occurrence_real(parameters, "temp")? + 273.15
+        } else {
+            circuit_temperature_kelvin
+        } + occurrence_real(parameters, "dtemp")?,
+        "instance temperature",
+    )
+}
+
+fn surface_symmetry(parameters: &BoundParameters) -> Result<f64, ModelError> {
+    positive(real(parameters, "pzadd0")?, "surface symmetry voltage")
+}
+
+type EnhancementLaws = (
+    Option<HiSim2ChannelPoisson>,
+    Option<HiSim2ChannelCharge>,
+    Option<HiSim2Conduction>,
+);
+
+fn prepare_enhancement_laws(
+    model: &BoundParameters,
+    binned: &[Option<f64>],
+    channel: &HiSim2ChannelPreparation,
+    geometry: HiSim2Geometry,
+    temperature: &HiSim2Temperature,
+) -> Result<EnhancementLaws, ModelError> {
+    if channel.depletion_mode.is_some() {
+        return Ok((None, None, None));
+    }
+    Ok((
+        Some(prepare_poisson(&channel.electrostatics, temperature)?),
+        Some(prepare_charge(&channel.electrostatics, temperature)),
+        Some(prepare_conduction(
+            model,
+            binned,
+            channel,
+            geometry,
+            temperature,
+        )?),
+    ))
 }
 
 /// Resolve occurrence defaults, size binning, geometry, temperature and passive topology.
@@ -428,23 +644,9 @@ pub fn prepare_hisim2_instance(
     }
     positive(circuit_temperature_kelvin, "circuit temperature")?;
     let parameters = defaults(model.parameters(), source)?;
-    let mut initial_conditions = [None; 3];
-    if let Some(ParameterValue::RealVector(values)) = source.get_slot(instance_slot("ic")?) {
-        if !(1..=3).contains(&values.len()) {
-            return Err(ModelError::InvalidInitialConditions(values.len()));
-        }
-        for (target, &value) in initial_conditions.iter_mut().zip(values) {
-            *target = Some(value);
-        }
-    }
-    let temperature_kelvin = positive(
-        if source.get_slot(instance_slot("temp")?).is_some() {
-            occurrence_real(&parameters, "temp")? + 273.15
-        } else {
-            circuit_temperature_kelvin
-        } + occurrence_real(&parameters, "dtemp")?,
-        "instance temperature",
-    )?;
+    let initial_conditions = occurrence_initial_conditions(source)?;
+    let temperature_kelvin =
+        occurrence_temperature(source, &parameters, circuit_temperature_kelvin)?;
     let geometry = geometry(model.parameters(), &parameters)?;
     let binned = binning(model.parameters(), geometry)?;
     let resistance = resistance(model.parameters(), &parameters, geometry)?;
@@ -472,7 +674,48 @@ pub fn prepare_hisim2_instance(
         &temperature,
         model.polarity(),
     )?;
+    let bias = prepare_bias(model.parameters(), &channel.electrostatics)?;
+    let gate = prepare_gate_electrostatics(
+        model.parameters(),
+        &binned,
+        &channel.electrostatics,
+        &temperature,
+        model.polarity(),
+    )?;
+    let (poisson, charge, conduction) = prepare_enhancement_laws(
+        model.parameters(),
+        &binned,
+        &channel,
+        geometry,
+        &temperature,
+    )?;
+    let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
+    let sti = prepare_sti(
+        model.parameters(),
+        &binned,
+        &channel,
+        &temperature,
+        occurrence_real(&parameters, "nf")?,
+    )?;
+    let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
+    let auxiliary_currents = prepare_auxiliary_currents(
+        model.parameters(),
+        &binned,
+        &channel,
+        geometry,
+        &temperature,
+        threshold.flatband(),
+    )?;
     Ok(PreparedHiSim2Instance {
+        nqs: prepare_nqs(model.parameters())?,
+        additional_charge: prepare_additional_charge(
+            model,
+            &binned,
+            &channel,
+            geometry,
+            &temperature,
+        )?,
+        terminal_scale: TerminalScale::new(model.polarity(), occurrence_real(&parameters, "m")?),
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
         geometry,
@@ -481,6 +724,17 @@ pub fn prepare_hisim2_instance(
         temperature,
         junctions,
         channel,
+        bias,
+        gate,
+        poisson,
+        charge,
+        conduction,
+        sti,
+        auxiliary_currents,
+        poly,
+        drain,
+        threshold,
+        surface_symmetry: surface_symmetry(model.parameters())?,
         initial_conditions,
     })
 }

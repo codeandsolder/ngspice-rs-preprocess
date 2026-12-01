@@ -1,26 +1,85 @@
 //! `HiSIM` 2.8.0 model-card setup, distinct from HiSIM-HV.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
+mod additional_charge;
+mod bias;
+mod nqs;
+mod overlap;
+pub use bias::{
+    HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ConfinedBodyBias, HiSim2SymmetryAddition,
+};
+pub use nqs::{HISIM2_NQS_STATE_SCALE, HiSim2NqsPoint, HiSim2NqsSample};
 mod channel;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Mobility,
 };
+mod channel_charge;
+pub use channel_charge::{HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint};
+mod channel_solution;
+pub use channel_solution::{
+    HiSim2ChannelInput, HiSim2ChannelSolution, HiSim2EnhancementChannel,
+    HiSim2IntrinsicChannelPoint, HiSim2Orientation, HiSim2SeriesMode,
+};
+mod conduction;
+pub use conduction::{HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint};
+mod coupled;
+pub use coupled::{HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint};
+mod electrostatic;
+pub use electrostatic::{HiSim2BiasDifferential, HiSim2GateElectrostatics, HiSim2GatePoint};
+mod impact;
+pub use impact::{HiSim2ImpactInput, HiSim2ImpactIonization, HiSim2ImpactPoint};
 mod instance;
 mod junction;
 pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};
+mod leakage;
+pub use leakage::{HiSim2Leakage, HiSim2LeakageInput, HiSim2LeakagePoint};
+mod poisson;
+pub use poisson::{
+    HiSim2ChannelPoisson, HiSim2PoissonInput, HiSim2SurfacePoint, HiSim2SurfaceZone,
+};
+mod post_gate;
+pub use post_gate::{
+    HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2PolyDepletion,
+};
 mod rules;
+mod sti;
+pub use sti::{HiSim2Sti, HiSim2StiInput, HiSim2StiPoint};
 mod temperature;
+mod terminal_core;
+pub use terminal_core::{HiSim2CorePoint, HiSim2EnhancementCore};
+mod terminal_charge;
+pub use terminal_charge::HiSim2IntrinsicChargePoint;
+mod threshold;
 mod transport;
 pub use instance::{
     HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
 };
 pub use temperature::{HiSim2JunctionTemperature, HiSim2Temperature};
+pub use threshold::{HiSim2Threshold, HiSim2ThresholdInput, HiSim2ThresholdPoint};
 pub use transport::HiSim2TransportPreparation;
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
 };
+
+/// Constitutive value and independent-coordinate partial derivatives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiSim2CoordinateDifferential<const N: usize> {
+    /// Physical value in the units of the containing field.
+    pub value: f64,
+    /// Partial derivatives in the coordinate order of the associated law.
+    pub partials: [f64; N],
+}
+
+impl<const N: usize> From<crate::differential::Jet<f64, N>> for HiSim2CoordinateDifferential<N> {
+    fn from(value: crate::differential::Jet<f64, N>) -> Self {
+        Self {
+            value: value.value,
+            partials: value.gradient,
+        }
+    }
+}
 
 /// Prepared source-unit `HiSIM2` model-card parameters, before size binning.
 #[derive(Clone, Debug, PartialEq)]

@@ -104,8 +104,93 @@ substrate-current coefficients, fringing capacitance, lateral-field charge,
 parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
 independent setup fixtures contribute another 80 numerical comparisons.
 
-Nonlinear channel transport and complete terminal artifact assembly remain
-separate work.
+Bias-dependent preparation now includes the original reverse-body
+extrapolation region, smooth forward body confinement (with analytic first
+and second derivatives), and the native zero-drain-voltage symmetry addition.
+Four cards and 44 bias points observe those intermediate values directly in
+the original evaluator. No accepted/trial state is mutated by these laws.
+
+The bias-dependent gate electrostatics resolves the original symmetry factor
+and quantum-oxide thickness, capacitance and Poisson coefficients, with
+analytic partials. Six cards and 72 bias points contribute 2,448 native
+scalar observations, also checked against an independent 80-digit evaluation
+of the source equations to distinguish source cancellation from model error.
+
+Enhancement-mode channel-end Poisson evaluation preserves the native
+accumulation cubic and D1/D2/D3 depletion/inversion laws. A safeguarded
+Newton root solver, log-domain carrier weighting, and independent-coordinate
+implicit partials support both source and effective-drain equations.
+230 converged native intermediate evaluations qualify the surface potentials,
+composed derivatives and branch selection, including reciprocal SCE iterations.
+The complete accumulation derivative includes the bias dependence of the
+quantum-derived minimum surface potential, omitted by the original C Jacobian.
+
+Polysilicon depletion evaluates the native piecewise exponential polynomial,
+mode-dependent smoothing and voltage ceiling. Enhancement-mode effective
+drain saturation and limiting use the original electrostatic equations and
+both prepared CODDLT branches, with the power-ratio evaluation in the log
+domain. Five cards contribute 992 scalar and derivative observations,
+including reciprocal SCE intermediate evaluations; independent finite
+differences check the full returned derivatives.
+
+Frozen threshold electrostatics resolves the short-channel, pocket and
+narrow-width corrections in both enhancement reciprocity modes and the
+depletion-mode law, using the prepared effective SC3 and size-dependent
+parameters. Seven cards and 152 native intermediate observations qualify
+all five reported threshold values, the reciprocal-state partial and
+independent five-coordinate Jacobians.
+
+The coupled enhancement-mode electrostatic law composes the frozen
+threshold, gate, polysilicon and source/drain Poisson laws. A backtracked
+Newton iteration solves the reciprocal surface coordinate; its full Jacobian
+is the implicit derivative of the converged root, including the dependence
+of effective drain bias on the reciprocal threshold. Nonreciprocal mode
+evaluates directly. 150 native operating points and independent finite
+differences qualify the composed law. The native solver's optional
+small-inversion bypass is not part of this constitutive evaluation.
+
+Enhancement-mode intrinsic channel charges and the drift-diffusion integral
+use the original D1/D2/D3 laws and smooth transition. Rationalized moment
+ratios, saturation and charge partition retain the exact zero-drain symmetry
+and avoid cancellation of a tiny inversion charge. Eight model cards and
+231 native operating points provide 1,830 scalar comparisons against an
+independent 100-digit re-evaluation of the source laws, as well as native
+double observations; 272 independent partial derivatives qualify the Jacobian.
+
+The enhancement-mode conduction law includes channel-length modulation,
+Coulomb/phonon/roughness mobility, velocity saturation, PTL/GDL current
+and optional STI edge conduction. A factored surface-potential difference
+solve retains weak-inversion current without subtracting rounded absolute
+roots. STI charge uses the exact rationalized difference of smoothed roots.
+The composed channel solves CORSRD=1 as one bounded implicit current
+equation, selecting the current or internal drain-voltage coordinate to
+avoid cancellation at either end of the bracket. Its internal-bias
+Jacobian is reusable by terminal-current and charge laws. CORSRD=2 applies
+physical RD attenuation before STI and preserves the continuous zero-drain
+conductance; external prime-node modes remain explicit circuit topology.
+
+Intrinsic QS terminal charges use the metallurgical channel area and
+conservative charge partition. Enhancement impact ionization and its
+bulk-potential correction use the converged intrinsic state without
+feeding the correction back into the native resistance iteration.
+Factored bulk-moment ratios retain small impact-induced currents.
+
+The frozen leakage laws include gate-to-channel tunneling, gate/source and
+gate/drain overlap tunneling, gate/body current and gate-induced junction
+leakage (GIDL/GISL). They preserve independent enable flags, source-unit
+binning, thermal barrier coefficients, the native exponential cutoff
+and reverse-junction cubic weighting. The mathematical derivative of the
+actual GIDL field exponent is retained for non-unit GIDL7. All six laws
+can be evaluated at independently supplied local states (including native
+depletion-state observations); the enhancement composition transforms
+their Jacobians through the converged intrinsic resistance map. Eight
+cards contribute 6,336 native value/direct-overlap derivative comparisons,
+2,772 composed enhancement current values and 1,512 independent coupled
+derivatives.
+
+Depletion-mode surface potentials, final terminal assembly (including
+body extrapolation, orientation, overlap and dynamic charge, and noise),
+and complete artifact integration remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 

@@ -121,6 +121,18 @@ impl<S: Scalar, const N: usize> Jet<S, N> {
     }
 }
 
+impl<const N: usize> Jet<f64, N> {
+    /// Scaled Euclidean norm without an overflowing intermediate square.
+    pub fn hypot(self, rhs: Self) -> Self {
+        let norm = self.value.hypot(rhs.value);
+        if norm == 0. {
+            Self::constant(0.)
+        } else {
+            self.binary(rhs, norm, self.value / norm, rhs.value / norm)
+        }
+    }
+}
+
 impl<S: Scalar, const N: usize> From<f64> for Jet<S, N> {
     fn from(value: f64) -> Self {
         Self::constant(value)
