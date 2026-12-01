@@ -379,7 +379,7 @@ preparation, using a temporary sibling directory and a rename. The parent
 directory must already exist; the output directory must not exist. A
 versioned `manifest.json` records format, primary filename, artifact byte
 counts, dependencies and provenance. The manifest records the explicit `power_target` and `model_target` capabilities,
-mandatory BSIM3 source recipes, and typed PWL resistor declarations as well as
+mandatory BSIM3 and BSIM4 source recipes, and typed PWL resistor declarations as well as
 `required_code_models` for each artifact and the deduplicated union for
 the whole bundle. The Rust API exposes the same requirements through
 `Artifact::required_code_models` and `PreparedBundle::required_code_models()`.
@@ -403,6 +403,22 @@ line. Specialized HSPICE output retains the original graph and physical spans,
 including independently admitted catalog graphs. Synthetic dialect defaults
 have no source occurrence. Cross-dialect physical model and hierarchy policy
 composition is tracked in #70.
+
+Library consumers of a published directory use
+`ngspice_rs_preprocess::bundle::read_bundle(path, &budget)`. This reads
+only the current manifest version and its declared artifacts, under
+the caller's cumulative `WorkBudget`. The same typed schema is used by
+the CLI writer and reader, including all execution metadata and exact
+binary64 round trips. The reader rejects missing or unknown top-level
+and artifact fields, inconsistent byte counts, unsafe or duplicate
+portable filenames, missing or cyclic source-identity dependencies,
+invalid provenance and inconsistent required runtimes. Original source
+paths are provenance; reading a bundle never reopens them or invokes an
+admission command. On Unix, artifact files are opened relative to the
+opened directory with symlink following disabled. A consumer resolves
+electrical references using the returned artifact byte snapshots and must
+bind every required execution capability; validated metadata alone does
+not constitute an executable circuit.
 
 See [original analysis intent](#original-analysis-intent) for the binding contract.
 
