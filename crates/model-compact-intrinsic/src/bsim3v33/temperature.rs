@@ -32,7 +32,7 @@ pub(super) const METER2MICRON: f64 = 1.0e6;
 
 /// Model fields after `b3temp.c`'s temperature pass, plus the internal
 /// constants the size-dependent setup needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemperatureModel<S = f64> {
     pub(super) pb: S,
     pub(super) pbsw: S,
