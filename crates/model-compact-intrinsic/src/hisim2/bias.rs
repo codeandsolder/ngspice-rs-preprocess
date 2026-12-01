@@ -162,7 +162,7 @@ impl HiSim2BiasPreparation {
 
 /// Reciprocal of 1+x+x²+x³+x⁴, and its polynomial derivative ratios.
 /// Reverse the polynomial for x>1 to retain the finite limiting behavior.
-fn declining_polynomial(x: f64) -> (f64, f64, f64) {
+pub(super) fn declining_polynomial(x: f64) -> (f64, f64, f64) {
     if x <= 1. {
         let p = x.mul_add(x.mul_add(x.mul_add(x + 1., 1.), 1.), 1.);
         let first = x.mul_add(x.mul_add(4_f64.mul_add(x, 3.), 2.), 1.);

@@ -5,8 +5,10 @@ use super::{
     PreparedHiSim2Model,
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
+    electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
     integer,
     junction::{HiSim2Junction, prepare_junctions},
+    poisson::{HiSim2ChannelPoisson, prepare_poisson},
     real, rules, slot,
     temperature::{HiSim2Temperature, prepare_temperature},
 };
@@ -62,6 +64,8 @@ pub struct PreparedHiSim2Instance {
     junctions: [HiSim2Junction; 2],
     channel: HiSim2ChannelPreparation,
     bias: HiSim2BiasPreparation,
+    gate: HiSim2GateElectrostatics,
+    poisson: Option<HiSim2ChannelPoisson>,
     initial_conditions: [f64; 3],
 }
 
@@ -124,6 +128,18 @@ impl PreparedHiSim2Instance {
     #[must_use = "the coefficients determine bias-dependent surface-potential evaluation"]
     pub const fn bias(&self) -> HiSim2BiasPreparation {
         self.bias
+    }
+
+    /// Frozen gate oxide and symmetry electrostatics.
+    #[must_use = "the coefficients determine the bias-dependent gate electrostatics"]
+    pub const fn gate(&self) -> HiSim2GateElectrostatics {
+        self.gate
+    }
+
+    /// Channel-end Poisson coefficients for enhancement-mode devices.
+    #[must_use = "depletion-mode devices use a distinct electrostatic equation"]
+    pub const fn poisson(&self) -> Option<HiSim2ChannelPoisson> {
+        self.poisson
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -477,6 +493,18 @@ pub fn prepare_hisim2_instance(
         model.polarity(),
     )?;
     let bias = prepare_bias(model.parameters(), &channel.electrostatics)?;
+    let gate = prepare_gate_electrostatics(
+        model.parameters(),
+        &binned,
+        &channel.electrostatics,
+        &temperature,
+        model.polarity(),
+    )?;
+    let poisson = if channel.depletion_mode.is_none() {
+        Some(prepare_poisson(&channel.electrostatics, &temperature)?)
+    } else {
+        None
+    };
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -487,6 +515,8 @@ pub fn prepare_hisim2_instance(
         junctions,
         channel,
         bias,
+        gate,
+        poisson,
         initial_conditions,
     })
 }

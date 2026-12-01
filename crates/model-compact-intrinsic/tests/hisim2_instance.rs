@@ -464,3 +464,230 @@ fn body_confinement_and_symmetry_derivatives_follow_their_laws() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_gate_electrostatics() -> TestResult {
+    for fixture in [
+        include_str!("fixtures/hisim2/gate_default.txt"),
+        include_str!("fixtures/hisim2/gate_pmos.txt"),
+        include_str!("fixtures/hisim2/gate_depletion.txt"),
+        include_str!("fixtures/hisim2/gate_cutoff.txt"),
+        include_str!("fixtures/hisim2/gate_qme2_zero.txt"),
+        include_str!("fixtures/hisim2/gate_constant.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(values.len(), 71);
+            let bias = [values[0], values[1], values[2]];
+            let point = instance.gate().evaluate(bias)?;
+            let mut actual = Vec::new();
+            for f in [point.symmetry_saturation_v, point.symmetry_weight] {
+                actual.extend([f.value, f.gradient[0], f.gradient[1], f.gradient[2]]);
+            }
+            actual.push(f64::from(u8::from(point.quantum_active)));
+            actual.push(point.quantum_threshold_v);
+            for f in [
+                point.oxide_thickness_m,
+                point.oxide_capacitance_f_m2,
+                point.inverse_oxide_capacitance,
+                point.poisson_scale_v,
+                point.poisson_scale_squared,
+                point.minimum_surface_potential_v,
+            ] {
+                actual.extend([f.value, f.gradient[0], f.gradient[1], f.gradient[2]]);
+            }
+            assert_eq!(actual.len(), 34);
+            for (index, (got, expected)) in actual.into_iter().zip(&values[37..]).enumerate() {
+                // The native smoothing expressions subtract nearly equal terms.
+                // Compare at the quantity's physical scale, not relative to
+                // a derivative that is tending to zero.
+                let field_index = if index < 8 {
+                    index / 4 * 4
+                } else if index < 10 {
+                    index
+                } else {
+                    10 + (index - 10) / 4 * 4
+                };
+                let scale = if field_index < 8 {
+                    1.
+                } else {
+                    values[37 + field_index].abs()
+                };
+                let tolerance = 2e-13 * expected.abs().max(got.abs()).max(scale);
+                assert!(
+                    (got - expected).abs() <= tolerance,
+                    "high-precision gate reference index {index}, bias {bias:?}: {got:.17e} != {expected:.17e}"
+                );
+                // The original C uses cancellation-prone smoothing. Retain its
+                // exact observation and budget only the independently measured
+                // difference from the 80-digit evaluation of the same equations.
+                let native = values[3 + index];
+                assert!(
+                    (got - native).abs() <= tolerance + (native - expected).abs(),
+                    "native gate reference index {index}, bias {bias:?}"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 408);
+    }
+    Ok(())
+}
+
+#[test]
+fn gate_electrostatic_derivatives_follow_their_laws() -> TestResult {
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/gate_depletion.txt"))?;
+    let gate = instance.gate();
+    let step = 1e-5;
+    let fields = |p: model_compact_intrinsic::HiSim2GatePoint| {
+        [
+            p.symmetry_saturation_v,
+            p.symmetry_weight,
+            p.oxide_thickness_m,
+            p.oxide_capacitance_f_m2,
+            p.inverse_oxide_capacitance,
+            p.poisson_scale_v,
+            p.poisson_scale_squared,
+            p.minimum_surface_potential_v,
+        ]
+    };
+    for bias in [
+        [-0.7, 0.1, -2.],
+        [-0.3, 0.05, 0.1],
+        [0.1, 0.4, 1.2],
+        [0., 1.2, 4.],
+    ] {
+        let point = fields(gate.evaluate(bias)?);
+        for i in 0..3 {
+            let mut plus = bias;
+            let mut minus = bias;
+            plus[i] += step;
+            minus[i] -= step;
+            for (index, ((p, hi), lo)) in point
+                .iter()
+                .zip(fields(gate.evaluate(plus)?))
+                .zip(fields(gate.evaluate(minus)?))
+                .enumerate()
+            {
+                let derivative = (hi.value - lo.value) / (2. * step);
+                let scale = p.value.abs().max(p.gradient[i].abs());
+                assert!(
+                    (derivative - p.gradient[i]).abs() <= 2e-8 * scale,
+                    "field {index} coordinate {i} at {bias:?}: {derivative:.17e} != {:.17e}",
+                    p.gradient[i]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_channel_end_poisson_equations() -> TestResult {
+    use model_compact_intrinsic::{HiSim2PoissonInput, HiSim2SurfaceZone};
+    for (fixture, expected_rows) in [
+        (include_str!("fixtures/hisim2/poisson_nmos.txt"), 35),
+        (include_str!("fixtures/hisim2/poisson_pmos.txt"), 35),
+        (include_str!("fixtures/hisim2/poisson_reciprocal.txt"), 125),
+        (include_str!("fixtures/hisim2/poisson_low_doping.txt"), 35),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let poisson = instance.poisson().unwrap();
+        let mut count = 0;
+        for line in output.lines() {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(fields.len(), 27);
+            let values = fields[4..]
+                .iter()
+                .map(|x| x.parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()?;
+            let input = HiSim2PoissonInput {
+                body_v: values[0],
+                effective_drain_v: values[1],
+                effective_gate_v: values[2],
+                poisson_scale_v: values[3],
+                minimum_surface_potential_v: values[4],
+            };
+            let point = poisson
+                .evaluate(input)
+                .unwrap_or_else(|error| panic!("{error} at {line}"));
+            let zone = match point.zone {
+                HiSim2SurfaceZone::Accumulation => 0.,
+                HiSim2SurfaceZone::Depletion => 1.,
+                HiSim2SurfaceZone::Transition => 2.,
+                HiSim2SurfaceZone::Inversion => 3.,
+            };
+            assert_eq!(values[22], 1., "native root must have converged");
+            assert_eq!(zone, values[21], "native region at {line}");
+            assert!(
+                (point.potential_v - values[17]).abs() <= 1e-12 + 2e-13 * values[17].abs(),
+                "potential at {line}: {:.17e} != {:.17e}",
+                point.potential_v,
+                values[17]
+            );
+            // The original accumulation derivative differentiates Psa but
+            // holds Ps0_min fixed even when QME makes it bias-dependent.
+            // Compare that original partial separately; the complete
+            // constitutive derivative includes the missing chain term and
+            // is independently finite-difference tested below.
+            for i in 0..3 {
+                let gradient = point.partials[0] * f64::from(u8::from(i == 0))
+                    + (1..4)
+                        .map(|k| point.partials[k] * values[5 + (k - 1) * 3 + i])
+                        .sum::<f64>();
+                let expected = values[18 + i];
+                assert!(
+                    (gradient - expected).abs() <= 2e-11 * expected.abs().max(1.),
+                    "derivative {i} at {line}: {gradient:.17e} != {expected:.17e}"
+                );
+            }
+            count += 1;
+        }
+        assert_eq!(count, expected_rows);
+    }
+    Ok(())
+}
+
+#[test]
+fn poisson_independent_coordinate_partials() -> TestResult {
+    use model_compact_intrinsic::HiSim2PoissonInput;
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/poisson_nmos.txt"))?;
+    let poisson = instance.poisson().unwrap();
+    let from = |x: [f64; 5]| HiSim2PoissonInput {
+        body_v: x[0],
+        effective_drain_v: x[1],
+        effective_gate_v: x[2],
+        poisson_scale_v: x[3],
+        minimum_surface_potential_v: x[4],
+    };
+    for coordinates in [
+        [-0.3, 0.2, -1.5, 0.08, 0.24],
+        [0., 0.1, 0.02, 0.08, 0.24],
+        [-0.1, 0.2, 0.15, 0.08, 0.24],
+        [-0.3, 0.5, 1.8, 0.08, 0.24],
+        [0.2, 0.01, 4., 0.02, 0.16],
+    ] {
+        let point = poisson.evaluate(from(coordinates))?;
+        for i in 0..5 {
+            let step = 1e-6 * coordinates[i].abs().max(0.01);
+            let mut plus = coordinates;
+            let mut minus = coordinates;
+            plus[i] += step;
+            minus[i] -= step;
+            let derivative = (poisson.evaluate(from(plus))?.potential_v
+                - poisson.evaluate(from(minus))?.potential_v)
+                / (2. * step);
+            assert!(
+                (derivative - point.partials[i]).abs() <= 3e-7 * point.partials[i].abs().max(1.),
+                "independent coordinate {i} at {coordinates:?}: {derivative:.17e} != {:.17e}",
+                point.partials[i]
+            );
+        }
+    }
+    Ok(())
+}
