@@ -432,6 +432,7 @@ fn native_deck_without_source_analysis_preserves_native_execution() -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct CandidateBias {
     resistance: f64,
     temperature: f64,

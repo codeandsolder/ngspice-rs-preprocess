@@ -259,7 +259,19 @@ fn native_junction_current_charge_and_derivatives() -> TestResult {
                 .split_whitespace()
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            let [gmin, bd, bs, ibd, ibs, gbd, gbs, qbd, qbs, capbd, capbs] = values.as_slice()
+            let [
+                gmin,
+                bd,
+                bs,
+                ibd,
+                ibs,
+                gbd,
+                gbs,
+                qbd,
+                qbs,
+                drain_capacitance,
+                source_capacitance,
+            ] = values.as_slice()
             else {
                 panic!("unexpected junction fixture row");
             };
@@ -272,11 +284,11 @@ fn native_junction_current_charge_and_derivatives() -> TestResult {
                 ("gbs", source.current.voltage, *gbs, 1e-24),
                 ("qbd", drain.charge.value, *qbd, 1e-28),
                 ("qbs", source.charge.value, *qbs, 1e-28),
-                ("capbd", drain.charge.voltage, *capbd, 1e-28),
-                ("capbs", source.charge.voltage, *capbs, 1e-28),
+                ("capbd", drain.charge.voltage, *drain_capacitance, 1e-28),
+                ("capbs", source.charge.voltage, *source_capacitance, 1e-28),
             ] {
                 assert!(
-                    (actual - expected).abs() <= floor + 2e-11 * expected.abs(),
+                    (actual - expected).abs() <= 2e-11_f64.mul_add(expected.abs(), floor),
                     "{name} at bd={bd}, bs={bs}: {actual:.17e} != {expected:.17e}"
                 );
                 count += 1;
@@ -309,7 +321,8 @@ fn junction_derivatives_match_constitutive_laws() -> TestResult {
                 ),
             ] {
                 assert!(
-                    (derivative - finite_difference).abs() <= floor + 1e-7 * derivative.abs(),
+                    (derivative - finite_difference).abs()
+                        <= 1e-7_f64.mul_add(derivative.abs(), floor),
                     "derivative at {voltage}: {derivative:.17e} != {finite_difference:.17e}"
                 );
             }
@@ -321,9 +334,12 @@ fn junction_derivatives_match_constitutive_laws() -> TestResult {
     Ok(())
 }
 
-fn channel_value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
+fn channel_value(
+    instance: &PreparedHiSim2Instance,
+    name: &str,
+) -> Result<f64, Box<dyn std::error::Error>> {
     let c = instance.channel();
-    match name {
+    Ok(match name {
         "nsubc" => c.doping.channel_m3,
         "nsubp" => c.doping.pocket_m3,
         "nsub" => c.doping.substrate_m3,
@@ -368,8 +384,8 @@ fn channel_value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
         "depmueback1" => c.depletion_mode.map_or(0., |d| d.mobility[1][1]),
         "depvdsef1" => c.depletion_mode.map_or(0., |d| d.drain_bias[0]),
         "depvdsef2" => c.depletion_mode.map_or(0., |d| d.drain_bias[1]),
-        _ => panic!("unknown channel fixture value: {name}"),
-    }
+        _ => return Err(format!("unknown channel fixture value: {name}").into()),
+    })
 }
 
 #[test]
@@ -385,7 +401,7 @@ fn native_layout_and_channel_material_preparation() -> TestResult {
         for line in output.lines() {
             let (name, expected) = line.split_once(' ').unwrap();
             let name = name.strip_prefix("channel:").unwrap();
-            compare(channel_value(&instance, name), expected.parse()?, name);
+            compare(channel_value(&instance, name)?, expected.parse()?, name);
             count += 1;
         }
         assert_eq!(count, 44);
