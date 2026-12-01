@@ -1,13 +1,10 @@
 //! Independent transient residual qualification at accepted native time points.
 
-use std::{
-    fmt::Write as _,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use super::{
-    Artifact, Bsim4Kernel, Case, REVISIONS, TestResult, close, node_name, sample, source_fields,
+    Artifact, Bsim4Kernel, Case, REVISIONS, TestResult, close, native_trace, node_name, sample,
+    source_fields,
 };
 
 fn deck(case: Case, artifact: &Artifact<Bsim4Kernel>) -> TestResult<String> {
@@ -59,49 +56,13 @@ fn deck(case: Case, artifact: &Artifact<Bsim4Kernel>) -> TestResult<String> {
     Ok(deck)
 }
 
-fn trace(deck: &str, columns: usize) -> TestResult<Vec<Vec<f64>>> {
-    let directory = tempfile::tempdir()?;
-    let mut child = Command::new("timeout")
-        .current_dir(directory.path())
-        .args(["15s", "ngspice", "-b", "-n"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .ok_or("missing native stdin")?
-        .write_all(deck.as_bytes())?;
-    let output = child.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success()
-            && !stdout.contains("aborted")
-            && !stderr.contains("unrecognized parameter"),
-        "{deck}\n{stdout}\n{stderr}"
-    );
-    let data = std::fs::read_to_string(directory.path().join("trace.tsv"))?;
-    let mut trace = Vec::new();
-    for line in data.lines() {
-        let row = line
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(row.len(), columns);
-        trace.push(row);
-    }
-    assert!(trace.len() > 400, "{deck}\n{stdout}\n{stderr}");
-    Ok(trace)
-}
-
 fn check(case: Case) -> TestResult<usize> {
     let (artifact, prepared) = case.compile()?;
     let width = artifact.descriptor().equations.len();
-    let trace = trace(
+    let trace = native_trace(
         &deck(case, &artifact)?,
         width + 5 + 4 * usize::from(case.nqs),
+        401,
     )?;
     let deficit = artifact.metadata(&prepared)?.layout.deficit;
     let mut previous = sample(&artifact, &prepared, &trace[0][1..=width])?;

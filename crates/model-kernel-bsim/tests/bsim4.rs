@@ -1,3 +1,5 @@
+#[path = "bsim4/noise.rs"]
+mod noise;
 #[path = "bsim4/transient.rs"]
 mod transient;
 
@@ -572,22 +574,13 @@ fn native_deck(
     Ok(deck)
 }
 
-fn native_sample(
-    case: Case,
-    artifact: &Artifact<Bsim4Kernel>,
-    axis: usize,
-    frequency: f64,
-) -> TestResult<NativeSample> {
+fn run_native(deck: &str, directory: &std::path::Path) -> TestResult<std::process::Output> {
     use std::{
-        collections::BTreeMap,
         io::Write as _,
         process::{Command, Stdio},
     };
-    let deck = native_deck(case, artifact, axis, frequency)?;
-    let width = artifact.descriptor().equations.len();
-    let directory = tempfile::tempdir()?;
     let mut child = Command::new("timeout")
-        .current_dir(directory.path())
+        .current_dir(directory)
         .args(["15s", "ngspice", "-b", "-n"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -607,6 +600,44 @@ fn native_sample(
             && !stderr.contains("unrecognized parameter"),
         "{deck}\n{stdout}\n{stderr}"
     );
+    Ok(output)
+}
+
+fn native_trace(deck: &str, columns: usize, minimum_rows: usize) -> TestResult<Vec<Vec<f64>>> {
+    let directory = tempfile::tempdir()?;
+    let output = run_native(deck, directory.path())?;
+    let data = std::fs::read_to_string(directory.path().join("trace.tsv"))?;
+    let mut trace = Vec::new();
+    for line in data.lines() {
+        let row = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(row.len(), columns);
+        trace.push(row);
+    }
+    assert!(
+        trace.len() >= minimum_rows,
+        "{deck}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(trace)
+}
+
+fn native_sample(
+    case: Case,
+    artifact: &Artifact<Bsim4Kernel>,
+    axis: usize,
+    frequency: f64,
+) -> TestResult<NativeSample> {
+    use std::collections::BTreeMap;
+    let deck = native_deck(case, artifact, axis, frequency)?;
+    let width = artifact.descriptor().equations.len();
+    let directory = tempfile::tempdir()?;
+    let output = run_native(&deck, directory.path())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let observed = stdout
         .lines()
         .filter_map(|line| {
