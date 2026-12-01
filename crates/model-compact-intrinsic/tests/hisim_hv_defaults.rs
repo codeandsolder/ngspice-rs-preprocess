@@ -113,6 +113,18 @@ fn polarity_versions_and_unsupported_selectors_are_explicit() -> Result<(), Mode
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let pmos = prepare(variant, &[("pmos", ParameterValue::Flag(true))])?;
         assert_eq!(pmos.polarity(), MosPolarity::Pmos);
+        assert_eq!(param(&pmos, "bb")?, &ParameterValue::Real(1.));
+        assert_eq!(
+            param(&prepare(variant, &[])?, "bb")?,
+            &ParameterValue::Real(2.)
+        );
+        assert_eq!(
+            param(
+                &prepare(variant, &[("bb", ParameterValue::Real(1.5))])?,
+                "bb"
+            )?,
+            &ParameterValue::Real(1.5)
+        );
         assert_eq!(param(&pmos, "mueph1")?, &ParameterValue::Real(9e3));
         if variant == ModelVariant::HiSimHv2 {
             assert_eq!(param(&pmos, "vgsmin")?, &ParameterValue::Real(100.0));
@@ -209,5 +221,73 @@ fn copy_dependencies_and_trials_are_independent() -> Result<(), ModelError> {
             Some(&ParameterValue::Real(1e-10))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn hv2_native_parameter_resets_are_disclosed() -> Result<(), ModelError> {
+    for (name, lower, upper) in [
+        ("scp22", 0_f64, 0_f64),
+        ("rdrcx", 0., 1.),
+        ("ndepm", 5e15, 2e17),
+        ("tndep", 1e-7, 1e-6),
+        ("depmue0", 1., 1e5),
+    ] {
+        let outside = [
+            (lower - upper.abs().max(1.), lower),
+            (upper + upper.abs().max(1.), upper),
+        ];
+        for (supplied, effective) in outside {
+            let raw = BoundParameters::bind(
+                ModelVariant::HiSimHv2,
+                ParameterScope::Model,
+                [(name, ParameterValue::Real(supplied))],
+            )?;
+            let model = prepare_hisim_hv_model(&raw)?;
+            assert_eq!(param(&model, name)?, &ParameterValue::Real(effective));
+            assert_eq!(
+                model.adjustments(),
+                &[model_compact_intrinsic::HiSimHvModelAdjustment {
+                    name,
+                    supplied: ParameterValue::Real(supplied),
+                    effective: ParameterValue::Real(effective),
+                }]
+            );
+            let slot = ModelVariant::HiSimHv2
+                .parameter(ParameterScope::Model, name)
+                .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
+                .slot;
+            assert_eq!(raw.get_slot(slot), Some(&ParameterValue::Real(supplied)));
+        }
+        let midpoint = f64::midpoint(lower, upper);
+        let model = prepare(
+            ModelVariant::HiSimHv2,
+            &[(name, ParameterValue::Real(midpoint))],
+        )?;
+        assert_eq!(param(&model, name)?, &ParameterValue::Real(midpoint));
+        assert!(model.adjustments().is_empty());
+    }
+    let model = prepare(
+        ModelVariant::HiSimHv2,
+        &[
+            ("codep", ParameterValue::Integer(1)),
+            ("copprv", ParameterValue::Integer(1)),
+        ],
+    )?;
+    assert_eq!(param(&model, "copprv")?, &ParameterValue::Integer(0));
+    assert_eq!(
+        model.adjustments(),
+        &[model_compact_intrinsic::HiSimHvModelAdjustment {
+            name: "copprv",
+            supplied: ParameterValue::Integer(1),
+            effective: ParameterValue::Integer(0),
+        }]
+    );
+    let hv1 = prepare(
+        ModelVariant::HiSimHv1,
+        &[("scp22", ParameterValue::Real(0.0007))],
+    )?;
+    assert_eq!(param(&hv1, "scp22")?, &ParameterValue::Real(0.0007));
+    assert!(hv1.adjustments().is_empty());
     Ok(())
 }

@@ -2,28 +2,128 @@
 //!
 //! This is setup-stage parameter preparation, not a physical model implementation.
 
+mod access_correction;
+mod accumulation;
+mod bias_conditioning;
+mod channel_charge;
+mod channel_correction;
+mod channel_electrostatics;
+mod channel_mobility;
+mod channel_modulation;
+mod depletion_channel;
+mod depletion_drain;
+mod depletion_surface;
+mod depletion_transport;
+mod drain_smoothing;
+mod drift;
 mod edge_tunneling;
 mod effective;
+mod electrostatic_material;
+mod explicit_series;
 mod fringing;
+mod gate_tunneling;
+mod gidl;
 mod heat;
+mod impact;
 mod instance;
 mod junction;
 mod junction_current;
 mod lateral_field;
+mod leakage;
+mod noise;
+mod nqs;
+mod overlap;
+mod poly_depletion;
+mod quantum_oxide;
 mod rules;
+mod smoothing;
+mod sti;
+mod surface;
 mod temperature;
+mod threshold;
 mod transport;
 
+pub use access_correction::{
+    HiSimHvAccessCorrectionPoint, HiSimHvAccessInputs, HiSimHvExternalBias,
+    PreparedHiSimHvAccessCorrection, prepare_hisim_hv_access_correction,
+};
+pub use accumulation::{
+    HiSimHvAccumulationInputs, HiSimHvAccumulationPoint, evaluate_hisim_hv_accumulation,
+};
+pub use bias_conditioning::{
+    HiSimHvBiasConditioningInputs, HiSimHvBiasConditioningPoint,
+    evaluate_hisim_hv_bias_conditioning,
+};
+pub use channel_charge::{
+    HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelRegion,
+    evaluate_hisim_hv_channel_charge,
+};
+pub use channel_correction::HiSimHvChannelCorrectionPoint;
+pub use channel_electrostatics::{
+    HiSimHvChannelElectrostaticPoint, HiSimHvElectrostaticFrontEndPoint,
+    PreparedHiSimHvChannelElectrostatics, prepare_hisim_hv_channel_electrostatics,
+};
+pub use channel_mobility::{
+    HiSimHvChannelMobilityCoefficients, HiSimHvChannelMobilityInputs, HiSimHvChannelMobilityPoint,
+    HiSimHvNormalChannelPoint, HiSimHvNormalChannelWithAccessPoint,
+    HiSimHvNormalChannelWithParasiticsPoint, PreparedHiSimHvNormalChannel,
+    prepare_hisim_hv_normal_channel,
+};
+pub use channel_modulation::{
+    HiSimHvChannelModulationInputs, HiSimHvChannelModulationPoint, HiSimHvChannelTerminalCharges,
+    PreparedHiSimHvChannelChargeArea, PreparedHiSimHvChannelModulation,
+    prepare_hisim_hv_channel_modulation,
+};
+pub use depletion_channel::{
+    HiSimHvDepletionChannelEvaluation, HiSimHvDepletionChannelWithAccessPoint,
+    HiSimHvDepletionChannelWithParasiticsPoint, PreparedHiSimHvDepletionChannel,
+    prepare_hisim_hv_depletion_channel,
+};
+pub use depletion_drain::{
+    HiSimHvDepletionDrainInputs, HiSimHvDepletionDrainPoint, evaluate_hisim_hv_depletion_drain,
+};
+pub use depletion_surface::{
+    HiSimHvDepletionEndpointPoint, HiSimHvDepletionSurfaceInputs, HiSimHvDepletionSurfacePoint,
+    evaluate_hisim_hv_depletion_endpoint, evaluate_hisim_hv_depletion_surface,
+};
+pub use depletion_transport::{
+    HiSimHvDepletionCarrierMobility, HiSimHvDepletionChannelCoefficients,
+    HiSimHvDepletionChannelInputs, HiSimHvDepletionChannelPoint,
+};
+pub use drain_smoothing::{
+    HiSimHvDrainSmoothingInputs, HiSimHvDrainSmoothingPoint, evaluate_hisim_hv_drain_smoothing,
+};
+pub use drift::{
+    HiSimHvDriftBias, HiSimHvDriftPoint, HiSimHvDriftScalar, PreparedHiSimHvDrift,
+    prepare_hisim_hv_drift,
+};
 pub use edge_tunneling::{
     HiSimHvEdgeTunnelingCurrent, HiSimHvEdgeTunnelingCurrents, PreparedHiSimHvEdgeTunneling,
     prepare_hisim_hv_edge_tunneling,
 };
 pub use effective::HiSimHvEffectiveGeometry;
+pub use electrostatic_material::{
+    HiSimHvDepletionMaterialPoint, HiSimHvElectrostaticMaterialPoint,
+    PreparedHiSimHvElectrostaticMaterial, prepare_hisim_hv_electrostatic_material,
+};
+pub use explicit_series::{
+    HiSimHvExplicitSeriesBias, HiSimHvExplicitSeriesBranch, HiSimHvExplicitSeriesPoint,
+    HiSimHvExplicitSeriesScalar, PreparedHiSimHvExplicitSeries, prepare_hisim_hv_explicit_series,
+};
 pub use fringing::{HiSimHvFringingCharges, PreparedHiSimHvFringing, prepare_hisim_hv_fringing};
+pub use gate_tunneling::{
+    HiSimHvGateChannelState, HiSimHvGateTunnelingCurrents, PreparedHiSimHvGateTunneling,
+    prepare_hisim_hv_gate_tunneling,
+};
+pub use gidl::{
+    HiSimHvGidlCurrents, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar, PreparedHiSimHvGidl,
+    prepare_hisim_hv_gidl,
+};
 pub use heat::{
     HiSimHvDrainBias, HiSimHvDrainCurrent, HiSimHvElectricalGradient, HiSimHvGeneratedHeat,
     HiSimHvThermalJacobianRow, evaluate_hisim_hv_generated_heat,
 };
+pub use impact::{HiSimHvImpactPoint, HiSimHvImpactScalar};
 pub use instance::{HiSimHvBinningGeometry, PreparedHiSimHvInstance, prepare_hisim_hv_instance};
 pub use junction::{
     HiSimHvJunctionBias, HiSimHvJunctionCharge, HiSimHvJunctionCharges,
@@ -37,7 +137,22 @@ pub use lateral_field::{
     HiSimHvLateralFieldCharge, PreparedHiSimHvLateralFieldCharge,
     prepare_hisim_hv_lateral_field_charge,
 };
+pub use leakage::HiSimHvLeakagePoint;
+pub use noise::HiSimHvChannelNoise;
+pub use nqs::{HiSimHvNqsEquilibrium, HiSimHvNqsPoint, HiSimHvNqsScalar, HiSimHvNqsState};
+pub use overlap::{
+    HiSimHvChargeNetwork, HiSimHvDrainOverlap, HiSimHvOverlapBias, HiSimHvOverlapPoint,
+    PreparedHiSimHvOverlap, prepare_hisim_hv_overlap,
+};
+pub use poly_depletion::{
+    HiSimHvPolyDepletionPoint, PreparedHiSimHvPolyDepletion, prepare_hisim_hv_poly_depletion,
+};
+pub use quantum_oxide::{
+    HiSimHvQuantumOxidePoint, PreparedHiSimHvQuantumOxide, prepare_hisim_hv_quantum_oxide,
+};
+pub use surface::{HiSimHvSurfaceInputs, HiSimHvSurfacePoint, evaluate_hisim_hv_surface};
 pub use temperature::{PreparedHiSimHvTemperature, prepare_hisim_hv_temperature};
+pub use threshold::{HiSimHvThresholdPoint, PreparedHiSimHvThreshold, prepare_hisim_hv_threshold};
 pub use transport::{
     HiSimHvDepletionTransport, HiSimHvThermalBranch, HiSimHvTransportGeometry,
     PreparedHiSimHvTransport, prepare_hisim_hv_transport,
@@ -56,9 +171,18 @@ pub struct PreparedHiSimHvModel {
     parameters: BoundParameters,
     polarity: MosPolarity,
     original_given: Box<[bool]>,
+    adjustments: Box<[HiSimHvModelAdjustment]>,
     /// Unique stable model provenance; retained across model clones and
     /// prepared instances so equal-valued but different model cards cannot mix.
     identity: Arc<()>,
+}
+
+/// An explicit source-defined normalization of a model-card parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiSimHvModelAdjustment {
+    pub name: &'static str,
+    pub supplied: ParameterValue,
+    pub effective: ParameterValue,
 }
 
 impl PreparedHiSimHvModel {
@@ -84,6 +208,12 @@ impl PreparedHiSimHvModel {
     #[must_use = "the returned buffer supplies the immutable model parameters"]
     pub const fn parameters(&self) -> &BoundParameters {
         &self.parameters
+    }
+
+    /// Parameter resets required by native HV2 setup, in source order.
+    #[must_use = "these adjustments disclose changes to the supplied model card"]
+    pub fn adjustments(&self) -> &[HiSimHvModelAdjustment] {
+        &self.adjustments
     }
 
     pub(crate) fn validate_instance(
@@ -216,9 +346,9 @@ fn parse_source_rules(source: &'static str) -> Result<Box<[HvRule]>, ModelError>
         }
         parsed.push(parse_rule(line + 1, text)?);
     }
-    if parsed.len() != 772 {
+    if parsed.len() != 773 {
         return Err(ModelError::CorruptSourceCatalog(format!(
-            "HiSIM-HV source rule pool has {} rows, expected 772",
+            "HiSIM-HV source rule pool has {} rows, expected 773",
             parsed.len()
         )));
     }
@@ -461,6 +591,48 @@ fn apply_hv_rules(
     Ok(values)
 }
 
+fn normalize_hv2(
+    values: &mut [Option<ParameterValue>],
+) -> Result<Box<[HiSimHvModelAdjustment]>, ModelError> {
+    let variant = ModelVariant::HiSimHv2;
+    let mut adjustments = Vec::new();
+    // Native RANGERESET is unconditional; COERRREP controls diagnostics only.
+    for (name, minimum, maximum) in [
+        ("scp22", 0., 0.),
+        ("rdrcx", 0., 1.),
+        ("ndepm", 5e15, 2e17),
+        ("tndep", 1e-7, 1e-6),
+        ("depmue0", 1., 1e5),
+    ] {
+        let slot = lookup_slot(variant, name)?;
+        let Some(ParameterValue::Real(value)) =
+            values.get_mut(usize::from(slot)).and_then(Option::as_mut)
+        else {
+            return Err(ModelError::MissingDefaultDependency(slot));
+        };
+        if *value < minimum || *value > maximum {
+            let supplied = ParameterValue::Real(*value);
+            *value = value.clamp(minimum, maximum);
+            adjustments.push(HiSimHvModelAdjustment {
+                name,
+                supplied,
+                effective: ParameterValue::Real(*value),
+            });
+        }
+    }
+    let codep = lookup_slot(variant, "codep")?;
+    let copprv = lookup_slot(variant, "copprv")?;
+    if param_integer(values, codep)? != 0 && param_integer(values, copprv)? == 1 {
+        values[usize::from(copprv)] = Some(ParameterValue::Integer(0));
+        adjustments.push(HiSimHvModelAdjustment {
+            name: "copprv",
+            supplied: ParameterValue::Integer(1),
+            effective: ParameterValue::Integer(0),
+        });
+    }
+    Ok(adjustments.into_boxed_slice())
+}
+
 /// Apply source-order model-level parameter preparation for HiSIM-HV1/HV2.
 ///
 /// Both families are treated separately: HV2's `CODEP` depletion defaults,
@@ -508,7 +680,7 @@ pub fn prepare_hisim_hv_model(
         }
     }
 
-    let values = apply_hv_rules(source, polarity)?;
+    let mut values = apply_hv_rules(source, polarity)?;
 
     let tox_slot = lookup_slot(variant, "tox")?;
     if !matches!(values[usize::from(tox_slot)], Some(ParameterValue::Real(value)) if value > 0.0) {
@@ -536,14 +708,22 @@ pub fn prepare_hisim_hv_model(
         }
     }
 
+    let adjustments = if variant == ModelVariant::HiSimHv2 {
+        normalize_hv2(&mut values)?
+    } else {
+        Box::new([])
+    };
+
     Ok(PreparedHiSimHvModel {
         parameters: BoundParameters {
             variant,
             scope: ParameterScope::Model,
             values,
+            bsim_soi_ic: [None; 5],
         },
         polarity,
         original_given: source.values.iter().map(Option::is_some).collect(),
+        adjustments,
         identity: Arc::new(()),
     })
 }

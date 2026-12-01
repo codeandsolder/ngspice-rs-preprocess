@@ -14,6 +14,7 @@ pub mod bsim3v33;
 mod junction;
 mod noise;
 mod taylor;
+pub mod soi;
 mod trial;
 
 use std::sync::Arc;
