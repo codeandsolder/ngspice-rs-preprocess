@@ -147,12 +147,20 @@ impl R2rLadder {
     fn eliminate_star(self, weights: Elimination, shunt: f64) -> Result<Self> {
         let a = self.reference_output;
         let b = self.return_output;
-        Self {
-            reference_return: weights.product_add(a, b, self.reference_return),
-            reference_output: weights.product_add(a, weights.series, 0.),
-            return_output: weights.product_add(b, weights.series, shunt),
-        }
-        .validate_reduction()
+        let reduced = if let Some(ratios) = weights.regular {
+            Self {
+                reference_return: b.mul_add(ratios.reference, self.reference_return),
+                reference_output: a * ratios.series,
+                return_output: b.mul_add(ratios.series, shunt),
+            }
+        } else {
+            Self {
+                reference_return: weights.product_add(a, b, self.reference_return),
+                reference_output: weights.product_add(a, weights.series, 0.),
+                return_output: weights.product_add(b, weights.series, shunt),
+            }
+        };
+        reduced.validate_reduction()
     }
 
     fn eliminate_zero_pivot(self, series: f64, next: f64, shunt: f64) -> Result<Self> {
@@ -272,12 +280,20 @@ impl R2rLadder {
             } else {
                 unit_root
             };
-            if root != 0. {
-                let adjoint = if at_isolation { root } else { output_amplitude };
-                noise.accumulate(reference_current / root, weights.internal_product(adjoint));
-            }
-            output_amplitude = weights.product_add(weights.series, output_amplitude, 0.);
-            if index != 0 {
+            let adjoint = if at_isolation { root } else { output_amplitude };
+            if let Some(ratios) = weights.regular {
+                if root != 0. {
+                    noise.accumulate(reference_current / root, ratios.internal * adjoint);
+                }
+                output_amplitude *= ratios.series;
+                shunt_current = ratios
+                    .series
+                    .mul_add(shunt_current, ratios.reference * off_conductance);
+            } else {
+                if root != 0. {
+                    noise.accumulate(reference_current / root, weights.internal_product(adjoint));
+                }
+                output_amplitude = weights.product_add(weights.series, output_amplitude, 0.);
                 // Propagate shunt current directly instead of a potentially
                 // underflowing reference voltage multiplied by the shunt.
                 shunt_current = weights.product_add(
@@ -285,6 +301,8 @@ impl R2rLadder {
                     shunt_current,
                     weights.product_add(weights.reference, off_conductance, 0.),
                 );
+            }
+            if index != 0 {
                 reference_current += shunt_current;
             }
         }
@@ -299,12 +317,20 @@ impl R2rLadder {
 /// ratios with current or noise scales need not form underflowing ratios
 /// first. The denominator is scaled only if its actual sum overflows.
 #[derive(Clone, Copy)]
+struct Ratios {
+    reference: f64,
+    series: f64,
+    internal: f64,
+}
+
+#[derive(Clone, Copy)]
 struct Elimination {
     reference: f64,
     return_path: f64,
     series: f64,
     scale: f64,
     denominator: f64,
+    regular: Option<Ratios>,
 }
 
 impl Elimination {
@@ -314,6 +340,11 @@ impl Elimination {
         series: 0.,
         scale: 1.,
         denominator: 1.,
+        regular: Some(Ratios {
+            reference: 0.,
+            series: 0.,
+            internal: 0.,
+        }),
     };
 
     fn new(reference: f64, return_path: f64, series: f64) -> Result<Option<Self>> {
@@ -347,12 +378,29 @@ impl Elimination {
         if denominator == 0. {
             return Ok(None);
         }
+        // Ordinary representable transfer ratios are reused by the forward
+        // Schur reduction and reciprocal back-substitution. A subnormal or
+        // overflowing ratio must instead be applied together with its scale.
+        let regular = if scale == 1. {
+            let ratios = Ratios {
+                reference: reference / denominator,
+                series: series / denominator,
+                internal: (reference + return_path) / denominator,
+            };
+            ((reference == 0. || ratios.reference.is_normal())
+                && (series == 0. || ratios.series.is_normal())
+                && ((reference == 0. && return_path == 0.) || ratios.internal.is_normal()))
+            .then_some(ratios)
+        } else {
+            None
+        };
         Ok(Some(Self {
             reference,
             return_path,
             series,
             scale,
             denominator,
+            regular,
         }))
     }
 
