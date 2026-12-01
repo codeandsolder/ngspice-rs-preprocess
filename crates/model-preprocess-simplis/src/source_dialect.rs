@@ -15,7 +15,7 @@ pub mod model_mapping;
 mod power;
 pub(crate) use identity::pin_name_range;
 pub use identity::{
-    DeviceIdentity, ResolvedDeviceSource, ScopedStatement, SimetrixIdentity,
+    DeviceIdentity, ResolvedDeviceSource, ScopedStatement, SimetrixIdentity, SubcircuitPins,
     resolve_device_identities,
 };
 
