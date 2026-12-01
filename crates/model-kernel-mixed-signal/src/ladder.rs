@@ -147,19 +147,18 @@ impl R2rLadder {
     fn eliminate_star(self, weights: Elimination, shunt: f64) -> Result<Self> {
         let a = self.reference_output;
         let b = self.return_output;
-        let reduced = if let Some(ratios) = weights.regular {
-            Self {
-                reference_return: b.mul_add(ratios.reference, self.reference_return),
-                reference_output: a * ratios.series,
-                return_output: b.mul_add(ratios.series, shunt),
-            }
-        } else {
-            Self {
+        let reduced = weights.regular.map_or_else(
+            || Self {
                 reference_return: weights.product_add(a, b, self.reference_return),
                 reference_output: weights.product_add(a, weights.series, 0.),
                 return_output: weights.product_add(b, weights.series, shunt),
-            }
-        };
+            },
+            |ratios| Self {
+                reference_return: b.mul_add(ratios.reference, self.reference_return),
+                reference_output: a * ratios.series,
+                return_output: b.mul_add(ratios.series, shunt),
+            },
+        );
         reduced.validate_reduction()
     }
 
@@ -382,7 +381,7 @@ impl Elimination {
         // Ordinary representable transfer ratios are reused by the forward
         // Schur reduction and reciprocal back-substitution. A subnormal or
         // overflowing ratio must instead be applied together with its scale.
-        let regular = if scale == 1. {
+        let regular = if sum.is_finite() {
             let ratios = Ratios {
                 reference: reference / denominator,
                 series: series / denominator,
