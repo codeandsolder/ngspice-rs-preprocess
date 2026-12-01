@@ -25,7 +25,11 @@ use model_kernel_api::{
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
+use super::{
+    Layout, SeriesNodes, branch,
+    noise::emit,
+    taylor::{PhysicalTaylor, stamp_taylor_output},
+};
 mod observations;
 mod sensitivity;
 pub use model_compact_intrinsic::bsim3v33::ParameterDirection;
@@ -459,45 +463,12 @@ impl Kernel for Bsim3V33Kernel {
         let deficit = self.deficit_row();
         let width = self.layout.width + usize::from(deficit.is_some());
         let [drain, gate, source, bulk] = self.rows();
-        let rows = [drain, gate, source, bulk, deficit.unwrap_or(0)];
-        let rows = &rows[..4 + usize::from(deficit.is_some())];
         let voltage = [
             input.coordinate(width, drain)?,
             input.coordinate(width, gate)?,
             input.coordinate(width, source)?,
             input.coordinate(width, bulk)?,
         ];
-        let mut guards = GuardRecorder::new(out.guards);
-        let physical = if let Some(deficit) = deficit {
-            prepared
-                .physical
-                .nqs_taylor(
-                    &voltage,
-                    &input.coordinate(width, deficit)?,
-                    prepared.gmin,
-                    &mut guards,
-                )
-                .map_err(|error| physical_error(&error))?
-        } else {
-            let terminal = prepared
-                .physical
-                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
-                .map_err(|error| physical_error(&error))?;
-            let storage = terminal
-                .storage
-                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
-            let pad =
-                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
-            let pad_matrix = |v: [[Series; 4]; 4]| {
-                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
-            };
-            model_compact_intrinsic::bsim3v33::NqsPoint {
-                current: pad(terminal.current),
-                charge: pad(storage.charge),
-                conductance: pad_matrix(terminal.conductance),
-                capacitance: pad_matrix(storage.capacitance),
-            }
-        };
         let vectors = width * (input.order + 1);
         let matrices = vectors * width;
         if out.current.len() != vectors
@@ -521,7 +492,43 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
+        let mut guards = GuardRecorder::new(out.guards);
+        if let Some(deficit) = deficit {
+            let physical = prepared
+                .physical
+                .nqs_taylor(
+                    &voltage,
+                    &input.coordinate(width, deficit)?,
+                    prepared.gmin,
+                    &mut guards,
+                )
+                .map_err(|error| physical_error(&error))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk, deficit],
+                width,
+                input.order,
+                (&physical).into(),
+                &series,
+            );
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_taylor(&voltage, prepared.gmin, &mut guards)
+                .map_err(|error| physical_error(&error))?;
+            let storage = terminal
+                .storage
+                .as_ref()
+                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk],
+                width,
+                input.order,
+                PhysicalTaylor::terminal(&terminal, storage),
+                &series,
+            );
+        }
         Ok(())
     }
 
