@@ -59,44 +59,44 @@ pub struct Soi3OverlapCapacitances {
 
 impl PreparedSoi3Instance {
     /// Source-resolved overlap capacitances.
-    #[must_use]
+    #[must_use = "the overlap coefficients define terminal charge"]
     pub const fn overlap(&self) -> Soi3OverlapCapacitances {
         self.overlap
     }
 
     /// Temperature-adjusted physical coefficients at ambient.
-    #[must_use]
+    #[must_use = "the prepared temperature coefficients define the physical law"]
     pub const fn temperature(&self) -> &Soi3Temperature {
         &self.temperature
     }
 
     /// Resolved instance slots; RT/CT remain per-device and TEMP is kelvin.
-    #[must_use]
+    #[must_use = "the resolved slots define occurrence preparation"]
     pub const fn parameters(&self) -> &BoundParameters {
         &self.parameters
     }
 
     /// Metallurgical channel length in metres, after the source's LD correction.
-    #[must_use]
+    #[must_use = "the effective length determines transport and charge"]
     pub const fn effective_length(&self) -> f64 {
         self.effective_length
     }
 
     /// Setup-phase thermal area in square metres.
-    #[must_use]
+    #[must_use = "the setup area determines thermal geometry"]
     pub const fn thermal_area(&self) -> f64 {
         self.thermal_area
     }
 
     /// All five thermal input stages, including inactive trailing stages.
-    #[must_use]
+    #[must_use = "the thermal stages define the heat-flow network"]
     pub const fn thermal_stages(&self) -> &[Soi3ThermalStage; 5] {
         &self.thermal
     }
 
     /// Number of active thermal nodes (nonzero resistance prefix). Zero means
     /// the external thermal terminal is constrained by a zero-voltage branch.
-    #[must_use]
+    #[must_use = "the active stage count determines equation topology"]
     pub fn thermal_nodes(&self) -> usize {
         self.thermal
             .iter()
@@ -105,13 +105,13 @@ impl PreparedSoi3Instance {
     }
 
     /// Drain series branch.
-    #[must_use]
+    #[must_use = "the drain series branch determines terminal binding"]
     pub const fn drain(&self) -> Soi3SeriesTerminal {
         self.drain
     }
 
     /// Source series branch.
-    #[must_use]
+    #[must_use = "the source series branch determines terminal binding"]
     pub const fn source(&self) -> Soi3SeriesTerminal {
         self.source
     }

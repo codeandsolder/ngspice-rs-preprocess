@@ -559,6 +559,117 @@ mod oracle {
         Ok(())
     }
 
+    fn ramp_bias(sign: f64, reversed: bool, progress: f64) -> [f64; 6] {
+        let moving = (-0.5_f64).mul_add(progress, 0.6);
+        let (drain, source) = if reversed {
+            (0.1, moving)
+        } else {
+            (moving, 0.1)
+        };
+        [
+            sign * drain,
+            sign * (0.7 + progress),
+            sign * source,
+            sign * 0.5_f64.mul_add(progress, -0.3),
+            0.0,
+            20.0_f64.mul_add(progress, CIRCUIT.temperature_kelvin + 10.0),
+        ]
+    }
+
+    fn ramp_integrals(
+        dev: &Soi3Artifact,
+        sign: f64,
+        reversed: bool,
+    ) -> Result<[f64; 6], Box<dyn std::error::Error>> {
+        const STEPS: u32 = 1024;
+        const FIRST: f64 = 0.2;
+        const LAST: f64 = 0.8;
+        let mut sums = [0.0; 6];
+        for i in 0..=STEPS {
+            let progress = (LAST - FIRST).mul_add(f64::from(i) / f64::from(STEPS), FIRST);
+            let bias = ramp_bias(sign, reversed, progress);
+            let point = evaluate(dev, &bias)?;
+            let weight = if i == 0 || i == STEPS {
+                1.0
+            } else if i.is_multiple_of(2) {
+                2.0
+            } else {
+                4.0
+            };
+            // The independent native DC/current stamp adds an extra gmin
+            // branch not present in the physical constitutive residual.
+            let extra_d = 2.0 * GMIN * bias[0];
+            let extra_s = 2.0 * GMIN * bias[2];
+            let extra = [extra_d, 0.0, extra_s, 0.0, -(extra_d + extra_s), 0.0];
+            for ((sum, current), correction) in sums.iter_mut().zip(point.f).zip(extra) {
+                *sum = (current + correction).mul_add(weight, *sum);
+            }
+        }
+        let first = evaluate(dev, &ramp_bias(sign, reversed, FIRST))?;
+        let last = evaluate(dev, &ramp_bias(sign, reversed, LAST))?;
+        let interval = (LAST - FIRST) * 1e-6 / (3.0 * f64::from(STEPS));
+        for ((sum, initial), final_charge) in sums.iter_mut().zip(first.q).zip(last.q) {
+            *sum = sum.mul_add(interval, final_charge - initial);
+        }
+        Ok(sums)
+    }
+
+    #[test]
+    #[ignore = "requires installed ngspice 47"]
+    fn native_transient_terminal_charge_balance() -> TestResult {
+        use std::fmt::Write as _;
+        const NODES: [&str; 6] = ["d", "g", "s", "bg", "b", "t"];
+        for sign in [1.0, -1.0] {
+            for reversed in [false, true] {
+                let dev = device(&[("psoi", Flag(sign < 0.0))], &[])?;
+                let expected = ramp_integrals(&dev, sign, reversed)?;
+                let polarity = if sign > 0.0 { "nsoi" } else { "psoi" };
+                let mut deck = format!(
+                    "* stdin wrapper\nSOI3 transient oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 tauf=1n taur=2n kf=1e-25 af=1.2\n"
+                );
+                let start = ramp_bias(sign, reversed, 0.0);
+                let end = ramp_bias(sign, reversed, 1.0);
+                for (i, ((node, start), end)) in NODES.into_iter().zip(start).zip(end).enumerate() {
+                    let offset = if i == 5 {
+                        CIRCUIT.temperature_kelvin
+                    } else {
+                        0.0
+                    };
+                    writeln!(
+                        deck,
+                        "V{node} {node} 0 PWL(0 {} 1u {})",
+                        start - offset,
+                        end - offset
+                    )?;
+                }
+                deck.push_str("M1 d g s bg b t xsoi l=2u w=10u m=2 rt=100 ct=1p\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\ntran .25n 1u 0 .25n\n");
+                for node in NODES {
+                    writeln!(
+                        deck,
+                        "meas tran q_{node} INTEG i(V{node}) FROM=0.2u TO=0.8u\nprint q_{node}"
+                    )?;
+                }
+                deck.push_str("quit\n.endc\n.end\n");
+                let reference = simulate(&deck)?;
+                for (row, node) in NODES.into_iter().enumerate() {
+                    let native = -value(&reference, &format!("q_{node}"))?;
+                    println!(
+                        "sign={sign} reversed={reversed} row={row}: physical={:.17e} native={native:.17e}",
+                        expected[row]
+                    );
+                    close(
+                        &format!("native integral sign={sign} reversed={reversed} row={row}"),
+                        expected[row],
+                        native,
+                        2e-6,
+                        1e-23,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires installed ngspice 47"]
     fn native_channel_and_flicker_noise() -> TestResult {

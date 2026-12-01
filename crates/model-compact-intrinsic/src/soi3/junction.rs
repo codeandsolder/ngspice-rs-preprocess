@@ -232,13 +232,13 @@ pub struct PreparedSoi3JunctionInstance {
 
 impl PreparedSoi3JunctionInstance {
     /// Occurrence preparation and topology.
-    #[must_use]
+    #[must_use = "the occurrence supplies physical geometry and topology"]
     pub const fn instance(&self) -> &PreparedSoi3Instance {
         &self.instance
     }
 
     /// Shared CHID and CHID1 activation coefficients in kelvin.
-    #[must_use]
+    #[must_use = "the activation coefficients determine junction transport"]
     pub const fn activation_kelvin(&self) -> [f64; 2] {
         [
             self.law.components[0].activation_kelvin,

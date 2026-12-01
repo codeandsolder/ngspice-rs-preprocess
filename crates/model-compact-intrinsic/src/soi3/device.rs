@@ -27,7 +27,7 @@ const BACK: usize = 3;
 const BODY: usize = 4;
 const THERMAL: usize = 5;
 
-fn domain(error: crate::ModelError) -> Error {
+fn domain(error: &crate::ModelError) -> Error {
     Error::Domain(error.to_string())
 }
 
@@ -218,7 +218,7 @@ impl Device {
                 source: bias.source,
                 temperature_rise: bias.rise,
             })
-            .map_err(domain)?;
+            .map_err(|error| domain(&error))?;
         let junction_bias = |v| Soi3JunctionBias {
             voltage: -v,
             temperature_rise: bias.rise,
@@ -227,11 +227,11 @@ impl Device {
         let source = self
             .junction
             .source_junction(junction_bias(bias.source))
-            .map_err(domain)?;
+            .map_err(|error| domain(&error))?;
         let drain = self
             .junction
             .drain_junction(junction_bias(bias.drain))
-            .map_err(domain)?;
+            .map_err(|error| domain(&error))?;
         Ok(Evaluation {
             bias,
             channel,
@@ -382,41 +382,57 @@ impl Device {
     fn stamp_electrical(
         &self,
         eval: &Evaluation,
-        x: &[f64],
-        f: &mut Rows<'_>,
-        q: &mut Rows<'_>,
+        coordinates: &[f64],
+        current: &mut Rows<'_>,
+        storage: &mut Rows<'_>,
     ) -> Result<()> {
-        let p = self.junction.instance();
-        let d = self.layout.drain;
-        let s = self.layout.source;
+        let instance = self.junction.instance();
+        let drain = self.layout.drain;
+        let source = self.layout.source;
         let stamp = Stamp {
             layout: self.layout,
             sign: self.sign,
             m: self.multiplier,
             thermal_slope: eval.bias.thermal_slope,
         };
-        let c = &eval.channel;
-        stamp.channel_branch(f, [d, s], c.current)?;
-        stamp.channel_branch(f, [d, BODY], c.drain_impact)?;
-        stamp.channel_branch(f, [s, BODY], c.source_impact)?;
-        for (node, opposite, junction) in [(s, d, &eval.source), (d, s, &eval.drain)] {
-            stamp.junction(f, [BODY, node], node, junction.diode)?;
-            stamp.junction(f, [opposite, BODY], node, junction.bipolar)?;
-            stamp.junction(q, [BODY, node], node, junction.depletion)?;
-            stamp.junction(q, [BODY, node], node, junction.bipolar_storage)?;
+        let channel = &eval.channel;
+        stamp.channel_branch(current, [drain, source], channel.current)?;
+        stamp.channel_branch(current, [drain, BODY], channel.drain_impact)?;
+        stamp.channel_branch(current, [source, BODY], channel.source_impact)?;
+        for (node, opposite, junction) in
+            [(source, drain, &eval.source), (drain, source, &eval.drain)]
+        {
+            stamp.junction(current, [BODY, node], node, junction.diode)?;
+            stamp.junction(current, [opposite, BODY], node, junction.bipolar)?;
+            stamp.junction(storage, [BODY, node], node, junction.depletion)?;
+            stamp.junction(storage, [BODY, node], node, junction.bipolar_storage)?;
         }
         // Use the body as the explicit return, rather than independently summing
         // four rounded charges into a potentially nonconserving residual.
         for (row, charge) in [
-            (FRONT, c.charge.front_gate),
-            (d, c.charge.drain),
-            (s, c.charge.source),
+            (FRONT, channel.charge.front_gate),
+            (drain, channel.charge.drain),
+            (source, channel.charge.source),
         ] {
-            stamp.channel_branch(q, [row, BODY], charge)?;
+            stamp.channel_branch(storage, [row, BODY], charge)?;
         }
-        stamp_overlap(q, self.layout, p.overlap(), x, self.multiplier)?;
-        f.linear([DRAIN, d], x, self.multiplier * p.drain().conductance_s)?;
-        f.linear([SOURCE, s], x, self.multiplier * p.source().conductance_s)?;
+        stamp_overlap(
+            storage,
+            self.layout,
+            instance.overlap(),
+            coordinates,
+            self.multiplier,
+        )?;
+        current.linear(
+            [DRAIN, drain],
+            coordinates,
+            self.multiplier * instance.drain().conductance_s,
+        )?;
+        current.linear(
+            [SOURCE, source],
+            coordinates,
+            self.multiplier * instance.source().conductance_s,
+        )?;
         Ok(())
     }
 
@@ -464,40 +480,45 @@ impl Device {
         Ok(())
     }
 
-    fn noise_density(&self, eval: &Evaluation, x: &[f64], frequency: f64) -> [f64; 4] {
-        let p = self.junction.instance();
-        let m = self.multiplier;
+    fn noise_density(&self, eval: &Evaluation, coordinates: &[f64], frequency: f64) -> [f64; 4] {
+        let instance = self.junction.instance();
+        let multiplier = self.multiplier;
         let thermal_factor = 4.0 * BOLTZMANN * (self.ambient + eval.bias.rise);
-        let overlap = p.overlap();
-        let q = &eval.channel.charge;
-        let gate_charge = |i, node| {
-            overlap.front[i] * self.sign * (x[FRONT] - x[node])
-                + overlap.back[i] * self.sign * (x[BACK] - x[node])
+        let overlap = instance.overlap();
+        let charge = &eval.channel.charge;
+        let gate_charge = |i: usize, node: usize| {
+            (overlap.back[i] * self.sign).mul_add(
+                coordinates[BACK] - coordinates[node],
+                overlap.front[i] * self.sign * (coordinates[FRONT] - coordinates[node]),
+            )
         };
-        let channel_charge = q.drain.value + q.source.value
+        let channel_charge = charge.drain.value + charge.source.value
             - gate_charge(0, self.layout.source)
             - gate_charge(1, self.layout.drain);
         let id = eval.channel.current.value - eval.drain.diode.value
             + eval.channel.drain_impact.value
             + eval.source.bipolar.value;
-        let n = self.noise;
-        let area = n.oxide * n.width * n.length * m;
-        let flicker = match n.level {
+        let law = self.noise;
+        let area = law.oxide * law.width * law.length * multiplier;
+        let flicker = match law.level {
             2 => {
-                n.coefficient * (eval.channel.current.gradient[0] * m).powi(2)
-                    / (area * frequency.max(1e-38).powf(n.exponent))
+                law.coefficient * (eval.channel.current.gradient[0] * multiplier).powi(2)
+                    / (area * frequency.max(1e-38).powf(law.exponent))
             }
-            1 => n.coefficient * (id * m).abs().max(1e-38).powf(n.exponent) / (frequency * area),
+            1 => {
+                law.coefficient * (id * multiplier).abs().max(1e-38).powf(law.exponent)
+                    / (frequency * area)
+            }
             _ => {
-                n.coefficient * id.abs().max(1e-38).powf(n.exponent)
-                    / (frequency * n.length * n.length * n.oxide)
+                law.coefficient * id.abs().max(1e-38).powf(law.exponent)
+                    / (frequency * law.length * law.length * law.oxide)
             }
         };
         [
-            thermal_factor * p.drain().conductance_s * m,
-            thermal_factor * p.source().conductance_s * m,
-            thermal_factor * eval.channel.mobility.value * m * channel_charge.abs()
-                / (n.length * n.length),
+            thermal_factor * instance.drain().conductance_s * multiplier,
+            thermal_factor * instance.source().conductance_s * multiplier,
+            thermal_factor * eval.channel.mobility.value * multiplier * channel_charge.abs()
+                / (law.length * law.length),
             flicker,
         ]
     }
@@ -610,6 +631,7 @@ impl Kernel for Soi3DeviceKernel {
 }
 
 /// Compile an entire model's ordered occurrence batch into native artifacts.
+///
 /// Each tuple contains the raw instance and its caller-provided content
 /// fingerprint. All numerical and topology inputs are frozen; rebuild the
 /// whole batch if the ambient or model/instance parameters change.
@@ -635,7 +657,7 @@ pub fn soi3_artifacts(
     }
     let prepared =
         prepare_soi3_junction_batch(model, native_order.iter().map(|(raw, _)| *raw), circuit)
-            .map_err(domain)?;
+            .map_err(|error| domain(&error))?;
     prepared
         .into_iter()
         .zip(native_order)
@@ -645,16 +667,16 @@ pub fn soi3_artifacts(
             let (layout, equations) = Layout::new(&junction);
             let residual = layout.residual(&equations)?;
             let device = Arc::new(Device {
-                channel: prepare_soi3_channel(model, p).map_err(domain)?,
+                channel: prepare_soi3_channel(model, p).map_err(|error| domain(&error))?,
                 noise: NoiseLaw {
-                    level: integer(card, "nlev").map_err(domain)?,
-                    coefficient: real(card, "kf").map_err(domain)?,
-                    exponent: real(card, "af").map_err(domain)?,
+                    level: integer(card, "nlev").map_err(|error| domain(&error))?,
+                    coefficient: real(card, "kf").map_err(|error| domain(&error))?,
+                    exponent: real(card, "af").map_err(|error| domain(&error))?,
                     length: p.effective_length(),
-                    width: real(p.parameters(), "w").map_err(domain)?,
+                    width: real(p.parameters(), "w").map_err(|error| domain(&error))?,
                     oxide: model.electrostatics().front_oxide,
                 },
-                multiplier: real(p.parameters(), "m").map_err(domain)?,
+                multiplier: real(p.parameters(), "m").map_err(|error| domain(&error))?,
                 junction,
                 layout,
                 sign: polarity_sign(model.polarity()),

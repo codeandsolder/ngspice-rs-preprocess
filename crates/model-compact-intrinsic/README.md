@@ -119,8 +119,9 @@ uses a hidden heat-flow constraint, not a conductance approximation. Noise
 includes independent drain/source resistance, channel and all three source
 flicker selectors. Scalar and homogeneous batch evaluation share the physical
 contract. Independent ngspice 47 comparisons cover DC currents, intrinsic
-charges, thermal topology and noise; finite differences verify full F/Q
-Jacobians. Generic solver registration and additional source qualification
+charges, thermal topology, complete six-terminal AC admittance, transient
+terminal charge/energy integrals and noise; finite differences verify full
+F/Q Jacobians. Generic solver registration and additional source qualification
 remain separate; the obsolete upstream status is unchanged.
 
 On Linux with ngspice 47 installed, the independent model preparation oracle is:
