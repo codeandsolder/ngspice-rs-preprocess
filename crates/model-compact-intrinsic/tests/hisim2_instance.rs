@@ -994,6 +994,21 @@ fn native_threshold_corrections() -> TestResult {
     Ok(())
 }
 
+fn enhancement_fields(
+    point: model_compact_intrinsic::HiSim2EnhancementPoint,
+) -> [model_compact_intrinsic::HiSim2BiasDifferential; 8] {
+    [
+        point.threshold_reduction,
+        point.threshold,
+        point.effective_gate,
+        point.effective_drain,
+        point.source,
+        point.drain,
+        point.difference,
+        point.symmetric_surface,
+    ]
+}
+
 #[test]
 fn native_coupled_enhancement_electrostatics() -> TestResult {
     use model_compact_intrinsic::{HiSim2EnhancementInput, HiSim2SurfaceZone};
@@ -1036,19 +1051,7 @@ fn native_coupled_enhancement_electrostatics() -> TestResult {
                 HiSim2SurfaceZone::Inversion => 3.,
             };
             assert_eq!(zone, v[4], "native region at {line}");
-            let fields = |point: model_compact_intrinsic::HiSim2EnhancementPoint| {
-                [
-                    point.threshold_reduction,
-                    point.threshold,
-                    point.effective_gate,
-                    point.effective_drain,
-                    point.source,
-                    point.drain,
-                    point.difference,
-                    point.symmetric_surface,
-                ]
-            };
-            let actual = fields(result);
+            let actual = enhancement_fields(result);
             // Although the original outer solve allows a 4e-7 V update,
             // these native witnesses converge to sub-picovolt agreement.
             let tolerance = 3e-12;
@@ -1078,8 +1081,8 @@ fn native_coupled_enhancement_electrostatics() -> TestResult {
                 let mut minus = bias;
                 plus[i] += step;
                 minus[i] -= step;
-                let hi = fields(law.evaluate(input(plus)?)?);
-                let lo = fields(law.evaluate(input(minus)?)?);
+                let hi = enhancement_fields(law.evaluate(input(plus)?)?);
+                let lo = enhancement_fields(law.evaluate(input(minus)?)?);
                 for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
                     let numerical = (hi.value - lo.value) / (2. * step);
                     maximum_derivative_error = maximum_derivative_error.max(
@@ -1300,7 +1303,9 @@ fn channel_charge_independent_partials_and_symmetry() -> TestResult {
     Ok(())
 }
 
-fn conduction_witness_input(v: &[f64]) -> model_compact_intrinsic::HiSim2ConductionInput {
+fn conduction_witness_input(
+    v: &[f64],
+) -> Result<model_compact_intrinsic::HiSim2ConductionInput, Box<dyn std::error::Error>> {
     use model_compact_intrinsic::{
         HiSim2BiasDifferential, HiSim2ConductionInput, HiSim2SurfaceZone, HiSim2SymmetryAddition,
     };
@@ -1312,9 +1317,9 @@ fn conduction_witness_input(v: &[f64]) -> model_compact_intrinsic::HiSim2Conduct
         1. => HiSim2SurfaceZone::Depletion,
         2. => HiSim2SurfaceZone::Transition,
         3. => HiSim2SurfaceZone::Inversion,
-        other => panic!("unknown conduction zone {other}"),
+        other => return Err(format!("unknown conduction zone {other}").into()),
     };
-    HiSim2ConductionInput {
+    Ok(HiSim2ConductionInput {
         bias: [v[4], v[5], v[6]],
         symmetry: HiSim2SymmetryAddition {
             voltage: v[7],
@@ -1335,7 +1340,7 @@ fn conduction_witness_input(v: &[f64]) -> model_compact_intrinsic::HiSim2Conduct
         }),
         symmetry_weight: field(v[17]),
         zone,
-    }
+    })
 }
 
 #[test]
@@ -1383,7 +1388,7 @@ fn native_channel_conduction() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 37);
-            let input = conduction_witness_input(&v);
+            let input = conduction_witness_input(&v)?;
             let zone = input.zone;
             let result = law
                 .evaluate(&input)
@@ -1718,6 +1723,22 @@ fn assert_series_equations(
     }
 }
 
+fn assert_zero_drain_conductance(
+    evaluate: impl Fn([f64; 3]) -> Result<model_compact_intrinsic::HiSim2ChannelSolution, ModelError>,
+) -> TestResult {
+    let zero = evaluate([0., 0., 1.5])?;
+    let tiny = evaluate([0., 1e-9, 1.5])?;
+    assert_eq!(zero.current.value, 0.);
+    let slope = tiny.current.value / 1e-9;
+    assert!(
+        (slope - zero.current.gradient[1]).abs()
+            <= 2e-6 * slope.abs().max(zero.current.gradient[1].abs()),
+        "zero drain conductance: {slope:e} != {:e}",
+        zero.current.gradient[1]
+    );
+    Ok(())
+}
+
 #[test]
 fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
     use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation, HiSim2SeriesMode};
@@ -1806,16 +1827,7 @@ fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
                     }
                 }
             }
-            let zero = evaluate([0., 0., 1.5])?;
-            let tiny = evaluate([0., 1e-9, 1.5])?;
-            assert_eq!(zero.current.value, 0.);
-            let slope = tiny.current.value / 1e-9;
-            assert!(
-                (slope - zero.current.gradient[1]).abs()
-                    <= 2e-6 * slope.abs().max(zero.current.gradient[1].abs()),
-                "zero drain conductance {mode} {orientation:?}: {slope:e} != {:e}",
-                zero.current.gradient[1]
-            );
+            assert_zero_drain_conductance(&evaluate)?;
         }
     }
     println!(
@@ -1824,12 +1836,14 @@ fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
     Ok(())
 }
 
-fn fixture_orientation(value: f64) -> model_compact_intrinsic::HiSim2Orientation {
+fn fixture_orientation(
+    value: f64,
+) -> Result<model_compact_intrinsic::HiSim2Orientation, Box<dyn std::error::Error>> {
     use model_compact_intrinsic::HiSim2Orientation;
     match value {
-        1. => HiSim2Orientation::Normal,
-        -1. => HiSim2Orientation::Reverse,
-        other => panic!("unknown native orientation {other}"),
+        1. => Ok(HiSim2Orientation::Normal),
+        -1. => Ok(HiSim2Orientation::Reverse),
+        other => Err(format!("unknown native orientation {other}").into()),
     }
 }
 
@@ -1857,7 +1871,7 @@ fn native_enhancement_series_solution() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 28);
-            let orientation = fixture_orientation(v[1]);
+            let orientation = fixture_orientation(v[1])?;
             let point = law
                 .evaluate(HiSim2ChannelInput {
                     body: instance.bias().confine_body(v[5])?,
@@ -1960,7 +1974,7 @@ fn intrinsic_terminal_charge_integration() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 28);
-            let orientation = fixture_orientation(v[1]);
+            let orientation = fixture_orientation(v[1])?;
             let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
                 let solution = law.evaluate(HiSim2ChannelInput {
                     body: instance.bias().confine_body(bias[0])?,
