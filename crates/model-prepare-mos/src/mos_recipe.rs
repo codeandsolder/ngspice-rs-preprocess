@@ -17,7 +17,7 @@ pub struct MosBinAxis {
     min: f64,
     max: f64,
     offset: f64,
-    inclusive_upper: bool,
+    ltspice_bounds: bool,
 }
 
 impl MosBinAxis {
@@ -35,24 +35,25 @@ impl MosBinAxis {
             min,
             max,
             offset,
-            inclusive_upper: false,
+            ltspice_bounds: false,
         })
     }
 
-    /// Closed physical drawn-geometry bounds, including single-point bins.
+    /// `LTspice` drawn-geometry bounds, including single-point bins and
+    /// the source simulator’s relative boundary allowance.
     ///
     /// # Errors
     /// Nonfinite or unordered geometry bounds.
-    pub fn closed(min: f64, max: f64) -> Result<Self> {
+    pub fn ltspice(min: f64, max: f64) -> Result<Self> {
         ensure!(
             min.is_finite() && max.is_finite() && min >= 0. && max >= min,
-            "invalid closed MOS bin bounds"
+            "invalid LTspice MOS bin bounds"
         );
         Ok(Self {
             min,
             max,
             offset: 0.,
-            inclusive_upper: true,
+            ltspice_bounds: true,
         })
     }
 
@@ -62,10 +63,17 @@ impl MosBinAxis {
         let coordinate = drawn + self.offset;
         ensure!(
             drawn.is_finite() && drawn > 0. && coordinate.is_finite(),
-            "invalid HSPICE MOS bin geometry"
+            "invalid MOS bin geometry"
         );
-        Ok(self.min <= coordinate
-            && (coordinate < self.max || self.inclusive_upper && coordinate <= self.max))
+        if self.ltspice_bounds {
+            // LTspice 24.0.12 accepts relative excursions of 9e-15 at the
+            // upper boundary and rejects 2e-14 at either boundary. The
+            // same allowance covers the direct-literal/substitution roundtrip.
+            const RELATIVE_BOUND_ALLOWANCE: f64 = 1e-14;
+            return Ok(self.min - coordinate <= self.min * RELATIVE_BOUND_ALLOWANCE
+                && coordinate - self.max <= self.max * RELATIVE_BOUND_ALLOWANCE);
+        }
+        Ok(self.min <= coordinate && coordinate < self.max)
     }
 }
 

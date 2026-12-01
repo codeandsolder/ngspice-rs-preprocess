@@ -111,8 +111,8 @@ pub(super) fn bind_model(
         ltspice_selection: Some(selection),
         lithography: [1., 1.],
         bins: [
-            MosBinAxis::closed(bounds[0].unwrap_or(0.), bounds[1].unwrap_or(f64::MAX))?,
-            MosBinAxis::closed(bounds[2].unwrap_or(0.), bounds[3].unwrap_or(f64::MAX))?,
+            MosBinAxis::ltspice(bounds[0].unwrap_or(0.), bounds[1].unwrap_or(f64::MAX))?,
+            MosBinAxis::ltspice(bounds[2].unwrap_or(0.), bounds[3].unwrap_or(f64::MAX))?,
         ],
     })
 }
