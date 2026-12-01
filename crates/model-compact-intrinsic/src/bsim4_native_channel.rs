@@ -7,8 +7,11 @@ mod layout;
 
 use crate::bsim4_numeric::{finite, positive};
 use crate::{
-    Bsim4Electrostatics, Bsim4InstanceDefaults, Bsim4ModelDefaults, ModelError, MosPolarity,
+    Bsim4Bias, Bsim4Electrostatics, Bsim4InstanceDefaults, Bsim4ModelDefaults, ModelError,
+    MosPolarity,
 };
+
+use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -133,16 +136,39 @@ fn local(
     })
 }
 
+/// A constitutive law with its already-prepared prerequisite stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PreparedBsim4Pair<P, L> {
+    stage: P,
+    law: L,
+}
+
+impl<P, L: Copy> PreparedBsim4Pair<P, L> {
+    pub(super) fn evaluate<S: Scalar, Point, Output>(
+        &self,
+        voltages: Bsim4Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+        stage: impl FnOnce(&P, Bsim4Bias<S>, &mut GuardRecorder<'_>) -> Result<Point>,
+        law: impl FnOnce(L, Bsim4Bias<S>, Point, &mut GuardRecorder<'_>) -> Result<Output>,
+    ) -> Result<Output> {
+        let point = stage(&self.stage, voltages, guards)?;
+        law(self.law, voltages, point, guards)
+    }
+}
+
 impl Bsim4InstanceDefaults<'_> {
     pub(super) fn prepare_native_pair<P, L>(
         &self,
         temperature_k: f64,
         prepare_stage: impl FnOnce(&Bsim4ModelDefaults, &Bsim4NativeChannel) -> Result<P>,
         prepare_law: impl FnOnce(&Bsim4ModelDefaults, &Bsim4NativeChannel) -> Result<L>,
-    ) -> Result<(P, L)> {
+    ) -> Result<PreparedBsim4Pair<P, L>> {
         let native = self.prepare_native_channel(temperature_k)?;
         let model = self.model();
-        Ok((prepare_stage(model, &native)?, prepare_law(model, &native)?))
+        Ok(PreparedBsim4Pair {
+            stage: prepare_stage(model, &native)?,
+            law: prepare_law(model, &native)?,
+        })
     }
 
     /// Resolve native occurrence-local channel coefficients from its original

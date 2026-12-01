@@ -4,6 +4,7 @@
 //! 4.5.0 shares the drain-side parameters, 4.6.4 has separate source
 //! parameters, and 4.7.0 adds the exponential body-bias model.
 
+use crate::bsim4_native_channel::PreparedBsim4Pair;
 use crate::{
     Bsim4Bias, Bsim4BiasPoint, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel,
     Bsim4Revision, ModelError, PreparedBsim4Bias,
@@ -48,10 +49,7 @@ pub struct Edges {
 
 /// Immutable edge leakage evaluator sharing the native poly-depletion law.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreparedBsim4Gidl {
-    bias: PreparedBsim4Bias,
-    edges: Edges,
-}
+pub struct PreparedBsim4Gidl(PreparedBsim4Pair<PreparedBsim4Bias, Edges>);
 
 impl Bsim4InstanceDefaults<'_> {
     /// Prepare gate-induced leakage at the native operating temperature.
@@ -59,9 +57,8 @@ impl Bsim4InstanceDefaults<'_> {
     /// # Errors
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gidl(&self, temperature_k: f64) -> Result<PreparedBsim4Gidl> {
-        let (bias, edges) =
-            self.prepare_native_pair(temperature_k, PreparedBsim4Bias::new, Edges::new)?;
-        Ok(PreparedBsim4Gidl { bias, edges })
+        self.prepare_native_pair(temperature_k, PreparedBsim4Bias::new, Edges::new)
+            .map(PreparedBsim4Gidl)
     }
 }
 
@@ -76,8 +73,12 @@ impl PreparedBsim4Gidl {
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim4GidlPoint<S>> {
-        let bias = self.bias.evaluate(voltages, guards)?;
-        self.edges.evaluate(voltages, bias, guards)
+        self.0.evaluate(
+            voltages,
+            guards,
+            PreparedBsim4Bias::evaluate,
+            Edges::evaluate,
+        )
     }
 }
 

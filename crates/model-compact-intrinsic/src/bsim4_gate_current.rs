@@ -1,5 +1,6 @@
 //! Exact-release gate tunneling: channel partitions, overlap edges and bulk.
 
+use crate::bsim4_native_channel::PreparedBsim4Pair;
 use crate::bsim4_numeric::{EXP_LIMIT, MIN_LOG_ARGUMENT, bounded_exp, positive};
 use crate::{
     Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision,
@@ -84,10 +85,7 @@ pub struct GateLaw {
 
 /// Immutable native gate-current preparation sharing the saturation stage.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedBsim4GateCurrent {
-    saturation: PreparedBsim4Saturation,
-    law: GateLaw,
-}
+pub struct PreparedBsim4GateCurrent(PreparedBsim4Pair<PreparedBsim4Saturation, GateLaw>);
 
 impl Bsim4InstanceDefaults<'_> {
     /// Prepare gate tunneling at the native operating temperature.
@@ -95,9 +93,8 @@ impl Bsim4InstanceDefaults<'_> {
     /// # Errors
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gate_current(&self, temperature_k: f64) -> Result<PreparedBsim4GateCurrent> {
-        let (saturation, law) =
-            self.prepare_native_pair(temperature_k, PreparedBsim4Saturation::new, GateLaw::new)?;
-        Ok(PreparedBsim4GateCurrent { saturation, law })
+        self.prepare_native_pair(temperature_k, PreparedBsim4Saturation::new, GateLaw::new)
+            .map(PreparedBsim4GateCurrent)
     }
 }
 
@@ -111,8 +108,12 @@ impl PreparedBsim4GateCurrent {
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim4GateCurrentPoint<S>> {
-        let saturation = self.saturation.evaluate(voltages, guards)?;
-        self.law.evaluate(voltages, saturation, guards)
+        self.0.evaluate(
+            voltages,
+            guards,
+            PreparedBsim4Saturation::evaluate,
+            GateLaw::evaluate,
+        )
     }
 }
 
