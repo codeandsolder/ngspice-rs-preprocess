@@ -166,3 +166,19 @@ quantum oxide correction, nonreciprocal and reciprocal thresholds, PMOS,
 length/width binning, multiple fingers, varied doping and temperature.
 Native zeroed inversion charges remain in the dataset alongside the
 nonzero precision-reference values. Accumulation bypasses STI.
+
+### Enhancement-channel series resistance
+
+Observe the native evaluator at the end-of-PART-1 label. Each row contains
+flg_rsrd, physical orientation mode, flg_zone, lp_bs, lp_bs_max, Vbse, Vdse,
+Vgse, Vbsc, Vdsc, Vgsc, Vbs, Vds, Vgs, Ids, Ids_dVbs, Ids_dVds,
+Ids_dVgs, Rs, Rd, physical RD, physical RS, Vbsc_dVbse. The eight cards
+exercise all four CORSRD treatments, asymmetric source/drain resistances,
+both physical orientations, STI, quantum oxide and PMOS. Mode 2 evaluates
+the attenuated channel current at the confined external biases, then
+performs one final Newton bias update without re-evaluation. Its observed
+post-update coordinates are retained, but the coherent constitutive state
+is compared at the actual evaluation coordinates, rather than a stale
+state. Native current and voltage convergence constants are 1e-10 relative,
+1e-15 A absolute current and 5e-13 V. The observed native implicit voltage
+residual is also included in the comparison budget.

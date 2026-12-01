@@ -94,6 +94,13 @@ pub struct HiSim2Threshold {
     reciprocal: bool,
 }
 
+pub(super) fn reference_body_potential<const N: usize>(
+    body: Jet<f64, N>,
+    reference_bulk: f64,
+) -> Jet<f64, N> {
+    -smooth_upper(body, BODY_BOUND * reference_bulk, THRESHOLD_SMOOTHING) + reference_bulk
+}
+
 fn reciprocal_root(value: D) -> D {
     if value.value > RECIPROCAL_ROOT_LIMIT {
         value.sqrt()
@@ -192,9 +199,8 @@ impl HiSim2Threshold {
         }
         let [body, drain, inverse, minimum, surface] =
             std::array::from_fn(|i| D::coordinate(input.coordinates()[i], i));
-        let body_bound = BODY_BOUND * self.reference_bulk;
-        let confined = smooth_upper(body, body_bound, THRESHOLD_SMOOTHING);
-        let potential = -confined + self.reference_bulk + drain * self.depletion_eta.unwrap_or(0.);
+        let potential = reference_body_potential(body, self.reference_bulk)
+            + drain * self.depletion_eta.unwrap_or(0.);
         let charge = if self.reciprocal {
             D::constant(self.twice_charge.sqrt())
         } else {
