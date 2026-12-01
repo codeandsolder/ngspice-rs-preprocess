@@ -955,7 +955,7 @@ impl ModelSelection {
             PhysicalKind::Mos3 => Device::Mos3,
             PhysicalKind::Ekv26 => Device::PspiceEkv26,
             PhysicalKind::Mextram50412p1 => Device::PspiceMextram50412p1,
-            PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
+            PhysicalKind::Bsim3V320 | PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
             PhysicalKind::Bsim4V450 => Device::Bsim4,
             PhysicalKind::Resistor => Device::Resistor,
             PhysicalKind::Capacitor => Device::NativeCapacitor,

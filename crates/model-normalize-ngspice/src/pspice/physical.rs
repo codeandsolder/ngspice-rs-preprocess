@@ -1,7 +1,7 @@
 //! Model-declaration selection for `PSpice` devices. The source level
-//! and target physical variant are distinct. The established level-7
-//! projection targets Berkeley BSIM3v3.2.4; Cadence level 6 denotes a
-//! different BSIM3 generation and has no qualified projection.
+//! and target physical variant are distinct. Cadence level 7 defaults to
+//! BSIM3v3.1, and its documented explicit VERSION=3.2 selects v3.2.
+//! Unqualified source variants must not silently select a newer release.
 use super::{parameter, set_parameter};
 use crate::model_card::{ModelCard, parse_spice_constant};
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +15,7 @@ pub enum PhysicalKind {
     Mos3,
     Ekv26,
     Mextram50412p1,
+    Bsim3V320,
     Bsim3V324,
     Bsim4V450,
     Resistor,
@@ -35,6 +36,7 @@ impl PhysicalKind {
         match self {
             Self::Ekv26 => Some("2.6"),
             Self::Mextram50412p1 => Some("504.12.1"),
+            Self::Bsim3V320 => Some("3.2"),
             Self::Bsim3V324 => Some("3.2.4"),
             Self::Bsim4V450 => Some("4.5.0"),
             _ => None,
@@ -56,7 +58,7 @@ impl PhysicalKind {
 
     fn apply(self, card: &mut ModelCard) -> Result<()> {
         let level = match self {
-            Self::Bsim3V324 => "8",
+            Self::Bsim3V320 | Self::Bsim3V324 => "8",
             Self::Bsim4V450 => "14",
             _ => return Ok(()),
         };
@@ -120,26 +122,13 @@ pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalK
             6 => {
                 bail!("PSpice MOS LEVEL=6 selects BSIM3 version 2.0; no qualified native lowering")
             }
-            7 => PhysicalKind::Bsim3V324,
+            7 => select_bsim3_version(card)?,
             8 => PhysicalKind::Bsim4V450,
             _ => return Ok(None),
         }
     };
     if let Some(expected) = kind.version() {
-        let mut versions = card
-            .parameters
-            .iter()
-            .filter(|p| p.name.eq_ignore_ascii_case("version"));
-        if let Some(field) = versions.next() {
-            ensure!(
-                versions.next().is_none(),
-                "duplicate PSpice VERSION assignment on {}",
-                card.name
-            );
-            let version = field
-                .expression
-                .as_deref()
-                .context("PSpice VERSION requires a value")?;
+        if let Some(version) = explicit_version(card)? {
             validate_version(kind, expected, version, &card.name)?;
         }
     }
@@ -156,13 +145,52 @@ pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalK
     Ok(Some((kind, source_level)))
 }
 
+fn explicit_version(card: &ModelCard) -> Result<Option<&str>> {
+    let mut versions = card
+        .parameters
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("version"));
+    let Some(field) = versions.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        versions.next().is_none(),
+        "duplicate PSpice VERSION assignment on {}",
+        card.name
+    );
+    let version = field
+        .expression
+        .as_deref()
+        .context("PSpice VERSION requires a value")?;
+    Ok(Some(version.trim_matches(['\'', '"'])))
+}
+
+// Cadence PSpice Reference Guide 16.6, p. 234, Note 1: VERSION=3.2
+// opts into BSIM3 v3.2; the default is v3.1. Exact patch aliases are
+// not documented there, so retain only the established explicit v3.2.4
+// spellings until independent source evidence is available.
+fn select_bsim3_version(card: &ModelCard) -> Result<PhysicalKind> {
+    match explicit_version(card)? {
+        None | Some("3.1") => bail!(
+            "PSpice BSIM3 model {} selects version 3.1 (default); no qualified native lowering",
+            card.name
+        ),
+        Some("3.2") => Ok(PhysicalKind::Bsim3V320),
+        Some("3.24" | "3.2.4") => Ok(PhysicalKind::Bsim3V324),
+        Some(version) => bail!(
+            "PSpice model {} selects unqualified BSIM3 version {version}",
+            card.name
+        ),
+    }
+}
+
 fn validate_version(kind: PhysicalKind, expected: &str, version: &str, name: &str) -> Result<()> {
-    let version = version.trim_matches(['\'', '"']);
     ensure!(
         kind != PhysicalKind::Ekv26,
         "PSpice EKV has no explicit VERSION selector"
     );
     let accepted = match kind {
+        PhysicalKind::Bsim3V320 => version == "3.2",
         PhysicalKind::Bsim3V324 => matches!(version, "3.2.4" | "3.24"),
         PhysicalKind::Bsim4V450 => matches!(version, "4.5.0" | "4.5" | "4.50"),
         _ => false,
@@ -183,11 +211,13 @@ mod tests {
     fn bsim3_projection_admits_only_established_release_spellings() -> Result<()> {
         for family in ["NMOS", "PMOS"] {
             for (suffix, admitted) in [
-                ("", true),
+                ("", false),
+                (" VERSION=3.1", false),
                 (" VERSION=3.24", true),
                 (" VERSION=3.2.4", true),
                 (" VERSION='3.2.4'", true),
-                (" VERSION=3.2", false),
+                (" VERSION=3.2", true),
+                (" VERSION='3.2'", true),
                 (" VERSION=3.20", false),
                 (" VERSION=3.21", false),
                 (" VERSION=3.22", false),
@@ -208,9 +238,14 @@ mod tests {
                 )?;
                 let result = project_junction(&mut model);
                 if admitted {
-                    assert_eq!(result?, Some((PhysicalKind::Bsim3V324, 7)));
+                    let kind = if suffix == " VERSION=3.2" || suffix == " VERSION='3.2'" {
+                        PhysicalKind::Bsim3V320
+                    } else {
+                        PhysicalKind::Bsim3V324
+                    };
+                    assert_eq!(result?, Some((kind, 7)));
                     assert_eq!(parameter(&model, "level").as_deref(), Some("8"));
-                    assert_eq!(parameter(&model, "version").as_deref(), Some("3.2.4"));
+                    assert_eq!(parameter(&model, "version").as_deref(), kind.version());
                     assert_eq!(parameter(&model, "vth0").as_deref(), Some("0.6"));
                     assert_eq!(model.family, family);
                 } else {
