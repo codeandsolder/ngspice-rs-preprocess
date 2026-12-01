@@ -1,4 +1,4 @@
-//! LTspice 24.0.12 source selectors for the fixed BSIM3 v3.3.0 implementation.
+//! `LTspice` 24.0.12 source selectors for the fixed BSIM3 v3.3.0 implementation.
 //!
 //! LEVEL/VLEVEL and VERSION are ordered setters. The former selects a model
 //! implementation; the latter does not select a historical Berkeley kernel.
@@ -15,7 +15,7 @@ pub struct Bsim3Selection {
     pub unrecognized_version: bool,
 }
 
-/// Resolve the last LEVEL or VLEVEL setter using LTspice's nearest integer
+/// Resolve the last LEVEL or VLEVEL setter using `LTspice`'s nearest integer
 /// conversion. An omitted level selects the classic level-one model.
 ///
 /// # Errors
@@ -110,7 +110,8 @@ fn version_value(raw: &str, evaluate: &mut impl FnMut(&str) -> Result<f64>) -> R
     Ok(value.to_string())
 }
 
-/// Resolve the ordered source selection of an LTspice BSIM3 declaration.
+/// Resolve the ordered source selection of an `LTspice` BSIM3 declaration.
+///
 /// Other MOS levels and non-MOS families do not select this physical model.
 /// The caller supplies the lexical scalar evaluator for symbolic selectors.
 ///

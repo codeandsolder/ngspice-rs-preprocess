@@ -176,9 +176,71 @@ fn compare_dc(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DerivativeColumn {
+    conductance: [f64; 4],
+    capacitance: [f64; 4],
+}
+
+fn derivative_witnesses(
+    source: &'static str,
+) -> Result<BTreeMap<&'static str, [DerivativeColumn; 4]>> {
+    let mut cases = BTreeMap::<_, [Option<DerivativeColumn>; 4]>::new();
+    for row in source.lines() {
+        let mut fields = row.split('\t');
+        let name = fields.next().context("missing derivative case")?;
+        let col = fields
+            .next()
+            .context("missing derivative column")?
+            .parse::<usize>()?;
+        let values = fields
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [g0, g1, g2, g3, c0, c1, c2, c3]: [f64; 8] = values
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid derivative width"))?;
+        let slot = cases
+            .entry(name)
+            .or_default()
+            .get_mut(col)
+            .context("invalid derivative column")?;
+        ensure!(slot.is_none(), "duplicate derivative column");
+        *slot = Some(DerivativeColumn {
+            conductance: [g0, g1, g2, g3],
+            capacitance: [c0, c1, c2, c3],
+        });
+    }
+    cases
+        .into_iter()
+        .map(|(name, columns)| {
+            let [a, b, c, d] = columns;
+            Ok((
+                name,
+                [
+                    a.context("missing D derivative")?,
+                    b.context("missing G derivative")?,
+                    c.context("missing S derivative")?,
+                    d.context("missing B derivative")?,
+                ],
+            ))
+        })
+        .collect()
+}
+
+fn close_derivative(actual: f64, expected: f64, absolute: f64, relative: f64, name: &str) {
+    assert!(
+        actual.is_finite()
+            && expected.is_finite()
+            && (actual - expected).abs()
+                <= relative.mul_add(expected.abs().max(actual.abs()), absolute),
+        "{name}: {actual:.17e} != {expected:.17e}"
+    );
+}
+
 fn compare_ac(
     case: &Case<'_>,
     artifact: &HspiceBsim3Artifact,
+    derivatives: &[DerivativeColumn; 4],
     reference: &Witness,
     coordinates: &[f64],
 ) -> Result<()> {
@@ -186,72 +248,150 @@ fn compare_ac(
     let n = coordinates.len();
     let mut real = vec![0.; n * n];
     let mut imaginary = vec![0.; n * n];
-    let mut excitation = vec![[0.; 2]; n];
-    excitation[reference.excitation.context("missing AC drive")?][0] = 1.;
-    for (terminal, resistance) in [0, 2].into_iter().zip(case.series_resistance()) {
-        let factor = resistance / metadata.multiplier;
-        let internal = metadata.intrinsic_rows[terminal];
-        excitation[internal] = [
-            reference.current[terminal][0].mul_add(factor, excitation[terminal][0]),
-            reference.current[terminal][1] * factor,
-        ];
-    }
+    let omega = std::f64::consts::TAU * reference.frequency;
     artifact.artifact.evaluate_ac(
         &artifact.prepared,
         coordinates,
-        2. * std::f64::consts::PI * reference.frequency,
+        omega,
         &mut AcPoint {
             real: &mut real,
             imaginary: &mut imaginary,
         },
     )?;
-    for row in 0..n {
-        let mut current = [0.; 2];
-        for (col, [re, im]) in excitation.iter().copied().enumerate() {
-            let index = row * n + col;
-            current[0] += real[index].mul_add(re, -imaginary[index] * im);
-            current[1] += real[index].mul_add(im, imaginary[index] * re);
-        }
-        let expected = reference.current.get(row).copied().unwrap_or([0.; 2]);
-        for (actual, expected) in current.into_iter().zip(expected) {
-            close(actual, -expected, case.name);
+    // The vendor's raw AC stamp is not always the derivative of its physical
+    // equations. Reference the independently differentiated terminal laws,
+    // with ideal external series resistors reinserted at the measured bias.
+    let mut conductance = vec![0.; n * n];
+    let mut capacitance = vec![0.; n * n];
+    for (column, derivative) in derivatives.iter().enumerate() {
+        for row in 0..4 {
+            let index = metadata.intrinsic_rows[row] * n + metadata.intrinsic_rows[column];
+            conductance[index] = derivative.conductance[row];
+            capacitance[index] = derivative.capacitance[row];
         }
     }
-    Ok(())
-}
-
-fn compare_vendor_references(ac: bool) -> Result<()> {
-    let mut witnesses = witnesses()?;
-    let mut count = 0;
-    for row in include_str!("fixtures/ltspice-bsim3/cases.tsv").lines() {
-        let case = Case::parse(row)?;
-        let samples = witnesses.remove(case.name).context("missing physical reference case")?;
-        let op = samples.iter().find(|sample| sample.excitation.is_none()).context("missing OP")?;
-        let artifact = case.compile()?;
-        let coords = coordinates(&case, &artifact, op)?;
-        if ac {
-            for reference in samples.iter().filter(|sample| sample.excitation.is_some()) {
-                compare_ac(&case, &artifact, reference, &coords)?;
-                count += 1;
+    for (terminal, resistance) in [0, 2].into_iter().zip(case.series_resistance()) {
+        if resistance > 0. {
+            let internal = metadata.intrinsic_rows[terminal];
+            let g = metadata.multiplier / resistance;
+            for (row, col, value) in [
+                (terminal, terminal, g),
+                (internal, internal, g),
+                (terminal, internal, -g),
+                (internal, terminal, -g),
+            ] {
+                conductance[row * n + col] += value;
             }
-        } else {
-            compare_dc(&case, &artifact, op, &coords)?;
-            count += 1;
         }
     }
-    ensure!(witnesses.is_empty());
-    assert_eq!(count, if ac { 560 } else { 20 });
+    for (index, ((actual_g, actual_wc), (expected_g, expected_c))) in real
+        .into_iter()
+        .zip(imaginary)
+        .zip(conductance.into_iter().zip(capacitance))
+        .enumerate()
+    {
+        let label = format!(
+            "{} frequency {} [{},{}]",
+            case.name,
+            reference.frequency,
+            index / n,
+            index % n
+        );
+        close_derivative(actual_g, expected_g, 5e-13, 5e-8, &label);
+        close_derivative(actual_wc / omega, expected_c, 2e-21, 5e-6, &label);
+    }
     Ok(())
 }
 
 #[test]
 fn vendor_dc_terminal_references() -> Result<()> {
-    compare_vendor_references(false)
+    let mut witnesses = witnesses()?;
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/cases.tsv").lines() {
+        let case = Case::parse(row)?;
+        let samples = witnesses
+            .remove(case.name)
+            .context("missing physical reference case")?;
+        let op = samples
+            .iter()
+            .find(|sample| sample.excitation.is_none())
+            .context("missing OP")?;
+        let artifact = case.compile()?;
+        let coords = coordinates(&case, &artifact, op)?;
+        compare_dc(&case, &artifact, op, &coords)?;
+        count += 1;
+    }
+    ensure!(witnesses.is_empty());
+    assert_eq!(count, 20);
+    Ok(())
 }
 
 #[test]
-fn vendor_ac_terminal_references() -> Result<()> {
-    compare_vendor_references(true)
+fn vendor_physical_ac_terminal_references() -> Result<()> {
+    let mut witnesses = witnesses()?;
+    let mut coarse =
+        derivative_witnesses(include_str!("fixtures/ltspice-bsim3/derivatives-h1.tsv"))?;
+    let mut fine = derivative_witnesses(include_str!("fixtures/ltspice-bsim3/derivatives-h2.tsv"))?;
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/cases.tsv").lines() {
+        let case = Case::parse(row)?;
+        let samples = witnesses
+            .remove(case.name)
+            .context("missing physical reference case")?;
+        let op = samples
+            .iter()
+            .find(|sample| sample.excitation.is_none())
+            .context("missing OP")?;
+        let artifact = case.compile()?;
+        let coords = coordinates(&case, &artifact, op)?;
+        let coarse = coarse
+            .remove(case.name)
+            .context("missing coarse derivative reference")?;
+        let fine = fine
+            .remove(case.name)
+            .context("missing fine derivative reference")?;
+        for (a, b) in coarse.into_iter().zip(fine) {
+            for (a, b) in a.conductance.into_iter().zip(b.conductance) {
+                close_derivative(a, b, 5e-14, 5e-9, case.name);
+            }
+            for (a, b) in a.capacitance.into_iter().zip(b.capacitance) {
+                close_derivative(a, b, 1e-21, 5e-6, case.name);
+            }
+        }
+        for reference in samples.iter().filter(|sample| sample.excitation.is_some()) {
+            compare_ac(&case, &artifact, &fine, reference, &coords)?;
+            count += 1;
+        }
+    }
+    ensure!(witnesses.is_empty() && coarse.is_empty() && fine.is_empty());
+    assert_eq!(count, 560);
+    Ok(())
+}
+
+#[test]
+fn vendor_body_clamp_stamp_is_not_the_physical_derivative() -> Result<()> {
+    let witnesses = witnesses()?;
+    let derivatives =
+        derivative_witnesses(include_str!("fixtures/ltspice-bsim3/derivatives-h2.tsv"))?;
+    let samples = witnesses.get("base_NMOS").context("missing base witness")?;
+    let raw = samples
+        .iter()
+        .find(|sample| sample.excitation == Some(2))
+        .context("missing raw source stamp")?;
+    let physical = derivatives
+        .get("base_NMOS")
+        .context("missing physical base derivative")?[2]
+        .conductance[0];
+    close_derivative(
+        physical,
+        -5.272_001_552_303e-4,
+        5e-14,
+        5e-9,
+        "physical source derivative",
+    );
+    let raw = -raw.current[0][0];
+    assert!((raw - physical).abs() > 3e-9);
+    Ok(())
 }
 
 #[test]
