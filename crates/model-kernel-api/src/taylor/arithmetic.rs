@@ -4,7 +4,7 @@
 //! Constant operands broadcast without allocating or carrying
 //! a separate order context. Nonregular operations propagate nonfinite values
 //! that the physical output contract rejects.
-use super::MAX_ORDER;
+use super::{MAX_ORDER, coefficients};
 use crate::{Error, Result};
 use std::{
     cmp::Ordering,
@@ -260,39 +260,37 @@ impl Series {
         self.active()[1..].iter().all(|v| *v == 0.)
     }
 
-    fn exponential(self, value: f64) -> Self {
-        let mut result = Self::zero(self.order);
-        result.coefficients[0] = value;
-        for n in 1..=self.order {
-            let mut k = 0.;
-            let sum = self.coefficients[1..=n]
-                .iter()
-                .zip(result.coefficients[..n].iter().rev())
-                .fold(0., |sum, (&x, &y)| {
-                    k += 1.;
-                    (k * x).mul_add(y, sum)
-                });
-            result.coefficients[n] = sum / k;
+    // Series constructors establish the coefficient shape once. Internal
+    // calls bypass only the external slice-length check, never the numerical
+    // domain checks. Every recurrence still has one implementation.
+    #[inline]
+    fn computed(order: usize, evaluate: impl FnOnce(&mut [f64])) -> Self {
+        let mut result = Self::zero(order);
+        evaluate(&mut result.coefficients[..=order]);
+        result
+    }
+
+    #[inline]
+    fn computed_checked(order: usize, evaluate: impl FnOnce(&mut [f64]) -> Result<()>) -> Self {
+        let mut result = Self::zero(order);
+        if evaluate(&mut result.coefficients[..=order]).is_err() {
+            return Self::invalid(order);
         }
         result
     }
 
-    fn compose_derivative(self, value: f64, slope: Self) -> Self {
-        let mut result = Self::zero(self.order);
-        result.coefficients[0] = value;
-        for n in 1..=self.order {
-            let mut k = 0.;
-            let sum = self.coefficients[1..=n]
-                .iter()
-                .zip(slope.coefficients[..n].iter().rev())
-                .fold(0., |sum, (&x, &y)| {
-                    k += 1.;
-                    (k * x).mul_add(y, sum)
-                });
-            result.coefficients[n] = sum / k;
-        }
-        result
+    fn exponential(self, value: f64) -> Self {
+        Self::computed(self.order, |output| {
+            coefficients::exp_with_value_valid(self.active(), value, output);
+        })
     }
+
+    fn compose_derivative(self, value: f64, slope: Self) -> Self {
+        Self::computed(self.order, |output| {
+            coefficients::compose_derivative_valid(self.active(), value, slope.active(), output);
+        })
+    }
+
     fn small_exp_moment(self, moment: u32) -> Self {
         // Coefficient k of the shifted entire function equals the integral
         // of exp(x0*t)*t^(k+moment-1) / k!. Compose with a zero-constant
@@ -346,47 +344,35 @@ impl Sub for Series {
 impl Mul for Series {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
+        // Reuse the owned fixed-capacity operand for scalar scaling.
         if self.order == 0 {
             return rhs.scale(self.value());
         }
         if rhs.order == 0 {
             return self.scale(rhs.value());
         }
-        let order = self.order.max(rhs.order);
-        let mut result = Self::zero(order);
-        result.coefficients[0] = self.value() * rhs.value();
-        for n in 1..=order {
-            result.coefficients[n] = self.coefficients[..=n]
-                .iter()
-                .zip(rhs.coefficients[..=n].iter().rev())
-                .fold(0., |sum, (&a, &b)| a.mul_add(b, sum));
-        }
-        result
+        Self::computed(self.order.max(rhs.order), |output| {
+            coefficients::multiply_valid(self.active(), rhs.active(), output);
+        })
     }
 }
 impl Div for Series {
     type Output = Self;
-    fn div(self, rhs: Self) -> Self {
-        let order = self.order.max(rhs.order);
-        if rhs.value() == 0. {
-            return Self::invalid(order);
-        }
+    fn div(mut self, rhs: Self) -> Self {
         if rhs.order == 0 {
-            let mut result = self;
-            for coefficient in &mut result.coefficients[..=result.order] {
-                *coefficient /= rhs.value();
+            if coefficients::divide_scalar_in_place(
+                &mut self.coefficients[..=self.order],
+                rhs.value(),
+            )
+            .is_err()
+            {
+                return Self::invalid(self.order);
             }
-            return result;
+            return self;
         }
-        let mut result = Self::zero(order);
-        for n in 0..=order {
-            let remainder = rhs.coefficients[1..=n]
-                .iter()
-                .zip(result.coefficients[..n].iter().rev())
-                .fold(self.coefficients[n], |sum, (&a, &b)| (-a).mul_add(b, sum));
-            result.coefficients[n] = remainder / rhs.value();
-        }
-        result
+        Self::computed_checked(self.order.max(rhs.order), |output| {
+            coefficients::divide_valid(self.active(), rhs.active(), output)
+        })
     }
 }
 
@@ -398,14 +384,7 @@ impl Scalar for Series {
         self.coefficients[0]
     }
     fn compare(self, boundary: f64) -> Option<Ordering> {
-        let cmp = self.value().partial_cmp(&boundary)?;
-        if cmp != Ordering::Equal {
-            return Some(cmp);
-        }
-        self.active()[1..]
-            .iter()
-            .find(|v| **v != 0.)
-            .map_or(Some(Ordering::Equal), |v| v.partial_cmp(&0.))
+        coefficients::compare(self.active(), boundary)
     }
     fn is_zero(self) -> bool {
         self.active().iter().all(|v| *v == 0.)
@@ -434,23 +413,9 @@ impl Scalar for Series {
         self.compose_derivative(self.value().ln_1p(), self.offset(1.).recip())
     }
     fn sqrt(self) -> Self {
-        if self.value() == 0. && self.is_constant() {
-            return self;
-        }
-        if self.value() <= 0. {
-            return Self::invalid(self.order);
-        }
-        let root = self.value().sqrt();
-        let mut result = Self::zero(self.order);
-        result.coefficients[0] = root;
-        for n in 1..=self.order {
-            let remainder = result.coefficients[1..n]
-                .iter()
-                .zip(result.coefficients[1..n].iter().rev())
-                .fold(self.coefficients[n], |sum, (&a, &b)| (-a).mul_add(b, sum));
-            result.coefficients[n] = (remainder / root) * 0.5;
-        }
-        result
+        Self::computed_checked(self.order, |output| {
+            coefficients::sqrt_valid(self.active(), output)
+        })
     }
     fn powf(self, exponent: f64) -> Self {
         // Integer powers at zero are regular. Other nonpositive-base germs
@@ -503,29 +468,17 @@ impl Scalar for Series {
         result
     }
     fn mul_add(self, multiplier: Self, addend: Self) -> Self {
-        let order = self.order.max(multiplier.order).max(addend.order);
-        let mut result = Self::zero(order);
-        if self.order == 0 || multiplier.order == 0 {
-            let (constant, series) = if self.order == 0 {
-                (self.value(), multiplier)
-            } else {
-                (multiplier.value(), self)
-            };
-            for (dst, (&value, &offset)) in result.coefficients[..=order]
-                .iter_mut()
-                .zip(series.coefficients.iter().zip(&addend.coefficients))
-            {
-                *dst = constant.mul_add(value, offset);
-            }
-            return result;
-        }
-        for n in 0..=order {
-            result.coefficients[n] = self.coefficients[..=n]
-                .iter()
-                .zip(multiplier.coefficients[..=n].iter().rev())
-                .fold(addend.coefficients[n], |sum, (&a, &b)| a.mul_add(b, sum));
-        }
-        result
+        Self::computed(
+            self.order.max(multiplier.order).max(addend.order),
+            |output| {
+                coefficients::mul_add_valid(
+                    self.active(),
+                    multiplier.active(),
+                    addend.active(),
+                    output,
+                );
+            },
+        )
     }
     fn abs(self) -> Self {
         if self.compare(0.) == Some(Ordering::Less) {
@@ -541,14 +494,10 @@ impl Scalar for Series {
         self
     }
     fn tanh(self) -> Self {
-        let tail = self.abs().scale(-2.).exp();
-        let correction = tail.scale(2.) / tail.offset(1.);
-        let result = if self.compare(0.) == Some(Ordering::Less) {
-            correction.offset(-1.)
-        } else {
-            Self::constant(1.) - correction
-        };
-        result.with_value(self.value().tanh())
+        let mut slope = [0.; MAX_ORDER];
+        Self::computed_checked(self.order, |output| {
+            coefficients::tanh_valid(self.active(), output, &mut slope[..self.order])
+        })
     }
     fn atan(self) -> Self {
         let slope = if self.value().abs() > 1. {
