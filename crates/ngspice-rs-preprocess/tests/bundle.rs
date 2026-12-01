@@ -1,0 +1,349 @@
+use anyhow::{Context, Result};
+use ngspice_rs_preprocess::{
+    Cancellation, CodeModelRuntime, InputFormat, Options, PreparedBundle, Request, SourceInput,
+    WorkBudget, WorkLimits,
+    bundle::{MANIFEST_VERSION, read_bundle, validate, write_manifest},
+    prepare,
+};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+fn manifest_path(directory: &Path) -> std::path::PathBuf {
+    directory.join("manifest.json")
+}
+
+fn run(format: &str, source: &Path, output: &Path, options: &[&str]) -> Result<()> {
+    let execution = Command::new(env!("CARGO_BIN_EXE_ngspice-rs-preprocess"))
+        .arg(format)
+        .arg(source)
+        .arg(output)
+        .args(options)
+        .output()?;
+    anyhow::ensure!(execution.status.success(), "{execution:?}");
+    Ok(())
+}
+
+fn read(directory: &Path) -> Result<PreparedBundle> {
+    read_bundle(directory, &WorkBudget::default())
+}
+
+fn roundtrip(directory: &Path) -> Result<PreparedBundle> {
+    let bundle = read(directory)?;
+    let mut actual = Vec::new();
+    write_manifest(&bundle, &mut actual)?;
+    actual.push(b'\n');
+    assert_eq!(actual, fs::read(manifest_path(directory))?);
+    for artifact in bundle.artifacts() {
+        assert_eq!(
+            artifact.bytes,
+            fs::read(directory.join(&artifact.filename))?
+        );
+    }
+    validate(&bundle)?;
+    Ok(bundle)
+}
+
+#[test]
+fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (format, deck) in [
+        (
+            "native-deck",
+            "Native divider\nV1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n.op\n.end\n",
+        ),
+        (
+            "ltspice-deck",
+            "Prepared waveform\nV1 a 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
+        ),
+        (
+            "hspice-deck",
+            "* HSPICE model recipes\n.model n nmos level=53 version=3.3\nM1 d g 0 0 n L=1u W=5u\n.model n4 nmos level=54 version=4.5 acm=10\nM2 d g 0 0 n4 L=1u W=5u AD=0 RDC=4\n.op\n.end\n",
+        ),
+    ] {
+        let source = dir.path().join(format!("{format}.cir"));
+        let output = dir.path().join(format);
+        fs::write(&source, deck)?;
+        run(
+            format,
+            &source,
+            &output,
+            &["--model-target", "prepared-solver-v1"],
+        )?;
+        fs::remove_file(source)?;
+        let bundle = roundtrip(&output)?;
+        assert_eq!(bundle.format, InputFormat::parse(format)?);
+        if format == "ltspice-deck" {
+            assert_eq!(bundle.waveforms.len(), 1);
+            assert!(bundle.analysis_plan.is_some());
+        }
+        if format == "hspice-deck" {
+            assert_eq!(bundle.bsim3.occurrence_order.len(), 1);
+            assert_eq!(bundle.bsim4.occurrence_order.len(), 1);
+            assert_eq!(bundle.model_bindings.len(), 2);
+            assert!(bundle.analysis_plan.is_some());
+        }
+    }
+    Ok(())
+}
+
+fn native_bundle(directory: &Path) -> Result<PreparedBundle> {
+    let source = directory.join("source.cir");
+    fs::write(
+        &source,
+        "Native divider\nV1 a 0 2\nR1 a b 1k\nR2 b 0 1k\n.op\n.end\n",
+    )?;
+    prepare(
+        &Request {
+            format: InputFormat::NativeDeck,
+            input: SourceInput::File(source),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options::default(),
+        &Cancellation::default(),
+    )
+}
+
+fn write_bundle(bundle: &PreparedBundle, directory: &Path) -> Result<()> {
+    fs::create_dir(directory)?;
+    for artifact in bundle.artifacts() {
+        fs::write(directory.join(&artifact.filename), &artifact.bytes)?;
+    }
+    write_manifest(bundle, fs::File::create(manifest_path(directory))?)
+}
+
+fn value(directory: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&fs::read(manifest_path(
+        directory,
+    ))?)?)
+}
+
+fn reject(directory: &Path, manifest: &Value, message: &str) -> Result<()> {
+    fs::write(manifest_path(directory), serde_json::to_vec(manifest)?)?;
+    let error = read(directory).expect_err("malformed prepared bundle was admitted");
+    assert!(format!("{error:#}").contains(message), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn mandatory_manifest_fields_and_exact_version_are_checked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bundle = native_bundle(dir.path())?;
+    let output = dir.path().join("bundle");
+    write_bundle(&bundle, &output)?;
+    let original = value(&output)?;
+    assert_eq!(original["version"], MANIFEST_VERSION);
+    for field in original
+        .as_object()
+        .context("missing manifest object")?
+        .keys()
+    {
+        let mut malformed = original.clone();
+        malformed
+            .as_object_mut()
+            .context("missing manifest object")?
+            .remove(field);
+        reject(&output, &malformed, "missing field")?;
+    }
+    for field in original["artifacts"][0]
+        .as_object()
+        .context("missing artifact object")?
+        .keys()
+    {
+        let mut malformed = original.clone();
+        malformed["artifacts"][0]
+            .as_object_mut()
+            .context("missing artifact object")?
+            .remove(field);
+        reject(&output, &malformed, "missing field")?;
+    }
+    let mut invalid = original.clone();
+    invalid["version"] = json!(MANIFEST_VERSION + 1);
+    reject(&output, &invalid, "unsupported prepared bundle version")?;
+    let mut invalid = original.clone();
+    invalid["unexpected_execution_metadata"] = json!({});
+    reject(&output, &invalid, "unknown field")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["unexpected_execution_metadata"] = json!({});
+    reject(&output, &invalid, "unknown field")?;
+    let raw = serde_json::to_string(&original)?;
+    fs::write(
+        manifest_path(&output),
+        format!("{{\"version\":{MANIFEST_VERSION},{}", &raw[1..]),
+    )?;
+    let error = read(&output).expect_err("duplicate field admitted");
+    assert!(format!("{error:#}").contains("duplicate field"));
+    Ok(())
+}
+
+#[test]
+fn malformed_artifact_paths_lengths_and_provenance_are_rejected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bundle = native_bundle(dir.path())?;
+    let output = dir.path().join("bundle");
+    write_bundle(&bundle, &output)?;
+    let original = value(&output)?;
+    for filename in [
+        "../outside",
+        "/etc/passwd",
+        "C:\\outside",
+        "manifest.json",
+        "MANIFEST.JSON",
+        "..",
+        "aux.cir",
+        "name.",
+        "name ",
+        "file/child",
+        "name:stream",
+        "a?b",
+    ] {
+        let mut invalid = original.clone();
+        invalid["primary"] = json!(filename);
+        invalid["artifacts"][0]["filename"] = json!(filename);
+        reject(&output, &invalid, "invalid or duplicate artifact filename")?;
+    }
+    let mut invalid = original.clone();
+    invalid["primary"] = json!("absent.cir");
+    reject(&output, &invalid, "missing or unordered primary")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["bytes"] = json!(1);
+    reject(&output, &invalid, "length mismatch")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["provenance"]["lines"] = json!([]);
+    reject(&output, &invalid, "inconsistent native artifact line map")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["provenance"]["lines"][0]["linked"]["visit"] = json!(1234);
+    reject(&output, &invalid, "invalid linked artifact origin")?;
+    fs::write(manifest_path(&output), serde_json::to_vec(&original)?)?;
+    fs::remove_file(output.join("deck.cir"))?;
+    assert!(read(&output).is_err());
+    Ok(())
+}
+
+#[test]
+fn generated_companion_graph_and_runtime_contract_are_checked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.net");
+    let library = dir.path().join("parts.lb");
+    let output = dir.path().join("bundle");
+    fs::write(
+        &source,
+        ".include parts.lb\nV1 a 0 5\nV2 b 0 5\nX1 a b q 0 GATE\nR1 q 0 100\n.end\n",
+    )?;
+    fs::write(
+        &library,
+        ".subckt GATE a b q rtn\n!D1 q rtn a b M IC=0\n.MODEL M AND2 RIN=10Meg ROUT=10 VOL=0.5 VOH=4.5 HYSTWD=1 TH=2.5 DELAY=500n LOGIC=POS\n.ends GATE\n",
+    )?;
+    run(
+        "simplis-deck",
+        &source,
+        &output,
+        &[
+            "--library",
+            library.to_str().context("non-UTF-8 library path")?,
+        ],
+    )?;
+    fs::remove_file(source)?;
+    fs::remove_file(library)?;
+    let bundle = roundtrip(&output)?;
+    assert_eq!(bundle.companions.len(), 1);
+    assert_eq!(bundle.required_code_models(), [CodeModelRuntime::Logic]);
+    let original = value(&output)?;
+    let mut invalid = original.clone();
+    invalid["required_code_models"] = json!([]);
+    reject(&output, &invalid, "inconsistent required code models")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["dependencies"] = json!(["absent"]);
+    reject(&output, &invalid, "unresolved artifact dependency")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["dependencies"] = json!([]);
+    reject(&output, &invalid, "cyclic or disconnected")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][1]["dependencies"] = original["artifacts"][0]["dependencies"].clone();
+    reject(&output, &invalid, "cyclic or disconnected")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][1]["filename"] = json!("DECK.CIR");
+    reject(&output, &invalid, "invalid or duplicate artifact filename")?;
+    let mut invalid = original.clone();
+    invalid["artifacts"][0]["dependencies"] = json!([
+        original["artifacts"][0]["dependencies"][0],
+        original["artifacts"][0]["dependencies"][0]
+    ]);
+    reject(&output, &invalid, "duplicate artifact dependency")?;
+    Ok(())
+}
+
+#[test]
+fn exact_float_roundtrip_and_bounded_reads() -> Result<()> {
+    use model_normalize_ngspice::conditioning::CurrentScaling;
+    let dir = tempfile::tempdir()?;
+    let mut bundle = native_bundle(dir.path())?;
+    let factor = f64::from_bits(0x3fd3_3333_3333_3334);
+    bundle.primary.current_scalings.push(CurrentScaling {
+        scope: Vec::new(),
+        capacitor: "C1".into(),
+        voltage_branches: vec!["V1".into()],
+        factor,
+    });
+    let output = dir.path().join("bundle");
+    write_bundle(&bundle, &output)?;
+    let restored = read(&output)?;
+    assert_eq!(
+        restored.primary.current_scalings[0].factor.to_bits(),
+        factor.to_bits()
+    );
+    let manifest_length = usize::try_from(fs::metadata(manifest_path(&output))?.len())?;
+    let budget = |input_bytes, sources| {
+        WorkBudget::new(
+            WorkLimits {
+                input_bytes,
+                sources,
+                ..WorkLimits::default()
+            },
+            Cancellation::default(),
+        )
+    };
+    assert!(read_bundle(&output, &budget(manifest_length - 1, 2)).is_err());
+    assert!(read_bundle(&output, &budget(manifest_length, 2)).is_err());
+    assert!(
+        read_bundle(
+            &output,
+            &budget(manifest_length + bundle.primary.bytes.len(), 1)
+        )
+        .is_err()
+    );
+    read_bundle(
+        &output,
+        &budget(manifest_length + bundle.primary.bytes.len(), 2),
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn reader_rejects_symlinked_manifest_and_artifacts() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir()?;
+    let bundle = native_bundle(dir.path())?;
+    let output = dir.path().join("bundle");
+    write_bundle(&bundle, &output)?;
+    let link = dir.path().join("linked");
+    symlink(&output, &link)?;
+    assert!(read(&link).is_err());
+    let artifact = output.join("deck.cir");
+    let moved = dir.path().join("outside.cir");
+    fs::rename(&artifact, &moved)?;
+    symlink(&moved, &artifact)?;
+    assert!(read(&output).is_err());
+    fs::remove_file(&artifact)?;
+    fs::create_dir(&artifact)?;
+    assert!(read(&output).is_err());
+    fs::remove_dir(&artifact)?;
+    fs::rename(&moved, &artifact)?;
+    let manifest = manifest_path(&output);
+    let moved = dir.path().join("outside.json");
+    fs::rename(&manifest, &moved)?;
+    symlink(&moved, &manifest)?;
+    assert!(read(&output).is_err());
+    Ok(())
+}

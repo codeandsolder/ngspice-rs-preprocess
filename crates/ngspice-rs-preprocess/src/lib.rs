@@ -2,6 +2,7 @@
 //! artifact kind; this crate does not run an analysis or infer a file's dialect.
 
 pub mod analysis_plan;
+pub mod bundle;
 mod dialect;
 
 use anyhow::{Context, Result, ensure};
@@ -226,8 +227,8 @@ pub struct OriginLine {
 
 /// Provenance of an artifact. Generated dialect output is not falsely given
 /// a one-to-one line map when specialization changes its structure.
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Provenance {
     /// One original location per emitted physical line.
     Native {

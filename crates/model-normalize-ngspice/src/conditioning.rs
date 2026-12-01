@@ -14,7 +14,7 @@ use crate::{
     parameter_scope::ModelLibrary,
 };
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Write as _,
@@ -22,7 +22,8 @@ use std::{
 };
 
 /// One verified private current-coordinate change in a generated artifact.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CurrentScaling {
     /// Source definition names in lexical order.
     pub scope: Vec<String>,
