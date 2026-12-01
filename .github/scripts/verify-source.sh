@@ -18,19 +18,21 @@ git -C "$root" archive --format=tar HEAD | tar -xf - -C "$temporary/source"
 # Use the same configured simulator source to build supplemental code models.
 # A distro package with the same version number is not an ABI guarantee.
 bash "$temporary/source/.github/scripts/install-reference-ngspice.sh" "$temporary/reference" --source "$RUSTC_WRAPPER"
-export PATH="$temporary/reference/bin:$PATH"
 cd "$temporary/source"
+# Cargo may reconstruct PATH when crossing into the managed runtime. Set the
+# runner there, not in the host environment, for every native test and example.
+runner=(--config "target.'cfg(unix)'.runner = [\"bash\", \"$temporary/source/.github/scripts/run-reference-test.sh\", \"$temporary/reference/bin\"]")
 cargo metadata --locked --format-version 1 >/dev/null
 bash .github/scripts/verify-packages.sh --metadata-only
 # Formatting and Clippy use the canonical strict CI job, including its
 # explicit per-target lint policy. Do not run a second, incompatible gate.
-cargo test --locked --workspace --all-targets
+cargo test "${runner[@]}" --locked --workspace --all-targets
 # These tests deliberately require an independent native simulator; running
 # ordinary cargo test alone skips all of them.
-cargo test --locked -p model-kernel-vdmos --test ngspice47 -- --ignored
-cargo run --locked -p model-translate-simplis --example logic_ngspice -- \
+cargo test "${runner[@]}" --locked -p model-kernel-vdmos --test ngspice47 -- --ignored
+cargo run "${runner[@]}" --locked -p model-translate-simplis --example logic_ngspice -- \
     "$temporary/reference/lib/ngspice/ngspice_preprocess_logic.cm"
-cargo run --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
+cargo run "${runner[@]}" --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
     "$temporary/reference/lib/ngspice"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 # Production release builds use the default members; experimental crates
