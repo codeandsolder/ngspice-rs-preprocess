@@ -177,7 +177,7 @@ fn graph_measurement_and_retention_are_independent() -> Result<()> {
     let keep = plan(&format!("{GRAPH}\n{POST}\n.keep V(out)\n.op"))?;
     assert!(matches!(
         keep.entries[2].directive,
-        Directive::Observation { .. }
+        Directive::Retention { .. }
     ));
     assert_eq!(keep.entries[2].disposition, Disposition::RequiresBinding);
     Ok(())
