@@ -277,6 +277,7 @@ pub(super) fn translate_classic_state_device(
     emit_state_element(
         io,
         &StateElementSpec {
+            return_first: false,
             stem: &stem,
             outputs,
             rtn,

@@ -4,8 +4,8 @@
 //! two-terminal charge primitive. The two arctangent terms have opposite
 //! slopes, as verified by independent simulator measurements.
 use super::{
-    Translation, TranslationKind, model_header, normalized_statement, statement_tokens,
-    validate_node, write_number,
+    NativeTerminal, PortCurrent, TerminalCurrents, Translation, TranslationKind, model_header,
+    normalized_statement, statement_tokens, validate_node, write_number,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::model_card::{
@@ -575,9 +575,29 @@ fn lower_bound_instance(
         write_number(&mut output, instance.multiplier.unwrap_or(1.))?;
         output.push_str("'\n");
     }
+    let gate_drain = model.cgd.min != 0. || model.cgd.max != 0.;
+    let port = |resistance: f64, suffix: &str, ordinal: usize, charge_ordinal: usize| {
+        if resistance != 0. {
+            PortCurrent::at(format!("R{stem}_{suffix}"), 0)
+        } else {
+            let mut terms = vec![NativeTerminal::new(name.clone(), ordinal)];
+            if gate_drain {
+                terms.push(NativeTerminal::new(format!("C{stem}_CGD"), charge_ordinal));
+            }
+            PortCurrent::Electrical { terms }
+        }
+    };
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::SimetrixMosfetLevel17,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: vec![
+                port(model.rd, "RD", 0, 1),
+                port(model.rg, "RG", 1, 0),
+                PortCurrent::at(name.clone(), 2),
+                PortCurrent::at(name.clone(), 3),
+            ],
+        },
     })
 }
 
