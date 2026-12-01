@@ -1298,12 +1298,30 @@ impl ModelSetup {
             .junction_state()
             .map(|state| state.prepare(temperature_k))
             .transpose()?;
+        Self::from_defaults(defaults, temperature_k, v32_junction.as_ref())
+    }
+
+    /// Prepare the channel for a separately supplied occurrence policy.
+    /// Geometry is already resolved in physical units; native v3.2
+    /// mutable junction and LMLT setup history must not be applied.
+    ///
+    /// # Errors
+    /// Invalid operating temperature or channel quantities.
+    pub fn new_with_policy(defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
+        Self::from_defaults(defaults, temperature_k, None)
+    }
+
+    fn from_defaults(
+        defaults: ModelDefaults,
+        temperature_k: f64,
+        v32_junction: Option<&JunctionPreparation>,
+    ) -> Result<Self> {
         let mut temperature = defaults.at_temperature(temperature_k)?;
         if let Some(junction) = v32_junction {
             temperature.set_v32_depletion(junction.operating.depletion())?;
         }
         Ok(Self {
-            v32_junction,
+            v32_junction: v32_junction.copied(),
             checks: ModelChecks::new(&defaults),
             defaults: Arc::new(defaults),
             temperature: Arc::new(temperature),
@@ -1485,25 +1503,25 @@ impl ModelSetup {
                 ModelError::UnsupportedInstanceParameter("unexpanded BSIM3 IC vector").into(),
             );
         }
-        let v32 = match (self.v32_junction, effective_length) {
-            (Some(junction), Some(length)) => Some(NativeV32Occurrence {
-                junction: junction.operating,
-                length,
-            }),
-            (None, None) => None,
+        let v32 = match (
+            self.defaults.revision(),
+            self.v32_junction,
+            effective_length,
+            prepare.is_some(),
+        ) {
+            (Bsim3Revision::V32(_), Some(junction), Some(length), false) => {
+                Some(NativeV32Occurrence {
+                    junction: junction.operating,
+                    length,
+                })
+            }
+            (Bsim3Revision::V33, None, None, _) | (Bsim3Revision::V32(_), None, None, true) => None,
             _ => {
-                return Err(Error::unsupported(
-                    "BSIM3 v3.2 requires explicit occurrence setup history",
-                    "src/spicelib/devices/bsim3v32/b3v32set.c (LMLT)",
+                return Err(Error::Domain(
+                    "BSIM3 occurrence preparation does not match model setup policy".into(),
                 ));
             }
         };
-        if self.v32_junction.is_some() && prepare.is_some() {
-            return Err(Error::unsupported(
-                "external occurrence policies for BSIM3 v3.2 are not qualified",
-                "BSIM3 v3.2 native occurrence preparation",
-            ));
-        }
         let modifiers = prepare.map_or(
             OccurrenceModifiers::IDENTITY,
             OccurrencePreparation::modifiers,

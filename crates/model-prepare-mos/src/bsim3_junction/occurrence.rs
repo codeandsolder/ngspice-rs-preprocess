@@ -5,8 +5,8 @@ use super::{HspiceBsim3JunctionInput, HspiceBsim3Junctions, JunctionLaw, finite_
 use crate::MosParameter;
 use anyhow::{Result, bail, ensure};
 use model_compact_intrinsic::{
-    BoundParameters, ModelVariant, MosDiffusionRule, MosDiffusionTerminal,
-    MosLinearReverseGeometry, ParameterScope, ParameterValue, PreparedMosJunction,
+    BoundParameters, MosDiffusionRule, MosDiffusionTerminal, MosLinearReverseGeometry,
+    ParameterScope, ParameterValue, PreparedMosJunction,
     bsim3v33::{
         Error as ChannelError, JunctionGeometry, OccurrenceModifiers, OccurrencePreparation,
     },
@@ -175,17 +175,13 @@ impl HspiceBsim3Junctions {
     /// geometry must not apply a lithographic multiplier twice.
     ///
     /// # Errors
-    /// Unsupported channel revision or invalid width projection.
+    /// Invalid width projection.
     pub fn candidate_policy(
         &self,
         options: HspiceBsim3OccurrenceOptions,
         channel_width_multiplier: f64,
         modifiers: OccurrenceModifiers,
     ) -> Result<HspiceBsim3JunctionPolicy> {
-        ensure!(
-            self.variant == ModelVariant::Bsim3V33,
-            "requires qualified BSIM3 v3.3 channel"
-        );
         ensure!(
             channel_width_multiplier.is_finite() && channel_width_multiplier > 0.,
             "invalid BSIM3 channel width projection"
@@ -216,7 +212,7 @@ impl HspiceBsim3JunctionPolicy {
         geometry: JunctionGeometry,
     ) -> Result<[PreparedMosJunction; 2]> {
         ensure!(
-            instance.variant() == ModelVariant::Bsim3V33
+            instance.variant() == self.junctions.variant
                 && instance.scope() == ParameterScope::Instance,
             "wrong BSIM3 channel candidate"
         );
