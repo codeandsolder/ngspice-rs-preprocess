@@ -841,3 +841,8 @@ fn gate_attributes_bind_per_occurrence_and_preserve_alias_precedence() -> Result
 mod gate_material;
 #[path = "qspice_builtin/gate_projection.rs"]
 mod gate_projection;
+
+#[path = "qspice_builtin/amplifier.rs"]
+mod amplifier;
+#[path = "qspice_builtin/dac.rs"]
+mod dac;
