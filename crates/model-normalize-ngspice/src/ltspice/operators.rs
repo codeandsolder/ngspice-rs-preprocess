@@ -392,8 +392,68 @@ fn rewrite_card(
     }
 }
 
-/// Make the optional VALUE separator explicit before macro specialization.
-/// A plain VALUE control node in a linear E/G card is not a law keyword.
+fn delimited_value(text: &[u8]) -> bool {
+    matches!(text.first(), Some(b'{' | b'\''))
+}
+
+/// Return the position of a VALUE keyword and whether it lacks its separator.
+/// The lexer keeps adjacent balanced expressions in the keyword's token.
+fn value_keyword(
+    text: &[u8],
+    fields: &[Range<usize>],
+    index: usize,
+) -> Option<(Range<usize>, bool)> {
+    let field = fields.get(index)?;
+    let raw = &text[field.clone()];
+    let key = raw.get(..b"VALUE".len())?;
+    if !key.eq_ignore_ascii_case(b"VALUE") {
+        return None;
+    }
+    let keyword = field.start..field.start + key.len();
+    let tail = &raw[key.len()..];
+    if delimited_value(tail) {
+        return Some((keyword, true));
+    }
+    if !tail.is_empty() {
+        return None;
+    }
+    let next = &text[fields.get(index + 1)?.clone()];
+    if delimited_value(next) {
+        Some((keyword, true))
+    } else if next == b"=" && delimited_value(&text[fields.get(index + 2)?.clone()]) {
+        Some((keyword, false))
+    } else {
+        None
+    }
+}
+
+fn grouped_output(text: &[u8], fields: &[Range<usize>]) -> Result<Option<Range<usize>>> {
+    let Some(field) = fields.get(1) else {
+        return Ok(None);
+    };
+    let raw = &text[field.clone()];
+    let Some(inner) = raw
+        .strip_prefix(b"(")
+        .and_then(|tail| tail.strip_suffix(b")"))
+    else {
+        return Ok(None);
+    };
+    // Parenthesized output terminals are whitespace-separated in LTspice.
+    // Do not admit malformed pairs or reinterpret a general expression.
+    if lexical::tokens(inner)?.len() == 2
+        && !inner
+            .iter()
+            .any(|byte| matches!(byte, b',' | b'(' | b')' | b'{' | b'}' | b'\'' | b'"'))
+    {
+        Ok(Some(field.clone()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Canonicalize a qualified VALUE law without interpreting ordinary linear
+/// control nodes named VALUE as nonlinear forms. Grouped output terminals
+/// must be flattened before the native controlled-source grammar sees them.
 pub(super) fn normalize_value_forms(
     body: &[u8],
     origins: &[usize],
@@ -425,13 +485,20 @@ pub(super) fn normalize_value_forms(
             continue;
         }
         let fields = lexical::tokens(text)?;
-        if let Some(keyword) = fields.get(3)
-            && text[keyword.clone()].eq_ignore_ascii_case(b"VALUE")
-            && fields
-                .get(4)
-                .is_some_and(|span| matches!(text[span.start], b'{' | b'\''))
-        {
-            lexical::replace_span(&statement, keyword.clone(), b"VALUE=", &mut edits);
+        let grouped = grouped_output(text, &fields)?;
+        let index = if grouped.is_some() { 2 } else { 3 };
+        if let Some((keyword, assignmentless)) = value_keyword(text, &fields, index) {
+            let mut replacements = Vec::new();
+            if assignmentless {
+                replacements.push((keyword, b"VALUE=".to_vec()));
+            }
+            if let Some(group) = grouped {
+                replacements.extend([
+                    (group.start..group.start + 1, Vec::new()),
+                    (group.end - 1..group.end, Vec::new()),
+                ]);
+            }
+            lexical::replace_spans(&statement, body, &replacements, &mut edits);
         }
     }
     lexical::apply_budgeted_edits(body, edits, budget)
@@ -719,6 +786,22 @@ mod value_form_tests {
             ensure!(output.contains("Elinear e 0 VALUE 0"), "{output}");
             ensure!(output.contains("Glinear f 0 VOL 0"), "{output}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_and_grouped_forms_preserve_expression_and_terminal_identity() -> Result<()> {
+        let input = b"E1 (out 0) VaLuE{if(v(in)>0,2,0)}\nG1 (other\n+ 0) VALUE'2m'\nE2 (third 0) VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\n";
+        let origins =
+            (1..=input.split_inclusive(|byte| *byte == b'\n').count()).collect::<Vec<_>>();
+        let output = normalize_value_forms(
+            input,
+            &origins,
+            SourceDialects::Uniform(SourceDialect::Ltspice),
+            &WorkBudget::default(),
+        )?
+        .context("missing VALUE normalization")?;
+        assert_eq!(output, b"E1 out 0 VALUE={if(v(in)>0,2,0)}\nG1 other\n+ 0 VALUE='2m'\nE2 third 0 VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\n");
         Ok(())
     }
 
