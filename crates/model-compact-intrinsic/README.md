@@ -77,7 +77,7 @@ series-resistance modes, gate resistance and the five-branch body network.
 Initial conditions are returned in drain-source, gate-source, body-source
 order with explicit component presence: an omitted entry remains absent
 for circuit initialization, whereas an explicitly supplied zero is retained.
-Four independent C-source fixtures compare 372 values, including all 216
+Four independent C-source fixtures compare 452 values, including all 216
 length/width/cross-term coefficient inputs in a dense size-binning case.
 See `tests/fixtures/hisim2/README.md` for reference reproduction.
 
@@ -86,7 +86,7 @@ intrinsic carrier density, saturation velocity and primary/secondary
 junction saturation currents. Frozen drain/source junction laws evaluate
 the original forward-linearized current, reverse leakage, gmin, and area,
 sidewall and gate-sidewall charge with analytic voltage derivatives.
-The setup fixture now covers 452 values; 384 independent current, charge
+Another 384 independent current, charge
 and derivative values come from direct calls to the native HSM2evaluate
 routine across NMOS, PMOS, depletion and zero-area cases. The native
 TEMP override applies to saturation setup, while capacitance uses circuit
