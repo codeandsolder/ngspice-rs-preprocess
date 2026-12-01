@@ -130,8 +130,17 @@ A scalar-only evaluator selects the first alternative lazily; a solver
 must classify the expanded runtime alternative in the calling occurrence
 (including discarded macro arguments and shadowed runtime symbols), select
 one alternative, and reject a selected `ltspice_invalid_phase` marker.
-These operations are special forms, not eager numeric functions. They are
-not emitted for the portable ngspice target. Full occurrence-dependent
+These operations are special forms, not eager numeric functions.
+Prepared runtime source leaves and runtime macro definitions use
+`ltspice_runtime_value(number_or_name)` ([#151](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/151)).
+The scalar interpretation is identity. A behavioral consumer must retain
+the exact lowered literal, resolve a formal's actual in its originating
+lexical context, or apply the shared occurrence substitution to a
+parameter name. Electrical probe operands are not marked. The marker is
+per leaf rather than per deck or expanded expression, so native macro
+definitions and arguments retain their own numeric policy. Ordinary
+physical scalar fields keep their field grammar. None of these markers
+is emitted for the portable ngspice target. Full occurrence-dependent
 behavioral execution qualification remains tracked by
 [#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137) and
 [solver #349](https://github.com/codeandsolder/ngspice-rs-fast/issues/349).

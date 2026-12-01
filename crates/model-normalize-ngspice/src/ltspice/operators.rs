@@ -102,6 +102,7 @@ fn rewrite_expression(
     span: Range<usize>,
     edits: &mut Vec<lexical::Edit>,
     mut runtime: bool,
+    mark_runtime: bool,
     target: super::NumericTarget,
     budget: &WorkBudget,
 ) -> Result<()> {
@@ -127,12 +128,16 @@ fn rewrite_expression(
     let raw = std::str::from_utf8(&text[span.clone()])?;
     if !(force
         || raw.bytes().any(|byte| byte.is_ascii_digit())
-        || prepared_runtime && raw.contains('{'))
+        || prepared_runtime && (mark_runtime || raw.contains('{')))
     {
         return Ok(());
     }
     let phase = if prepared_runtime {
-        LtspicePhase::PreparedRuntime
+        if mark_runtime {
+            LtspicePhase::PreparedRuntime
+        } else {
+            LtspicePhase::PreparedRuntimeField
+        }
     } else if runtime {
         LtspicePhase::Runtime
     } else {
@@ -160,6 +165,7 @@ fn rewrite_expression(
                             span.start + field.start..span.start + field.end,
                             edits,
                             runtime,
+                            false,
                             target,
                             budget,
                         )?;
@@ -183,7 +189,7 @@ fn rewrite_expression(
                 statement.line
             );
             for group in groups {
-                rewrite_expression(statement, group, edits, false, target, budget)?;
+                rewrite_expression(statement, group, edits, false, false, target, budget)?;
             }
         }
     }
@@ -206,7 +212,7 @@ fn rewrite_physical_field(
             Ok(())
         }
         Some(std::borrow::Cow::Borrowed(_)) => Ok(()),
-        None => rewrite_expression(statement, span, edits, false, target, budget),
+        None => rewrite_expression(statement, span, edits, false, false, target, budget),
     }
 }
 
@@ -223,7 +229,11 @@ fn rewrite_macro(
     let span = super::functions::body_span(&statement.text, start);
     let raw = std::str::from_utf8(&statement.text[span.clone()])?;
     let phase = if runtime {
-        LtspicePhase::RuntimeMacro
+        if target == super::NumericTarget::Prepared {
+            LtspicePhase::PreparedRuntimeMacro
+        } else {
+            LtspicePhase::RuntimeMacro
+        }
     } else {
         LtspicePhase::StaticMacro
     };
@@ -254,6 +264,31 @@ fn rewrite_macro(
     Ok(())
 }
 
+// A controlled-source gain and a B-source multiplicity are scalar fields,
+// not runtime laws. Preserve their original physical-field grammar.
+fn behavioural_law(keyword: &[u8], text: &[u8], span: &Range<usize>) -> bool {
+    let before = text[..span.start].trim_ascii_end();
+    let key = before.strip_suffix(b"=").map(|prefix| {
+        let prefix = prefix.trim_ascii_end();
+        let start = prefix
+            .iter()
+            .rposition(|byte| !identifier(*byte))
+            .map_or(0, |i| i + 1);
+        &prefix[start..]
+    });
+    let named = |names: &[&[u8]]| {
+        key.is_some_and(|key| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
+    };
+    match keyword.first() {
+        Some(b'b') => named(&[b"v", b"i"]),
+        Some(b'e'..=b'h') => named(&[b"value", b"vol", b"cur"]),
+        Some(b'r' | b'c' | b'l') => {
+            named(&[b"charge"]) || ltspice_runtime_reference(&text[span.clone()])
+        }
+        _ => false,
+    }
+}
+
 fn rewrite_card(
     statement: &lexical::Statement,
     first: &[u8],
@@ -273,9 +308,15 @@ fn rewrite_card(
                 !static_macros.contains(&text[super::functions::name(text)?].to_ascii_uppercase());
             rewrite_macro(statement, start, runtime, target, edits, budget)
         }
-        b".if" | b".elseif" => {
-            rewrite_expression(statement, start..text.len(), edits, false, target, budget)
-        }
+        b".if" | b".elseif" => rewrite_expression(
+            statement,
+            start..text.len(),
+            edits,
+            false,
+            false,
+            target,
+            budget,
+        ),
         b".model" => {
             let model = parse_model_card(std::str::from_utf8(text)?, statement.line, &[])?;
             for field in model.parameters {
@@ -335,11 +376,13 @@ fn rewrite_card(
                         continue;
                     }
                 }
+                let mark_runtime = behavioural_law(&lower, text, &span);
                 rewrite_expression(
                     statement,
                     span,
                     edits,
                     !matches!(lower.first(), Some(b'.' | b'x' | b'v' | b'i')),
+                    mark_runtime,
                     target,
                     budget,
                 )?;
