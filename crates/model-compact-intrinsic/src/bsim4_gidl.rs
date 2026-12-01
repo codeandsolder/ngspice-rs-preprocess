@@ -41,7 +41,7 @@ struct Edge {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Edges {
+pub struct Edges {
     drain: Option<Edge>,
     source: Option<Edge>,
 }
@@ -114,7 +114,7 @@ const SOURCE: Names = Names {
 };
 
 impl Edges {
-    fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
+    pub(crate) fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
         let exponential =
             model.revision() == Bsim4Revision::V470 && matches!(model.required("gidlmod")?, 1.);
         let drain = Edge::new(native, DRAIN, exponential)?;
@@ -126,7 +126,7 @@ impl Edges {
         Ok(Self { drain, source })
     }
 
-    fn evaluate<S: Scalar>(
+    pub(crate) fn evaluate<S: Scalar>(
         self,
         input: Bsim4Bias<S>,
         bias: Bsim4BiasPoint<S>,

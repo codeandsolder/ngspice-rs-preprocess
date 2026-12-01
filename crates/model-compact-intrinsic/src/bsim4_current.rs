@@ -84,6 +84,11 @@ struct Impact {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedBsim4Current {
     saturation: PreparedBsim4Saturation,
+    law: CurrentLaw,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurrentLaw {
     channel: Channel,
     early: Early,
     impact: Option<Impact>,
@@ -139,6 +144,32 @@ impl PreparedBsim4Current {
         native: &Bsim4NativeChannel,
         oxide: Bsim4PhysicalOxide,
     ) -> Result<Self> {
+        Ok(Self {
+            saturation: PreparedBsim4Saturation::new(model, native)?,
+            law: CurrentLaw::new(model, native, oxide)?,
+        })
+    }
+
+    /// Evaluate intrinsic channel and impact-ionization currents.
+    ///
+    /// # Errors
+    /// Nonrepresentable bias, saturation, transport or current law.
+    pub fn evaluate<S: Scalar>(
+        &self,
+        bias: Bsim4Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Bsim4CurrentPoint<S>> {
+        let saturation = self.saturation.evaluate(bias, guards)?;
+        self.law.evaluate(saturation, guards)
+    }
+}
+
+impl CurrentLaw {
+    pub(crate) fn new(
+        model: &Bsim4ModelDefaults,
+        native: &Bsim4NativeChannel,
+        oxide: Bsim4PhysicalOxide,
+    ) -> Result<Self> {
         let size = &native.size;
         let binned = &size.transport.binned;
         let get = |name| {
@@ -156,7 +187,6 @@ impl PreparedBsim4Current {
             .map(|limit| get("vtl").map(|velocity| (velocity * limit.factor).recip()))
             .transpose()?;
         Ok(Self {
-            saturation: PreparedBsim4Saturation::new(model, native)?,
             channel: Channel {
                 centroid: Centroid::prepare(model)?,
                 oxide,
@@ -172,16 +202,11 @@ impl PreparedBsim4Current {
         })
     }
 
-    /// Evaluate intrinsic channel and impact-ionization currents.
-    ///
-    /// # Errors
-    /// Nonrepresentable bias, saturation, transport or current law.
-    pub fn evaluate<S: Scalar>(
+    pub(crate) fn evaluate<S: Scalar>(
         &self,
-        bias: Bsim4Bias<S>,
+        saturation: Bsim4SaturationPoint<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim4CurrentPoint<S>> {
-        let saturation = self.saturation.evaluate(bias, guards)?;
         let linear = self.channel.linear(saturation);
         let early = self.early.evaluate(saturation, linear, guards);
         let excess = saturation.excess_drain_v;

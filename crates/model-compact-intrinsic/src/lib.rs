@@ -49,6 +49,7 @@ mod bsim4_eot;
 mod bsim4_gate_current;
 mod bsim4_gidl;
 mod bsim4_instance;
+mod bsim4_intrinsic;
 mod bsim4_material;
 mod bsim4_model;
 mod bsim4_native_channel;
@@ -76,6 +77,7 @@ pub use bsim4_eot::{Bsim4EotExtraction, PreparedBsim4NativeModel};
 pub use bsim4_gate_current::{Bsim4GateCurrentPoint, PreparedBsim4GateCurrent};
 pub use bsim4_gidl::{Bsim4GidlPoint, PreparedBsim4Gidl};
 pub use bsim4_instance::Bsim4InstanceDefaults;
+pub use bsim4_intrinsic::{Bsim4IntrinsicPoint, Bsim4TerminalCurrents, PreparedBsim4Intrinsic};
 pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_native_channel::{

@@ -80,7 +80,7 @@ enum ChargeMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ChargeLaw {
+pub struct ChargeLaw {
     mode: ChargeMode,
     partition: Partition,
     area_capacitance: f64,
@@ -148,7 +148,7 @@ impl PreparedBsim4Charge {
 }
 
 impl ChargeLaw {
-    fn new(
+    pub(crate) fn new(
         model: &Bsim4ModelDefaults,
         native: &Bsim4NativeChannel,
         oxide: Bsim4PhysicalOxide,
@@ -195,7 +195,7 @@ impl ChargeLaw {
         })
     }
 
-    fn evaluate<S: Scalar>(
+    pub(crate) fn evaluate<S: Scalar>(
         self,
         input: Bsim4Bias<S>,
         point: Bsim4ChannelTransportPoint<S>,

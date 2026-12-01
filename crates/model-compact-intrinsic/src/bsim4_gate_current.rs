@@ -79,7 +79,7 @@ struct OxideVoltage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct GateLaw {
+pub struct GateLaw {
     oxide: OxideVoltage,
     channel: Option<Channel>,
     bulk: Option<Bulk>,
@@ -232,7 +232,7 @@ fn activation<S: Scalar>(voltage: S, thermal: f64, site: u16, guards: &mut Guard
 }
 
 impl GateLaw {
-    fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
+    pub(crate) fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
         let size = &native.size;
         let sub = size.material.semiconductor;
         let thermal = if model.required("tempmod")? < 2. {
@@ -253,7 +253,7 @@ impl GateLaw {
         })
     }
 
-    fn evaluate<S: Scalar>(
+    pub(crate) fn evaluate<S: Scalar>(
         self,
         voltages: Bsim4Bias<S>,
         sat: Bsim4SaturationPoint<S>,
