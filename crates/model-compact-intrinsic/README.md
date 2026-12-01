@@ -74,6 +74,9 @@ of silently selecting a different model. Source-derived rules come from
 initial conditions, circuit/instance temperature, all 72 source binning rules
 and their native unit conversions, metallurgical geometry, external/internal
 series-resistance modes, gate resistance and the five-branch body network.
+Initial conditions are returned in drain-source, gate-source, body-source
+order with explicit component presence: an omitted entry remains absent
+for circuit initialization, whereas an explicitly supplied zero is retained.
 Four independent C-source fixtures compare 372 values, including all 216
 length/width/cross-term coefficient inputs in a dense size-binning case.
 See `tests/fixtures/hisim2/README.md` for reference reproduction.
