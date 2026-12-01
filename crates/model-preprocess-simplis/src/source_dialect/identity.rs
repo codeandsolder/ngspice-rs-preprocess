@@ -41,7 +41,7 @@ impl ScopedStatement {
 
 /// Source declaration information needed to resolve `SIMetrix` output names.
 /// This is lexical metadata, not a simulator occurrence or node index.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimetrixIdentity {
     /// Source-specific device type/name delimiter.
@@ -57,10 +57,12 @@ pub struct SimetrixIdentity {
     pub schematic_scopes: Vec<bool>,
     /// Ordered terminal namespace of a source subcircuit occurrence.
     pub subcircuit_pins: Option<SubcircuitPins>,
+    /// Original declaration token when a compile-time expression generated the name.
+    pub source_template: Option<String>,
 }
 
 /// Source subcircuit terminals, independent of external node aliasing.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubcircuitPins {
     /// Explicit names in source port order.
@@ -71,7 +73,7 @@ pub enum SubcircuitPins {
 
 /// Source-level name mapping before subsequent primitive lowering and
 /// subcircuit specialization. Scope consists of source definition names.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct DeviceIdentity {
     pub source: String,
     pub scope: Vec<String>,
@@ -126,6 +128,7 @@ impl DeviceIdentity {
                 &metadata.definition_id,
                 &metadata.owner_id,
                 &metadata.program_id,
+                &metadata.source_template,
             ]
             .into_iter()
             .flatten()
@@ -206,6 +209,17 @@ impl Scope {
             identity.linked,
             self.path
         );
+        ensure!(
+            !self.linked.contains_key(&display)
+                && !self.linked.contains_key(&declared)
+                && !self.displayed.contains_key(&linked)
+                && !self.declared.contains_key(&linked)
+                && !self.displayed.contains_key(&declared)
+                && !self.declared.contains_key(&display),
+            "ambiguous device identity {} in {:?}",
+            identity.declared,
+            self.path
+        );
         self.displayed.insert(display, identity.linked.clone());
         self.declared.insert(declared, identity.linked.clone());
         self.linked.insert(linked, identity.declared.clone());
@@ -229,23 +243,91 @@ fn first_token(text: &str) -> Option<&str> {
     text.split_whitespace().next()
 }
 
-fn is_device(text: &str) -> bool {
-    let mut fields = text.split_whitespace();
-    let Some(name) = fields.next() else {
-        return false;
-    };
-    let name = name.strip_prefix('!').unwrap_or(name);
-    name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && fields.next().is_some()
-        && !text
+/// The first electrical token may itself contain a balanced compile-time
+/// expression, including whitespace. Do not truncate a source name template.
+pub(crate) fn device_token(text: &str) -> Result<Option<&str>> {
+    let text = text.trim_start();
+    let raw = text.strip_prefix('!').unwrap_or(text);
+    if !raw
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'{')
+        || text
             .trim_end()
             .to_ascii_uppercase()
             .ends_with(" SPICE MACRO-MODEL")
+    {
+        return Ok(None);
+    }
+    let mut end = 0;
+    while let Some(character) = text[end..].chars().next() {
+        if character.is_whitespace() {
+            break;
+        }
+        end = if character == '{' {
+            crate::find_closing_brace(text, end)? + 1
+        } else {
+            end + character.len_utf8()
+        };
+    }
+    Ok((!text[end..].trim().is_empty()).then_some(&text[..end]))
+}
+
+fn name_template(token: &str) -> bool {
+    token.contains('{') || token.contains("%%")
+}
+
+/// An executed name substitution, captured at the interpreter's actual
+/// emission boundary rather than reconstructed from generated names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NameExpansion {
+    pub(crate) template: String,
+    pub(crate) rendered: String,
+}
+
+impl NameExpansion {
+    pub(crate) fn capture(before: &str, after: &str, budget: &WorkBudget) -> Result<Option<Self>> {
+        let Some(template) = device_token(before)? else {
+            return Ok(None);
+        };
+        if !name_template(template) {
+            return Ok(None);
+        }
+        let Some(rendered) = device_token(after)? else {
+            // A dynamically generated non-device statement has no electrical
+            // identity. The normal statement parser still validates it.
+            return Ok(None);
+        };
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            template.len().saturating_add(rendered.len()),
+        )?;
+        Ok(Some(Self {
+            template: template.to_owned(),
+            rendered: rendered.to_owned(),
+        }))
+    }
 }
 
 fn device_name(token: &str, context: DialectContext) -> Result<(String, String)> {
+    // Encoding a token containing a compile-time expression would hide its
+    // braces from the interpreter. Resolve the real source spelling later.
+    if name_template(token) {
+        return Ok((token.to_owned(), token.to_owned()));
+    }
+    concrete_device_name(token, context)
+}
+
+fn concrete_device_name(token: &str, context: DialectContext) -> Result<(String, String)> {
     let prefix = if token.starts_with('!') { "!" } else { "" };
     let raw = token.strip_prefix('!').unwrap_or(token);
+    ensure!(
+        raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && !raw.contains(['{', '}'])
+            && !raw.contains(char::is_whitespace),
+        "invalid expanded electrical device name {token:?}"
+    );
     let displayed = context.device_identity(raw)?;
     let native_alias = raw.as_bytes().get(1) == Some(&b'$');
     let requires_encoding = (displayed != raw && context.separator != Some('$'))
@@ -390,7 +472,11 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                 scopes[scope].end = line_index + 1;
                 stack.pop();
             }
-            _ if is_device(&line.text) => {
+            _ => {
+                let Some(first) = device_token(&line.text)? else {
+                    assignments.push((scope, None));
+                    continue;
+                };
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 charge_scope_copy(&scopes[scope].path, budget)?;
                 budget.charge(
@@ -412,24 +498,27 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     declared: first.to_owned(),
                     displayed,
                     linked,
-                    simetrix: if line.context.language == SourceDialect::Simetrix {
-                        Some(SimetrixIdentity {
-                            separator: line.context.separator,
-                            definition_id: None,
-                            owner_id: None,
-                            program_id: None,
-                            schematic_scopes: Vec::new(),
-                            subcircuit_pins: subcircuit_pins(&line.text, budget)?,
-                        })
-                    } else {
-                        None
-                    },
+                    // Even compatibility-language includes execute in the
+                    // SIMetrix output namespace, with their own separator.
+                    simetrix: Some(SimetrixIdentity {
+                        separator: line.context.separator,
+                        definition_id: None,
+                        owner_id: None,
+                        program_id: None,
+                        schematic_scopes: Vec::new(),
+                        subcircuit_pins: if name_template(first) {
+                            // Source pin expressions are evaluated before binding.
+                            None
+                        } else {
+                            subcircuit_pins(&line.text, budget)?
+                        },
+                        source_template: None,
+                    }),
                 };
                 scopes[scope].insert(&mapping)?;
                 identity = Some(identities.len());
                 identities.push(mapping);
             }
-            _ => {}
         }
         assignments.push((scope, identity));
     }
@@ -620,4 +709,174 @@ pub fn resolve_device_identities(
         text: output,
         identities: scan.identities,
     })
+}
+
+type SourceScope<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+type ScopeTemplates<'a> = BTreeMap<String, &'a DeviceIdentity>;
+
+/// Exact lexical declaration lookup, constructed once per source program.
+/// The interpreter supplies the original token for each generated name.
+/// No prefix, pattern, or flattened-name inference enters this join.
+pub(crate) struct RetentionNames<'a> {
+    scopes: BTreeMap<SourceScope<'a>, ScopeTemplates<'a>>,
+}
+
+impl<'a> RetentionNames<'a> {
+    pub(crate) fn new(
+        identities: &'a [DeviceIdentity],
+        root_program: &'a str,
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        let mut scopes = BTreeMap::<SourceScope<'a>, ScopeTemplates<'a>>::new();
+        for identity in identities {
+            let Some(metadata) = &identity.simetrix else {
+                continue;
+            };
+            budget.charge(Resource::GeneratedNodes, 1)?;
+            budget.charge(Resource::ScannedBytes, identity.linked.len())?;
+            let key = (
+                metadata.program_id.as_deref().unwrap_or(root_program),
+                metadata.definition_id.as_deref(),
+                metadata.owner_id.as_deref(),
+            );
+            let slot = scopes
+                .entry(key)
+                .or_default()
+                .entry(identity.linked.to_ascii_uppercase());
+            match slot {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(identity);
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => ensure!(
+                    *slot.get() == identity,
+                    "ambiguous source declaration {}",
+                    identity.declared
+                ),
+            }
+        }
+        Ok(Self { scopes })
+    }
+
+    /// Resolve active source identities before runtime parameter lowering or
+    /// child-call rewriting consumes their source pin metadata.
+    pub(crate) fn resolve_scope(
+        &self,
+        key: SourceScope<'_>,
+        statements: &mut [String],
+        expansions: &[NameExpansion],
+        budget: &WorkBudget,
+    ) -> Result<Vec<DeviceIdentity>> {
+        let empty = BTreeMap::new();
+        let templates = self.scopes.get(&key).unwrap_or(&empty);
+        let mut origins = BTreeMap::new();
+        for expansion in expansions {
+            // Opaque control commands are not electrical declarations.
+            let template = expansion.template.to_ascii_uppercase();
+            if !templates.contains_key(&template) {
+                continue;
+            }
+            budget.charge(Resource::GeneratedNodes, 1)?;
+            budget.charge(
+                Resource::ScannedBytes,
+                expansion.rendered.len().saturating_add(template.len()),
+            )?;
+            ensure!(
+                origins
+                    .insert(expansion.rendered.to_ascii_uppercase(), template)
+                    .is_none(),
+                "duplicate expanded electrical device {}",
+                expansion.rendered
+            );
+        }
+        let needs_rewrite = !origins.is_empty();
+        let mut identities = Vec::new();
+        let mut assignments = Vec::with_capacity(statements.len());
+        let mut scope = Scope::default();
+        let mut opaque = OpaqueSource::default();
+        for statement in statements.iter() {
+            budget.charge(Resource::Statements, 1)?;
+            budget.charge(Resource::ScannedBytes, statement.len())?;
+            let token = if opaque.consume(statement) {
+                None
+            } else {
+                device_token(statement)?
+            };
+            let Some(token) = token else {
+                assignments.push(None);
+                continue;
+            };
+            let rendered = token.to_ascii_uppercase();
+            let origin = origins.remove(&rendered);
+            let template = templates
+                .get(origin.as_deref().unwrap_or(&rendered))
+                .with_context(|| format!("missing executed source declaration for {token}"))?;
+            let mut identity = template.clone_with_budget(budget)?;
+            let metadata = identity
+                .simetrix
+                .as_mut()
+                .context("missing retention source scope")?;
+            budget.charge(Resource::EmittedBytes, key.0.len())?;
+            metadata.program_id = Some(key.0.to_owned());
+            if origin.is_some() {
+                let (displayed, linked) = concrete_device_name(
+                    token,
+                    DialectContext {
+                        language: SourceDialect::Simetrix,
+                        separator: metadata.separator,
+                    },
+                )?;
+                budget.charge(
+                    Resource::EmittedBytes,
+                    token
+                        .len()
+                        .saturating_add(displayed.len())
+                        .saturating_add(linked.len()),
+                )?;
+                metadata.source_template =
+                    Some(std::mem::replace(&mut identity.declared, token.to_owned()));
+                identity.displayed = displayed;
+                identity.linked = linked;
+            } else {
+                ensure!(
+                    !token.contains(['{', '}']),
+                    "unexpanded source device name {token}"
+                );
+            }
+            metadata.subcircuit_pins = subcircuit_pins(statement, budget)?;
+            identity.validate()?;
+            scope.insert(&identity)?;
+            assignments.push(Some(identities.len()));
+            identities.push(identity);
+        }
+        opaque.finish()?;
+        ensure!(
+            origins.is_empty(),
+            "expanded source device missing from executed scope"
+        );
+        if needs_rewrite {
+            let mut opaque = OpaqueSource::default();
+            for (statement, assignment) in statements.iter_mut().zip(assignments) {
+                if opaque.consume(statement) {
+                    continue;
+                }
+                if let Some(index) = assignment {
+                    let identity = &identities[index];
+                    let text = statement.trim_start();
+                    let token = device_token(text)?.context("missing expanded device token")?;
+                    let rewritten = control_references(
+                        &format!("{}{}", identity.linked, &text[token.len()..]),
+                        identity,
+                        &scope,
+                    )?;
+                    *statement = expression_references(&rewritten, &scope, budget)?;
+                } else if first_token(statement).is_some_and(|first| {
+                    first.eq_ignore_ascii_case(".param") || first.eq_ignore_ascii_case(".func")
+                }) {
+                    *statement = expression_references(statement, &scope, budget)?;
+                }
+            }
+            opaque.finish()?;
+        }
+        Ok(identities)
+    }
 }
