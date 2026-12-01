@@ -101,8 +101,18 @@ VT ± |VH|, not a delayed switch. With VH=-0.125 or -0.25,
 all 36,024 transient print rows from 12 runs agree with that law to
 within 7.3e-7 V at a 100 ohm load, including the mid-band value.
 TD=0 and TD=1 us give identical printed responses for each matched
-trajectory. This selection must occur after occurrence-local expression
-binding, not by inspecting the sign of a source literal.
+trajectory. Negative TD is rejected even when VH is negative. Negative IH
+is rejected for current-controlled switches, rather than selecting the
+voltage-only continuous law. `BoundThreshold::law` selects the physical
+variant after occurrence-local expression binding, not by inspecting the
+sign of a source literal.
+
+The zero-hysteresis plateau anomaly persists with exact dyadic time
+coordinates and positive TD, but TD=0 uses the ordinary inclusive
+upper comparison at the same plateau. Nonzero TD also produces events
+when the plateau lies within 2^-20 V of VT on either side. Treat these
+observations as an unresolved vendor event-localization policy rather
+than changing the general threshold by an arbitrary epsilon.
 
 The current experimental prepared projection still emits `delay_policy=0`,
 which admits only zero TD in the native kernel. This is not qualified PSpice

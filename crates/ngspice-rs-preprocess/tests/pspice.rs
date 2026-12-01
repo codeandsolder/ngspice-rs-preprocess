@@ -1366,7 +1366,10 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
     use model_normalize_ngspice::{
         linked_source::{LinkLimits, RootKind, SourceDialect, SourceLinker},
         model_card::parse_spice_constant,
-        pspice::{digital_source::capture_linked, switch_source::ControlConnection},
+        pspice::{
+            digital_source::capture_linked,
+            switch_source::{ControlConnection, ResolvedThresholdLaw},
+        },
     };
     use model_preprocess_command::{SourceSession, WorkBudget};
 
@@ -1426,27 +1429,46 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
             }
         }
         assert_eq!(switch.terminals, ["1", "2"]);
-        assert_eq!(switch.requires_delayed_kernel(), model.delay != 0.);
+        assert_eq!(switch.has_nonzero_or_symbolic_delay(), model.delay != 0.);
         let bound = switch.bind(
             |_, field| parse_spice_constant(field.expression.as_deref().context("missing field")?),
             &budget,
         );
         if let Some(reason) = witness.rejected {
-            assert_eq!(reason, "negative TD");
-            let error = bound.expect_err("negative TD is not a valid delay");
-            assert!(error.to_string().contains("negative PSpice switch delay"));
+            let expected = match reason.as_str() {
+                "negative TD" | "negative TD and IH" => "negative PSpice switch delay",
+                "negative IH" => "negative PSpice current-switch hysteresis",
+                _ => anyhow::bail!("unknown reference rejection {reason}"),
+            };
+            let error = bound.expect_err("the measured invalid model must be rejected");
+            assert!(error.to_string().contains(expected), "{error:#}");
             continue;
         }
         let bound = bound.with_context(|| witness.name.clone())?;
-        let levels = bound.boundaries()?;
+        let (actual_off, actual_on) = match bound.law()? {
+            ResolvedThresholdLaw::Transport {
+                lower,
+                upper,
+                delay,
+            } => {
+                assert!(model.hysteresis >= 0.);
+                assert!((delay - model.delay).abs() <= 4. * f64::EPSILON * model.delay.abs());
+                (lower, upper)
+            }
+            ResolvedThresholdLaw::Continuous { off, on } => {
+                assert!(model.hysteresis < 0.);
+                assert_eq!(model.control, "voltage");
+                (off, on)
+            }
+        };
         for (actual, expected) in [
             (bound.threshold, model.threshold),
             (bound.hysteresis, model.hysteresis),
             (bound.delay, model.delay),
             (bound.ron, model.ron),
             (bound.roff, model.roff),
-            (levels.plus, model.threshold + model.hysteresis),
-            (levels.minus, model.threshold - model.hysteresis),
+            (actual_off, model.threshold - model.hysteresis.abs()),
+            (actual_on, model.threshold + model.hysteresis.abs()),
         ] {
             assert!(
                 (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),

@@ -229,7 +229,7 @@ pub struct ThresholdSwitchDeclaration {
     pub models: Vec<Located<ModelCard>>,
 }
 
-/// Resolved physical parameters for the instantaneous transition law.
+/// Resolved physical parameters for the threshold-parameterized switch law.
 /// The native event kernel owns accepted state, queued transitions and delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct BoundThreshold {
@@ -245,41 +245,66 @@ pub struct BoundThreshold {
     pub delay: f64,
 }
 
-/// Algebraic threshold levels in the original differential-control units.
-/// Analysis-specific comparison and event history belong to the native law.
+/// Occurrence-local physical law selected by the resolved hysteresis sign.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct ThresholdBoundaries {
-    /// Threshold plus signed hysteresis.
-    pub plus: f64,
-    /// Threshold minus signed hysteresis.
-    pub minus: f64,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResolvedThresholdLaw {
+    /// A discrete switch with source-specific DC and transient boundary rules.
+    Transport {
+        /// Threshold minus nonnegative hysteresis.
+        lower: f64,
+        /// Threshold plus nonnegative hysteresis.
+        upper: f64,
+        /// Transport propagation delay in seconds.
+        delay: f64,
+    },
+    /// Negative voltage hysteresis selects continuous cubic log resistance.
+    Continuous {
+        /// Control at the off-resistance boundary.
+        off: f64,
+        /// Control at the on-resistance boundary.
+        on: f64,
+    },
 }
 
 impl BoundThreshold {
-    /// Compute the two algebraic threshold levels without changing
-    /// the order of the source addition/subtraction or clamping hysteresis.
+    /// Select the physical law after expression binding. Negative voltage
+    /// hysteresis uses the existing continuous switch law; TD is not applied
+    /// to that law. Comparison and event history belong to the native kernel.
     ///
     /// # Errors
-    /// Nonfinite or overflowing threshold coordinates.
-    pub fn boundaries(self) -> Result<ThresholdBoundaries> {
-        let boundaries = ThresholdBoundaries {
-            plus: self.threshold + self.hysteresis,
-            minus: self.threshold - self.hysteresis,
-        };
+    /// Nonfinite or overflowing threshold coordinates or invalid delay.
+    pub fn law(self) -> Result<ResolvedThresholdLaw> {
+        let plus = self.threshold + self.hysteresis;
+        let minus = self.threshold - self.hysteresis;
         ensure!(
-            boundaries.plus.is_finite() && boundaries.minus.is_finite(),
+            plus.is_finite() && minus.is_finite(),
             "nonfinite PSpice transition boundary"
         );
-        Ok(boundaries)
+        ensure!(
+            self.delay.is_finite() && self.delay >= 0.,
+            "invalid PSpice switch delay"
+        );
+        if self.hysteresis < 0. {
+            Ok(ResolvedThresholdLaw::Continuous {
+                off: plus,
+                on: minus,
+            })
+        } else {
+            Ok(ResolvedThresholdLaw::Transport {
+                lower: minus,
+                upper: plus,
+                delay: self.delay,
+            })
+        }
     }
 }
 
 impl ThresholdSwitchDeclaration {
-    /// Whether a nonzero or candidate-dependent propagation delay requires
-    /// an explicit timed kernel. Zero-delay declarations still carry the
-    /// source-specific transition boundaries.
-    #[must_use = "a nonzero or unresolved delay cannot be lowered as a static switch"]
-    pub fn requires_delayed_kernel(&self) -> bool {
+    /// Whether the declared delay is nonzero or requires expression binding.
+    /// This does not select the physical law before signed hysteresis binds.
+    #[must_use = "a declared delay must be preserved until candidate binding"]
+    pub fn has_nonzero_or_symbolic_delay(&self) -> bool {
         needs_delayed_kernel(
             self.models
                 .iter()
@@ -345,7 +370,11 @@ impl ThresholdSwitchDeclaration {
             "nonpositive PSpice switch resistance"
         );
         ensure!(bound.delay >= 0., "negative PSpice switch delay");
-        let _ = bound.boundaries()?;
+        ensure!(
+            !matches!(self.control, ControlConnection::Current { .. }) || bound.hysteresis >= 0.,
+            "negative PSpice current-switch hysteresis"
+        );
+        let _ = bound.law()?;
         Ok(bound)
     }
 }

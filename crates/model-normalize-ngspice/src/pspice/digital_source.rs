@@ -675,9 +675,9 @@ mod tests {
         let [voltage, current, immediate] = declarations.threshold_switches.as_slice() else {
             anyhow::bail!("expected exactly three threshold switches")
         };
-        assert!(voltage.requires_delayed_kernel());
-        assert!(current.requires_delayed_kernel());
-        assert!(!immediate.requires_delayed_kernel());
+        assert!(voltage.has_nonzero_or_symbolic_delay());
+        assert!(current.has_nonzero_or_symbolic_delay());
+        assert!(!immediate.has_nonzero_or_symbolic_delay());
         assert_eq!(voltage.location.scope, ["cell"]);
         assert_eq!(voltage.terminals, ["p", "n"]);
         assert_eq!(
