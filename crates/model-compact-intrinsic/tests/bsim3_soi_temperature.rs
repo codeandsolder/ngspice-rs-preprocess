@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use model_compact_intrinsic::{
     BoundParameters, Bsim3SoiPreparedOccurrence, ModelError, ModelVariant, ParameterScope,
-    ParameterValue, prepare_bsim3_soi_model, prepare_bsim3_soi_temperature,
+    ParameterValue, prepare_bsim3_soi_model, prepare_bsim3_soi_occurrence,
 };
 
 mod bsim3_soi_common;
@@ -130,7 +130,7 @@ fn compare(variant: ModelVariant, fixture: &str) -> TestResult {
         .parse()?;
     let (model, instance) = from_fixture(variant, input)?;
     let source = prepare_bsim3_soi_model(&model, 300.15)?;
-    let p = prepare_bsim3_soi_temperature(&source, &instance, temperature)?;
+    let p = prepare_bsim3_soi_occurrence(&source, &instance, temperature, 4)?;
     let mut values = derived(&p);
     let mut mismatches = Vec::new();
     let mut count = 0;
@@ -241,7 +241,7 @@ fn invalid_temperature_and_model_checks() -> TestResult {
         )?;
         for temperature in [0.0, -1.0, f64::INFINITY, f64::NAN] {
             assert_eq!(
-                prepare_bsim3_soi_temperature(&model, &instance, temperature),
+                prepare_bsim3_soi_occurrence(&model, &instance, temperature, 4),
                 Err(ModelError::InvalidPhysicalParameter("ambient temperature"))
             );
         }
@@ -254,7 +254,7 @@ fn invalid_temperature_and_model_checks() -> TestResult {
             300.15,
         )?;
         assert_eq!(
-            prepare_bsim3_soi_temperature(&model, &instance, 300.15),
+            prepare_bsim3_soi_occurrence(&model, &instance, 300.15, 4),
             Err(ModelError::InvalidPhysicalParameter("pclm"))
         );
     }
@@ -287,15 +287,15 @@ fn pd_layout_does_not_alias_between_occurrences() -> TestResult {
             ("frbody", ParameterValue::Real(1.5)),
         ],
     )?;
-    let a = prepare_bsim3_soi_temperature(&model, &first, 300.15)?;
-    let b = prepare_bsim3_soi_temperature(&model, &second, 300.15)?;
+    let a = prepare_bsim3_soi_occurrence(&model, &first, 300.15, 4)?;
+    let b = prepare_bsim3_soi_occurrence(&model, &second, 300.15, 4)?;
     assert!(b.transport.thermal_resistance > a.transport.thermal_resistance);
     assert!(b.transport.thermal_capacitance < a.transport.thermal_capacitance);
     assert_ne!(
         a.transport.overlap_capacitance,
         b.transport.overlap_capacitance
     );
-    assert_eq!(a, prepare_bsim3_soi_temperature(&model, &first, 300.15)?);
+    assert_eq!(a, prepare_bsim3_soi_occurrence(&model, &first, 300.15, 4)?);
     Ok(())
 }
 

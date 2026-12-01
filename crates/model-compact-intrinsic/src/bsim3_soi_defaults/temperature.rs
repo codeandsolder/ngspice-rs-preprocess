@@ -5,9 +5,9 @@ mod junction;
 mod transport;
 
 use super::{
-    Bsim3SoiOccurrenceGeometry, OXIDE_PERMITTIVITY, PreparedBsim3SoiModel,
+    Bsim3SoiOccurrenceGeometry, Bsim3SoiTopology, OXIDE_PERMITTIVITY, PreparedBsim3SoiModel,
     geometry::{finite, positive, real, slot},
-    prepare_bsim3_soi_geometry,
+    prepare_bsim3_soi_geometry, topology,
 };
 use crate::{BoundParameters, ModelError, MosPolarity, ParameterScope, ParameterValue};
 
@@ -85,6 +85,7 @@ pub struct Bsim3SoiPreparedOccurrence {
     pub junction: Bsim3SoiJunction,
     /// Partially depleted bipolar and capacitance-mode-three coefficients.
     pub pd: Option<Bsim3SoiPdCoefficients>,
+    topology: Bsim3SoiTopology,
     model: BoundParameters,
     instance: BoundParameters,
     size: BoundParameters,
@@ -93,6 +94,12 @@ pub struct Bsim3SoiPreparedOccurrence {
 }
 
 impl Bsim3SoiPreparedOccurrence {
+    /// Resolved source-order physical and diagnostic topology.
+    #[must_use = "topology determines the occurrence coordinates"]
+    pub const fn topology(&self) -> &Bsim3SoiTopology {
+        &self.topology
+    }
+
     /// Resolved source MOS polarity.
     #[must_use = "polarity selects the terminal equations"]
     pub const fn polarity(&self) -> MosPolarity {
@@ -323,19 +330,26 @@ fn material(ctx: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, Mod
     })
 }
 
-/// Prepare one occurrence directly from its model and instance, at ambient kelvin.
+/// Prepare one occurrence from its model, instance, ambient kelvin and source
+/// terminal count (4 through 7). Native topology is selected before temperature
+/// preparation, including the local PD body-resistance override.
 /// Per-occurrence mutations are local; no size cache with incomplete layout keys
 /// or mutable shared model is involved.
 /// # Errors
 /// Invalid geometry, temperature, physical parameter domains or nonfinite
 /// derived coefficients, and native fatal model-check conditions.
-pub fn prepare_bsim3_soi_temperature(
+pub fn prepare_bsim3_soi_occurrence(
     source: &PreparedBsim3SoiModel,
     instance: &BoundParameters,
     temperature_kelvin: f64,
+    terminal_count: usize,
 ) -> Result<Bsim3SoiPreparedOccurrence, ModelError> {
     let geometry = prepare_bsim3_soi_geometry(source, instance)?;
-    let model = source.parameters().clone();
+    let topology = topology::prepare(source, &geometry, terminal_count)?;
+    let mut model = source.parameters().clone();
+    if topology.body_resistance_defaulted {
+        set_real(&mut model, "rbody", 1.0)?;
+    }
     let mut size = model.clone();
     for spec in model.variant().parameters(ParameterScope::Model) {
         if let Some(value) = geometry.raw_binned_model_slot(spec.slot) {
@@ -373,6 +387,7 @@ pub fn prepare_bsim3_soi_temperature(
     };
     Ok(Bsim3SoiPreparedOccurrence {
         geometry: ctx.geometry,
+        topology,
         material,
         transport,
         electrostatics,

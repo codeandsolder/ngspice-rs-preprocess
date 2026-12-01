@@ -52,11 +52,11 @@ mod mos_junction;
 mod soi3;
 
 pub use bsim3_soi_defaults::{
-    Bsim3SoiDiffusionCharge, Bsim3SoiDimensions, Bsim3SoiElectrostatics, Bsim3SoiFdFilm,
-    Bsim3SoiGeometry, Bsim3SoiJunction, Bsim3SoiMaterial, Bsim3SoiOccurrenceGeometry,
-    Bsim3SoiPdCoefficients, Bsim3SoiPdDimensions, Bsim3SoiPreparedOccurrence, Bsim3SoiTransport,
-    PreparedBsim3SoiModel, prepare_bsim3_soi_geometry, prepare_bsim3_soi_model,
-    prepare_bsim3_soi_temperature,
+    Bsim3SoiBodyMode, Bsim3SoiDiffusionCharge, Bsim3SoiDimensions, Bsim3SoiElectrostatics,
+    Bsim3SoiFdFilm, Bsim3SoiGeometry, Bsim3SoiInternalNode, Bsim3SoiJunction, Bsim3SoiMaterial,
+    Bsim3SoiNode, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdCoefficients, Bsim3SoiPdDimensions,
+    Bsim3SoiPreparedOccurrence, Bsim3SoiTopology, Bsim3SoiTransport, PreparedBsim3SoiModel,
+    prepare_bsim3_soi_geometry, prepare_bsim3_soi_model, prepare_bsim3_soi_occurrence,
 };
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
@@ -224,6 +224,8 @@ pub enum ModelError {
     UnsupportedInstanceParameter(&'static str),
     /// Initial condition vector has an invalid length for its physical family.
     InvalidInitialConditions(usize),
+    /// Original terminal count is unsupported by this family.
+    InvalidTerminalCount(usize),
     /// A size-binned parameter became non-finite during C-source arithmetic.
     InvalidBinningParameter(u16),
     /// Embedded source-derived initialization table is invalid or corrupted.
@@ -276,6 +278,7 @@ impl std::fmt::Display for ModelError {
             Self::InvalidInitialConditions(length) => {
                 write!(f, "invalid instance IC vector length {length}")
             }
+            Self::InvalidTerminalCount(count) => write!(f, "unsupported terminal count {count}"),
             Self::InvalidBinningParameter(slot) => {
                 write!(f, "non-finite binned model parameter slot {slot}")
             }

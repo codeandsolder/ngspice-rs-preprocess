@@ -1,6 +1,7 @@
 /* Shared native BSIM3SOI occurrence driver.
  * Geometry capture links an instrumented temp routine, full temperature
  * capture links the untouched routine and enables BSIM3_SOI_TEMPERATURE.
+ * Topology capture uses BSIM3_SOI_TOPOLOGY and the terminal count argument.
  * No model equations are reproduced. Use one device per invocation.
  */
 #include "ngspice/ngspice.h"
@@ -48,7 +49,11 @@ int CKTmkVolt(CKTcircuit *ckt, CKTnode **node, IFuid name, char *suffix) {
     (void)ckt; (void)name; (void)suffix;
     static CKTnode nodes[128]; static int used;
     if (used==128) abort();
-    *node=&nodes[used]; (*node)->number=8+used++; return 0;
+    *node=&nodes[used]; (*node)->number=8+used++;
+#ifdef BSIM3_SOI_TOPOLOGY
+    printf("alloc:%s\t%d\n", suffix, (*node)->number);
+#endif
+    return 0;
 }
 int CKTinst2Node(CKTcircuit *ckt, void *inst, int terminal, CKTnode **node, IFuid *name) {
     (void)ckt; (void)inst; (void)terminal; (void)node; (void)name; abort();
@@ -80,20 +85,41 @@ static int inputs(GENmodel *model, GENinstance *device) {
     return read==EOF ? 0 : 1;
 }
 int main(int argc, char **argv) {
+#ifdef BSIM3_SOI_TOPOLOGY
+    if (argc != 2) return 1;
+    int count=atoi(argv[1]);
+    if (count<4 || count>7) return 1;
+#else
     if (argc > 2) return 1;
+    int count=4;
+#endif
     SYM(model) model={0};
     SYM(instance) device={.SYM(dNode)=1,.SYM(gNode)=2,.SYM(sNode)=3,.SYM(eNode)=4,
-        .SYM(bNodeExt)=-1,.SYM(pNodeExt)=-1,.SYM(tempNodeExt)=-1};
+        .SYM(bNodeExt)=count>=5 ? 5 : -1,.SYM(pNodeExt)=count>=7 ? 7 : -1,.SYM(tempNodeExt)=count>=6 ? 6 : -1};
     CKTcircuit ckt={0}; IFfrontEnd frontend={0};
     frontend.IFerrorf=errorf; SPfrontEnd=&frontend;
     ckt.CKTnomTemp=300.15;
+#ifdef BSIM3_SOI_TOPOLOGY
+    ckt.CKTtemp=ckt.CKTnomTemp;
+#else
     ckt.CKTtemp=argc==2 ? strtod(argv[1],NULL) : ckt.CKTnomTemp;
+#endif
     model.gen.GENinstances=(GENinstance *)&device;
     model.SYM(modName)="model"; device.SYM(name)="device";
     device.gen.GENmodPtr=(GENmodel *)&model;
     if(inputs((GENmodel *)&model,(GENinstance *)&device)) return 1;
     int states=0;
     if(SYM(setup)(NULL,(GENmodel *)&model,&ckt,&states)) return 1;
+#ifdef BSIM3_SOI_TOPOLOGY
+    printf("topology:drain\t%d\n",device.SYM(dNodePrime));
+    printf("topology:source\t%d\n",device.SYM(sNodePrime));
+    printf("topology:body\t%d\n",device.SYM(bNode));
+    printf("topology:contact\t%d\n",device.SYM(pNode));
+    printf("topology:thermal\t%d\n",device.SYM(tempNode));
+    printf("topology:mode\t%d\n",device.SYM(bodyMod));
+    printf("topology:float\t%d\n",device.SYM(float));
+    printf("topology:rbody\t%.17g\n",model.SYM(rbody));
+#else
     if(SYM(temp)((GENmodel *)&model,&ckt)) return 1;
 #ifdef BSIM3_SOI_TEMPERATURE
 #define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
@@ -201,6 +227,7 @@ int main(int argc, char **argv) {
     FIELD("inst:cdmin",device,cdmin);
     FIELD("inst:st4",device,st4);
     FIELD("inst:dt4",device,dt4);
+#endif
 #endif
     return 0;
 }

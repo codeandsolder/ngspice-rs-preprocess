@@ -932,12 +932,16 @@ pre-temperature, pre-model-check stage; subsequent temperature preparation
 must consume the raw bins and original given bits before evaluating laws.
 See `tests/fixtures/bsim3-soi-geometry/README.md` for the native oracle.
 
-`prepare_bsim3_soi_temperature` consumes the prepared model and original
-instance card and computes ambient-temperature material, electrostatic,
+`prepare_bsim3_soi_occurrence` consumes the prepared model, original
+instance card, ambient temperature and original source terminal count (4–7).
+It selects the exact FD/DD/PD source-position topology before computing ambient-temperature material, electrostatic,
 transport, junction, overlap and thermal coefficients. FD/DD share the
 verified ambient laws while PD retains its distinct junction scaling,
 segmented thermal dimensions, bipolar and CV3 coefficients. The typed
 occurrence includes model-check-corrected parameters and geometry; original
-model/instance given bits remain available. No bias-dependent constitutive
+model/instance given bits remain available. Native topology includes prime
+series nodes, body mode, active body contact, thermal coordinate and diagnostic
+outputs. The PD seven-terminal body-resistance override is occurrence-local.
+No bias-dependent constitutive
 laws are evaluated at this stage. Native oracle reproduction is documented
 in `tests/fixtures/bsim3-soi-temperature/README.md`.

@@ -4,6 +4,7 @@
 mod geometry;
 mod rules;
 mod temperature;
+mod topology;
 pub use geometry::{
     Bsim3SoiDimensions, Bsim3SoiGeometry, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdDimensions,
     prepare_bsim3_soi_geometry,
@@ -11,8 +12,9 @@ pub use geometry::{
 pub use temperature::{
     Bsim3SoiDiffusionCharge, Bsim3SoiElectrostatics, Bsim3SoiFdFilm, Bsim3SoiJunction,
     Bsim3SoiMaterial, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Bsim3SoiTransport,
-    prepare_bsim3_soi_temperature,
+    prepare_bsim3_soi_occurrence,
 };
+pub use topology::{Bsim3SoiBodyMode, Bsim3SoiInternalNode, Bsim3SoiNode, Bsim3SoiTopology};
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
