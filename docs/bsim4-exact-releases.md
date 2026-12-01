@@ -529,7 +529,7 @@ artifact boundary remain necessary; maximum-order stack usage of the
 integrated artifact is not yet qualified. Do not increase test thread
 stack sizes as a substitute for reducing intermediate storage.
 
-### Solver-facing physical artifact (implementation checkpoint)
+### Solver-facing physical artifact
 
 The `model_kernel_bsim::bsim4` artifact binds a native model group in
 native occurrence order, with a frozen electrical/state layout. It exposes
@@ -558,6 +558,13 @@ The three release families remain distinct.
   They use the actual previous evaluated coordinates, preserve aliased rows,
   and leave exact residual loads and constrained initial conditions to the
   engine. The deficit state is initialized independently.
+  The reference witness executes the limiter block and `DEVfetlim`,
+  `DEVlimvds`, `DEVpnjlim` directly from each pinned C release. It covers
+  1,536 normalized voltage proposals (13,824 output comparisons) across
+  both directions, series-law selectors and small/large steps. In reverse
+  operation the source-side body junction uses the newly limited drain
+  voltage, while the bulk and drain-side junction use the pre-limit
+  drain difference. No tolerance changes were needed.
 - Candidate occurrence changes preserve the model-wide oxide. An edit of
   the final occurrence that changes extracted physical oxide must rebuild
   the ordered group; a local prepared artifact cannot change its siblings.
