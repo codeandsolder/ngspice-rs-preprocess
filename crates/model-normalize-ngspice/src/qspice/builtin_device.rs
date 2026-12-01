@@ -2,6 +2,7 @@
 use super::{Feature, reject};
 mod attributes;
 mod dac;
+mod logic;
 mod transformer;
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
@@ -9,6 +10,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe, R2rLadder};
+pub use logic::{
+    BoundGate, GateKind, GateLayout, GateOutput, GateParameter, GateRecipe, GateState, GateTiming,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 pub use transformer::{
     BoundTransformer, Magnetization, PREPARED_TRANSFORMER_MODEL, PhysicalTransformer, Saturation,

@@ -859,3 +859,142 @@ fn dac_measured_roles_and_lexical_occurrences() -> Result<()> {
     assert!(prepare_library(&root).is_err());
     Ok(())
 }
+
+#[test]
+fn gate_settled_terminal_states_and_defaults_match_reference() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::{GateOutput, GateState};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("gate.lib");
+    for line in include_str!("fixtures/qspice_logic/gate_dc.psv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = line.split('|').collect();
+        let [
+            selector,
+            positive,
+            negative,
+            inputs,
+            attributes,
+            gmin,
+            q_voltage,
+            bar_voltage,
+            idd,
+            iss,
+            iq,
+            ibar,
+        ] = fields.as_slice()
+        else {
+            bail!("invalid gate reference row");
+        };
+        let (positive, negative, gmin, q_voltage, bar_voltage) = (
+            positive.parse::<f64>()?,
+            negative.parse::<f64>()?,
+            gmin.parse::<f64>()?,
+            q_voltage.parse::<f64>()?,
+            bar_voltage.parse::<f64>()?,
+        );
+        let mut source = String::from("\u{feff}* source\n¥G dd ss q bar");
+        let mut samples = [f64::NAN; 5];
+        for (index, input) in inputs.split(',').enumerate() {
+            if input == "_" {
+                source.push_str(" ¥");
+            } else {
+                write!(source, " b{index}")?;
+                samples[index] = input.parse()?;
+            }
+        }
+        source.push_str(" ¥ ¥ ¥ ¥ ¥ ¥ ¥ ");
+        writeln!(source, "{selector} {attributes}")?;
+        fs::write(&root, source)?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected one gate");
+        };
+        let recipe = device.gate_recipe(&budget)?;
+        let bound = recipe.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let state = bound.settled_state(positive, negative, samples, true)?;
+        let mut top = 0.;
+        let mut bottom = 0.;
+        let mut outputs = [0.; 2];
+        for ((state, voltage), output) in [(state, q_voltage), (state.complement(), bar_voltage)]
+            .into_iter()
+            .zip(&mut outputs)
+        {
+            let [source, sink] = match state {
+                GateState::High => [bound.output.source_resistance.recip(), 0.],
+                GateState::Low => [0., bound.output.sink_resistance.recip()],
+                GateState::Disconnected => GateOutput::disconnected(gmin)?,
+            };
+            let source = (positive - voltage) * (source + bound.output.cap_positive * gmin);
+            let sink = (voltage - negative) * (sink + bound.output.cap_negative * gmin);
+            top -= source;
+            bottom += sink;
+            *output = source - sink;
+        }
+        for (actual, expected) in [top, bottom, outputs[0], outputs[1]]
+            .into_iter()
+            .zip([idd, iss, iq, ibar])
+        {
+            let expected = expected.parse::<f64>()?;
+            assert!(
+                (actual - expected).abs() <= 2e-15,
+                "{line}: {actual:.17e} != {expected:.17e}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gate_attributes_bind_per_occurrence_and_preserve_alias_precedence() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::{GateParameter, GateState};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("gate.lib");
+    fs::write(
+        &root,
+        "\u{feff}.subckt gate dd ss q bar a p=1k delay=1n\n¥G dd ss q bar a ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ AND RSRC=10 ROUT={p} RSINK=0 TD1={delay} TD2=-1n TRISE=2n TFALL=0 CAPVDD=-1n ZMULT=0 M=3 TEMP=85\n.ends gate\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected one gate");
+    };
+    let recipe = device.gate_recipe(&budget)?;
+    for (p, delay) in [(10., 1e-9), (1000., 5e-6), (-25., 0.)] {
+        let bound = recipe.resolve(
+            &mut |name: &str| match name {
+                "p" => Ok(p),
+                "delay" => Ok(delay),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        assert_eq!(bound.output.source_resistance, p);
+        assert_eq!(bound.output.sink_resistance, p);
+        assert_eq!(bound.output.impedance_multiplier, 1.);
+        assert_eq!(bound.output.cap_positive, 0.);
+        near(bound.timing.rise_delay, delay);
+        assert_eq!(bound.timing.fall_delay, 0.);
+        near(bound.timing.rise_time, 2e-9);
+        near(bound.timing.fall_time, 2e-9);
+        assert_eq!(bound.parameters[&GateParameter::Multiplicity], 3.);
+        assert_eq!(bound.parameters[&GateParameter::Temperature], 85.);
+        assert_eq!(
+            bound.settled_state(7., -2., [2.5, 0., 0., 0., 0.], false)?,
+            GateState::Low
+        );
+        assert_eq!(
+            bound.settled_state(7., -2., [2.500001, 0., 0., 0., 0.], false)?,
+            GateState::High
+        );
+    }
+    assert!(prepare_library(&root).is_err());
+    Ok(())
+}
