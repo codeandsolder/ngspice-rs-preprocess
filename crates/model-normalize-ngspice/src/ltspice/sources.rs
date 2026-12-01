@@ -1158,6 +1158,14 @@ pub(super) struct SourceRewrite {
     pub lowered_parameters: BTreeSet<Vec<u8>>,
 }
 
+fn statement_keyword(statement: &lexical::Statement) -> &[u8] {
+    statement
+        .text
+        .split(u8::is_ascii_whitespace)
+        .next()
+        .unwrap_or_default()
+}
+
 fn declared_trigger_macros(
     statements: &[lexical::Statement],
     budget: &WorkBudget,
@@ -1167,10 +1175,7 @@ fn declared_trigger_macros(
     for statement in statements {
         budget.charge(Resource::Statements, 1)?;
         let text = &statement.text;
-        let keyword = text
-            .split(u8::is_ascii_whitespace)
-            .next()
-            .unwrap_or_default();
+        let keyword = statement_keyword(statement);
         if keyword.eq_ignore_ascii_case(b".control") {
             control = true;
         } else if keyword.eq_ignore_ascii_case(b".endc") {
@@ -1212,11 +1217,7 @@ pub(super) fn rewrite(
     let mut control = false;
     for statement in statements {
         budget.charge(Resource::Statements, 1)?;
-        let first = statement
-            .text
-            .split(u8::is_ascii_whitespace)
-            .next()
-            .unwrap_or_default();
+        let first = statement_keyword(&statement);
         if first.eq_ignore_ascii_case(b".control") {
             control = true;
             continue;
