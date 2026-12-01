@@ -470,7 +470,7 @@ impl<'a, S: Scalar> Assembly<'a, S> {
         }
     }
 
-    fn record(&mut self, value: f64) {
+    const fn record(&mut self, value: f64) {
         self.point.static_terms[self.point.static_count] = value;
         self.point.static_count += 1;
     }

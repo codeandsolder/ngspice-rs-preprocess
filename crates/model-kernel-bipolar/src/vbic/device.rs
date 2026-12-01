@@ -169,7 +169,6 @@ pub(super) const MAX_RESIDUAL_TERMS: usize = 40;
 
 impl Layout {
     pub(super) fn visit_residual(self, mut visit: impl FnMut(Incidence)) {
-        let thermal = self.thermal_row();
         fn pair_terms(
             layout: Layout,
             pair: Pair,
@@ -189,6 +188,7 @@ impl Layout {
                 }
             }
         }
+        let thermal = self.thermal_row();
         for pair in [BEI, BEX, BEP, BCP] {
             pair_terms(self, pair, 1, true, &mut visit);
         }
@@ -521,41 +521,7 @@ impl Stamps<'_, '_> {
             StampKind::Current,
             &[source.diode.ibcj.amperes, -av.igc],
         );
-        let transport = source.phys.transport;
-        let net_branch = Contribution {
-            value: transport.net.value,
-            slopes: &[(BEI, transport.net.d_vbei), (BCI, transport.net.d_vbci)],
-            temperature: transport.net.d_temperature,
-        };
-        let net = if let Some(rows) = self.layout.phase_rows() {
-            self.phase(rows, x, transport, delay);
-            self.heat(
-                CEI,
-                &net_branch,
-                &[transport.forward.value, -transport.reverse.value],
-            );
-            self.branch(
-                CEI,
-                &Contribution {
-                    value: -transport.reverse.value,
-                    slopes: &[
-                        (BEI, -transport.reverse.d_vbei),
-                        (BCI, -transport.reverse.d_vbci),
-                    ],
-                    temperature: -transport.reverse.d_temperature,
-                },
-                StampKind::CurrentWithoutHeat,
-            );
-            self.scale.mul_add(-transport.reverse.value, x[rows[1]])
-        } else {
-            self.branch_components(
-                CEI,
-                &net_branch,
-                StampKind::Current,
-                &[transport.forward.value, -transport.reverse.value],
-            );
-            self.scale * transport.net.value
-        };
+        let net = self.transport(source.phys.transport, x, delay);
         let parasitic = source.phys.parasitic;
         self.branch(
             CCP,
@@ -604,6 +570,43 @@ impl Stamps<'_, '_> {
             );
         }
         net
+    }
+
+    fn transport(&mut self, transport: super::transport::Output, x: &[f64], delay: f64) -> f64 {
+        let net_branch = Contribution {
+            value: transport.net.value,
+            slopes: &[(BEI, transport.net.d_vbei), (BCI, transport.net.d_vbci)],
+            temperature: transport.net.d_temperature,
+        };
+        if let Some(rows) = self.layout.phase_rows() {
+            self.phase(rows, x, transport, delay);
+            self.heat(
+                CEI,
+                &net_branch,
+                &[transport.forward.value, -transport.reverse.value],
+            );
+            self.branch(
+                CEI,
+                &Contribution {
+                    value: -transport.reverse.value,
+                    slopes: &[
+                        (BEI, -transport.reverse.d_vbei),
+                        (BCI, -transport.reverse.d_vbci),
+                    ],
+                    temperature: -transport.reverse.d_temperature,
+                },
+                StampKind::CurrentWithoutHeat,
+            );
+            self.scale.mul_add(-transport.reverse.value, x[rows[1]])
+        } else {
+            self.branch_components(
+                CEI,
+                &net_branch,
+                StampKind::Current,
+                &[transport.forward.value, -transport.reverse.value],
+            );
+            self.scale * transport.net.value
+        }
     }
 
     fn storage(&mut self, charges: charge::Output) {

@@ -302,7 +302,7 @@ impl EquationOutput<'_> {
 }
 
 impl Point<'_> {
-    fn equations(&mut self) -> EquationOutput<'_> {
+    const fn equations(&mut self) -> EquationOutput<'_> {
         EquationOutput {
             current: self.current,
             conductance: self.conductance,
