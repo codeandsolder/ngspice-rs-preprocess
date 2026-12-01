@@ -973,7 +973,12 @@ fn normalize_selected(
     }
 }
 
-fn expanded_line_origins(
+/// Map physical output lines to their original input line after a lowering
+/// that inserts lines at known original positions. Insertions must be in
+/// input order, using one-based original line numbers.
+/// # Errors
+/// Exhausted work budget or invalid insertion positions.
+pub fn expanded_line_origins(
     input: &[u8],
     inserted_lines: &[usize],
     budget: &WorkBudget,
@@ -982,6 +987,12 @@ fn expanded_line_origins(
         return Ok(None);
     }
     let count = input.split_inclusive(|byte| *byte == b'\n').count();
+    ensure!(
+        inserted_lines.is_sorted()
+            && inserted_lines.first().is_some_and(|line| *line > 0)
+            && inserted_lines.last().is_some_and(|line| *line <= count),
+        "invalid source insertion positions"
+    );
     budget.charge(
         Resource::GeneratedNodes,
         count.saturating_add(inserted_lines.len()),

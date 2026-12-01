@@ -1,6 +1,8 @@
 mod classic_state;
 mod level17;
 use classic_state::{ClassicStateModel, classic_state_model, translate_classic_state_device};
+mod occurrence;
+pub use occurrence::DeviceEmission;
 mod passive_ic;
 mod poly;
 pub use level17::Level17Mos;
@@ -41,6 +43,8 @@ use std::fmt::Write as _;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WholeModelTranslation {
     pub bytes: Vec<u8>,
+    /// Native declarations grouped by their actual linked source device.
+    pub device_emissions: Vec<DeviceEmission>,
     pub primitives: Vec<TranslationKind>,
     pub required_code_models: Vec<CodeModelRuntime>,
     pub stripped_directives: usize,
@@ -4916,6 +4920,7 @@ struct DeckOutput {
     stripped_directives: usize,
     flattened_subcircuits: usize,
     pwl: PwlDeclarations,
+    device_capture: Option<occurrence::Capture>,
 }
 
 fn emit_deck_statement(
@@ -4930,6 +4935,9 @@ fn emit_deck_statement(
     let start = output.text.len();
     let previous = output.primitives.len();
     emit_deck_statement_inner(statement, models, output, scope)?;
+    if let Some(capture) = &mut output.device_capture {
+        capture.record(statement, scope, start..output.text.len(), budget)?;
+    }
     budget.charge(Resource::EmittedBytes, output.text.len() - start)?;
     budget.charge(Resource::GeneratedNodes, output.primitives.len() - previous)
 }
@@ -5323,6 +5331,7 @@ pub fn translate_simplis_deck_with_budget(
         items.into_iter().next().context("missing deck")?,
         &scope,
         "deck.cir",
+        false,
         budget,
     )
 }
@@ -5360,10 +5369,15 @@ pub fn translate_simplis_linked_netlist(
             .iter()
             .map(|library| library.filename.as_str()),
     );
-    let mut translated = items
-        .into_iter()
-        .zip(filenames)
-        .map(|(items, filename)| translate_deck_items(items, &scope, filename, budget));
+    let mut translated = items.into_iter().zip(filenames).map(|(items, filename)| {
+        translate_deck_items(
+            items,
+            &scope,
+            filename,
+            linked.root_program_id.is_some(),
+            budget,
+        )
+    });
     let root = translated.next().context("missing linked root")??;
     let libraries = translated
         .map(|result| include_safe(result?))
@@ -5375,6 +5389,7 @@ fn translate_deck_items(
     mut items: Vec<Item>,
     scope: &level17::Scope<'_>,
     filename: &str,
+    capture_devices: bool,
     budget: &WorkBudget,
 ) -> Result<WholeModelTranslation> {
     reject_experimental_models(&items)?;
@@ -5386,6 +5401,7 @@ fn translate_deck_items(
         primitives: Vec::new(),
         stripped_directives: 0,
         flattened_subcircuits: 0,
+        device_capture: capture_devices.then(occurrence::Capture::default),
         pwl: PwlDeclarations {
             artifact: filename.to_owned(),
             values: Vec::new(),
@@ -5410,6 +5426,7 @@ fn translate_deck_items(
             }
         }
     }
+    let mut inserted_prefix = 0;
     let required_code_models = if output
         .primitives
         .iter()
@@ -5420,6 +5437,7 @@ fn translate_deck_items(
         let banner = "* Requires ngspice_preprocess_logic.cm loaded before parsing\n";
         budget.charge(Resource::EmittedBytes, banner.len())?;
         output.text.insert_str(0, banner);
+        inserted_prefix = banner.len();
         vec![CodeModelRuntime::Logic]
     } else {
         Vec::new()
@@ -5427,7 +5445,7 @@ fn translate_deck_items(
     budget.charge(Resource::EmittedBytes, 5)?;
     output.text.push_str(".end\n");
     reject_residual_simplis(&output.text)?;
-    let bytes = match model_normalize_ngspice::controlled_transfer::lower_sources(
+    let lowered = model_normalize_ngspice::controlled_transfer::lower_sources(
         output.text.as_bytes(),
         |line| {
             Ok((
@@ -5436,10 +5454,17 @@ fn translate_deck_items(
             ))
         },
         budget,
-    )? {
-        Some(lowered) => lowered.bytes,
-        None => output.text.into_bytes(),
+    )?;
+    let device_emissions = if let Some(capture) = output.device_capture {
+        let original = output.text.as_bytes();
+        let (emitted, inserted_lines) = lowered.as_ref().map_or((original, &[][..]), |value| {
+            (value.bytes.as_slice(), value.inserted_lines.as_slice())
+        });
+        capture.finish(original, emitted, inserted_lines, inserted_prefix, budget)?
+    } else {
+        Vec::new()
     };
+    let bytes = lowered.map_or_else(|| output.text.into_bytes(), |value| value.bytes);
     model_normalize_ngspice::pwl_resistor::validate_artifact(
         &output.pwl.values,
         filename,
@@ -5448,6 +5473,7 @@ fn translate_deck_items(
     )?;
     Ok(WholeModelTranslation {
         bytes,
+        device_emissions,
         primitives: output.primitives,
         required_code_models,
         stripped_directives: output.stripped_directives,
