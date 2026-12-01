@@ -3,16 +3,23 @@
 
 use super::{
     HiSim2BodyBiasRegion, HiSim2ChannelInput, HiSim2ChannelSolution, HiSim2ConfinedBodyBias,
-    HiSim2EnhancementChannel, HiSim2Geometry, HiSim2ImpactIonization, HiSim2IntrinsicChannelPoint,
-    HiSim2Junction, HiSim2JunctionDifferential, HiSim2Leakage, HiSim2Orientation,
+    HiSim2CoordinateDifferential, HiSim2EnhancementChannel, HiSim2Geometry, HiSim2ImpactIonization,
+    HiSim2IntrinsicChannelPoint, HiSim2Junction, HiSim2JunctionDifferential, HiSim2Leakage,
+    HiSim2NqsSample, HiSim2Orientation,
     additional_charge::{AdditionalCharge, LocalAdditional},
     channel_solution::current_slope,
     electrostatic::{BiasSeed, compose, jet},
+    nqs::{NqsLocal, NqsPreparation},
     terminal_charge::integrate_intrinsic,
 };
 use crate::{ModelError, MosPolarity, bsim3_common::terminal::branch, differential::Jet};
 
 type D = Jet<f64, 3>;
+type NqsPhysical = (
+    [HiSim2CoordinateDifferential<6>; 2],
+    [HiSim2CoordinateDifferential<6>; 2],
+    HiSim2CoordinateDifferential<6>,
+);
 const DRAIN: usize = 0;
 const GATE: usize = 1;
 const SOURCE: usize = 2;
@@ -73,6 +80,7 @@ pub struct HiSim2EnhancementCore {
     pub(super) junctions: [HiSim2Junction; 2],
     pub(super) scale: TerminalScale,
     pub(super) additional_charge: AdditionalCharge,
+    pub(super) nqs: Option<NqsPreparation>,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +175,7 @@ struct LocalFields {
     inversion_charge: D,
     drain_charge: D,
     additional: LocalAdditional,
+    nqs: Option<NqsLocal>,
 }
 
 impl LocalFields {
@@ -183,6 +192,13 @@ impl LocalFields {
             bulk_charge: map.map(self.bulk_charge, direction.bulk_charge),
             inversion_charge: map.map(self.inversion_charge, direction.inversion_charge),
             drain_charge: map.map(self.drain_charge, direction.drain_charge),
+            nqs: self
+                .nqs
+                .zip(direction.nqs)
+                .map(|(local, direction)| NqsLocal {
+                    delay: std::array::from_fn(|i| map.map(local.delay[i], direction.delay[i])),
+                    fraction: map.map(local.fraction, direction.fraction),
+                }),
             additional: LocalAdditional {
                 gate_overlap: std::array::from_fn(|i| {
                     map.map(
@@ -211,6 +227,10 @@ impl LocalFields {
             bulk_charge: extrapolate(self.bulk_charge, delta, false),
             inversion_charge: extrapolate(self.inversion_charge, delta, true),
             drain_charge: extrapolate(self.drain_charge, delta, true),
+            nqs: self.nqs.map(|local| NqsLocal {
+                fraction: extrapolate(local.fraction, delta, true),
+                delay: local.delay.map(|delay| extrapolate(delay, delta, true)),
+            }),
             additional: LocalAdditional {
                 gate_overlap: self
                     .additional
@@ -286,7 +306,7 @@ impl Assembler {
         );
     }
 
-    fn channel(&mut self, current: D, fields: &LocalFields) {
+    fn channel(&mut self, current: D, fields: &LocalFields, intrinsic_charge: bool) {
         let Orientation { high, low, .. } = self.orientation;
         self.current(high, low, current);
         self.current(high, BULK, fields.substrate + fields.drain_body);
@@ -294,9 +314,11 @@ impl Assembler {
         self.current(GATE, high, fields.channel_gate * 0.5 - fields.drain_gate);
         self.current(GATE, low, fields.channel_gate * 0.5 - fields.source_gate);
         self.current(GATE, BULK, -fields.body_gate);
-        self.charge(BULK, GATE, fields.bulk_charge);
-        self.charge(high, GATE, fields.drain_charge);
-        self.charge(low, GATE, fields.inversion_charge - fields.drain_charge);
+        if intrinsic_charge {
+            self.charge(BULK, GATE, fields.bulk_charge);
+            self.charge(high, GATE, fields.drain_charge);
+            self.charge(low, GATE, fields.inversion_charge - fields.drain_charge);
+        }
     }
 
     fn additional(&mut self, local: &LocalAdditional, doped: [[D; 2]; 2], partition: f64) {
@@ -376,6 +398,7 @@ impl HiSim2EnhancementCore {
             inversion_charge: jet(charges.inversion),
             drain_charge: jet(charges.drain),
             additional: self.additional_charge.local(bias, point, orientation, seed),
+            nqs: self.nqs.map(|nqs| nqs.local(bias[0], point, seed)),
         })
     }
 
@@ -446,6 +469,32 @@ impl HiSim2EnhancementCore {
     /// Nonfinite voltage, invalid gmin, nonphysical constitutive state or
     /// failure of the intrinsic series/electrostatic solve.
     pub fn evaluate(&self, voltage: [f64; 6], gmin: f64) -> Result<HiSim2CorePoint, ModelError> {
+        self.sample(voltage, gmin, false).map(|(point, _)| point)
+    }
+
+    /// Evaluate the physical instantaneous terminal storage and NQS coefficients.
+    /// Both charge states are independent of the integration method.
+    ///
+    /// # Errors
+    /// NQS disabled, invalid voltage or failure of the constitutive solve.
+    pub fn nqs_sample(&self, voltage: [f64; 6], gmin: f64) -> Result<HiSim2NqsSample, ModelError> {
+        let (instantaneous, nqs) = self.sample(voltage, gmin, true)?;
+        let (equilibrium, delay, drain_fraction) =
+            nqs.ok_or(ModelError::InvalidPhysicalParameter("HiSIM2 NQS disabled"))?;
+        Ok(HiSim2NqsSample {
+            instantaneous,
+            equilibrium,
+            delay,
+            drain_fraction,
+        })
+    }
+
+    fn sample(
+        &self,
+        voltage: [f64; 6],
+        gmin: f64,
+        dynamic: bool,
+    ) -> Result<(HiSim2CorePoint, Option<NqsPhysical>), ModelError> {
         if !voltage.into_iter().all(f64::is_finite) {
             return Err(ModelError::InvalidPhysicalParameter("HiSIM2 core voltage"));
         }
@@ -460,7 +509,7 @@ impl HiSim2EnhancementCore {
         let gate = sign * (voltage[GATE] - low);
         let (current, fields) = self.evaluate_channel(body, drain, gate, orientation.mode)?;
         let mut assembly = Assembler::new(orientation, self.scale, body.region);
-        assembly.channel(current, &fields);
+        assembly.channel(current, &fields, !dynamic);
         assembly.additional(
             &fields.additional,
             self.additional_charge
@@ -486,6 +535,24 @@ impl HiSim2EnhancementCore {
         {
             return Err(ModelError::InvalidPhysicalParameter("HiSIM2 core residual"));
         }
-        Ok(point)
+        let nqs = fields.nqs.map(|local| {
+            let scalar = |field: D, factor: f64| HiSim2CoordinateDifferential {
+                value: field.value * factor,
+                partials: orientation.gradient(field.gradient, factor * sign),
+            };
+            let equilibrium = [fields.inversion_charge, fields.bulk_charge]
+                .map(|field| scalar(field, sign * self.scale.multiplier));
+            let delay = local.delay.map(|field| scalar(field, 1.));
+            let fraction = scalar(
+                if orientation.mode == HiSim2Orientation::Normal {
+                    local.fraction
+                } else {
+                    D::constant(1.) - local.fraction
+                },
+                1.,
+            );
+            (equilibrium, delay, fraction)
+        });
+        Ok((point, nqs))
     }
 }

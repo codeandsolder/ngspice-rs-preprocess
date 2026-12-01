@@ -14,6 +14,7 @@ use super::{
     integer,
     junction::{HiSim2Junction, prepare_junctions},
     leakage::{AuxiliaryCurrents, HiSim2Leakage, prepare_auxiliary_currents},
+    nqs::{NqsPreparation, prepare_nqs},
     poisson::{HiSim2ChannelPoisson, prepare_poisson},
     post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
@@ -84,6 +85,7 @@ pub struct PreparedHiSim2Instance {
     auxiliary_currents: AuxiliaryCurrents,
     terminal_scale: TerminalScale,
     additional_charge: AdditionalCharge,
+    nqs: Option<NqsPreparation>,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -237,6 +239,7 @@ impl PreparedHiSim2Instance {
             junctions: self.junctions,
             scale: self.terminal_scale,
             additional_charge: self.additional_charge,
+            nqs: self.nqs,
         })
     }
 
@@ -704,6 +707,7 @@ pub fn prepare_hisim2_instance(
         threshold.flatband(),
     )?;
     Ok(PreparedHiSim2Instance {
+        nqs: prepare_nqs(model.parameters())?,
         additional_charge: prepare_additional_charge(
             model,
             &binned,

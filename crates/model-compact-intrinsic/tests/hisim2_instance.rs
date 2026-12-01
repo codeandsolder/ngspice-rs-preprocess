@@ -2757,3 +2757,234 @@ fn additional_terminal_charge_jacobians() -> TestResult {
     assert_eq!(failures, 0);
     Ok(())
 }
+
+const NQS_FIXTURES: [&str; 6] = [
+    include_str!("fixtures/hisim2/nqs_default.txt"),
+    include_str!("fixtures/hisim2/nqs_pmos.txt"),
+    include_str!("fixtures/hisim2/nqs_implicit.txt"),
+    include_str!("fixtures/hisim2/nqs_quantum.txt"),
+    include_str!("fixtures/hisim2/nqs_zero.txt"),
+    include_str!("fixtures/hisim2/nqs_zero_diffusion.txt"),
+];
+
+#[test]
+fn native_hisim2_nqs_relaxation() -> TestResult {
+    use model_compact_intrinsic::HISIM2_NQS_STATE_SCALE as SCALE;
+    let mut count = 0;
+    let mut failures = 0;
+    let mut worst = 0_f64;
+    for (card, fixture) in NQS_FIXTURES.into_iter().enumerate() {
+        let (instance, rows) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        let mut bad = Vec::new();
+        for row in rows.lines() {
+            let v = row
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 35);
+            let voltages: [f64; 6] = v[..6].try_into()?;
+            let dt = v[6];
+            let previous: [f64; 2] = v[7..9].try_into()?;
+            let sample = core.nqs_sample(voltages, 1e-12)?;
+            let equilibrium = sample.equilibrium.map(|q| q.value);
+            let delay = sample.delay.map(|q| q.value);
+            let charges: [f64; 2] = std::array::from_fn(|i| {
+                if dt == 0. || delay[i] == 0. {
+                    equilibrium[i]
+                } else {
+                    previous[i] + (equilibrium[i] - previous[i]) * (dt / (dt + delay[i]))
+                }
+            });
+            let rates = if dt == 0. {
+                [0.; 2]
+            } else {
+                std::array::from_fn(|i| (previous[i] - charges[i]) / dt)
+            };
+            let state = [charges[0] / SCALE, charges[1] / SCALE, rates[0], rates[1]];
+            let point = sample.evaluate(state)?;
+            for i in 0..2 {
+                let residual = point.current[i + 6];
+                let storage = point.charge[i + 6];
+                if dt > 0. {
+                    let rate = (storage - previous[i]) / dt;
+                    assert!(
+                        (residual + rate).abs()
+                            <= 2e-10 * (residual.abs() + rate.abs())
+                                + 64. * f64::EPSILON * (storage.abs() + previous[i].abs()) / dt
+                    );
+                }
+                let algebraic = point.current[i + 8];
+                let roundoff = 64.
+                    * f64::EPSILON
+                    * (storage.abs() + equilibrium[i].abs() + delay[i] * rates[i].abs())
+                    / SCALE;
+                let cancellation = if dt > 0. {
+                    64. * f64::EPSILON * delay[i] / dt * (storage.abs() + previous[i].abs()) / SCALE
+                } else {
+                    0.
+                };
+                assert!(algebraic.abs() <= roundoff + cancellation + 1e-28);
+            }
+            let actual = [
+                delay[0],
+                delay[1],
+                sample.drain_fraction.value,
+                equilibrium[0],
+                equilibrium[1],
+                state[0] * SCALE,
+                state[1] * SCALE,
+                point.charge[0],
+                point.charge[1],
+                point.charge[2],
+                point.charge[3],
+                point.charge[4],
+                point.charge[5],
+            ];
+            for (index, (a, b)) in actual.into_iter().zip(&v[9..22]).enumerate() {
+                let error = (a - b).abs();
+                let floor = if index < 2 {
+                    1e-49
+                } else if index == 2 {
+                    1e-14
+                } else {
+                    1e-28
+                };
+                let scaled = error / (a.abs().max(b.abs()) + floor);
+                worst = worst.max(scaled);
+                if error > 2e-7 * a.abs().max(b.abs()) + floor {
+                    failures += 1;
+                    bad.push((scaled, index, a, *b, row));
+                }
+                count += 1;
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "NQS card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(5)]
+        );
+    }
+    println!("{count} NQS native comparisons; maximum scaled error {worst:e}");
+    assert_eq!(failures, 0);
+    Ok(())
+}
+
+#[test]
+fn hisim2_nqs_external_and_state_jacobians() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    let mut count = 0;
+    let mut max_error = 0_f64;
+    let mut failures = 0;
+    for (card, fixture) in NQS_FIXTURES.into_iter().enumerate() {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        let sign: f64 = if fixture.contains("m pmos 1\n") {
+            -1.
+        } else {
+            1.
+        };
+        let mut bad = Vec::new();
+        for direction in [-1., 1.] {
+            for [body, drain, gate] in [
+                [-0.6, 0.07, -0.6],
+                [-0.3, 0.5, 1.7],
+                [0., 0.4, 1.],
+                [0.39, 1.5, 2.5],
+                [0.42, 0.02, 1.2],
+                [0.55, 0.06, 1.5],
+                [0.72, 0.05, 1.8],
+                [1.3, 0.5, 2.],
+                [-0.8, 2., -2.],
+            ] {
+                let vds = direction * drain;
+                let vgs = if direction > 0. { gate } else { gate - drain };
+                let vbs = if direction > 0. { body } else { body - drain };
+                let voltage = [vds, vgs, 0., vbs, vds - 0.2, -0.1].map(|v| sign.mul_add(v, 0.37));
+                let sample = core.nqs_sample(voltage, 1e-12)?;
+                let eq = sample.equilibrium_state();
+                let dc = sample.evaluate(eq)?;
+                let qs = core.evaluate(voltage, 1e-12)?;
+                assert_ne!(dc.body_region, HiSim2BodyBiasRegion::ReverseExtrapolation);
+                for (a, b) in dc.charge[..6].iter().zip(qs.charge) {
+                    assert!((a - b).abs() <= 16. * f64::EPSILON * a.abs().max(b.abs()) + 1e-28);
+                }
+                let state = [
+                    eq[0] - sign * 2e-6,
+                    eq[1] + sign * 3e-6,
+                    sign * 2e-4,
+                    -sign * 3e-4,
+                ];
+                let point = sample.evaluate(state)?;
+                let values: [f64; 10] =
+                    std::array::from_fn(|i| if i < 6 { voltage[i] } else { state[i - 6] });
+                for (residual, matrix) in [
+                    (&point.current, &point.conductance),
+                    (&point.charge, &point.capacitance),
+                ] {
+                    let scale = residual[..6].iter().map(|v| v.abs()).sum::<f64>();
+                    assert!(residual[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+                    for col in 0..10 {
+                        let scale = matrix[..6].iter().map(|row| row[col].abs()).sum::<f64>();
+                        assert!(
+                            matrix[..6].iter().map(|row| row[col]).sum::<f64>().abs()
+                                <= 16. * f64::EPSILON * scale
+                        );
+                    }
+                    for row in matrix {
+                        let scale = row[..6].iter().map(|v| v.abs()).sum::<f64>();
+                        assert!(row[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+                    }
+                }
+                let evaluate = |x: [f64; 10]| {
+                    core.nqs_sample(x[..6].try_into().unwrap(), 1e-12)?
+                        .evaluate(x[6..].try_into().unwrap())
+                };
+                for col in 0..10 {
+                    let step = 1e-7 * values[col].abs().max(if col < 6 { 0.1 } else { 1e-5 });
+                    let mut high = values;
+                    let mut low = values;
+                    high[col] += step;
+                    low[col] -= step;
+                    let hi = evaluate(high)?;
+                    let lo = evaluate(low)?;
+                    for (kind, (v, m, h, l)) in [
+                        (point.current, point.conductance, hi.current, lo.current),
+                        (point.charge, point.capacitance, hi.charge, lo.charge),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        for i in 0..10 {
+                            let fd = (h[i] - l[i]) / (2. * step);
+                            let scale = m[i][col]
+                                .abs()
+                                .max(
+                                    v[i].abs()
+                                        / values[col].abs().max(if col < 6 { 0.1 } else { 1e-5 }),
+                                )
+                                .max(1e-280);
+                            let error = (fd - m[i][col]).abs() / scale;
+                            max_error = max_error.max(error);
+                            if error > 5e-5 {
+                                failures += 1;
+                                bad.push((error, kind, i, col, values, fd, m[i][col]));
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "NQS derivatives card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(4)]
+        );
+    }
+    println!("{count} NQS voltage/state derivative checks; maximum scaled error {max_error:e}");
+    assert_eq!(failures, 0);
+    Ok(())
+}

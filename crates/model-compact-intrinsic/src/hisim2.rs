@@ -3,10 +3,12 @@
 
 mod additional_charge;
 mod bias;
+mod nqs;
 mod overlap;
 pub use bias::{
     HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ConfinedBodyBias, HiSim2SymmetryAddition,
 };
+pub use nqs::{HISIM2_NQS_STATE_SCALE, HiSim2NqsPoint, HiSim2NqsSample};
 mod channel;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
