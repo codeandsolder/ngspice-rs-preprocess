@@ -87,10 +87,10 @@ impl RailDivider {
         if fraction == 0. {
             return RailConductances::new(0., self.sink.recip());
         }
-        if fraction == 1. {
+        let complement = 1. - fraction;
+        if complement == 0. {
             return RailConductances::new(self.source.recip(), 0.);
         }
-        let complement = 1. - fraction;
         let product = (4. * fraction) * complement;
         let difference = fraction.mul_add(2., -1.);
         let multiplier = self
