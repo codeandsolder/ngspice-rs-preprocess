@@ -5,7 +5,7 @@
 /// Normalizing each factor by a power of two preserves its significand,
 /// even for subnormals. The final rounding to subnormal range occurs only
 /// after all exponents have been combined.
-pub(super) fn ratio(numerators: &[f64], denominators: &[f64]) -> f64 {
+pub fn ratio(numerators: &[f64], denominators: &[f64]) -> f64 {
     if numerators.contains(&0.) {
         let negative = numerators
             .iter()

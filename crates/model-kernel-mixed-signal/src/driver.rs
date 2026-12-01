@@ -265,7 +265,7 @@ impl ComplementaryDriver {
     /// rail. The sink branch uses the negative of command.
     ///
     /// The nonlinear evaluator has no alternate tangent argument.
-    /// Use [Self::small_signal] explicitly for an analysis-specific tangent.
+    /// Use [`Self::small_signal`] explicitly for an analysis-specific tangent.
     /// # Errors
     /// Nonfinite input or unrepresentable response.
     pub fn evaluate(

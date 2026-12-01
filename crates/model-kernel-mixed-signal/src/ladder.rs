@@ -1,5 +1,5 @@
 //! Binary resistive ladder material and physical thermal covariance.
-use super::require;
+use super::{require, scaled};
 use model_kernel_api::Result;
 
 /// Exact three-terminal reduction of a terminated binary R-2R ladder.
@@ -110,23 +110,71 @@ impl R2rLadder {
             return_output: if high_termination { 0. } else { unit },
             reference_return: 0.,
         };
-        for _ in 1..width {
-            visit(network.series_and_shunt(unit, off_conductance)?, unit);
+        let mut stage = 1;
+        while stage <= width {
+            let series = if stage == width {
+                isolation_conductance
+            } else {
+                unit
+            };
+            if let Some(weights) =
+                Elimination::new(network.reference_output, network.return_output, series)?
+            {
+                network = network.eliminate_star(weights, off_conductance)?;
+                visit(weights, series);
+                stage += 1;
+            } else {
+                // A zero scalar pivot in a signed chain need not mean that
+                // the internal matrix is singular. Its adjacent 2x2 block
+                // has determinant -series² whenever series is nonzero.
+                require(
+                    stage < width && series != 0.,
+                    "singular disconnected R-2R network",
+                )?;
+                let next = if stage + 1 == width {
+                    isolation_conductance
+                } else {
+                    unit
+                };
+                network = network.eliminate_zero_pivot(series, next, off_conductance)?;
+                // Passive thermal reductions cannot encounter this branch.
+                stage += 2;
+            }
         }
-        visit(
-            network.series_and_shunt(isolation_conductance, off_conductance)?,
-            isolation_conductance,
-        );
         Ok(network)
     }
 
-    fn series_and_shunt(&mut self, series: f64, shunt: f64) -> Result<Elimination> {
+    fn eliminate_star(self, weights: Elimination, shunt: f64) -> Result<Self> {
         let a = self.reference_output;
         let b = self.return_output;
-        let weights = Elimination::new(a, b, series)?;
-        self.reference_return = weights.product_add(a, b, self.reference_return);
-        self.reference_output = weights.product_add(a, series, 0.);
-        self.return_output = weights.product_add(b, series, shunt);
+        Self {
+            reference_return: weights.product_add(a, b, self.reference_return),
+            reference_output: weights.product_add(a, weights.series, 0.),
+            return_output: weights.product_add(b, weights.series, shunt),
+        }
+        .validate_reduction()
+    }
+
+    fn eliminate_zero_pivot(self, series: f64, next: f64, shunt: f64) -> Result<Self> {
+        // Eliminate two adjacent nodes using the inverse of
+        // [0, -s; -s, s + t + r]. Its determinant is -s²; using the
+        // identity a + b + s = 0 avoids forming that square or determinant.
+        let a = self.reference_output;
+        let b = self.return_output;
+        let magnitude = series.abs();
+        let sign = series.signum();
+        let ab_over_s = scaled::ratio(&[a, b, sign], &[magnitude]);
+        let ab_r_over_s2 = scaled::ratio(&[a, b, next], &[magnitude, magnitude]);
+        let aa_t_over_s2 = scaled::ratio(&[a, a, shunt], &[magnitude, magnitude]);
+        Self {
+            reference_output: scaled::ratio(&[-a, next, sign], &[magnitude]),
+            return_output: shunt - scaled::ratio(&[b, next, sign], &[magnitude]),
+            reference_return: ((self.reference_return - ab_over_s) - ab_r_over_s2) + aa_t_over_s2,
+        }
+        .validate_reduction()
+    }
+
+    fn validate_reduction(self) -> Result<Self> {
         require(
             [
                 self.reference_return,
@@ -137,7 +185,7 @@ impl R2rLadder {
             .all(|v| v.is_finite()),
             "nonrepresentable disconnected R-2R stage",
         )?;
-        Ok(weights)
+        Ok(self)
     }
     /// Equilibrium thermal covariance when every reduced conductance is
     /// dissipative at the same temperature. Multiply by 4*k*T for PSD.
@@ -268,9 +316,9 @@ impl Elimination {
         denominator: 1.,
     };
 
-    fn new(reference: f64, return_path: f64, series: f64) -> Result<Self> {
+    fn new(reference: f64, return_path: f64, series: f64) -> Result<Option<Self>> {
         if reference == 0. && return_path == 0. && series == 0. {
-            return Ok(Self::ZERO);
+            return Ok(Some(Self::ZERO));
         }
         // In the signed material domain, combine the largest opposing
         // arms before the small remaining arm. Dividing every arm by a
@@ -293,16 +341,19 @@ impl Elimination {
             (scale, first / scale + second / scale + third / scale)
         };
         require(
-            denominator.is_finite() && denominator != 0.,
-            "singular disconnected R-2R stage",
+            denominator.is_finite(),
+            "nonrepresentable disconnected R-2R denominator",
         )?;
-        Ok(Self {
+        if denominator == 0. {
+            return Ok(None);
+        }
+        Ok(Some(Self {
             reference,
             return_path,
             series,
             scale,
             denominator,
-        })
+        }))
     }
 
     /// x*y / sum + offset. Divide the larger factor first to retain small

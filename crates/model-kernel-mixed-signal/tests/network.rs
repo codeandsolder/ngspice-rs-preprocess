@@ -11,9 +11,13 @@ struct Resistor {
 
 fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
     let count = rhs.len();
-    // The test networks have one sign of physical conductance, so all
-    // grounded pivots are nonzero without row exchanges.
+    // Row pivoting independently handles indefinite signed networks.
     for row in 0..count {
+        let best = (row..count)
+            .max_by(|&a, &b| matrix[a][row].abs().total_cmp(&matrix[b][row].abs()))
+            .unwrap();
+        matrix.swap(row, best);
+        rhs.swap(row, best);
         let pivot = matrix[row][row];
         assert!(pivot != 0.);
         for next in row + 1..count {
@@ -114,13 +118,13 @@ fn terminal_solution(
     (currents, power)
 }
 
-fn explicit_noise(
+fn disconnected_network(
     width: usize,
     high: bool,
     unit: f64,
     shunt: f64,
     isolation: f64,
-) -> TerminalNoise {
+) -> Vec<Resistor> {
     let reference = width;
     let ret = width + 1;
     let output = width + 2;
@@ -160,6 +164,19 @@ fn explicit_noise(
             thermal: false,
         },
     ]);
+    resistors
+}
+
+fn explicit_noise(
+    width: usize,
+    high: bool,
+    unit: f64,
+    shunt: f64,
+    isolation: f64,
+) -> TerminalNoise {
+    let reference = width;
+    let output = width + 2;
+    let resistors = disconnected_network(width, high, unit, shunt, isolation);
     let matrix = grounded_matrix(&resistors, width);
     let mut result = TerminalNoise {
         reference: 0.,
@@ -326,4 +343,29 @@ fn signed_finite_switches_are_deterministic_not_thermal() {
     assert_eq!(reduced.reference_return, 0.);
     assert_eq!(reduced.return_output, -0.125);
     assert!(R2rLadder::disconnected_with_thermal_noise(1, true, 1., -0.125, -0.25).is_err());
+}
+
+#[test]
+fn signed_chain_eliminates_zero_scalar_pivots() {
+    for width in [3_u32, 4, 5, 6, 8, 12] {
+        for high in [false, true] {
+            let ladder = R2rLadder::disconnected(width, high, -1., 1.5, 0.25).unwrap();
+            let width = usize::try_from(width).unwrap();
+            let resistors = disconnected_network(width, high, -1., 1.5, 0.25);
+            for terminals in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., -2., 4.]] {
+                let [r, s, o] = terminals;
+                let (currents, power) = terminal_solution(&resistors, width, terminals);
+                let ro = ladder.reference_output * (r - o);
+                let so = ladder.return_output * (s - o);
+                let rs = ladder.reference_return * (r - s);
+                for (actual, expected) in [ro + rs, so - rs, -ro - so].into_iter().zip(currents) {
+                    assert!(
+                        (actual - expected).abs() <= 1e-12,
+                        "{width}, {high}: {actual} != {expected}"
+                    );
+                }
+                assert!((ro * (r - o) + so * (s - o) + rs * (r - s) - power).abs() <= 1e-11);
+            }
+        }
+    }
 }
