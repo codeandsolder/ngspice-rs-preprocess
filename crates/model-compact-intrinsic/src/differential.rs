@@ -1,4 +1,4 @@
-//! Stack-only forward differentiation of a three-coordinate constitutive law.
+//! Stack-only forward differentiation of a fixed-coordinate constitutive law.
 //!
 //! The coefficient type owns time-series arithmetic. Differentiating a law
 //! with `Series` values yields the normalized physical Jacobian series, not
@@ -11,12 +11,12 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub struct Jet<S = f64> {
+pub struct Jet<S = f64, const N: usize = 3> {
     pub value: S,
-    pub gradient: [S; 3],
+    pub gradient: [S; N],
 }
 
-impl<S: Scalar> Jet<S> {
+impl<S: Scalar, const N: usize> Jet<S, N> {
     pub fn constant(value: f64) -> Self {
         Self::constant_value(S::constant(value))
     }
@@ -24,7 +24,7 @@ impl<S: Scalar> Jet<S> {
     pub fn constant_value(value: S) -> Self {
         Self {
             value,
-            gradient: [S::constant(0.); 3],
+            gradient: [S::constant(0.); N],
         }
     }
 
@@ -55,6 +55,18 @@ impl<S: Scalar> Jet<S> {
 
     pub fn exp_m1(self) -> Self {
         self.unary(self.value.exp_m1(), self.value.exp())
+    }
+
+    pub fn ln(self) -> Self {
+        self.unary(self.value.ln(), self.value.recip())
+    }
+
+    pub fn powf(self, exponent: f64) -> Self {
+        if exponent == 0. {
+            return Self::constant(1.);
+        }
+        let value = self.value.powf(exponent);
+        self.unary(value, self.value.powf(exponent - 1.).scale(exponent))
     }
 
     pub fn ln_1p(self) -> Self {
@@ -109,13 +121,13 @@ impl<S: Scalar> Jet<S> {
     }
 }
 
-impl<S: Scalar> From<f64> for Jet<S> {
+impl<S: Scalar, const N: usize> From<f64> for Jet<S, N> {
     fn from(value: f64) -> Self {
         Self::constant(value)
     }
 }
 
-impl<S: Scalar, T: Into<Self>> Add<T> for Jet<S> {
+impl<S: Scalar, const N: usize, T: Into<Self>> Add<T> for Jet<S, N> {
     type Output = Self;
     fn add(self, rhs: T) -> Self {
         let rhs = rhs.into();
@@ -128,7 +140,7 @@ impl<S: Scalar, T: Into<Self>> Add<T> for Jet<S> {
     }
 }
 
-impl<S: Scalar, T: Into<Self>> Sub<T> for Jet<S> {
+impl<S: Scalar, const N: usize, T: Into<Self>> Sub<T> for Jet<S, N> {
     type Output = Self;
     fn sub(self, rhs: T) -> Self {
         let rhs = rhs.into();
@@ -141,7 +153,7 @@ impl<S: Scalar, T: Into<Self>> Sub<T> for Jet<S> {
     }
 }
 
-impl<S: Scalar, T: Into<Self>> Mul<T> for Jet<S> {
+impl<S: Scalar, const N: usize, T: Into<Self>> Mul<T> for Jet<S, N> {
     type Output = Self;
     fn mul(self, rhs: T) -> Self {
         let rhs = rhs.into();
@@ -149,7 +161,7 @@ impl<S: Scalar, T: Into<Self>> Mul<T> for Jet<S> {
     }
 }
 
-impl<S: Scalar, T: Into<Self>> Div<T> for Jet<S> {
+impl<S: Scalar, const N: usize, T: Into<Self>> Div<T> for Jet<S, N> {
     type Output = Self;
     fn div(self, rhs: T) -> Self {
         let rhs = rhs.into();
@@ -162,7 +174,7 @@ impl<S: Scalar, T: Into<Self>> Div<T> for Jet<S> {
     }
 }
 
-impl<S: Scalar> Neg for Jet<S> {
+impl<S: Scalar, const N: usize> Neg for Jet<S, N> {
     type Output = Self;
     fn neg(self) -> Self {
         self.unary(-self.value, S::constant(-1.))
