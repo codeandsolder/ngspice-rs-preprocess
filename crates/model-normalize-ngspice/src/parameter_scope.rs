@@ -298,7 +298,7 @@ fn parse_function(
 
 impl ModelLibrary {
     /// Whether a normalized node name denotes a circuit-wide electrical net.
-    #[must_use]
+    #[must_use = "node scope determines electrical identity"]
     pub fn is_global_node(&self, name: &str) -> bool {
         name == "0" || self.globals.contains(&name.to_ascii_lowercase())
     }

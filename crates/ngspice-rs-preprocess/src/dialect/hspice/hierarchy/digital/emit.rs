@@ -71,7 +71,7 @@ impl Emission<'_> {
     }
 }
 
-fn gate(operation: Gate) -> LogicOperation {
+const fn gate(operation: Gate) -> LogicOperation {
     match operation {
         Gate::Buffer => LogicOperation::Buffer,
         Gate::Inverter => LogicOperation::Inverter,
@@ -88,7 +88,7 @@ fn gate(operation: Gate) -> LogicOperation {
     }
 }
 
-fn sequential(operation: Sequential) -> LogicOperation {
+const fn sequential(operation: Sequential) -> LogicOperation {
     match operation {
         Sequential::Dff => LogicOperation::ClockedDRising,
         Sequential::Jkff => LogicOperation::ClockedJkFalling,
@@ -369,7 +369,7 @@ fn model(out: &mut RowBuffer, lane: &Lane, device: &BoundDigital<'_>, name: &str
         match device.io.pulse_rejection {
             PulseRejection::PropagationDelay => out.write_str(" inertial=1")?,
             PulseRejection::Explicit { seconds } => {
-                write!(out, " pulse_reject={:e}", timing.ticks(seconds)?)?
+                write!(out, " pulse_reject={:e}", timing.ticks(seconds)?)?;
             }
         }
     }

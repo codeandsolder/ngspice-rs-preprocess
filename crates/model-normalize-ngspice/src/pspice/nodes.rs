@@ -214,15 +214,11 @@ fn code_model_analog_nodes(text: &str) -> Result<Vec<&str>> {
         } else {
             &marker[end..]
         };
-        let operands = if let Some(group) = operand
+        let operands = operand
             .strip_prefix('(')
             .and_then(|s| s.strip_suffix(')'))
             .or_else(|| operand.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
-        {
-            group
-        } else {
-            operand
-        };
+            .unwrap_or(operand);
         match kind.to_ascii_lowercase().as_str() {
             "d" | "vnam" => {}
             "v" | "vd" | "i" | "id" | "g" | "gd" => {
@@ -249,6 +245,7 @@ pub struct AnalogOperands<'a> {
 }
 
 /// Analog electrical operands of a normalized actual device row.
+///
 /// The optional BJT model boundary is supplied by the lexical model
 /// resolver, avoiding any guess between a substrate node and a model name.
 /// Includes explicit voltage probes in behavioral expressions.

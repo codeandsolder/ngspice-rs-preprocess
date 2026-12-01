@@ -1,6 +1,6 @@
-//! Quantized electrical drive strength for PSpice source occurrences.
+//! Quantized electrical drive strength for `PSpice` source occurrences.
 //!
-//! PSpice A/D User Guide 16.5, pp. 396–398, describes the 64 logarithmic
+//! `PSpice` A/D User Guide 16.5, pp. 396–398, describes the 64 logarithmic
 //! strength bins. Independent 9.1 contention measurements establish
 //! nearest-rank rounding for both impedance and override ratio, including
 //! the competing rank-zero cases.
@@ -99,7 +99,7 @@ impl DriveScale {
     }
 
     /// Bind the independently specified low and high drive resistances.
-    /// PSpice 9.1 contention measurements establish the low-drive rank
+    /// `PSpice` 9.1 contention measurements establish the low-drive rank
     /// for the unknown state, even for asymmetric UIO resistances.
     ///
     /// # Errors
@@ -114,7 +114,7 @@ impl DriveScale {
     }
 
     /// Minimum difference of ranks required to overdrive a competing state.
-    #[must_use]
+    #[must_use = "the rank margin determines contention resolution"]
     pub const fn margin(self) -> NonZeroU8 {
         self.margin
     }

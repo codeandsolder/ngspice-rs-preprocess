@@ -250,7 +250,7 @@ impl Topology {
         Ok(())
     }
 
-    pub(super) fn analog(&self) -> &BTreeSet<Connection> {
+    pub(super) const fn analog(&self) -> &BTreeSet<Connection> {
         &self.analog
     }
 

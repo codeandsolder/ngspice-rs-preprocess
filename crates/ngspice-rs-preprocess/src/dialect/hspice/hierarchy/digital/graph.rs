@@ -1,6 +1,6 @@
 //! Event connectivity after actual analog incidence has been established.
 //!
-//! A physical analog node does not become an event bus. PSpice inserts a
+//! A physical analog node does not become an event bus. `PSpice` inserts a
 //! separate receiver or driver per connected digital terminal, including
 //! terminals with identical interface models. Only purely digital nets share
 //! event identity.
@@ -73,7 +73,7 @@ pub(in crate::dialect::hspice) struct Graph {
     pub lanes: Vec<Lane>,
 }
 
-fn direction(role: PinRole) -> Option<InterfaceDirection> {
+const fn direction(role: PinRole) -> Option<InterfaceDirection> {
     match role {
         PinRole::Power | PinRole::Ground => None,
         PinRole::Output | PinRole::Q | PinRole::QBar => Some(InterfaceDirection::Drive),

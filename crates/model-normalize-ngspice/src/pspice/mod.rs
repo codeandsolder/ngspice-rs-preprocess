@@ -734,6 +734,63 @@ struct LoweredBody {
     digital: BTreeMap<usize, digital_source::DigitalDeclaration>,
 }
 
+fn rewrite_device_row(
+    text: &str,
+    first: &str,
+    functions: &mut Functions,
+    source: SourceDialect,
+    in_control: bool,
+) -> Result<String> {
+    if !source.is_pspice() {
+        if in_control {
+            Ok(text.to_owned())
+        } else {
+            functions.scope = functions.scopes.scope(functions.line)?;
+            let text = functions.passives.rewrite_instance(
+                text,
+                functions.scope,
+                &functions.scopes,
+                source,
+            )?;
+            switch_instance(&text, functions.line, functions)
+        }
+    } else if in_control {
+        nodes::rewrite(text, false, &functions.ground, true, |node| {
+            functions.scopes.hierarchical_ground(0, node)
+        })
+    } else {
+        functions.scope = functions.scopes.scope(functions.line)?;
+        if functions.defer_transfer(text, functions.line)? {
+            // Keep the declaration row for provenance and hierarchy,
+            // but carry the physical transfer separately.
+            return Ok(text.to_owned());
+        }
+        let text = instances::rewrite(
+            text,
+            functions.scopes.local_ground(functions.scope),
+            &functions.ground,
+        )?;
+        let text = functions.passives.rewrite_instance(
+            &text,
+            functions.scope,
+            &functions.scopes,
+            source,
+        )?;
+        let rewritten = rewrite(&text, functions.line, functions)?;
+        if first.eq_ignore_ascii_case(".model") {
+            return Ok(rewritten);
+        }
+        let rewritten = nodes::rewrite(
+            &rewritten,
+            functions.scopes.local_ground(functions.scope),
+            &functions.ground,
+            false,
+            |node| functions.scopes.hierarchical_ground(functions.scope, node),
+        )?;
+        switch_instance(&rewritten, functions.line, functions)
+    }
+}
+
 fn rewrite_statements(
     statements: &[lexical::Statement],
     functions: &mut Functions,
@@ -807,69 +864,13 @@ fn rewrite_statements(
         } else {
             text
         };
-        let rewritten = if !source.is_pspice() {
-            if in_control {
-                text.to_owned()
-            } else {
-                functions.scope = functions.scopes.scope(statement.line)?;
-                let text = functions.passives.rewrite_instance(
-                    text,
-                    functions.scope,
-                    &functions.scopes,
-                    source,
-                )?;
-                switch_instance(&text, statement.line, functions)?
-            }
-        } else if in_control {
-            nodes::rewrite(text, false, &functions.ground, true, |node| {
-                functions.scopes.hierarchical_ground(0, node)
-            })?
-        } else {
-            functions.scope = functions.scopes.scope(statement.line)?;
-            if functions.defer_transfer(text, statement.line)? {
-                // Keep the declaration row for provenance and hierarchy,
-                // but carry the physical transfer separately.
-                functions
-                    .scopes
-                    .budget()
-                    .charge(Resource::EmittedBytes, text.len())?;
-                rewritten_statements.push(text.to_owned());
-                continue;
-            }
-            let text = instances::rewrite(
-                text,
-                functions.scopes.local_ground(functions.scope),
-                &functions.ground,
-            )?;
-            let text = functions.passives.rewrite_instance(
-                &text,
-                functions.scope,
-                &functions.scopes,
-                source,
-            )?;
-            let rewritten = rewrite(&text, statement.line, functions).with_context(|| {
+        let rewritten = rewrite_device_row(text, first, functions, source, in_control)
+            .with_context(|| {
                 format!(
                     "{}: PSpice source statement",
                     dialects.describe_mapped(origins, statement.line)
                 )
             })?;
-            if first.eq_ignore_ascii_case(".model") {
-                functions
-                    .scopes
-                    .budget()
-                    .charge(Resource::EmittedBytes, rewritten.len())?;
-                rewritten_statements.push(rewritten);
-                continue;
-            }
-            let rewritten = nodes::rewrite(
-                &rewritten,
-                functions.scopes.local_ground(functions.scope),
-                &functions.ground,
-                false,
-                |node| functions.scopes.hierarchical_ground(functions.scope, node),
-            )?;
-            switch_instance(&rewritten, statement.line, functions)?
-        };
         functions
             .scopes
             .budget()
@@ -879,19 +880,10 @@ fn rewrite_statements(
     Ok(rewritten_statements)
 }
 
-fn lower_body(
-    body: &[u8],
-    origins: &[usize],
-    dialects: SourceDialects<'_>,
-    budget: &WorkBudget,
+fn require_supported_declarations(
+    declarations: &digital_source::SourceDeclarations,
     defer_transfers: bool,
-) -> Result<LoweredBody> {
-    budget.charge(Resource::ScannedBytes, body.len())?;
-    let statements = lexical::statements_with(body, |line| {
-        Ok(dialects.at_mapped(origins, line)?.comment_syntax())
-    })?;
-    let scopes = Scopes::collect(&statements, origins, dialects, budget)?;
-    let declarations = digital_source::capture(&statements, &scopes, origins, dialects)?;
+) -> Result<()> {
     if let Some(declaration) = declarations.delayed_switches.first() {
         bail!(
             "PSpice nonzero threshold-switch delay requires a timed switch kernel: {} at {:?}",
@@ -913,6 +905,23 @@ fn lower_body(
             signature.location
         );
     }
+    Ok(())
+}
+
+fn lower_body(
+    body: &[u8],
+    origins: &[usize],
+    dialects: SourceDialects<'_>,
+    budget: &WorkBudget,
+    defer_transfers: bool,
+) -> Result<LoweredBody> {
+    budget.charge(Resource::ScannedBytes, body.len())?;
+    let statements = lexical::statements_with(body, |line| {
+        Ok(dialects.at_mapped(origins, line)?.comment_syntax())
+    })?;
+    let scopes = Scopes::collect(&statements, origins, dialects, budget)?;
+    let declarations = digital_source::capture(&statements, &scopes, origins, dialects)?;
+    require_supported_declarations(&declarations, defer_transfers)?;
     let options = options::GlobalOptions::collect(&statements)?;
     let mut functions = Functions::new(body, scopes, options, defer_transfers)?;
     let mut optional_ports = declarations

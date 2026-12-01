@@ -1444,6 +1444,26 @@ fn captured_sweep_targets(
         })
 }
 
+fn physical_expansion(
+    statements: &[ScopedStatement],
+    origins: Vec<OriginLine>,
+    options: &Options,
+    sweep_targets: Vec<model_analysis_plan::sweep::SweepTarget>,
+    budget: &WorkBudget,
+) -> Result<LoweredExpansion> {
+    let lowered = lower_expansion(
+        statements,
+        origins,
+        options.model_target,
+        sweep_targets,
+        options.output_bytes,
+        budget,
+    )?;
+    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
+    let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
+    pspice::project(lowered, options.output_bytes, budget)
+}
+
 fn prepare_expansion(
     root: &std::path::Path,
     format: crate::InputFormat,
@@ -1476,17 +1496,7 @@ fn prepare_expansion(
     } else {
         captured_sweep_targets(captured.as_ref()).cloned().collect()
     };
-    let lowered = lower_expansion(
-        &statements,
-        origins,
-        options.model_target,
-        sweep_targets,
-        options.output_bytes,
-        budget,
-    )?;
-    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
-    let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
-    let lowered = pspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = physical_expansion(&statements, origins, options, sweep_targets, budget)?;
     let hierarchy::BoundExpansion {
         digital,
         event_graph,

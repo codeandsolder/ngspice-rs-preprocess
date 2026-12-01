@@ -60,6 +60,37 @@ impl LoweredExpansion {
             .collect())
     }
 
+    fn remap_model(
+        &mut self,
+        text: &str,
+        source: (usize, &OriginLine, DialectContext),
+        selections: &mut SelectedModels,
+        nominal_default: bool,
+        pending_models: Option<SourceDialect>,
+        budget: &WorkBudget,
+    ) -> Result<String> {
+        let (index, origin, context) = source;
+        let mut text = text.to_owned();
+        if let Some(selection) = selections.remove(&index) {
+            if !self.state.nominal_temperature
+                && self.state.root_language == SourceDialect::Hspice
+                && nominal_default
+            {
+                text = nominal_temperature(&text, context.language, budget)?;
+            }
+            self.selections.insert(self.origins.len(), selection);
+        } else {
+            ensure!(
+                pending_models == Some(context.language),
+                "{}:{}: {:?} model has no qualified occurrence-model selection",
+                origin.source.display(),
+                origin.line,
+                context.language,
+            );
+        }
+        Ok(text)
+    }
+
     pub(super) fn remap(
         self,
         mapped: MappedNormalization,
@@ -107,26 +138,18 @@ impl LoweredExpansion {
             let (index, origin, context) = projection_origin(line, &origins, &contexts)?;
             let row = output.origins.len();
             let command = analysis_plan::command(text);
-            let mut text = text.to_owned();
-            if command == ".MODEL" && index != 0 {
-                if let Some(selection) = selections.remove(&index) {
-                    if !output.state.nominal_temperature
-                        && output.state.root_language == SourceDialect::Hspice
-                        && nominal_defaults.contains(&index)
-                    {
-                        text = nominal_temperature(&text, context.language, budget)?;
-                    }
-                    output.selections.insert(row, selection);
-                } else {
-                    ensure!(
-                        pending_models == Some(context.language),
-                        "{}:{}: {:?} model has no qualified occurrence-model selection",
-                        origin.source.display(),
-                        origin.line,
-                        context.language,
-                    );
-                }
-            }
+            let text = if command == ".MODEL" && index != 0 {
+                output.remap_model(
+                    text,
+                    (index, origin, context),
+                    &mut selections,
+                    nominal_defaults.contains(&index),
+                    pending_models,
+                    budget,
+                )?
+            } else {
+                text.to_owned()
+            };
             if command == ".SUBCKT"
                 && let Some(signature) = optional_ports.remove(&index)
             {

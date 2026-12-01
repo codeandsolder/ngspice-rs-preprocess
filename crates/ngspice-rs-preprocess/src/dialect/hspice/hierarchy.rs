@@ -889,6 +889,41 @@ impl<'a, 'd> Binder<'a, 'd> {
         Ok(bound)
     }
 
+    fn enter_digital_topology(
+        &mut self,
+        scope: usize,
+        instance: &str,
+        line: usize,
+        actual_nodes: &mut [String],
+    ) -> Result<()> {
+        if !self.digital.is_empty() {
+            self.digital_topology.enter(
+                self.source,
+                &self.source.scopes[scope].ports,
+                actual_nodes,
+                instance,
+                self.contexts[line].language,
+                self.budget,
+            )?;
+            // Reserved constant / NC spellings are not native analog node
+            // names. Keep the semantic connection in the typed frame.
+            if self.contexts[line].language == SourceDialect::Pspice {
+                for node in actual_nodes {
+                    if matches!(
+                        NodeReference::parse(node)?.kind,
+                        NodeKind::LogicLow
+                            | NodeKind::LogicHigh
+                            | NodeKind::LogicUnknown
+                            | NodeKind::NotConnected
+                    ) {
+                        *node = self.fresh('n')?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         owner: usize,
@@ -941,31 +976,7 @@ impl<'a, 'd> Binder<'a, 'd> {
         } else {
             inherited_multiplier.map(str::to_owned)
         };
-        if !self.digital.is_empty() {
-            self.digital_topology.enter(
-                self.source,
-                &self.source.scopes[scope].ports,
-                &actual_nodes,
-                instance.0,
-                self.contexts[line].language,
-                self.budget,
-            )?;
-            // Reserved constant / NC spellings are not native analog node
-            // names. Keep the semantic connection in the typed frame.
-            if self.contexts[line].language == SourceDialect::Pspice {
-                for node in &mut actual_nodes {
-                    if matches!(
-                        NodeReference::parse(node)?.kind,
-                        NodeKind::LogicLow
-                            | NodeKind::LogicHigh
-                            | NodeKind::LogicUnknown
-                            | NodeKind::NotConnected
-                    ) {
-                        *node = self.fresh('n')?;
-                    }
-                }
-            }
-        }
+        self.enter_digital_topology(scope, instance.0, line, &mut actual_nodes)?;
         let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
         if !self.digital.is_empty() {
             self.digital_scopes.push((scope, Arc::clone(&visible)));
@@ -1149,6 +1160,40 @@ impl<'a, 'd> Binder<'a, 'd> {
         multiplier_card(&bound, multiplier)
     }
 
+    fn bind_digital(
+        &mut self,
+        plan: Option<&analysis_plan::AnalysisPlan>,
+        names: &Scope,
+        library: &ModelLibrary,
+        swept_root_parameters: &BTreeSet<String>,
+    ) -> Result<Vec<digital::Occurrence<'d>>> {
+        let mut digital = Vec::new();
+        if !self.pending_digital.is_empty() {
+            let options = if let Some(plan) = plan {
+                plan.bind_pspice_digital_options(
+                    |_, value| {
+                        let value = names.expression(value)?;
+                        library.evaluate_fixed_scalar(0, inner(&value), swept_root_parameters)
+                    },
+                    self.budget,
+                )?
+            } else {
+                DigitalOptions::from_effective(&BTreeMap::new())?
+            };
+            for pending in std::mem::take(&mut self.pending_digital) {
+                digital.push(pending.bind(
+                    self.source,
+                    library,
+                    options,
+                    swept_root_parameters,
+                    self.limit,
+                    self.budget,
+                )?);
+            }
+        }
+        Ok(digital)
+    }
+
     fn finish(
         mut self,
         mos_options: &mos::Options,
@@ -1191,30 +1236,7 @@ impl<'a, 'd> Binder<'a, 'd> {
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         let library = bound_model_library(&result, self.budget)?;
-        let mut digital = Vec::new();
-        if !self.pending_digital.is_empty() {
-            let options = if let Some(plan) = plan {
-                plan.bind_pspice_digital_options(
-                    |_, value| {
-                        let value = names.expression(value)?;
-                        library.evaluate_fixed_scalar(0, inner(&value), swept_root_parameters)
-                    },
-                    self.budget,
-                )?
-            } else {
-                DigitalOptions::from_effective(&BTreeMap::new())?
-            };
-            for pending in std::mem::take(&mut self.pending_digital) {
-                digital.push(pending.bind(
-                    self.source,
-                    &library,
-                    options,
-                    swept_root_parameters,
-                    self.limit,
-                    self.budget,
-                )?);
-            }
-        }
+        let digital = self.bind_digital(plan, &names, &library, swept_root_parameters)?;
         let (bsim3, bsim4) = mos::finish(
             &mut result,
             &self.pending_mos,
