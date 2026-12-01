@@ -406,13 +406,12 @@ fn observation_metadata_preserves_complete_artifact_residual_and_storage() -> Re
                     Ok(match row.name.as_str() {
                         "drain" => 2. * sign,
                         "gate" => 5.1 * sign,
-                        "source" => 0.,
+                        "source" | "case" => 0.,
                         "drain_prime" => 1.9 * sign,
                         "gate_prime" => 5. * sign,
                         "source_prime" => 0.1 * sign,
                         "body_prime" => 0.02 * sign,
                         "junction" => 20.,
-                        "case" => 0.,
                         "recovery" => 1e-8,
                         name => return Err(format!("unexpected row {name}")),
                     })

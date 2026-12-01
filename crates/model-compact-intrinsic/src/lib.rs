@@ -44,6 +44,7 @@ mod bsim4_occurrence;
 mod catalog;
 mod defaults;
 mod differential;
+mod hisim2;
 mod hv;
 mod legacy_bsim;
 mod mos_junction;
@@ -55,6 +56,13 @@ pub use bsim4_occurrence::{
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
+pub use hisim2::{
+    HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
+    HiSim2Geometry, HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint,
+    HiSim2JunctionTemperature, HiSim2Mobility, HiSim2Resistance, HiSim2Temperature,
+    HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
+    prepare_hisim2_instance, prepare_hisim2_model,
+};
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,
     LegacyBsimChannel, LegacyBsimGeometry, LegacyBsimIntrinsicPoint, LegacyBsimJunction,
@@ -170,6 +178,8 @@ pub enum ModelError {
     UnknownLevel(i32),
     /// The specific HiSIM-HV version has no matching source-family implementation.
     UnknownHiSimHvVersion(String),
+    /// No exact `HiSIM2` physical implementation matches the requested integer version.
+    UnknownHiSim2Version(i32),
     /// The literal BSIM3 version has no matching upstream implementation.
     UnknownBsim3Version(String),
     /// The input parameter name does not appear in the upstream table.
@@ -218,6 +228,9 @@ impl std::fmt::Display for ModelError {
             Self::UnknownLevel(level) => write!(f, "unsupported intrinsic MOS level {level}"),
             Self::UnknownHiSimHvVersion(version) => {
                 write!(f, "unsupported HiSIM-HV version '{version}'")
+            }
+            Self::UnknownHiSim2Version(version) => {
+                write!(f, "unsupported HiSIM2 version {version}")
             }
             Self::UnknownBsim3Version(version) => {
                 write!(f, "unsupported BSIM3 version '{version}'")

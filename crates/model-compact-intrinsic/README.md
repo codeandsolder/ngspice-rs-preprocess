@@ -9,7 +9,7 @@ Rust MIT license. See the package [`LICENSE`](LICENSE) and the repository's
 ## Exact scope
 
 The crate binds **source-defined model and instance parameters** and implements family-specific physical subkernels. BSIM1 and BSIM2 provide nonlinear intrinsic currents, conservative terminal charges, and analytic Jacobians; their complete generalized residual/charge/noise assembly is in [model-kernel-bsim](../model-kernel-bsim/). Other families have their own explicitly documented implementation boundaries. Source-derived
-**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** and **SOI3 model preparation and electrothermal physical artifacts** are implemented.
+**BSIMSOI 4.x, HiSIM2 2.8.0 and HiSIM-HV1/HV2 model setup defaults** and **SOI3 model preparation and electrothermal physical artifacts** are implemented.
 HiSIM-HV1/HV2 additionally have source-derived **instance defaults, binning,
 metallurgical channel geometry and leading temperature-dependent bandgap,
 thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws. BSIM3 v3.2.x and v3.3 have shared, release-selected physical preparation and constitutive laws; the v3.2 qualification covers all four physical revisions, including their distinct setup and temperature histories. A recognized source schema is not itself a capability declaration; downstream must use the actual prepared kernel's advertised capabilities rather than substitute generic MOS laws.
@@ -56,6 +56,56 @@ The terminal arrays preserve the upstream positions rather than collapsing to fo
 MOS terminals. HiSIM-HV adds substrate and temperature; BSIMSOI/BSIM3SOI have
 additional backgate, body, thermal and charge terminals with a reserved blank
 fifth position; SOI3 has separate front/back gates and a thermal terminal.
+
+## HiSIM2 2.8.0 model setup
+
+`prepare_hisim2_model` resolves all 544 numeric level-68 model-card fields in
+native units and preserves original given bits separately. It applies the
+polarity-dependent defaults, CODDLT selection, depletion restrictions,
+reciprocity coefficient resets, and the source pocket/depletion clamps.
+The typed API rejects unsupported versions and invalid selectors instead
+of silently selecting a different model. Source-derived rules come from
+`hisim2/hsm2set.c` at reference revision
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`; the upstream license is retained.
+
+`hisim2_defaults` compares each numeric field individually against ngspice
+47 model queries at full output precision (four cards, 2,176 comparisons).
+`prepare_hisim2_instance` also resolves occurrence defaults and given bits,
+initial conditions, circuit/instance temperature, all 72 source binning rules
+and their native unit conversions, metallurgical geometry, external/internal
+series-resistance modes, gate resistance and the five-branch body network.
+Initial conditions are returned in drain-source, gate-source, body-source
+order with explicit component presence: an omitted entry remains absent
+for circuit initialization, whereas an explicitly supplied zero is retained.
+Four independent C-source fixtures compare 452 values, including all 216
+length/width/cross-term coefficient inputs in a dense size-binning case.
+See `tests/fixtures/hisim2/README.md` for reference reproduction.
+
+Material preparation also resolves source temperature-dependent bandgap,
+intrinsic carrier density, saturation velocity and primary/secondary
+junction saturation currents. Frozen drain/source junction laws evaluate
+the original forward-linearized current, reverse leakage, gmin, and area,
+sidewall and gate-sidewall charge with analytic voltage derivatives.
+Another 384 independent current, charge
+and derivative values come from direct calls to the native HSM2evaluate
+routine across NMOS, PMOS, depletion and zero-area cases. The native
+TEMP override applies to saturation setup, while capacitance uses circuit
+temperature plus DTEMP.
+
+Layout-dependent channel preparation includes DFM doping overrides,
+well-proximity corrections, STI stress, pocket overlap, Coulomb/phonon/
+surface-roughness scattering, bulk and overlap electrostatics and additional
+depletion-mode coefficients. Four source setup fixtures cover another 176
+prepared coefficients.
+
+The remaining source transport preparation covers size-dependent channel
+modulation, narrow-width corrections, STI geometry, both CODDLT branches,
+substrate-current coefficients, fringing capacitance, lateral-field charge,
+parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
+independent setup fixtures contribute another 80 numerical comparisons.
+
+Nonlinear channel transport and complete terminal artifact assembly remain
+separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 

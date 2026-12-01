@@ -31,3 +31,4 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 model-kernel-diode.workspace = true
+model-kernel-ekv.workspace = true
