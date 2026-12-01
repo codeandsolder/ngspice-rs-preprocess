@@ -1,4 +1,4 @@
-//! HiSIM2 overlap electrostatics, including the native analytical selectors.
+//! `HiSIM2` overlap electrostatics, including the native analytical selectors.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
@@ -13,7 +13,7 @@ const OVERLAP_BODY_SHIFT: f64 = 1e-12;
 const APPROXIMATE_UPPER_SMOOTHING: f64 = 0.06;
 const INVERSION_BOUND_SHIFT: f64 = 0.1;
 
-/// Source Fn_SU2 with a differentiable bound, retaining the absolute-value
+/// Source `Fn_SU2` with a differentiable bound, retaining the absolute-value
 /// rule for negative bounds and rationalizing the cancellation-prone branch.
 pub(super) fn smooth_limit(value: D, bound: D, delta: f64) -> D {
     let a = bound - value - delta;

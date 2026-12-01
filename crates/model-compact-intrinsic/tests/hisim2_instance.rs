@@ -2620,8 +2620,27 @@ fn additional_terminal_charge_reference() -> TestResult {
                 .split_whitespace()
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(v.len(), 14);
-            let volts = v[..6].try_into()?;
+            assert_eq!(v.len(), 20);
+            let volts: [f64; 6] = v[..6].try_into()?;
+            let [source, drain, drop, field_drop, factor, partition]: [f64; 6] =
+                v[10..16].try_into()?;
+            // Native Idd uses the difference of two separately rounded
+            // absolute surface potentials. The port solves the drop directly.
+            // Propagate only that measured uncertainty through the lateral
+            // law: its smoothed potential limit has slope at most one.
+            let lateral_roundoff = if drop > 0. && factor != 0. {
+                8. * f64::EPSILON * (source.abs() + drain.abs()) / drop * field_drop.abs() * factor
+            } else {
+                0.
+            };
+            let sign = if fixture.contains("m pmos 1\n") {
+                -1.
+            } else {
+                1.
+            };
+            let normal = sign * (volts[0] - volts[2]) >= 0.;
+            let drain_partition = if normal { partition } else { 1. - partition };
+            let lateral_partition = [drain_partition.abs(), 1., (1. - drain_partition).abs(), 0.];
             let a = match core.evaluate(volts, 1e-12) {
                 Ok(point) => point,
                 Err(error) => {
@@ -2637,9 +2656,12 @@ fn additional_terminal_charge_reference() -> TestResult {
                 let expected = v[6 + i];
                 let error = (actual - expected).abs();
                 let rounding = 16. * f64::EPSILON * (a.charge[i].abs() + b.charge[i].abs());
-                let bound = 2e-8 * expected.abs().max(actual.abs()) + rounding + 1e-28;
+                let bound = 2e-8 * expected.abs().max(actual.abs())
+                    + rounding
+                    + 1e-28
+                    + lateral_roundoff * lateral_partition[i];
                 max_error = max_error.max(error);
-                max_original_difference = max_original_difference.max((v[10 + i] - expected).abs());
+                max_original_difference = max_original_difference.max((v[16 + i] - expected).abs());
                 if error > bound {
                     failures += 1;
                     bad.push((error, i, actual, expected, row));

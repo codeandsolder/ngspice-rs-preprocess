@@ -595,6 +595,35 @@ fn surface_symmetry(parameters: &BoundParameters) -> Result<f64, ModelError> {
     positive(real(parameters, "pzadd0")?, "surface symmetry voltage")
 }
 
+type EnhancementLaws = (
+    Option<HiSim2ChannelPoisson>,
+    Option<HiSim2ChannelCharge>,
+    Option<HiSim2Conduction>,
+);
+
+fn prepare_enhancement_laws(
+    model: &BoundParameters,
+    binned: &[Option<f64>],
+    channel: &HiSim2ChannelPreparation,
+    geometry: HiSim2Geometry,
+    temperature: &HiSim2Temperature,
+) -> Result<EnhancementLaws, ModelError> {
+    if channel.depletion_mode.is_some() {
+        return Ok((None, None, None));
+    }
+    Ok((
+        Some(prepare_poisson(&channel.electrostatics, temperature)?),
+        Some(prepare_charge(&channel.electrostatics, temperature)),
+        Some(prepare_conduction(
+            model,
+            binned,
+            channel,
+            geometry,
+            temperature,
+        )?),
+    ))
+}
+
 /// Resolve occurrence defaults, size binning, geometry, temperature and passive topology.
 ///
 /// Source dimensions are already scaled by the upstream netlist binding layer.
@@ -650,24 +679,14 @@ pub fn prepare_hisim2_instance(
         &temperature,
         model.polarity(),
     )?;
-    let poisson = if channel.depletion_mode.is_none() {
-        Some(prepare_poisson(&channel.electrostatics, &temperature)?)
-    } else {
-        None
-    };
+    let (poisson, charge, conduction) = prepare_enhancement_laws(
+        model.parameters(),
+        &binned,
+        &channel,
+        geometry,
+        &temperature,
+    )?;
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
-    let charge = poisson.map(|_| prepare_charge(&channel.electrostatics, &temperature));
-    let conduction = poisson
-        .map(|_| {
-            prepare_conduction(
-                model.parameters(),
-                &binned,
-                &channel,
-                geometry,
-                &temperature,
-            )
-        })
-        .transpose()?;
     let sti = prepare_sti(
         model.parameters(),
         &binned,
