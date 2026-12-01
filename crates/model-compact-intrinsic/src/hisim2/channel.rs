@@ -57,6 +57,8 @@ pub struct HiSim2Mobility {
 /// Prepared depletion-mode coefficients; absent for enhancement-mode devices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2DepletionMode {
+    /// Physical thickness of the doped depletion layer in meters.
+    pub layer_thickness_m: f64,
     /// Effective depletion-layer doping concentration.
     pub doping_m3: f64,
     /// Depletion-layer twice-Fermi and junction built-in potentials.
@@ -403,6 +405,7 @@ fn depletion_mode(
         Ok((input.model(name)? * input.length_factor(coefficient, exponent)?).max(floor))
     };
     Ok(Some(HiSim2DepletionMode {
+        layer_thickness_m: positive(input.model("tndep")?, "depletion layer thickness")?,
         doping_m3,
         potentials_v: [
             2. * thermal_voltage * (doping_m3 / carrier).ln(),
