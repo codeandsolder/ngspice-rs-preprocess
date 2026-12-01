@@ -343,6 +343,7 @@ dependencies = [
  "model-kernel-bipolar",
  "model-kernel-bsim",
  "model-kernel-diode",
+ "model-kernel-ekv",
  "model-kernel-vdmos",
  "model-normalize-ngspice",
  "model-prepare-mos",
