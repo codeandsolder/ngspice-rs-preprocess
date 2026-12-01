@@ -9,6 +9,7 @@ deck, output and runner log. No native ngspice output is vendor evidence.
 import argparse
 import hashlib
 import json
+import math
 import re
 import struct
 from decimal import Decimal
@@ -183,6 +184,10 @@ def table_digest(tables: list[Table]) -> str:
     return digest(json.dumps(tables, separators=(",", ":"), sort_keys=True).encode())
 
 
+def finite_measurement(value: str) -> bool:
+    return NUMBER.fullmatch(value) is not None and math.isfinite(float(value))
+
+
 def parse_output(
     source: str,
 ) -> tuple[list[str], list[str], list[str], list[str], list[Table]]:
@@ -224,8 +229,7 @@ def parse_output(
         tokens = line.split()
         if page is not None and tokens and NUMBER.fullmatch(tokens[0]):
             if len(tokens) != len(page["columns"]) or not all(
-                NUMBER.fullmatch(token) and Decimal(token).is_finite()
-                for token in tokens
+                finite_measurement(token) for token in tokens
             ):
                 raise ValueError(f"malformed numeric row: {line}")
             page["rows"].append(tokens)
@@ -282,10 +286,7 @@ def assemble(case: CaseShape, pages: list[Table]) -> list[Table]:
         ):
             raise ValueError(f"unexpected print page: {header}")
         if not all(
-            len(row) == len(header)
-            and all(
-                NUMBER.fullmatch(value) and Decimal(value).is_finite() for value in row
-            )
+            len(row) == len(header) and all(finite_measurement(value) for value in row)
             for row in page["rows"]
         ):
             raise ValueError(f"invalid numeric data: {header}")

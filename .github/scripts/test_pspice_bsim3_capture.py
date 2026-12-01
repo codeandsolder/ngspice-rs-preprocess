@@ -251,7 +251,14 @@ class CaptureTests(unittest.TestCase):
 
     def test_full_table_rejects_nonfinite_and_malformed_measurements(self) -> None:
         tables = capture.assemble(CASE, self.pages())
-        for invalid in ("NaN", "Inf", "1.2", "1.0E+999999999999999999999"):
+        for invalid in (
+            "NaN",
+            "Inf",
+            "1.2",
+            "1.0E+309",
+            "-1.0E+309",
+            "1.0E+999999999999999999999",
+        ):
             broken = copy.deepcopy(tables)
             broken[0]["rows"][0][1] = invalid
             with (
