@@ -1497,9 +1497,11 @@ fn prepare_expansion(
         captured_sweep_targets(captured.as_ref()).cloned().collect()
     };
     let lowered = physical_expansion(&statements, origins, options, sweep_targets, budget)?;
+    let bound = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
+    let emitted_digital = bound.require_digital_target(options.model_target)?;
     let hierarchy::BoundExpansion {
         digital,
-        event_graph,
+        event_graph: _,
         mut bytes,
         mut origins,
         mut dialects,
@@ -1507,19 +1509,7 @@ fn prepare_expansion(
         bsim3,
         bsim4,
         model_bindings,
-    } = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
-    let emitted_digital = !digital.is_empty();
-    if emitted_digital {
-        ensure!(
-            options.model_target == ModelTarget::PreparedSolverV1,
-            "PSpice digital execution requires the prepared solver target"
-        );
-        ensure!(
-            event_graph.interfaces.is_empty(),
-            "PSpice digital execution requires binding {} electrical interfaces",
-            event_graph.interfaces.len()
-        );
-    }
+    } = bound;
     drop(digital);
     let LoweredExpansion {
         selections,

@@ -91,6 +91,27 @@ impl LoweredExpansion {
         Ok(text)
     }
 
+    fn append_projected_row(
+        &mut self,
+        text: &str,
+        origin: &OriginLine,
+        context: DialectContext,
+        limit: usize,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
+        super::append_lowered_line(
+            &mut self.bytes,
+            &mut self.origins,
+            text,
+            origin.clone(),
+            limit,
+            budget,
+        )?;
+        self.contexts.push(context);
+        Ok(())
+    }
+
     pub(super) fn remap(
         self,
         mapped: MappedNormalization,
@@ -182,16 +203,7 @@ impl LoweredExpansion {
                         .context("missing projected waveform")?,
                 );
             }
-            budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
-            super::append_lowered_line(
-                &mut output.bytes,
-                &mut output.origins,
-                &text,
-                origin.clone(),
-                limit,
-                budget,
-            )?;
-            output.contexts.push(context);
+            output.append_projected_row(&text, origin, context, limit, budget)?;
         }
         ensure!(
             selections.is_empty()

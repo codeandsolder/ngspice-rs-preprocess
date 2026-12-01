@@ -924,6 +924,41 @@ impl<'a, 'd> Binder<'a, 'd> {
         Ok(())
     }
 
+    fn bind_multiplier(
+        &mut self,
+        line: usize,
+        parent: &Scope,
+        actuals: &mut Parameters,
+        inherited_multiplier: Option<&str>,
+    ) -> Result<Option<String>> {
+        // HSPICE X syntax gives M a separate physical multiplier meaning.
+        // PSpice X PARAMS: values are ordinary actual arguments; do not turn
+        // them into a multiplier or apply the HSPICE XMULT_IN_EXP option.
+        let local_multiplier = if self.contexts[line].language == SourceDialect::Hspice {
+            let multiplier = actuals
+                .get("M")
+                .map(|parameter| parent.expression(&parameter.value))
+                .transpose()?;
+            if !self.xmult_in_exp {
+                actuals.remove("M");
+            }
+            multiplier
+        } else {
+            None
+        };
+        Ok(if let Some(local) = local_multiplier {
+            let alias = self.fresh('m')?;
+            let expression = inherited_multiplier.map_or_else(
+                || inner(&local).to_owned(),
+                |parent| format!("({parent})*({})", inner(&local)),
+            );
+            self.declare(&alias, &expression, line)?;
+            Some(alias)
+        } else {
+            inherited_multiplier.map(str::to_owned)
+        })
+    }
+
     fn call(
         &mut self,
         owner: usize,
@@ -950,32 +985,7 @@ impl<'a, 'd> Binder<'a, 'd> {
         let _depth = self.budget.enter()?;
         self.budget.charge(Resource::EvaluationSteps, 1)?;
         let mut actuals = self.call_actuals(fields, line, parent)?;
-        // HSPICE X syntax gives M a separate physical multiplier meaning.
-        // PSpice X PARAMS: values are ordinary actual arguments; do not turn
-        // them into a multiplier or apply the HSPICE XMULT_IN_EXP option.
-        let local_multiplier = if self.contexts[line].language == SourceDialect::Hspice {
-            let multiplier = actuals
-                .get("M")
-                .map(|parameter| parent.expression(&parameter.value))
-                .transpose()?;
-            if !self.xmult_in_exp {
-                actuals.remove("M");
-            }
-            multiplier
-        } else {
-            None
-        };
-        let multiplier = if let Some(local) = local_multiplier {
-            let alias = self.fresh('m')?;
-            let expression = inherited_multiplier.map_or_else(
-                || inner(&local).to_owned(),
-                |parent| format!("({parent})*({})", inner(&local)),
-            );
-            self.declare(&alias, &expression, line)?;
-            Some(alias)
-        } else {
-            inherited_multiplier.map(str::to_owned)
-        };
+        let multiplier = self.bind_multiplier(line, parent, &mut actuals, inherited_multiplier)?;
         self.enter_digital_topology(scope, instance.0, line, &mut actual_nodes)?;
         let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
         if !self.digital.is_empty() {
@@ -1358,6 +1368,24 @@ pub(super) struct BoundExpansion<'a> {
     pub bsim3: HspiceMosDeck,
     pub bsim4: HspiceMosDeck,
     pub model_bindings: Vec<ModelBinding>,
+}
+
+impl BoundExpansion<'_> {
+    pub(super) fn require_digital_target(&self, target: ModelTarget) -> Result<bool> {
+        let emitted = !self.digital.is_empty();
+        if emitted {
+            ensure!(
+                target == ModelTarget::PreparedSolverV1,
+                "PSpice digital execution requires the prepared solver target"
+            );
+            ensure!(
+                self.event_graph.interfaces.is_empty(),
+                "PSpice digital execution requires binding {} electrical interfaces",
+                self.event_graph.interfaces.len()
+            );
+        }
+        Ok(emitted)
+    }
 }
 
 pub(super) fn bind<'a>(
