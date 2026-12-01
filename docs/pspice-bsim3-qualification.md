@@ -61,3 +61,26 @@ transient reference fixtures are documented in
 Independent Cadence execution or a precise source-version specification
 is still required before widening admission. A native compatibility
 match alone cannot establish that source contract.
+
+## Candidate electrical projection and vendor test acquisition
+
+The preprocessor integration test
+`bsim3_projection_preserves_distinct_native_dc_ac_and_transient`
+compares independently authored native cards with the emitted electrical
+cards: three source selector spellings, both polarities, 27 and 77 °C,
+two geometries, and DC, complex AC and transient terminal currents
+(36 analysis combinations). This proves the selected native projection,
+not equivalence to the proprietary PSpice engine.
+
+Generate small vendor-compatible decks without ngspice control commands:
+
+```sh
+uv run --no-project python crates/model-normalize-ngspice/tools/generate_pspice_bsim3_witnesses.py /external/research/directory
+```
+
+The generated manifest contains 56 minimal selector admission cases
+(both source levels, 14 spellings including omission, both polarities),
+224 AC cases and 28 transient cases. Preserve diagnostics and printed
+terminal currents from the vendor executable before making selector
+qualification decisions. AC probes excite each terminal separately at
+two drawn geometries. The source temperature sweep is 27 and 77 °C.
