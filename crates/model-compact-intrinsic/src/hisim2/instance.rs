@@ -5,6 +5,7 @@ use super::{
     PreparedHiSim2Model,
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
+    coupled::HiSim2Enhancement,
     electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
     integer,
     junction::{HiSim2Junction, prepare_junctions},
@@ -71,6 +72,7 @@ pub struct PreparedHiSim2Instance {
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
+    surface_symmetry: f64,
     initial_conditions: [f64; 3],
 }
 
@@ -163,6 +165,19 @@ impl PreparedHiSim2Instance {
     #[must_use = "these corrections determine the effective gate bias"]
     pub const fn threshold(&self) -> HiSim2Threshold {
         self.threshold
+    }
+
+    /// Complete coupled electrostatic law for enhancement-mode occurrences.
+    #[must_use = "depletion-mode occurrences use a different physical law"]
+    pub fn enhancement(&self) -> Option<HiSim2Enhancement> {
+        Some(HiSim2Enhancement {
+            gate: self.gate,
+            threshold: self.threshold,
+            poly: self.poly,
+            drain: self.drain?,
+            poisson: self.poisson?,
+            surface_symmetry: self.surface_symmetry,
+        })
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -530,6 +545,10 @@ pub fn prepare_hisim2_instance(
     };
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
     let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
+    let surface_symmetry = positive(
+        real(model.parameters(), "pzadd0")?,
+        "surface symmetry voltage",
+    )?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -545,6 +564,7 @@ pub fn prepare_hisim2_instance(
         poly,
         drain,
         threshold,
+        surface_symmetry,
         initial_conditions,
     })
 }

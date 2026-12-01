@@ -121,18 +121,8 @@ impl HiSim2BiasPreparation {
                 "normalized drain bias",
             ));
         }
-        let u = (drain_v * body.evaluation_slope) / self.symmetry_v;
-        let polynomial = u.mul_add(
-            u.mul_add(
-                u.mul_add(
-                    u.mul_add(u.mul_add(u / 5040. + 1. / 720., 1. / 120.), 1. / 24.),
-                    1. / 6.,
-                ),
-                0.5,
-            ),
-            1.,
-        );
-        let voltage = self.symmetry_v / polynomial;
+        let (voltage, factor) =
+            symmetry_polynomial(drain_v * body.evaluation_slope, self.symmetry_v);
         if voltage < SYMMETRY_FLOOR {
             return Ok(HiSim2SymmetryAddition {
                 voltage: SYMMETRY_FLOOR,
@@ -140,14 +130,6 @@ impl HiSim2BiasPreparation {
                 body_slope: 0.,
             });
         }
-        let derivative = u.mul_add(
-            u.mul_add(
-                u.mul_add(u.mul_add(u / 840. + 1. / 144., 1. / 30.), 1. / 8.),
-                1. / 3.,
-            ),
-            0.5,
-        );
-        let factor = -derivative / polynomial / polynomial;
         Ok(HiSim2SymmetryAddition {
             voltage,
             drain_slope: factor * body.evaluation_slope,
@@ -195,4 +177,27 @@ pub(super) fn prepare_bias(
         symmetry_v,
         depletion: integer(model, "codep")? == 1,
     })
+}
+
+/// Native sixth-order symmetry addition and derivative with respect to the gap.
+pub(super) fn symmetry_polynomial(gap: f64, scale: f64) -> (f64, f64) {
+    let u = gap / scale;
+    let polynomial = u.mul_add(
+        u.mul_add(
+            u.mul_add(
+                u.mul_add(u.mul_add(u / 5040. + 1. / 720., 1. / 120.), 1. / 24.),
+                1. / 6.,
+            ),
+            0.5,
+        ),
+        1.,
+    );
+    let derivative = u.mul_add(
+        u.mul_add(
+            u.mul_add(u.mul_add(u / 840. + 1. / 144., 1. / 30.), 1. / 8.),
+            1. / 3.,
+        ),
+        0.5,
+    );
+    (scale / polynomial, -derivative / polynomial / polynomial)
 }

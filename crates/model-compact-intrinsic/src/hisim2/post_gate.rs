@@ -112,7 +112,11 @@ pub struct HiSim2EffectiveDrain {
     exponent: f64,
 }
 
-fn limited_drain(drain: Jet, saturation: Jet, exponent: f64) -> Jet {
+fn limited_drain<const N: usize>(
+    drain: Jet<f64, N>,
+    saturation: Jet<f64, N>,
+    exponent: f64,
+) -> Jet<f64, N> {
     if drain.value == 0. {
         return drain;
     }
@@ -156,10 +160,25 @@ impl HiSim2EffectiveDrain {
     /// # Errors
     /// Negative drain bias, nonpositive inverse capacitance or nonfinite data.
     pub fn evaluate(self, input: HiSim2DrainInput) -> Result<HiSim2DrainPoint, ModelError> {
-        let drain = Jet::coordinate(input.drain_v, 1);
-        let gate = jet(input.shifted_effective_gate_v);
-        let body = jet(input.shifted_body_v);
-        let inverse = jet(input.inverse_oxide_capacitance);
+        let [saturation, effective] = self.evaluate_jets(
+            Jet::coordinate(input.drain_v, 1),
+            jet(input.shifted_effective_gate_v),
+            jet(input.shifted_body_v),
+            jet(input.inverse_oxide_capacitance),
+        )?;
+        Ok(HiSim2DrainPoint {
+            saturation_v: saturation.into(),
+            effective_v: effective.into(),
+        })
+    }
+
+    pub(super) fn evaluate_jets<const N: usize>(
+        self,
+        drain: Jet<f64, N>,
+        gate: Jet<f64, N>,
+        body: Jet<f64, N>,
+        inverse: Jet<f64, N>,
+    ) -> Result<[Jet<f64, N>; 2], ModelError> {
         if drain.value < 0.
             || inverse.value <= 0.
             || ![drain, gate, body, inverse].into_iter().all(Jet::finite)
@@ -175,10 +194,7 @@ impl HiSim2EffectiveDrain {
             + DRAIN_SATURATION_FLOOR;
         let effective = limited_drain(drain, saturation, self.exponent);
         if saturation.finite() && saturation.value > 0. && effective.finite() {
-            Ok(HiSim2DrainPoint {
-                saturation_v: saturation.into(),
-                effective_v: effective.into(),
-            })
+            Ok([saturation, effective])
         } else {
             Err(ModelError::InvalidPhysicalParameter(
                 "effective drain output",
