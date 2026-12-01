@@ -821,3 +821,80 @@ fn pspice_temperature_and_statistical_policies_are_not_interchangeable() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn simetrix_retention_preserves_source_selector_kinds_and_policy() -> Result<()> {
+    use ngspice_rs_preprocess::analysis_plan::retention::{
+        Quantity, RetentionSelector, RetentionSwitch,
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("retention.net");
+    fs::write(
+        &path,
+        "Retention\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\n.options KeepNone KeepSubcktDepth=2 RELTOL=1e-5\n.keep /INTERNAL /NOV *V X1.**I ^X?.* out R1#P\n.op\n.end\n",
+    )?;
+    let prepared = prepare_path(&path, InputFormat::SimetrixDeck)?;
+    let plan = prepared.analysis_plan.as_ref().context("missing plan")?;
+    plan.validate_supported()?;
+    let keep = plan
+        .entries
+        .iter()
+        .find(|entry| entry.command == ".KEEP")
+        .context("missing KEEP")?;
+    let Directive::Retention { intent } = &keep.directive else {
+        anyhow::bail!("missing retention intent");
+    };
+    assert_eq!(
+        intent.selectors,
+        [
+            RetentionSelector::Switch {
+                policy: RetentionSwitch::Internal
+            },
+            RetentionSelector::Switch {
+                policy: RetentionSwitch::NoVoltage
+            },
+            RetentionSelector::Group {
+                subcircuit: None,
+                recursive: false,
+                quantity: Quantity::Voltage
+            },
+            RetentionSelector::Group {
+                subcircuit: Some("X1".into()),
+                recursive: true,
+                quantity: Quantity::Current
+            },
+            RetentionSelector::Wildcard {
+                pattern: "X?.*".into()
+            },
+            RetentionSelector::Signal { name: "out".into() },
+            RetentionSelector::Signal {
+                name: "R1#P".into()
+            },
+        ]
+    );
+    let options = plan
+        .entries
+        .iter()
+        .find_map(|entry| match &entry.directive {
+            Directive::Options { settings } => Some(settings),
+            _ => None,
+        })
+        .context("missing options")?;
+    assert_eq!(options[0].disposition, Disposition::RequiresBinding);
+    assert_eq!(options[1].disposition, Disposition::RequiresBinding);
+    assert_eq!(options[1].value.as_deref(), Some("2"));
+    assert_eq!(options[2].disposition, Disposition::Circuit);
+    let deck = std::str::from_utf8(&prepared.primary.bytes)?.to_ascii_lowercase();
+    assert!(!deck.contains("keepnone"));
+    assert!(!deck.contains("keepsubcktdepth"));
+    assert!(deck.contains("reltol=1e-5"));
+    let mut forged = plan.clone();
+    let keep = forged
+        .entries
+        .iter_mut()
+        .find(|entry| entry.command == ".KEEP")
+        .context("missing KEEP")?;
+    keep.disposition = Disposition::Metadata;
+    assert!(forged.validate_supported().is_err());
+    Ok(())
+}
