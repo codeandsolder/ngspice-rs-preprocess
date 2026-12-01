@@ -366,3 +366,38 @@ releases. The producer preserves the constitutive derivatives rather
 than introducing an inconsistent Jacobian. Native 4.5.0 overlap charge
 is qualified by the separate native overlap fixture. All 3,024 terminal
 value and derivative comparisons use unchanged numerical gates.
+
+## Intrinsic noise
+
+The prepared noise law consumes the common intrinsic operating point and
+mode-selected channel partials (per finger group, excluding M). It
+retains immutable frequency-independent powers, flicker normalization,
+and correlated-source time constant. TNOIMOD 0 uses the separate native
+inversion-charge law; mode 1 uses the empirical channel partials and
+the release-specific series-noise correction (division in 4.5.0,
+multiplication and theta limits in 4.6.4/4.7.0). Mode 2 in 4.7.0 has
+independent drain thermal noise and one coherent source with a real
+drain component and quadrature gate component, both referenced to the
+mode-selected source. Gate shot noise follows the original-terminal
+tunneling branches. Both FNOIMOD laws retain their native geometry,
+frequency and temperature scaling, including the pre-KETA bulk factor
+and corrected carrier-density integral. Parallel multiplicity and
+extrinsic resistor topology belong to the consumer.
+
+Independent ngspice 47 witnesses cover 168 cases, four frequencies,
+both polarities, reversed conduction, all supported thermal and
+flicker selectors, two geometries and temperatures, and M=2. The
+complete spectral projection uses independently measured complex
+transfer functions. TNOIMOD=1 forces internal drain/source nodes in
+native noise analysis; the corresponding witness specifies positive
+sheet resistance and explicit squares, retaining exactly the same
+internal topology in OP, AC and noise. Intrinsic voltages and complex
+internal-node transfer functions are recovered from that known linear
+series network; the two series noise contributions are checked too.
+There are 4,224 spectral comparisons. Legacy 4.5.0 mode 1 consumes
+its stored AC partials, including its demonstrably inconsistent body
+derivative. The noise formula is qualified against those inputs, and
+72 independent clamped native DC derivatives verify the physical
+Taylor partials separately. No tolerance was relaxed. The production
+consumer uses the consistent physical derivatives rather than
+reproducing the legacy inconsistent Jacobian.

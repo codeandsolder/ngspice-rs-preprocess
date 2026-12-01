@@ -53,6 +53,7 @@ mod bsim4_intrinsic;
 mod bsim4_material;
 mod bsim4_model;
 mod bsim4_native_channel;
+mod bsim4_noise;
 mod bsim4_occurrence;
 mod bsim4_overlap;
 mod bsim4_saturation;
@@ -82,6 +83,9 @@ pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Sem
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_native_channel::{
     Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
+};
+pub use bsim4_noise::{
+    Bsim4NoisePartials, Bsim4NoiseSpectrum, Bsim4NoiseState, PreparedBsim4Noise,
 };
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,

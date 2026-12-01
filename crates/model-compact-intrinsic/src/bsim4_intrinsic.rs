@@ -4,7 +4,7 @@
 use crate::{
     Bsim4Bias, Bsim4ChargePoint, Bsim4CurrentPoint, Bsim4GateCurrentPoint, Bsim4GidlPoint,
     Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4PhysicalOxide, ModelError,
-    PreparedBsim4Overlap, PreparedBsim4Saturation, bsim4_charge::ChargeLaw,
+    PreparedBsim4Noise, PreparedBsim4Overlap, PreparedBsim4Saturation, bsim4_charge::ChargeLaw,
     bsim4_current::CurrentLaw, bsim4_gate_current::GateLaw, bsim4_gidl::Edges,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
@@ -44,6 +44,7 @@ pub struct PreparedBsim4Intrinsic {
     leakage: Edges,
     charge: ChargeLaw,
     overlap: PreparedBsim4Overlap,
+    noise: PreparedBsim4Noise,
 }
 
 impl Bsim4ModelDefaults {
@@ -78,7 +79,14 @@ impl PreparedBsim4Intrinsic {
             leakage: Edges::new(model, native)?,
             charge: ChargeLaw::new(model, native, oxide)?,
             overlap: PreparedBsim4Overlap::new(model, &native.size)?,
+            noise: PreparedBsim4Noise::new(model, native)?,
         })
+    }
+
+    /// Frequency-independent model noise preparation.
+    #[must_use = "noise preparation is required for spectral evaluation"]
+    pub const fn noise(&self) -> &PreparedBsim4Noise {
+        &self.noise
     }
 
     /// Independent overlap storage law for the original gate or midgate.
