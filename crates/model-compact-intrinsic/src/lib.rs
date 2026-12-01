@@ -88,7 +88,8 @@ pub use bsim4_native_channel::{
     Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
 };
 pub use bsim4_native_device::{
-    Bsim4NativeBias, Bsim4NativeComponents, Bsim4NativeOccurrenceMetadata,
+    Bsim4NativeBias, Bsim4NativeBody, Bsim4NativeComponents, Bsim4NativeGate,
+    Bsim4NativeOccurrenceMetadata, Bsim4NativeSeriesConnection, Bsim4NativeSeriesLaw,
     Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
 };
 pub use bsim4_native_junction::PreparedBsim4NativeJunctions;

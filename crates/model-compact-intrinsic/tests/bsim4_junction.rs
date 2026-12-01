@@ -570,6 +570,96 @@ mod native {
         }
         Ok(())
     }
+    #[test]
+    #[ignore = "requires independent ngspice 47 binary on PATH"]
+    fn native_prime_topology_and_base_conductance() -> TestResult {
+        use model_compact_intrinsic::{
+            Bsim4InstanceDefaults, Bsim4NativeSeriesConnection,
+            ParameterValue::{Integer, Real},
+        };
+        for revision in REVISIONS {
+            for tnoi in 0..=if revision == Bsim4Revision::V470 {
+                2
+            } else {
+                1
+            } {
+                let card = format!(
+                    ".model n nmos level=54 version={} tnoimod={tnoi} rdsmod=0 rsh=50 dmcg=3e-7 dmci=2e-7",
+                    revision.version(),
+                );
+                let model = bind_card(revision, &card)?;
+                for automatic in [false, true] {
+                    let rgeo = i32::from(automatic);
+                    for explicit in [None, Some(0.), Some(2.)] {
+                        let given = explicit.map_or_else(String::new, |r| format!(" nrd={r}"));
+                        let instance = Bsim4InstanceDefaults::prepare(
+                            &model,
+                            [
+                                ("l", Real(1e-6)),
+                                ("w", Real(8e-6)),
+                                ("nf", Real(4.)),
+                                ("m", Real(2.)),
+                                ("rgeomod", Integer(rgeo)),
+                                ("nrs", Real(0.)),
+                            ]
+                            .into_iter()
+                            .chain(explicit.map(|r| ("nrd", Real(r)))),
+                            1.,
+                        )?;
+                        for noise in [false, true] {
+                            let prepared = model.prepare_native_occurrences(
+                                std::slice::from_ref(&instance),
+                                300.15,
+                                noise,
+                            )?;
+                            let connections = prepared[0].metadata().series;
+                            // run (not a separate .control op task) preserves
+                            // the original analysis list seen by native setup.
+                            let analysis = if noise {
+                                ".noise v(d) vg lin 1 1e6 1e6"
+                            } else {
+                                ""
+                            };
+                            let deck = format!(
+                                "Native prime setup witness\nvd d 0 0.8\nvs s 0 0\nvg g 0 1.2 ac 1\nvb b 0 -0.2\nm1 d g s b n l=1u w=8u nf=4 m=2 nrs=0 rgeomod={rgeo}{given}\n{card}\n.options temp=27 tnom=27 reltol=1e-9 abstol=1e-18 vntol=1e-12 bypass=0\n.op\n{analysis}\n.control\nset num_threads=1\nset numdgt=17\nrun\nsetplot op1\nprint @m1[vbs] @m1[vds] vd#branch vs#branch\nquit\n.endc\n.end\n",
+                            );
+                            let asks = observe(&deck)?;
+                            assert_eq!(asks.len(), 4, "{deck} {asks:?}");
+                            let source = -0.2 - asks["vbs"];
+                            let drain = source + asks["vds"];
+                            let drops = [0.8 - drain, source];
+                            let currents = [-asks["vd#branch"], asks["vs#branch"]];
+                            for (i, connection) in connections.into_iter().enumerate() {
+                                let label = format!(
+                                    "{revision:?} tnoi={tnoi} rgeo={rgeo} nrd={explicit:?} noise={noise} terminal={i}"
+                                );
+                                match connection {
+                                    Bsim4NativeSeriesConnection::Aliased => {
+                                        close(&label, drops[i], 0., 0., 1e-12);
+                                    }
+                                    Bsim4NativeSeriesConnection::Prime {
+                                        conductance_s, ..
+                                    } => {
+                                        // Two parallel occurrences; base
+                                        // conductance is stored before M.
+                                        close(
+                                            &label,
+                                            drops[i] * conductance_s * 2.,
+                                            currents[i],
+                                            2e-6,
+                                            1e-11,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn layout_fields(fields: [Bsim4DiffusionOverrides; 2]) -> String {
         let mut text = String::new();
         for (fields, keys) in fields

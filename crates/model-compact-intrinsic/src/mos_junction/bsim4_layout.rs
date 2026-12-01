@@ -239,6 +239,57 @@ fn automatic_resistance(
 }
 
 impl Bsim4NativeLayout {
+    fn checked_geometry(&self) -> Result<(Spacings, [Counts; 2], [EndKind; 2]), ModelError> {
+        positive(
+            self.junction_width_per_finger_m,
+            "BSIM4 effective junction width",
+        )?;
+        let fingers = positive(self.fingers, "BSIM4 finger count")?;
+        if fingers < 1. || fingers.trunc() > f64::from(i32::MAX) {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM4 native finger count",
+            ));
+        }
+        nonnegative(self.sheet_resistance_ohm, "BSIM4 sheet resistance")?;
+        Ok((
+            Spacings::new(self)?,
+            terminal_counts(self.geometry_mode, fingers, self.minimize_source)?,
+            end_kinds(self.geometry_mode)?,
+        ))
+    }
+
+    fn resistance(
+        &self,
+        squares: Option<f64>,
+        spacings: Spacings,
+        counts: Counts,
+        kind: EndKind,
+    ) -> Result<f64, ModelError> {
+        let value = match squares {
+            Some(value) => {
+                self.sheet_resistance_ohm * nonnegative(value, "BSIM4 explicit diffusion squares")?
+            }
+            None if self.automatic_resistance => automatic_resistance(self, spacings, counts, kind),
+            None => 0.,
+        };
+        nonnegative(value, "BSIM4 nominal diffusion resistance")
+    }
+
+    /// Resolve only the nominal drain/source series resistances. Native
+    /// setup uses drawn width and NF*M for node selection, while temperature
+    /// preparation uses the effective width and NF for physical resistance.
+    /// No artificial geometry is needed to reuse the resistance law.
+    ///
+    /// # Errors
+    /// Invalid geometry, contact spacings, squares or nonrepresentable resistance.
+    pub fn nominal_resistances(&self, squares: [Option<f64>; 2]) -> Result<[f64; 2], ModelError> {
+        let (spacings, counts, kinds) = self.checked_geometry()?;
+        Ok([
+            self.resistance(squares[0], spacings, counts[0], kinds[0])?,
+            self.resistance(squares[1], spacings, counts[1], kinds[1])?,
+        ])
+    }
+
     /// Resolve explicit/automatic geometry and nominal sheet resistance.
     ///
     /// # Errors
@@ -249,21 +300,10 @@ impl Bsim4NativeLayout {
         &self,
         explicit: [Bsim4DiffusionOverrides; 2],
     ) -> Result<Bsim4NativeDiffusion, ModelError> {
-        let width = positive(
-            self.junction_width_per_finger_m,
-            "BSIM4 effective junction width",
-        )?;
-        let fingers = positive(self.fingers, "BSIM4 finger count")?;
-        if fingers < 1. || fingers.trunc() > f64::from(i32::MAX) {
-            return Err(ModelError::InvalidPhysicalParameter(
-                "BSIM4 native finger count",
-            ));
-        }
+        let (spacings, counts, kinds) = self.checked_geometry()?;
+        let width = self.junction_width_per_finger_m;
+        let fingers = self.fingers;
         let edge = positive(width * fingers, "BSIM4 total gate edge")?;
-        let sheet = nonnegative(self.sheet_resistance_ohm, "BSIM4 sheet resistance")?;
-        let kinds = end_kinds(self.geometry_mode)?;
-        let counts = terminal_counts(self.geometry_mode, fingers, self.minimize_source)?;
-        let spacings = Spacings::new(self)?;
         let mut result = Bsim4NativeDiffusion {
             junctions: [Bsim4JunctionGeometry {
                 area_m2: 0.,
@@ -311,15 +351,8 @@ impl Bsim4NativeLayout {
             result.junctions[index].perimeter = Bsim4JunctionPerimeter::NativeSidewall(
                 nonnegative(perimeter, "BSIM4 effective sidewall")?,
             );
-            let resistance = match fields.squares {
-                Some(value) => sheet * nonnegative(value, "BSIM4 explicit diffusion squares")?,
-                None if self.automatic_resistance => {
-                    automatic_resistance(self, spacings, counts, kind)
-                }
-                None => 0.,
-            };
             result.nominal_resistance_ohm[index] =
-                nonnegative(resistance, "BSIM4 nominal diffusion resistance")?;
+                self.resistance(fields.squares, spacings, counts, kind)?;
         }
         Ok(result)
     }

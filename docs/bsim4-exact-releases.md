@@ -423,3 +423,14 @@ effective sidewall. Independent ngspice 47 regeneration with PD=10 um and
 PS=11 um, including the original V450 four-point finite differences, produced
 a byte-identical terminal.tsv. The combined-terminal test now uses those
 physically valid dimensions without altering a single oracle value.
+
+Native drain/source prime-node selection is distinct from diffusion
+resistance preparation. Setup tests the drawn width and NF*M for automatic
+resistance, while the actual base conductance uses the effective junction
+width and NF. Explicit zero squares suppress automatic selection. RDSMOD=1
+requires both primes; a noise analysis forces both primes for nonzero
+TNOIMOD in V450/V464 and for TNOIMOD=1 in V470. A forced prime with zero
+physical resistance uses the native 1000 S base-conductance reset. The
+occurrence metadata retains exact RGATEMOD/RBODYMOD and the series-law
+selector; it does not claim that the bias-dependent series or gate/body
+network constitutive laws have already been implemented.

@@ -107,12 +107,12 @@ fn diode_law(model: &Bsim4ModelDefaults, drain: bool) -> Result<Bsim4DiodeLaw> {
     };
     let mode = get("diomod")?;
     let forward_limit_a = reset(get(forward)?, 0.1);
-    if mode == 1. {
+    if matches!(mode, 1.) {
         return Ok(Bsim4DiodeLaw::ForwardLimited { forward_limit_a });
     }
     let breakdown_voltage_v = reset(get(bv)?, 10.);
     let coefficient = get(xjbv)?;
-    let breakdown_coefficient = if coefficient < 0. || (mode == 2. && coefficient == 0.) {
+    let breakdown_coefficient = if coefficient < 0. || (matches!(mode, 2.) && coefficient == 0.) {
         if legacy { 1. } else { 0. }
     } else {
         coefficient
@@ -191,11 +191,7 @@ impl Bsim4InstanceDefaults<'_> {
         self.prepare_native_junctions_at_width(size.junction_width_per_finger_m, temperature_k)
     }
 
-    pub(crate) fn prepare_native_junctions_at_width(
-        &self,
-        width: f64,
-        temperature_k: f64,
-    ) -> Result<PreparedBsim4NativeJunctions> {
+    pub(crate) fn native_layout(&self, width: f64, fingers: f64) -> Result<Bsim4NativeLayout> {
         let model = self.model();
         let geometry_mode = match self.required("geomod")? {
             v @ (0. | 1. | 2. | 3. | 4. | 5. | 6. | 7. | 8. | 9. | 10.) => {
@@ -216,12 +212,12 @@ impl Bsim4InstanceDefaults<'_> {
             1. => Bsim4PerimeterMode::IncludesGateEdge,
             _ => return Err(ModelError::InvalidPhysicalParameter("PERMOD")),
         };
-        let layout = Bsim4NativeLayout {
+        Ok(Bsim4NativeLayout {
             revision: model.revision(),
             junction_width_per_finger_m: width,
-            fingers: self.required("nf")?,
+            fingers,
             geometry_mode,
-            minimize_source: self.required("min")? == 1.,
+            minimize_source: matches!(self.required("min")?, 1.),
             perimeter_mode,
             automatic_resistance: self.required("rgeomod")? != 0.,
             contact_gate_spacing_m: model.required("dmcg")?,
@@ -229,9 +225,17 @@ impl Bsim4InstanceDefaults<'_> {
             merged_gate_spacing_m: model.required("dmdg")?,
             test_spacing_correction_m: model.required("dmcgt")?,
             sheet_resistance_ohm: model.required("sheetresistance")?,
-        };
+        })
+    }
+
+    pub(crate) fn prepare_native_junctions_at_width(
+        &self,
+        width: f64,
+        temperature_k: f64,
+    ) -> Result<PreparedBsim4NativeJunctions> {
+        let layout = self.native_layout(width, self.required("nf")?)?;
         let diffusion = layout.prepare(self.diffusion_overrides())?;
-        let [drain, source] = model.native_junction_models()?;
+        let [drain, source] = self.model().native_junction_models()?;
         let junctions = [
             drain.prepare(diffusion.junctions[0], temperature_k)?,
             source.prepare(diffusion.junctions[1], temperature_k)?,
