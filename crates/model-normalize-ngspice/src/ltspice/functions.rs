@@ -540,7 +540,7 @@ mod tests {
         let text = std::str::from_utf8(&mapped.model.bytes)?;
         // Supply the measured zero-valued probe only for evaluating the
         // selected runtime alternatives in this scalar test harness.
-        let source = text.replacen("\n", "\n.func v(node) {0}\n", 1);
+        let source = text.replacen('\n', "\n.func v(node) {0}\n", 1);
         let library = ModelLibrary::parse_source(source.as_bytes(), RootKind::Deck)?;
         for row in include_str!("../../tests/fixtures/ltspice-numeric/nested-groups.tsv")
             .lines()

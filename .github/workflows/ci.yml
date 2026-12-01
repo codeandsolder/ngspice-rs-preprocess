@@ -39,6 +39,7 @@ jobs:
     uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@47c75ee5a0eded59e93332d77d4deb7cd3732c16 # main
     with:
       allow-test-panics: true
+      cargo-args: --locked --workspace --all-targets --keep-going
 
   nightly:
     name: Source archive, locked tests and C reference

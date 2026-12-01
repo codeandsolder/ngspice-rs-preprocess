@@ -357,21 +357,19 @@ fn block_pair_scalar_and_parallel_streams_agree() -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let parallel = std::thread::scope(|scope| {
-        let threads = (0..4)
-            .map(|lane| {
-                let law = &law;
-                scope.spawn(move || {
-                    (0..1024)
-                        .map(|i| {
-                            law.sample(Realization {
-                                sample: i * 4 + lane,
-                                ..realization
-                            })
+        let threads = [0, 1, 2, 3].map(|lane| {
+            let law = &law;
+            scope.spawn(move || {
+                (0..1024)
+                    .map(|i| {
+                        law.sample(Realization {
+                            sample: i * 4 + lane,
+                            ..realization
                         })
-                        .collect::<Result<Vec<_>>>()
-                })
+                    })
+                    .collect::<Result<Vec<_>>>()
             })
-            .collect::<Vec<_>>();
+        });
         threads
             .into_iter()
             .map(|thread| {
