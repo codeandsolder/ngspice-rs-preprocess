@@ -13,6 +13,7 @@ pub mod bsim3v0;
 pub mod bsim3v33;
 mod junction;
 mod noise;
+pub mod soi;
 mod taylor;
 mod trial;
 
