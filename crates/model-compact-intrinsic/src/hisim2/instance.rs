@@ -2,7 +2,9 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    PreparedHiSim2Model, integer,
+    PreparedHiSim2Model,
+    channel::{HiSim2ChannelPreparation, prepare_channel},
+    integer,
     junction::{HiSim2Junction, prepare_junctions},
     real, rules, slot,
     temperature::{HiSim2Temperature, prepare_temperature},
@@ -57,6 +59,7 @@ pub struct PreparedHiSim2Instance {
     binned: Box<[Option<f64>]>,
     temperature: HiSim2Temperature,
     junctions: [HiSim2Junction; 2],
+    channel: HiSim2ChannelPreparation,
     initial_conditions: [f64; 3],
 }
 
@@ -107,6 +110,12 @@ impl PreparedHiSim2Instance {
     #[must_use = "these laws contribute to the terminal current and charge residuals"]
     pub const fn junctions(&self) -> &[HiSim2Junction; 2] {
         &self.junctions
+    }
+
+    /// Layout- and temperature-dependent channel preparation.
+    #[must_use = "these coefficients define the surface-potential and transport equations"]
+    pub const fn channel(&self) -> &HiSim2ChannelPreparation {
+        &self.channel
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -450,6 +459,14 @@ pub fn prepare_hisim2_instance(
         temperature,
         circuit_temperature_kelvin,
     )?;
+    let channel = prepare_channel(
+        model.parameters(),
+        &parameters,
+        source,
+        &binned,
+        geometry,
+        &temperature,
+    )?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -458,6 +475,7 @@ pub fn prepare_hisim2_instance(
         binned,
         temperature,
         junctions,
+        channel,
         initial_conditions,
     })
 }

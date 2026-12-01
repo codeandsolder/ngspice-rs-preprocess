@@ -89,6 +89,12 @@ routine across NMOS, PMOS, depletion and zero-area cases. The native
 TEMP override applies to saturation setup, while capacitance uses circuit
 temperature plus DTEMP.
 
+Layout-dependent channel preparation includes DFM doping overrides,
+well-proximity corrections, STI stress, pocket overlap, Coulomb/phonon/
+surface-roughness scattering, bulk and overlap electrostatics and additional
+depletion-mode coefficients. Four source setup fixtures cover another 176
+prepared coefficients.
+
 Nonlinear channel transport and complete terminal artifact assembly remain
 separate work.
 

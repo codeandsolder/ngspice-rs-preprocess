@@ -272,3 +272,75 @@ fn junction_derivatives_match_constitutive_laws() -> TestResult {
     }
     Ok(())
 }
+
+fn channel_value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
+    let c = instance.channel();
+    match name {
+        "nsubc" => c.doping.channel_m3,
+        "nsubp" => c.doping.pocket_m3,
+        "nsub" => c.doping.substrate_m3,
+        "ptovr0" => c.doping.pocket_overlap_log,
+        "muecb0" => c.mobility.coulomb[0],
+        "muecb1" => c.mobility.coulomb[1],
+        "mueph1" => c.mobility.phonon_reference,
+        "mueph" => c.mobility.phonon,
+        "mphn0" => c.mobility.phonon_temperature[0],
+        "mphn1" => c.mobility.phonon_temperature[1],
+        "muesr" => c.mobility.roughness,
+        "ndep_o_esi" => c.mobility.effective_field[0],
+        "ninv_o_esi" => c.mobility.effective_field[1],
+        "ninvd" => c.mobility.inversion_length,
+        "qnsub" => c.electrostatics.charge_density[0],
+        "qnsub_esi" => c.electrostatics.charge_density[1],
+        "cnst0" => c.electrostatics.bulk_charge[0],
+        "cnst1" => c.electrostatics.bulk_charge[1],
+        "pb2" => c.electrostatics.bulk_potentials_v[0],
+        "pb20" => c.electrostatics.bulk_potentials_v[1],
+        "pb2c" => c.electrostatics.bulk_potentials_v[2],
+        "pb2over" => c.electrostatics.overlap[0],
+        "cnst0over" => c.electrostatics.overlap[1],
+        "wdpl" => c.electrostatics.depletion_width[0],
+        "wdplp" => c.electrostatics.depletion_width[1],
+        "ptovr" => c.electrostatics.pocket_overlap_v,
+        "costi00" => c.electrostatics.sti[0],
+        "costi0" => c.electrostatics.sti[1],
+        "costi1" => c.electrostatics.sti[2],
+        "cecox" => c.electrostatics.oxide_permittivity,
+        "cnstpgd" => c.electrostatics.poly_depletion,
+        "ndepm" => c.depletion_mode.map_or(0., |d| d.doping_m3),
+        "Pb2n" => c.depletion_mode.map_or(0., |d| d.potentials_v[0]),
+        "Vbipn" => c.depletion_mode.map_or(0., |d| d.potentials_v[1]),
+        "depmphn0" => c.depletion_mode.map_or(0., |d| d.phonon_temperature[0]),
+        "depmphn1" => c.depletion_mode.map_or(0., |d| d.phonon_temperature[1]),
+        "depvmax" => c.depletion_mode.map_or(0., |d| d.velocity_m_s),
+        "depleak" => c.depletion_mode.map_or(0., |d| d.leakage),
+        "depmue0" => c.depletion_mode.map_or(0., |d| d.mobility[0][0]),
+        "depmue1" => c.depletion_mode.map_or(0., |d| d.mobility[0][1]),
+        "depmueback0" => c.depletion_mode.map_or(0., |d| d.mobility[1][0]),
+        "depmueback1" => c.depletion_mode.map_or(0., |d| d.mobility[1][1]),
+        "depvdsef1" => c.depletion_mode.map_or(0., |d| d.drain_bias[0]),
+        "depvdsef2" => c.depletion_mode.map_or(0., |d| d.drain_bias[1]),
+        _ => panic!("unknown channel fixture value: {name}"),
+    }
+}
+
+#[test]
+fn native_layout_and_channel_material_preparation() -> TestResult {
+    for fixture in [
+        include_str!("fixtures/hisim2/channel_default.txt"),
+        include_str!("fixtures/hisim2/channel_stress.txt"),
+        include_str!("fixtures/hisim2/channel_dfm.txt"),
+        include_str!("fixtures/hisim2/channel_depletion.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let (name, expected) = line.split_once(' ').unwrap();
+            let name = name.strip_prefix("channel:").unwrap();
+            compare(channel_value(&instance, name), expected.parse()?, name);
+            count += 1;
+        }
+        assert_eq!(count, 44);
+    }
+    Ok(())
+}
