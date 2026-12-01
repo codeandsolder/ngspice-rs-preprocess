@@ -42,7 +42,7 @@ fn cli_and_library_have_identical_artifacts_and_manifest() -> Result<()> {
     );
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 19);
+    assert_eq!(manifest["version"], 20);
     assert_eq!(
         manifest["artifacts"][0]["provenance"]["source_graph"]["visits"][0]["dialect"],
         "native"
@@ -270,7 +270,7 @@ fn prepared_bsim3_target_serializes_required_recipes() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 19);
+    assert_eq!(manifest["version"], 20);
     assert_eq!(manifest["model_target"], "prepared-solver-v1");
     let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim3"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);
@@ -311,7 +311,7 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     assert!(result.status.success(), "{result:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 19);
+    assert_eq!(manifest["version"], 20);
     let recipe: ModelSweepRecipe = serde_json::from_value(manifest["model_sweep_recipe"].clone())?;
     assert_eq!(recipe.bindings().len(), 2);
     let target = |parameter: &str| SweepTarget::ModelParameter {
@@ -391,7 +391,7 @@ fn prepared_bsim4_target_serializes_exact_source_recipe() -> Result<()> {
     assert!(execution.status.success(), "{execution:?}");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    assert_eq!(manifest["version"], 19);
+    assert_eq!(manifest["version"], 20);
     let recipe: HspiceMosDeck = serde_json::from_value(manifest["bsim4"].clone())?;
     assert_eq!(recipe.occurrence_order.len(), 1);
     let bindings: Vec<ngspice_rs_preprocess::ModelBinding> =
