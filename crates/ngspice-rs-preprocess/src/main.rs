@@ -256,7 +256,7 @@ struct ManifestArtifact<'a> {
 
 fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
     Manifest {
-        version: 19,
+        version: 20,
         input_format: bundle.format,
         power_target: bundle.power_target,
         model_target: bundle.model_target,

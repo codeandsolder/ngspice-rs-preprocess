@@ -167,6 +167,14 @@ occurrence, including electrical references, then returns only the final
 bound expression. Superseded controls are neither evaluated nor used for
 event localization. No artificial electrical devices are introduced.
 Occurrence parameter binding resolves waveform coefficients independently.
+The ordered-control schema requires prepared manifest version 20; no
+legacy singleton decoder is retained. The independent native reference
+fixture `trigger-precedence.tsv` covers direct and occurrence-overridden
+PWL, repeated PWL, SINE, PULSE and EXP, and braced static functions in
+both local and global lexical scope. Measurements are at 0.5 s with
+0.1 ms integration cap. Native errors were independently checked for
+malformed expressions, unknown symbols and unknown functions in both
+the first and last clause.
 
 A numerical control is enabled strictly when greater than 0.5. Initially
 enabled sources start their local clock at zero; a disabled source holds
