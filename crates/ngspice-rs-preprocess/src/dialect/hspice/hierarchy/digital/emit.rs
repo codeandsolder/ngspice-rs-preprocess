@@ -18,10 +18,58 @@ use model_preprocess_command::{Resource, WorkBudget};
 use model_translate_simplis::LogicOperation;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
+    fmt::{self, Write as _},
 };
 
 type Rows = Vec<(String, usize)>;
+
+// Limit each row while formatting it, rather than materializing an arbitrarily
+// large repeated pin vector and checking the output limit afterwards.
+struct RowBuffer {
+    text: String,
+    limit: usize,
+}
+
+impl fmt::Write for RowBuffer {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.len() > self.limit.saturating_sub(self.text.len()) {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+}
+
+struct Emission<'a> {
+    rows: Rows,
+    bytes: usize,
+    limit: usize,
+    budget: &'a WorkBudget,
+}
+
+impl Emission<'_> {
+    fn row(&mut self, line: usize, emit: impl FnOnce(&mut RowBuffer) -> Result<()>) -> Result<()> {
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        let remaining = self
+            .limit
+            .saturating_sub(self.bytes)
+            .min(self.budget.remaining(Resource::EmittedBytes)?);
+        ensure!(
+            remaining > 0,
+            "PSpice digital emission byte budget exceeded"
+        );
+        let mut row = RowBuffer {
+            text: String::new(),
+            limit: remaining - 1,
+        };
+        emit(&mut row).context("PSpice digital row emission failed within output byte budget")?;
+        let length = row.text.len() + 1;
+        self.budget.charge(Resource::EmittedBytes, length)?;
+        self.bytes += length;
+        self.rows.push((row.text, line));
+        Ok(())
+    }
+}
 
 fn gate(operation: Gate) -> LogicOperation {
     match operation {
@@ -52,7 +100,7 @@ fn sequential(operation: Sequential) -> LogicOperation {
 }
 
 fn vector<T: std::fmt::Display>(
-    out: &mut String,
+    out: &mut RowBuffer,
     name: &str,
     values: impl IntoIterator<Item = T>,
 ) -> Result<()> {
@@ -60,7 +108,7 @@ fn vector<T: std::fmt::Display>(
     for value in values {
         write!(out, " {value}")?;
     }
-    out.push_str(" ]");
+    out.write_str(" ]")?;
     Ok(())
 }
 
@@ -103,7 +151,7 @@ impl Timing {
         })
     }
 
-    fn propagation(&self, out: &mut String, name: &str, paths: &[TimingPath]) -> Result<()> {
+    fn propagation(&self, out: &mut RowBuffer, name: &str, paths: &[TimingPath]) -> Result<()> {
         let values = paths
             .iter()
             .map(|&path| self.path(path))
@@ -137,7 +185,7 @@ impl Timing {
         vector(out, &key, endpoints)
     }
 
-    fn sequential(&self, out: &mut String, operation: Sequential) -> Result<()> {
+    fn sequential(&self, out: &mut RowBuffer, operation: Sequential) -> Result<()> {
         use TimingPath as P;
         let latch = matches!(operation, Sequential::DLatch | Sequential::SrLatch);
         let dual = matches!(
@@ -202,9 +250,9 @@ impl Timing {
             [self.check(P::PresetClearLowWidth)?; 2],
         )?;
         vector(out, "timing_recovery", [self.check(recovery)?; 2])?;
-        out.push_str(" async_policy=[0 0 1 2] timing_violation=[2 2 2 1 2]");
+        out.write_str(" async_policy=[0 0 1 2] timing_violation=[2 2 2 1 2]")?;
         if dual {
-            out.push_str(" edge_enable=[1 1]");
+            out.write_str(" edge_enable=[1 1]")?;
             vector(
                 out,
                 "timing_enable_setup",
@@ -220,7 +268,7 @@ impl Timing {
     }
 }
 
-fn electrical(out: &mut String, device: &BoundDigital<'_>) -> Result<()> {
+fn electrical(out: &mut RowBuffer, device: &BoundDigital<'_>) -> Result<()> {
     vector(out, "strength_paths", device.strength.ranks)?;
     write!(
         out,
@@ -230,19 +278,20 @@ fn electrical(out: &mut String, device: &BoundDigital<'_>) -> Result<()> {
     Ok(())
 }
 
-fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
+fn model(out: &mut RowBuffer, lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<()> {
     use TimingPath as P;
     if let Operation::Constant(high) = lane.operation {
-        let mut out = format!(
+        write!(
+            out,
             ".model {name} preprocess_logic_constant(ic={}",
             u8::from(high)
-        );
-        electrical(&mut out, device)?;
-        out.push(')');
-        return Ok(out);
+        )?;
+        electrical(out, device)?;
+        out.write_char(')')?;
+        return Ok(());
     }
     let timing = Timing::new(device)?;
-    let mut out = format!(".model {name} preprocess_logic_event(");
+    write!(out, ".model {name} preprocess_logic_event(")?;
     let operation = match lane.operation {
         Operation::Gate { operation, .. } => gate(operation),
         Operation::Sequential { operation, .. } => sequential(operation),
@@ -254,19 +303,19 @@ fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
         "operation={} delay_grid_frequency={:e}",
         operation as u8, timing.frequency
     )?;
-    electrical(&mut out, device)?;
+    electrical(out, device)?;
     vector(
-        &mut out,
+        out,
         "input_capacitance",
         lane.inputs.iter().map(|input| input.capacitance),
     )?;
     vector(
-        &mut out,
+        out,
         "inverted",
         lane.inputs.iter().map(|input| u8::from(input.inverted)),
     )?;
     vector(
-        &mut out,
+        out,
         "load_resistance",
         [device.io.drive_low, device.io.drive_high, device.io.drive_z],
     )?;
@@ -280,7 +329,7 @@ fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
                 write!(out, " group_width={width}")?;
             }
             if tristate {
-                out.push_str(" gate_enable=1");
+                out.write_str(" gate_enable=1")?;
             }
             let paths: &[_] = if tristate {
                 &[
@@ -294,7 +343,7 @@ fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
             } else {
                 &[P::Rise, P::Fall]
             };
-            timing.propagation(&mut out, "delay_paths", paths)?;
+            timing.propagation(out, "delay_paths", paths)?;
         }
         Operation::Sequential {
             operation,
@@ -309,23 +358,23 @@ fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
                 InitialState::Unknown => 2,
             };
             write!(out, " ic={initial}")?;
-            timing.sequential(&mut out, operation)?;
+            timing.sequential(out, operation)?;
         }
-        Operation::Transport => timing.propagation(&mut out, "delay_paths", &[P::Transport; 2])?,
+        Operation::Transport => timing.propagation(out, "delay_paths", &[P::Transport; 2])?,
         Operation::Constant(_) => anyhow::bail!("constant lane passed to timed model encoder"),
     }
     if lane.operation == Operation::Transport {
-        out.push_str(" inertial=0");
+        out.write_str(" inertial=0")?;
     } else {
         match device.io.pulse_rejection {
-            PulseRejection::PropagationDelay => out.push_str(" inertial=1"),
+            PulseRejection::PropagationDelay => out.write_str(" inertial=1")?,
             PulseRejection::Explicit { seconds } => {
                 write!(out, " pulse_reject={:e}", timing.ticks(seconds)?)?
             }
         }
     }
-    out.push(')');
-    Ok(out)
+    out.write_char(')')?;
+    Ok(())
 }
 
 pub(in crate::dialect::hspice::hierarchy) fn rows(
@@ -334,9 +383,10 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
     topology: &Topology,
     prefix: &str,
     budget: &WorkBudget,
-) -> Result<Rows> {
+    limit: usize,
+) -> Result<(Rows, usize)> {
     let Some(first) = occurrences.first() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     };
     let mut names = Vec::with_capacity(graph.nets.len());
     let mut used = BTreeSet::new();
@@ -352,7 +402,12 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
         budget.charge(Resource::GeneratedNodes, 1)?;
         names.push(name);
     }
-    let mut rows = Vec::new();
+    let mut emission = Emission {
+        rows: Vec::new(),
+        bytes: 0,
+        limit,
+        budget,
+    };
     for (index, net) in graph.nets.iter().enumerate() {
         let Some(Connection::Constant(constant)) = net else {
             continue;
@@ -363,40 +418,89 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
             Constant::Unknown => 2,
         };
         let name = format!("{prefix}cm{index}");
-        rows.push((
-            format!("a{prefix}c{index} %d {} {name}", names[index]),
-            first.line,
-        ));
-        rows.push((format!(".model {name} preprocess_logic_constant(ic={initial} strength_paths=[63 63 63] override_margin={} zero_rank_competes=1)",first.device.strength.margin),first.line));
+        emission.row(first.line, |row| {
+            write!(row, "a{prefix}c{index} %d {} {name}", names[index])?;
+            Ok(())
+        })?;
+        emission.row(first.line, |row| {
+            write!(row, ".model {name} preprocess_logic_constant(ic={initial} strength_paths=[63 63 63] override_margin={} zero_rank_competes=1)", first.device.strength.margin)?;
+            Ok(())
+        })?;
     }
     for (index, lane) in graph.lanes.iter().enumerate() {
         let occurrence = &occurrences[lane.output.occurrence];
         let name = format!("{prefix}um{index}");
-        let mut instance = format!("a{prefix}u{index}");
-        if !lane.inputs.is_empty() {
-            instance.push_str(" %d[");
-            for input in &lane.inputs {
-                write!(instance, " {}", names[input.net.0])?;
+        emission.row(occurrence.line, |row| {
+            write!(row, "a{prefix}u{index}")?;
+            if !lane.inputs.is_empty() {
+                row.write_str(" %d[")?;
+                for input in &lane.inputs {
+                    write!(row, " {}", names[input.net.0])?;
+                }
+                row.write_str(" ]")?;
             }
-            instance.push_str(" ]");
-        }
-        write!(instance, " %d {} {name}", names[lane.net.0])?;
-        rows.push((instance, occurrence.line));
-        rows.push((model(lane, &occurrence.device, &name)?, occurrence.line));
+            write!(row, " %d {} {name}", names[lane.net.0])?;
+            Ok(())
+        })?;
+        emission.row(occurrence.line, |row| {
+            model(row, lane, &occurrence.device, &name)
+        })?;
     }
     for occurrence in occurrences {
         for adjustment in &occurrence.device.timing.adjustments {
-            rows.push((
-                format!(
-                    "* PSpice timing adjustment {} {} {:e} -> {:e}",
-                    occurrence.path.join("."),
-                    adjustment.field.name,
-                    adjustment.requested,
-                    adjustment.effective
-                ),
-                occurrence.line,
-            ));
+            emission.row(occurrence.line, |row| {
+                row.write_str("* PSpice timing adjustment ")?;
+                for (index, component) in occurrence.path.iter().enumerate() {
+                    if index != 0 {
+                        row.write_char('.')?;
+                    }
+                    row.write_str(component)?;
+                }
+                write!(
+                    row,
+                    " {} {:e} -> {:e}",
+                    adjustment.field.name, adjustment.requested, adjustment.effective
+                )?;
+                Ok(())
+            })?;
         }
     }
-    Ok(rows)
+    Ok((emission.rows, emission.bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emission_enforces_cumulative_bytes_before_retaining_rows() -> Result<()> {
+        let budget = WorkBudget::default();
+        let mut emission = Emission {
+            rows: Vec::new(),
+            bytes: 0,
+            limit: 6,
+            budget: &budget,
+        };
+        emission.row(1, |row| {
+            row.write_str("ab")?;
+            Ok(())
+        })?;
+        assert!(
+            emission
+                .row(2, |row| {
+                    row.write_str("abc")?;
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert_eq!(emission.rows.len(), 1);
+        assert_eq!(emission.bytes, 3);
+        emission.row(3, |row| {
+            row.write_str("cd")?;
+            Ok(())
+        })?;
+        assert_eq!(emission.bytes, 6);
+        assert!(emission.row(4, |_| Ok(())).is_err());
+        Ok(())
+    }
 }

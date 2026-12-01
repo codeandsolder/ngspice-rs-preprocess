@@ -1248,17 +1248,15 @@ impl<'a, 'd> Binder<'a, 'd> {
         let event_graph =
             digital::graph::Graph::build(&digital, self.digital_topology.analog(), self.budget)?;
         if self.target == ModelTarget::PreparedSolverV1 {
-            let generated = digital::emit::rows(
+            let (generated, generated_bytes) = digital::emit::rows(
                 &event_graph,
                 &digital,
                 &self.digital_topology,
                 &self.prefix,
                 self.budget,
+                self.limit.saturating_sub(self.emitted_bytes),
             )?;
-            let generated = generated
-                .into_iter()
-                .map(|(row, line)| self.account(row, line))
-                .collect::<Result<Vec<_>>>()?;
+            self.emitted_bytes += generated_bytes;
             let end = result
                 .iter()
                 .position(|(row, _)| analysis_plan::command(row) == ".END")
