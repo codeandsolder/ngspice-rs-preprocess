@@ -1569,8 +1569,10 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
             anyhow::bail!("missing typed trigger");
         };
         assert_eq!(wave.scope, ["cell"]);
-        assert!(control.expression.ends_with("()"));
-        let helper = control.expression.trim_end_matches("()");
+        let expression =
+            control.bind(|expression| Ok::<_, anyhow::Error>(expression.to_owned()))?;
+        assert!(expression.ends_with("()"));
+        let helper = expression.trim_end_matches("()");
         assert!(native.contains(&format!(".func {helper}()")));
         let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
             serde_json::from_slice(&serde_json::to_vec(wave)?)?;
@@ -1607,7 +1609,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         let Forcing::Triggered { control, .. } = static_control.forcing else {
             anyhow::bail!("missing static trigger control");
         };
-        near(resolve(&control.expression)?, gain / 4.)?;
+        near(control.bind(resolve)?, gain / 4.)?;
     }
     Ok(())
 }
@@ -1654,10 +1656,20 @@ fn malformed_triggers_are_not_emitted_as_native_sources() -> Result<()> {
         "PWL(0 1 1 2) TRIGGER",
         "PWL(0 1 1 2) TRIGGER=",
         "PWL(0 1 1 2) TRIGGER V(ctl)>",
-        "PWL(0 1 1 2) TRIGGER V(ctl) TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER V(ctl)> TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER 1 TRIGGER V(ctl)>",
+        "PWL(0 1 1 2) TRIGGER 1 TRIGGER",
+        "PWL(0 1 1 2) TRIGGER= TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER 0 TRIGGER TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER 1 + TRIGGER 0",
+        "TRIGGER TRIGGER 0 PWL(0 1 1 2)",
+        "TRIGGER 1 + TRIGGER 0 PWL(0 1 1 2)",
         "SINE(0 1 1) TRIGGER {V(ctl)>}",
     ] {
-        fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+        fs::write(
+            &root,
+            format!("title\n.param trigger=1\nV1 a 0 {source}\n.end\n"),
+        )?;
         assert!(
             prepared(&root, InputFormat::LtspiceDeck).is_err(),
             "{source}"
@@ -2307,5 +2319,291 @@ fn prepared_phase_selection_respects_runtime_symbol_shadowing() -> Result<()> {
             "{line}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::{Forcing, TriggerClock, WaveformSpec};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("trigger.cir");
+    fs::write(&root, b"title\n.subckt cell p n params: gate=1\n.func threshold(x) {x > 0.5}\nV1 p n PWL(0 2 1 4) TRIGGER 0 TRIGGER 1\nV2 q n PWL(0 2 1 4) TRIGGER 1 TRIGGER 0\nV3 r n PWL REPEAT FOREVER (0 2 1 4) ENDREPEAT TRIGGER 0 DC 7 TRIGGER={threshold(gate)} AC 2\nV4 s n SINE(3 2 1) TRIGGER {1-gate} TRIGGER {gate}\nV5 t n PULSE(3 2 0 .1 .1 1 2) TRIGGER 1 TRIGGER 0 TRIGGER {gate}\nV6 u n EXP(1 3 1 1 2 1) TRIGGER 0 TRIGGER 1\n.ends cell\nX1 a 0 cell gate=1\nX2 b 0 cell gate=0\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("cell"))
+        .context("missing cell scope")?;
+    assert_eq!(bundle.waveforms.len(), 6);
+    assert_eq!(
+        native
+            .lines()
+            .filter(|line| line.starts_with(".func ltprep_trigger"))
+            .count(),
+        13
+    );
+    assert!(!native.to_ascii_lowercase().contains(" trigger "));
+    let repeat = native
+        .lines()
+        .find(|line| line.starts_with("V3 "))
+        .context("missing repeat source")?;
+    assert_eq!(
+        repeat.split_ascii_whitespace().collect::<Vec<_>>(),
+        ["V3", "r", "n", "DC", "7", "AC", "2"]
+    );
+    for gate in [0., 1.] {
+        let expected = [1., 0., gate, gate, gate, 1.];
+        let overrides = [(scope, "gate", gate)];
+        let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
+        for (index, declaration) in bundle.waveforms.iter().enumerate() {
+            let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.spec else {
+                anyhow::bail!("missing trigger");
+            };
+            let mut observed = Vec::new();
+            let active = control.bind(|expression| {
+                let value = resolve(expression)?;
+                observed.push(value);
+                Ok::<_, anyhow::Error>(value)
+            })?;
+            let ordered = match index {
+                0 => vec![0., 1.],
+                1 => vec![1., 0.],
+                2 => vec![0., gate],
+                3 => vec![1. - gate, gate],
+                4 => vec![1., 0., gate],
+                _ => vec![0., 1.],
+            };
+            assert_eq!(observed, ordered);
+            near(active, expected[index])?;
+            let resolved = declaration.resolve(resolve)?;
+            let Forcing::Triggered {
+                control: resolved_control,
+                ..
+            } = resolved.forcing
+            else {
+                anyhow::bail!("missing resolved trigger");
+            };
+            assert_eq!(&resolved_control, control);
+            let clock = TriggerClock::default().transition(0., active)?;
+            assert_eq!(clock.local_time(0.5)?.is_some(), expected[index] > 0.5);
+            let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+                serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
+            assert_eq!(&decoded, declaration);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn superseded_voltage_triggers_still_require_occurrence_binding() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::WaveformSpec;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("invalid-trigger.cir");
+    for control in [
+        "TRIGGER missing TRIGGER 1",
+        "TRIGGER 1 TRIGGER missing",
+        "TRIGGER missing_function(1) TRIGGER 1",
+        "TRIGGER 1 TRIGGER missing_function(1)",
+        "TRIGGER f(1,2) TRIGGER 1",
+        "TRIGGER 1 TRIGGER f(1,2)",
+    ] {
+        fs::write(
+            &root,
+            format!("title\n.func f(x) {{x}}\nV1 a 0 PWL(0 1 1 2) {control}\n.end\n"),
+        )?;
+        let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        let [declaration] = bundle.waveforms.as_slice() else {
+            anyhow::bail!("missing waveform");
+        };
+        let WaveformSpec::LtspiceTriggered {
+            control: clauses, ..
+        } = &declaration.spec
+        else {
+            anyhow::bail!("missing trigger");
+        };
+        assert_eq!(clauses.expressions().count(), 2);
+        assert!(
+            clauses
+                .bind(|expression| library.evaluate_scalar(0, expression, &[]))
+                .is_err(),
+            "{control}"
+        );
+    }
+    Ok(())
+}
+
+// Evaluate the resolved inner law at the interior native measurement point.
+// This is an independent test observer, not a second production clock.
+fn trigger_reference_sample(
+    waveform: &ngspice_rs_preprocess::waveform::ResolvedWaveform,
+    control: f64,
+) -> Result<f64> {
+    use ngspice_rs_preprocess::waveform::{Forcing, TriggerClock};
+    let Some(time) = TriggerClock::default()
+        .transition(0., control)?
+        .local_time(0.5)?
+    else {
+        return waveform.startup();
+    };
+    let Forcing::Triggered {
+        waveform: inner, ..
+    } = &waveform.forcing
+    else {
+        anyhow::bail!("missing clocked waveform");
+    };
+    match inner.as_ref() {
+        Forcing::StructuredPwl(program) => program.value_at(time, true),
+        Forcing::PiecewiseLinear { knots, repeat } => {
+            let time = repeat.map_or(time, |r| (time - r.origin).rem_euclid(r.period));
+            let right = knots.partition_point(|knot| knot.time <= time);
+            let left = knots
+                .get(right.checked_sub(1).context("no preceding knot")?)
+                .context("missing preceding knot")?;
+            Ok(knots.get(right).map_or(left.right, |next| {
+                ((time - left.time) / (next.time - left.time))
+                    .mul_add(next.left - left.right, left.right)
+            }))
+        }
+        Forcing::Sine {
+            offset,
+            amplitude,
+            frequency,
+            delay,
+            damping,
+            phase,
+            ..
+        } => {
+            let elapsed = time - delay;
+            let angle = (elapsed * frequency).mul_add(std::f64::consts::TAU, phase.to_radians());
+            Ok((amplitude * (-damping * elapsed).exp()).mul_add(angle.sin(), *offset))
+        }
+        Forcing::Exponential(exp) => {
+            let rise = -(-(time - exp.rise_delay).max(0.) / exp.rise_tau).exp_m1();
+            let fall = -(-(time - exp.fall_delay).max(0.) / exp.fall_tau).exp_m1();
+            Ok((exp.pulsed - exp.initial).mul_add(rise - fall, exp.initial))
+        }
+        _ => anyhow::bail!("unexpected native reference waveform"),
+    }
+}
+
+#[test]
+fn repeated_voltage_trigger_native_reference() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::Forcing;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("trigger-reference.cir");
+    for line in include_str!("fixtures/ltspice/trigger-precedence.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        let [family, mode, enabled, disabled] = fields.as_slice() else {
+            anyhow::bail!("invalid native trigger fixture");
+        };
+        let shape = match *family {
+            "pwl" => "PWL(0 2 1 4)",
+            "repeat" => "PWL REPEAT FOREVER (0 2 1 4 2 3) ENDREPEAT",
+            "sine" => "SINE(3 2 .25 0 0 90)",
+            "pulse" => "PULSE(3 2 0 .1 .1 1 2)",
+            "exp" => "EXP(1 3 .1 .2 .6 .2)",
+            _ => anyhow::bail!("unknown reference shape {family}"),
+        };
+        let (source, scope) = if matches!(*mode, "direct" | "prefix" | "straddled") {
+            let controls = |first, last| match *mode {
+                "prefix" => format!("TRIGGER {first} TRIGGER {last} {shape}"),
+                "straddled" => format!("TRIGGER {first} {shape} TRIGGER {last}"),
+                _ => format!("{shape} TRIGGER {first} TRIGGER {last}"),
+            };
+            (
+                format!(
+                    "title\nV1 a 0 {}\nV2 b 0 {}\n.end\n",
+                    controls(0, 1),
+                    controls(1, 0)
+                ),
+                0,
+            )
+        } else {
+            let (global, local, control) = match *mode {
+                "scoped" => ("", "", "{gate}"),
+                "local-macro" => ("", ".func threshold(x) {x > 0.5}\n", "{threshold(gate)}"),
+                "global-macro" => (".func threshold(x) {x > 0.5}\n", "", "{threshold(gate)}"),
+                _ => anyhow::bail!("unknown reference scope {mode}"),
+            };
+            (
+                format!(
+                    "title\n{global}.subckt cell p n params: gate=1\n{local}V1 p n {shape} TRIGGER {{1-gate}} TRIGGER={control}\n.ends cell\nX1 a 0 cell gate=1\nX2 b 0 cell gate=0\n.end\n"
+                ),
+                1,
+            )
+        };
+        fs::write(&root, source)?;
+        let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        for (index, expected) in [enabled, disabled].into_iter().enumerate() {
+            let overrides = [(scope, "gate", if index == 0 { 1. } else { 0. })];
+            let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
+            let declaration = bundle
+                .waveforms
+                .get(if scope == 0 { index } else { 0 })
+                .context("missing native reference waveform")?;
+            let waveform = declaration.resolve(resolve)?;
+            let Forcing::Triggered { control, .. } = &waveform.forcing else {
+                anyhow::bail!("missing native reference trigger");
+            };
+            let active = control.bind(resolve)?;
+            let actual = trigger_reference_sample(&waveform, active)?;
+            let expected: f64 = expected.parse()?;
+            // Native transient measurements store single-precision voltage
+            // samples and interpolate them at the requested time.
+            ensure!(
+                (actual - expected).abs() <= 2e-7,
+                "{family} {mode} {index}: {actual} != {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::WaveformSpec;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("prefix-trigger.cir");
+    fs::write(&root, b"title\nV1 a 0 TRIGGER exp(0) PWL(0 2 1 4)\nV2 b 0 TRIGGER sin(1) PWL(0 2 1 4)\nV3 c 0 TRIGGER 1 + sin(1) PWL(0 2 1 4)\nV4 d 0 TRIGGER 0 DC 7 PWL(0 2 1 4) TRIGGER 1 AC 2\nV5 e 0 TRIGGER 0 AC 2 PWL(0 2 1 4) TRIGGER 1\nV6 f 0 TRIGGER 0 PWL(0 2 1 4)\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let resolve = |expression: &str| library.evaluate_scalar(0, expression, &[]);
+    assert_eq!(bundle.waveforms.len(), 6);
+    for (index, declaration) in bundle.waveforms.iter().enumerate() {
+        let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.spec else {
+            anyhow::bail!("missing prefix trigger");
+        };
+        near(
+            control.bind(resolve)?,
+            [1., 1_f64.sin(), 1. + 1_f64.sin(), 1., 1., 0.][index],
+        )?;
+        let resolved = declaration.resolve(resolve)?;
+        near(resolved.dc, if index == 3 { 7. } else { 2. })?;
+        let line = native
+            .lines()
+            .find(|line| line.starts_with(&format!("V{} ", index + 1)))
+            .context("missing emitted source")?;
+        assert!(!line.to_ascii_lowercase().contains("trigger"), "{line}");
+        if matches!(index, 3 | 4) {
+            assert!(line.contains("AC 2"), "{line}");
+        }
+    }
+    fs::write(
+        &root,
+        b"title\nV1 a 0 TRIGGER V(ctl)> PWL(0 2 1 4) TRIGGER 1\n.end\n",
+    )?;
+    assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }

@@ -1,0 +1,24 @@
+# LTspice 24.0.12 for Windows, native transient .meas FIND V(a)/V(b) AT=.5; .tran 0 .75 0 .0001; plotwinsize=0 measdgt=15
+# family	mode	enabled_V	disabled_V
+pwl	direct	3.00000007294	2
+pwl	scoped	3.00000007294	2
+repeat	direct	3.00000007294	2
+repeat	scoped	3.00000007294	2
+sine	direct	4.41421355987	5
+sine	scoped	4.41421355987	5
+pulse	direct	2	3
+pulse	scoped	2	3
+exp	direct	2.72932946682	1
+exp	scoped	2.72932946682	1
+pwl	local-macro	3.00000007294	2
+pwl	global-macro	3.00000007294	2
+pwl	prefix	3.00000007294	2
+pwl	straddled	3.00000007294	2
+repeat	straddled	3.00000007294	2
+sine	straddled	4.41421355987	5
+pulse	straddled	2	3
+exp	straddled	2.72932946682	1
+repeat	prefix	3.00000007294	2
+sine	prefix	4.41421355987	5
+pulse	prefix	2	3
+exp	prefix	2.72932946682	1
