@@ -47,18 +47,34 @@ Do not run the placeholder deck as a stand-alone reference.
   instead gives 1/(2π LFT L) in every phase. LFT=0 and nonpositive nominal
   inductance disable implicit damping. Explicit Rpar (including zero)
   overrides LFT. Temperature does not change the nominal denominator.
-  A zero-copy occurrence contributes no loading or current. NOISELESS
-  suppresses thermal generators without changing loading; a numeric setter
-  enables suppression only above 0.5. VERBOSE on windings is informational.
+  A nonpositive capacitor multiplicity removes the occurrence; winding
+  multiplicity must be nonnegative and zero removes the occurrence. Signed
+  nominal storage is a separate physical coefficient. NOISELESS suppresses
+  thermal generators without changing loading; a numeric setter enables
+  suppression only above 0.5. VERBOSE on windings is informational. NOISY
+  is an ignored, unknown vendor setter, not the inverse of NOISELESS.
   Q and Qser adjust the parallel or series loss respectively using nominal
   reactance at positive Frequency. The last of those setters selects the
   adjustable loss; an unattainable request leaves the original losses
   unchanged. The generated equations retain occurrence parameter binding,
   and positive-Q/Frequency constraints are enforced at evaluation. Symbolic
-  or conflicting LFT, explicit storage initial conditions, and deck-wide LFT
-  in standalone libraries remain diagnostic. Do not equate LFT=0 with a zero-ohm shunt. In
+  or conflicting LFT and deck-wide LFT in standalone libraries remain
+  diagnostic. Signed parasitic-resistance noise needs magnitude-selecting
+  physical loss policies (not yet qualified by this adapter). Do not equate LFT=0 with a zero-ohm shunt. In
   particular, R=, C=, Q= and Flux= are not interchangeable with static
   positional values.
+- Explicit capacitor IC selects an aggregate 1000 S bias at the storage
+  terminals, excluding storage leakage during bias; winding IC selects an
+  aggregate target current with 1e-7 S at winding terminals. These affect
+  operating-point, DC, AC/noise bias and non-UIC transient initialization,
+  without changing spectral perturbation or subsequent transient loading.
+  The initial capacitor current observation with no series loss reports
+  storage leakage; with series loss the transient initial row reports port
+  current. Steady IC capacitor reporting is leakage only. Non-UIC history
+  is the solved finite-bias state; UIC history is the exact prescribed IC.
+  The synthetic QSPICE UIC zero-time reporting row remains unqualified,
+  as do two-point AC sweep endpoint semantics and inconsistent DC bias in
+  AC-only circuits.
 - Idealized diode and smooth switch laws require their own model binding.
   QSPICE's nonzero default soft-recovery parameter VP changes the diffusion
   charge law when TT is nonzero. Explicit literal `VP=0` opts into the

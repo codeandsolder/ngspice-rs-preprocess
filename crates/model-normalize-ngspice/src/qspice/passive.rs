@@ -198,16 +198,8 @@ impl Card<'_> {
                 }
                 self.scalar_field(index, target, true)?;
             }
-            b"m" | b"temp" => {
-                let value = self.value(index)?;
-                // A zero-copy or occurrence-varying multiplier must be bound
-                // by physical elaboration, not an ordinary primitive clamp.
-                if key == b"m" {
-                    self.physical |=
-                        literal(&self.statement.text[value]).is_none_or(|value| value <= 0.);
-                }
-                self.scalar_field(index, std::str::from_utf8(key)?, false)?;
-            }
+            b"m" => self.multiplicity(index)?,
+            b"temp" => self.scalar_field(index, "temp", false)?,
             b"tnom" | b"tref" => {
                 self.physical = true;
                 self.scalar_field(index, "pn_storage_tnom", false)?;
@@ -233,22 +225,10 @@ impl Card<'_> {
                 self.physical = true;
             }
             b"noiseless" => return self.noiseless(index),
-            b"verbose" if self.inductor => {
-                let span = if self.assignment(index) {
-                    let value = self.value(index)?;
-                    scalar(
-                        &self.statement.text[value.clone()],
-                        self.origin,
-                        self.budget,
-                    )?;
-                    (self.fields[index].start..value.end, 3)
-                } else {
-                    (self.fields[index].clone(), 1)
-                };
-                self.seen.remove(key);
-                self.remove(span.0);
-                return Ok(index + span.1);
-            }
+            b"verbose" if self.inductor => return self.ignored_setter(index, key),
+            // QSPICE warns about NOISY and ignores it. It is not the
+            // inverse of NOISELESS, regardless of value or setter order.
+            b"noisy" => return self.ignored_setter(index, key),
             b"capacitance" | b"inductance" => {
                 return Err(self.error("duplicate or misplaced primary storage assignment"));
             }
@@ -256,7 +236,7 @@ impl Card<'_> {
                 self.physical = true;
                 self.scalar_field(index, "ic", false)?;
             }
-            b"lser" | b"q" | b"qser" | b"frequency" | b"noisy" => {
+            b"lser" | b"q" | b"qser" | b"frequency" => {
                 return Err(self.error(
                     "source-specific loss or noise policy requires a qualified physical law",
                 ));
@@ -271,6 +251,47 @@ impl Card<'_> {
             _ => return Ok(index + if self.assignment(index) { 3 } else { 1 }),
         }
         Ok(index + 3)
+    }
+
+    fn multiplicity(&mut self, index: usize) -> Result<()> {
+        let span = self.value(index)?;
+        let raw = &self.statement.text[span.clone()];
+        let value = literal(raw);
+        self.physical |= value.is_none_or(|value| value <= 0.);
+        if self.inductor && value.is_some_and(|value| value < 0.) {
+            return Err(self.error("negative winding multiplicity"));
+        }
+        let projected = if let Some(value) = value {
+            if value <= 0. {
+                "0".to_owned()
+            } else {
+                std::str::from_utf8(raw)?.to_owned()
+            }
+        } else {
+            let expression = scalar(raw, self.origin, self.budget)?;
+            let expression = inner_scalar(&expression);
+            if self.inductor {
+                // Reject negative candidates during occurrence scalar binding.
+                format!("{{({expression})/(({expression})>=0)}}")
+            } else {
+                format!("{{max(0,({expression}))}}")
+            }
+        };
+        self.replace(self.fields[index].clone(), "m".to_owned());
+        self.replace(span, projected);
+        Ok(())
+    }
+
+    fn ignored_setter(&mut self, index: usize, key: &[u8]) -> Result<usize> {
+        let (span, count) = if self.assignment(index) {
+            let value = self.value(index)?;
+            (self.fields[index].start..value.end, 3)
+        } else {
+            (self.fields[index].clone(), 1)
+        };
+        self.seen.remove(key);
+        self.remove(span);
+        Ok(index + count)
     }
 
     fn take_scalar(&mut self, index: usize) -> Result<String> {

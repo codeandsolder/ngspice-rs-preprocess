@@ -1004,7 +1004,8 @@ fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<(
         "C1 a 0 Capacitance=1u Capacitance=2u",
         "C1 a 0 1u Rpar=3 RPAR=4",
         "C1 a 0 1u TC= Rpar=2",
-        "L1 a 0 1m Rpar=0 TC=1m noisy",
+        "L1 a 0 1m Rpar=0 TC=1m noisy=",
+        "L1 a 0 1m M=-1",
         "L1 a 0 1m Rpar=0 IC=",
         "C1 a 0 1u IC=0 ic=1",
         "C1 a 0 1u Rpar=2 W=1u",
@@ -1305,5 +1306,51 @@ fn initial_storage_bias_preserves_aggregate_target_and_report_identity() -> Resu
         !omitted.contains("pn_bias_") && !omitted.contains("ic="),
         "{omitted}"
     );
+    Ok(())
+}
+
+#[test]
+fn nonpositive_capacitor_copies_are_removed_and_noisy_is_not_a_noise_selector() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param copies=2 flag=1\nC1 a 0 1u M=copies Rser=17 Rpar=113 IC=.1 NOISY=flag\nC2 b 0 1u M=-.5 NOISELESS NOISY=0\nL1 c 0 1m M=copies Rser=17 NOISY NOISELESS=flag\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, copies: f64| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing card")?;
+        let fields = statement_token_spans(card)?;
+        let index = fields
+            .iter()
+            .position(|span| &card[span.clone()] == key)
+            .context("missing setter")?;
+        library.evaluate_scalar(
+            0,
+            &card[fields[index + 2].clone()],
+            &[(0, "copies", copies)],
+        )
+    };
+    for copies in [-2., 0., 0.5, 2.] {
+        assert_eq!(value("C1 ", "m", copies)?, copies.max(0.));
+        if copies < 0. {
+            ensure!(value("L1 ", "m", copies).is_err());
+        } else {
+            assert_eq!(value("L1 ", "m", copies)?, copies);
+        }
+    }
+    assert_eq!(value("C2 ", "m", 1.)?, 0.);
+    assert_eq!(value("C2 ", "pn_noiseless", 1.)?, 1.);
+    assert_eq!(value("L1 ", "pn_noiseless", 1.)?, 1.);
+    ensure!(!text.to_ascii_lowercase().contains("noisy"), "{text}");
     Ok(())
 }
