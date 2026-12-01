@@ -6,8 +6,8 @@ pub mod builtin_device;
 /// Source-only declarations and unresolved module dependency metadata.
 pub mod external_module;
 mod numeric;
-mod source_declarations;
 mod passive;
+mod source_declarations;
 mod sources;
 use crate::{
     lexical::{Edit, Statement, apply_budgeted_edits, remove_spans, statements, tokens},
