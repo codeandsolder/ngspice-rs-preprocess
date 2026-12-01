@@ -5,6 +5,7 @@ use super::{
     HiSim2BiasDifferential, HiSim2ChannelPoisson, HiSim2EffectiveDrain, HiSim2GateElectrostatics,
     HiSim2GatePoint, HiSim2PoissonInput, HiSim2PolyDepletion, HiSim2SurfaceZone,
     HiSim2SymmetryAddition, HiSim2Threshold, HiSim2ThresholdInput, bias::symmetry_polynomial,
+    electrostatic::compose,
 };
 use crate::{ModelError, differential::Jet};
 
@@ -69,20 +70,6 @@ const fn lift(field: HiSim2BiasDifferential) -> D {
     D {
         value: field.value,
         gradient: [field.gradient[0], field.gradient[1], field.gradient[2], 0.],
-    }
-}
-
-fn compose<const N: usize>(value: f64, partials: [f64; N], inputs: [D; N]) -> D {
-    D {
-        value,
-        gradient: std::array::from_fn(|i| {
-            partials
-                .into_iter()
-                .zip(inputs)
-                .fold(0., |sum, (partial, input)| {
-                    partial.mul_add(input.gradient[i], sum)
-                })
-        }),
     }
 }
 

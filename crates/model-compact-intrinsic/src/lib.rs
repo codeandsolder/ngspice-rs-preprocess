@@ -64,12 +64,12 @@ pub use hisim2::{
     HiSim2DepletionMode, HiSim2Doping, HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain,
     HiSim2Electrostatics, HiSim2Enhancement, HiSim2EnhancementChannel, HiSim2EnhancementInput,
     HiSim2EnhancementPoint, HiSim2GateElectrostatics, HiSim2GatePoint, HiSim2Geometry,
-    HiSim2IntrinsicChannelPoint, HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint,
-    HiSim2JunctionTemperature, HiSim2Mobility, HiSim2Orientation, HiSim2PoissonInput,
-    HiSim2PolyDepletion, HiSim2Resistance, HiSim2SeriesMode, HiSim2Sti, HiSim2StiInput,
-    HiSim2StiPoint, HiSim2SurfacePoint, HiSim2SurfaceZone, HiSim2SymmetryAddition,
-    HiSim2Temperature, HiSim2Threshold, HiSim2ThresholdInput, HiSim2ThresholdPoint,
-    HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
+    HiSim2IntrinsicChannelPoint, HiSim2IntrinsicChargePoint, HiSim2Junction,
+    HiSim2JunctionDifferential, HiSim2JunctionPoint, HiSim2JunctionTemperature, HiSim2Mobility,
+    HiSim2Orientation, HiSim2PoissonInput, HiSim2PolyDepletion, HiSim2Resistance, HiSim2SeriesMode,
+    HiSim2Sti, HiSim2StiInput, HiSim2StiPoint, HiSim2SurfacePoint, HiSim2SurfaceZone,
+    HiSim2SymmetryAddition, HiSim2Temperature, HiSim2Threshold, HiSim2ThresholdInput,
+    HiSim2ThresholdPoint, HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
     prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use legacy_bsim::{

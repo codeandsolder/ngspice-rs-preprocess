@@ -262,3 +262,21 @@ pub(super) fn prepare_gate_electrostatics(
         quantum,
     })
 }
+
+pub(super) fn compose<const N: usize, const M: usize>(
+    value: f64,
+    partials: [f64; N],
+    inputs: [Jet<f64, M>; N],
+) -> Jet<f64, M> {
+    Jet {
+        value,
+        gradient: std::array::from_fn(|i| {
+            partials
+                .into_iter()
+                .zip(inputs)
+                .fold(0., |sum, (partial, input)| {
+                    partial.mul_add(input.gradient[i], sum)
+                })
+        }),
+    }
+}

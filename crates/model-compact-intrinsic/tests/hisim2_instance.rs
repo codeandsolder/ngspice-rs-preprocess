@@ -1765,7 +1765,7 @@ fn native_enhancement_series_solution() -> TestResult {
                 .split_whitespace()
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(v.len(), 23);
+            assert_eq!(v.len(), 28);
             let orientation = if v[1] == 1. {
                 HiSim2Orientation::Normal
             } else {
@@ -1821,6 +1821,112 @@ fn native_enhancement_series_solution() -> TestResult {
     }
     println!(
         "{comparisons} native enhancement series values; maximum absolute errors {max_error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn intrinsic_terminal_charge_integration() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2ChannelInput, HiSim2IntrinsicChargePoint, HiSim2Orientation,
+    };
+    let fields = |point: HiSim2IntrinsicChargePoint| {
+        [
+            point.bulk,
+            point.inversion,
+            point.drain,
+            point.source,
+            point.gate,
+        ]
+    };
+    let mut max_error = 0_f64;
+    let mut max_gradient = 0_f64;
+    let mut comparisons = 0;
+    let mut derivatives = 0;
+    for fixture in [
+        include_str!("fixtures/hisim2/series_ignored.txt"),
+        include_str!("fixtures/hisim2/series_external.txt"),
+        include_str!("fixtures/hisim2/series_implicit.txt"),
+        include_str!("fixtures/hisim2/series_source.txt"),
+        include_str!("fixtures/hisim2/series_drain.txt"),
+        include_str!("fixtures/hisim2/series_correction.txt"),
+        include_str!("fixtures/hisim2/series_correction_sti.txt"),
+        include_str!("fixtures/hisim2/series_quantum_pmos.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.enhancement_channel().unwrap();
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 28);
+            let orientation = if v[1] == 1. {
+                HiSim2Orientation::Normal
+            } else {
+                HiSim2Orientation::Reverse
+            };
+            let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
+                let solution = law.evaluate(HiSim2ChannelInput {
+                    body: instance.bias().confine_body(bias[0])?,
+                    drain_v: bias[1],
+                    gate_v: bias[2],
+                    orientation,
+                })?;
+                Ok(fields(instance.intrinsic_terminal_charges(&solution)))
+            };
+            let bias = [v[5], v[6], v[7]];
+            let actual = evaluate(bias)?;
+            for (i, (field, &expected)) in actual.iter().zip(&v[23..]).enumerate() {
+                let error = (field.value - expected).abs();
+                max_error = max_error.max(error);
+                assert!(
+                    error <= 5e-10 * field.value.abs().max(expected.abs()) + 2e-26,
+                    "terminal charge field {i}: {:?} != {expected:e}: {line}",
+                    field.value
+                );
+                comparisons += 1;
+            }
+            // Sum terminal charges (not the auxiliary total inversion).
+            for i in 0..4 {
+                let components = [actual[0], actual[2], actual[3], actual[4]];
+                let values = components.map(|q| if i == 3 { q.value } else { q.gradient[i] });
+                assert!(
+                    values.into_iter().sum::<f64>().abs()
+                        <= 16. * f64::EPSILON * values.into_iter().map(f64::abs).sum::<f64>()
+                );
+            }
+            for i in 0..3 {
+                if i == 1 && bias[i] == 0. {
+                    continue;
+                }
+                let step = 1e-6 * bias[i].abs().max(0.01);
+                let mut plus = bias;
+                let mut minus = bias;
+                plus[i] += step;
+                minus[i] -= step;
+                let hi = evaluate(plus)?;
+                let lo = evaluate(minus)?;
+                for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                    let slope = (hi.value - lo.value) / (2. * step);
+                    let scale = field.gradient[i]
+                        .abs()
+                        .max(field.value.abs() / bias[i].abs().max(0.01))
+                        .max(1e-280);
+                    let error = (slope - field.gradient[i]).abs() / scale;
+                    max_gradient = max_gradient.max(error);
+                    assert!(
+                        error <= 5e-5,
+                        "terminal charge Jacobian {j}:{i} {bias:?} {orientation:?}: {slope:e} != {:e}; {error:e}",
+                        field.gradient[i]
+                    );
+                    derivatives += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "{comparisons} native terminal-charge values, max absolute error {max_error:e} C; {derivatives} derivatives, max scaled error {max_gradient:e}"
     );
     Ok(())
 }

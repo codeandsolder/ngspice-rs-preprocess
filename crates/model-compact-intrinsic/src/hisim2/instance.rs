@@ -219,6 +219,18 @@ impl PreparedHiSim2Instance {
         })
     }
 
+    /// Integrate intrinsic quasi-static channel charges over the metallurgical area.
+    ///
+    /// The result excludes overlap, junction, lateral-field and NQS terms.
+    /// The supplied solution must belong to this occurrence.
+    #[must_use = "terminal charge is needed for conservative transient stamping"]
+    pub fn intrinsic_terminal_charges(
+        &self,
+        solution: &super::HiSim2ChannelSolution,
+    ) -> super::HiSim2IntrinsicChargePoint {
+        super::terminal_charge::integrate(self.geometry, solution)
+    }
+
     /// Initial conditions in VDS, VGS, VBS order.
     #[must_use = "the values determine the initial device state"]
     pub const fn initial_conditions(&self) -> [f64; 3] {

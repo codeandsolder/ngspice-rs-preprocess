@@ -7,6 +7,7 @@ use super::{
     HiSim2SymmetryAddition, HiSim2Temperature,
     bias::symmetry_polynomial,
     channel::SILICON_PERMITTIVITY,
+    channel_charge::charge_coordinates,
     electrostatic::{jet, smooth_zero},
     instance::positive,
     real,
@@ -67,23 +68,9 @@ impl HiSim2ConductionInput {
         electrostatics: &HiSim2EnhancementPoint,
         charge: &HiSim2ChannelChargePoint,
     ) -> Self {
-        let body = D::coordinate(input.bias[0], 0);
-        let gate = jet(electrostatics.effective_gate);
-        let cox = jet(electrostatics.gate.oxide_capacitance_f_m2);
-        let source = jet(electrostatics.source);
-        let difference = jet(electrostatics.difference);
-        let coordinates = [body, gate, cox, source, difference];
-        let compose = |field: super::HiSim2CoordinateDifferential<5>| HiSim2BiasDifferential {
-            value: field.value,
-            gradient: std::array::from_fn(|i| {
-                field
-                    .partials
-                    .into_iter()
-                    .zip(coordinates)
-                    .fold(0., |sum, (partial, coordinate)| {
-                        partial.mul_add(coordinate.gradient[i], sum)
-                    })
-            }),
+        let coordinates = charge_coordinates(input.bias[0], electrostatics);
+        let compose = |field: super::HiSim2CoordinateDifferential<5>| -> HiSim2BiasDifferential {
+            super::electrostatic::compose(field.value, field.partials, coordinates).into()
         };
         Self {
             bias: input.bias,

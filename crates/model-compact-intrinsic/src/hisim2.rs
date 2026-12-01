@@ -38,6 +38,8 @@ mod rules;
 mod sti;
 pub use sti::{HiSim2Sti, HiSim2StiInput, HiSim2StiPoint};
 mod temperature;
+mod terminal_charge;
+pub use terminal_charge::HiSim2IntrinsicChargePoint;
 mod threshold;
 mod transport;
 pub use instance::{

@@ -6,7 +6,7 @@ use super::{
     HiSim2ChannelChargePoint, HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint,
     HiSim2ConfinedBodyBias, HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint,
     HiSim2Resistance, HiSim2Sti, HiSim2StiInput, HiSim2StiPoint, HiSim2SurfaceZone,
-    electrostatic::jet,
+    electrostatic::{compose, jet},
 };
 use crate::{ModelError, differential::Jet};
 
@@ -90,18 +90,7 @@ impl HiSim2ChannelSolution {
     /// Transform any local constitutive derivative through the implicit bias map.
     #[must_use = "the transformed derivative is needed for external terminal stamping"]
     pub fn external_differential(&self, local: HiSim2BiasDifferential) -> HiSim2BiasDifferential {
-        HiSim2BiasDifferential {
-            value: local.value,
-            gradient: std::array::from_fn(|i| {
-                local
-                    .gradient
-                    .into_iter()
-                    .zip(self.internal_bias)
-                    .fold(0., |sum, (partial, bias)| {
-                        partial.mul_add(bias.gradient[i], sum)
-                    })
-            }),
-        }
+        compose(local.value, local.gradient, self.internal_bias.map(jet)).into()
     }
 }
 
