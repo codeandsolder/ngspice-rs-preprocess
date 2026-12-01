@@ -1,0 +1,26 @@
+temperature 315.15
+m sc3 1.0000000000000001e-05
+m sc3vbs -1
+m lp 9.9999999999999995e-08
+m sc1 0.050000000000000003
+m scp1 0.80000000000000004
+m scp3 0.001
+i l 3.9999999999999998e-07
+i w 1.9999999999999999e-06
+--
+transport:clmmod 1
+transport:lgatesm 3.9999999999999998e-07
+transport:dVthsm 0
+transport:wsti 0
+transport:ddlt 2.8571428571428568
+transport:vg2const 0.80000000000000004
+transport:xvbs 0.5
+transport:xgate 3e-10
+transport:xsub1 635.00000000000011
+transport:xsub2 26.25
+transport:cfrng 1.8530158627906475e-16
+transport:cqyb0 0
+transport:ptl0 0
+transport:pt40 0
+transport:gdl0 0
+transport:sc3 9.9999999999999995e-21

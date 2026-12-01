@@ -1,0 +1,62 @@
+temperature 285.15
+m codep 1
+m ndepm 10000000000000000
+m ndepml 0.20000000000000001
+m depvmaxl 0.29999999999999999
+m depleak 0.01
+m depleakl 0.20000000000000001
+m depmue0l 0.20000000000000001
+m depmue1l 0.10000000000000001
+m depmueback0l 0.10000000000000001
+m depmueback1l 0.20000000000000001
+m depvdsef1l 0.10000000000000001
+m depvdsef2l 0.20000000000000001
+i l 4.9999999999999998e-07
+i w 1.5e-06
+i nf 2
+i dtemp -5
+--
+channel:nsubc 4.9994950010201939e+22
+channel:nsubp 1.0000000000000001e+23
+channel:nsub 4.9994950010201939e+22
+channel:ptovr0 0
+channel:muecb0 1000
+channel:muecb1 100
+channel:mueph1 25000
+channel:mueph 25000
+channel:mphn0 3.6069357803485194e-05
+channel:mphn1 1.0820807341045559e-05
+channel:muesr 2
+channel:ndep_o_esi 9662367879.1972122
+channel:ninv_o_esi 4831183939.5986061
+channel:ninvd 0
+channel:qnsub 8010.1498947755472
+channel:qnsub_esi 8.2900485625486889e-07
+channel:cnst0 0.0001058692981403658
+channel:cnst1 1.6950127141437095e-14
+channel:pb2 0.82692346343904477
+channel:pb20 0.79547575771205503
+channel:pb2c 0.79547575771205503
+channel:pb2over 1.0827392513898153
+channel:cnst0over 0.0028294760101390888
+channel:wdpl 1.6075070711439715e-07
+channel:wdplp 1.1366217471805999e-07
+channel:ptovr 0
+channel:costi00 0.0040720721851010937
+channel:costi0 0.00063269006993758848
+channel:costi1 1.3288899678886682e-17
+channel:cecox 3.4531332419999996e-11
+channel:cnstpgd 0
+channel:ndepm 1.4e+22
+channel:Pb2n 0.76546759945895881
+channel:Vbipn 0.7961955314490019
+channel:depmphn0 0.00018034678901742595
+channel:depmphn1 5.4104036705227781e-05
+channel:depvmax 480000
+channel:depleak 0.013999999999999999
+channel:depmue0 1400
+channel:depmue1 0
+channel:depmueback0 120
+channel:depmueback1 0
+channel:depvdsef1 2.3999999999999999
+channel:depvdsef2 0.69999999999999996
