@@ -80,7 +80,10 @@ changes require a new artifact. A consumer changing a group candidate must
 prepare all affected instances from the same parameter vector.
 
 The residual and storage assembly uses physical electrical coordinate
-differences and absolute-Kelvin thermal coordinates. Channel, neutral-body,
+differences and relative thermal coordinates (kelvin above the shared
+circuit reference). The local thermal rise is computed without subtracting
+absolute temperatures; only material evaluation needs absolute kelvin.
+Channel, neutral-body,
 junction, leakage, gate tunneling, contact, access and RF paths have explicit
 conservative incidence. Intrinsic and overlap charge derivatives use their
 respective gate coordinates; distributed junctions use their own local body
@@ -99,7 +102,7 @@ DC distributed-body and reverse gate-current Jacobian omissions are likewise
 not copied into the physical conservative assembly.
 
 
-The ABI 7 physical residual layout retains the channel, neutral-body
+The ABI 8 physical residual layout retains the channel, neutral-body
 collector, individual junction mechanisms, impact/leakage, edge/channel
 gate currents and each resistor separately. Thermal conduction and
 negative generated power are independent owned contributions; the

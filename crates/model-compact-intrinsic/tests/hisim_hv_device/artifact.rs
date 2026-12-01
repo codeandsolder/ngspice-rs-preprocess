@@ -1,7 +1,7 @@
 use super::{TestResult, close, prepare, recipe, samples};
 use model_compact_intrinsic::{HiSimHvGroup, HiSimHvKernel, HiSimHvNode, ParameterValue};
 use model_kernel_api::{
-    Artifact, EquationKind, PointBuffer,
+    Artifact, EquationKind, PointBuffer, TemperatureContext,
     batch::{BatchOutput, LaneUpdate, PreparedTile},
     noise::{Injection, Sink, Source},
 };
@@ -35,9 +35,10 @@ fn artifact_matches_local_native_qualified_points() -> TestResult {
     for sample in samples()? {
         let device = prepare(sample.family, sample.polarity, sample.card)?;
         let (artifact, defaults) = artifact_for(sample.family, sample.polarity, sample.card)?;
-        let candidate = artifact.prepare(&defaults, sample.temperature)?;
+        let candidate =
+            artifact.prepare(&defaults, TemperatureContext::uniform(sample.temperature))?;
         let n = sample.values.len();
-        let mut coordinates = sample.values.clone();
+        let coordinates = &sample.values;
         let topology = device.topology();
         if let Some(thermal) = topology.temperature {
             let i = device
@@ -49,10 +50,9 @@ fn artifact_matches_local_native_qualified_points() -> TestResult {
                 artifact.descriptor().equations[i].kind,
                 EquationKind::Thermal
             );
-            coordinates[i] += sample.temperature;
         }
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
-        artifact.evaluate(&candidate, &coordinates, &mut buffer.point())?;
+        artifact.evaluate(&candidate, coordinates, &mut buffer.point())?;
         let point = buffer.point();
         let expected = device.evaluate_with_noise(&sample.values, sample.temperature, 1e6)?;
         for (i, row) in expected.rows().iter().enumerate() {
@@ -74,7 +74,7 @@ fn artifact_matches_local_native_qualified_points() -> TestResult {
             }
         }
         let mut sources = Sources::default();
-        artifact.evaluate_noise(&candidate, &coordinates, 1e6, &mut sources)?;
+        artifact.evaluate_noise(&candidate, coordinates, 1e6, &mut sources)?;
         let channel = expected.channel_noise.ok_or("channel noise")?;
         for (name, density, first, second) in [
             (
@@ -147,7 +147,13 @@ fn group_batch_candidate_rollback() -> TestResult {
     changed[slot("i1_w")?] *= 2.;
     let mut invalid = changed.clone();
     invalid[slot("i1_l")?] = -1.;
-    let mut tile = PreparedTile::new(&artifact, &[(&defaults, 300.15), (&defaults, 300.15)])?;
+    let mut tile = PreparedTile::new(
+        &artifact,
+        &[
+            (&defaults, TemperatureContext::uniform(300.15)),
+            (&defaults, TemperatureContext::uniform(300.15)),
+        ],
+    )?;
     let coordinates = [2., 5., 0., -0.5, 2., 5., 0., -0.5];
     let mut out = BatchOutput::new(artifact.descriptor(), 2)?;
     tile.evaluate(&coordinates, &mut out)?;
@@ -167,12 +173,12 @@ fn group_batch_candidate_rollback() -> TestResult {
         LaneUpdate {
             lane: 0,
             values: &changed,
-            ambient_kelvin: 300.15,
+            temperature: TemperatureContext::uniform(300.15),
         },
         LaneUpdate {
             lane: 1,
             values: &invalid,
-            ambient_kelvin: 300.15,
+            temperature: TemperatureContext::uniform(300.15),
         },
     ];
     assert!(tile.stage_replacements(&artifact, &updates).is_err());
@@ -187,7 +193,7 @@ fn group_batch_candidate_rollback() -> TestResult {
     tile.evaluate(&coordinates, &mut out)?;
     let mut scalar = PointBuffer::new(artifact.descriptor())?;
     artifact.evaluate(
-        &artifact.prepare(&changed, 300.15)?,
+        &artifact.prepare(&changed, TemperatureContext::uniform(300.15))?,
         &coordinates[..4],
         &mut scalar.point(),
     )?;
@@ -234,7 +240,11 @@ fn earlier_occurrence_cannot_change_group_topology() -> TestResult {
         .position(|p| p.name == "i0_corg")
         .ok_or("corg slot")?;
     candidate[slot] = 1.;
-    assert!(artifact.prepare(&candidate, 300.15).is_err());
+    assert!(
+        artifact
+            .prepare(&candidate, TemperatureContext::uniform(300.15))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -249,12 +259,12 @@ fn native_family_gmin_policy() -> TestResult {
         let mut changed = PointBuffer::new(artifact.descriptor())?;
         let gmin = 1e-4;
         artifact.evaluate(
-            &artifact.prepare(&group.defaults(0.), 300.15)?,
+            &artifact.prepare(&group.defaults(0.), TemperatureContext::uniform(300.15))?,
             &coords,
             &mut baseline.point(),
         )?;
         artifact.evaluate(
-            &artifact.prepare(&group.defaults(gmin), 300.15)?,
+            &artifact.prepare(&group.defaults(gmin), TemperatureContext::uniform(300.15))?,
             &coords,
             &mut changed.point(),
         )?;
@@ -315,18 +325,10 @@ fn physical_contributions_preserve_nqs_cancellation() -> TestResult {
         .into_iter()
         .filter(|s| s.card == 2 || s.card == 3 || s.card == 4)
     {
-        let device = prepare(sample.family, sample.polarity, sample.card)?;
         let (artifact, defaults) = artifact_for(sample.family, sample.polarity, sample.card)?;
-        let prepared = artifact.prepare(&defaults, sample.temperature)?;
-        let mut coordinates = sample.values.clone();
-        if let Some(node) = device.topology().temperature {
-            let row = device
-                .nodes()
-                .iter()
-                .position(|&n| n == node)
-                .ok_or("thermal row")?;
-            coordinates[row] += sample.temperature;
-        }
+        let prepared =
+            artifact.prepare(&defaults, TemperatureContext::uniform(sample.temperature))?;
+        let coordinates = sample.values;
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&prepared, &coordinates, &mut buffer.point())?;
         let point = buffer.point();
@@ -351,6 +353,83 @@ fn physical_contributions_preserve_nqs_cancellation() -> TestResult {
                 assert!(terms[0] * terms[1] < 0.);
             }
             assert_eq!(point.residual.tolerances[row], AbsoluteTolerance::KCL);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_reference_preserves_sub_ulp_heat_and_energy() -> TestResult {
+    use model_compact_intrinsic::{prepare_hisim_hv_instance, prepare_hisim_hv_transport};
+    use model_kernel_api::residual::Incidence;
+    for family in [1, 2] {
+        let sample = samples()?
+            .into_iter()
+            .find(|p| p.family == family && p.card == 2)
+            .ok_or("missing thermal witness")?;
+        let (artifact, defaults) = artifact_for(family, sample.polarity, sample.card)?;
+        let (model, input) = recipe(family, sample.polarity, sample.card)?;
+        let instance = prepare_hisim_hv_instance(&model, &input.parameters)?;
+        let row = artifact
+            .descriptor()
+            .equations
+            .iter()
+            .position(|e| e.kind == EquationKind::Thermal)
+            .ok_or("thermal row")?;
+        let heat = artifact
+            .descriptor()
+            .residual
+            .terms()
+            .iter()
+            .position(|term| *term == Incidence::Owned { row })
+            .ok_or("conducted heat term")?;
+        for reference_kelvin in [233.15, 300.15, 398.15] {
+            for (ambient_rise, delta) in [(0., 1e-22), (2_f64.powi(-30), 2_f64.powi(-60))] {
+                let temperature = TemperatureContext {
+                    reference_kelvin,
+                    ambient_rise,
+                };
+                let prepared = artifact.prepare(&defaults, temperature)?;
+                let mut x = sample.values.clone();
+                x[row] = ambient_rise + delta;
+                assert_eq!((x[row] - ambient_rise).to_bits(), delta.to_bits());
+                assert_eq!(
+                    (reference_kelvin + x[row]).to_bits(),
+                    temperature.ambient_kelvin().to_bits()
+                );
+                let mut out = PointBuffer::new(artifact.descriptor())?;
+                artifact.evaluate(&prepared, &x, &mut out.point())?;
+                let p = out.point();
+                let network = prepare_hisim_hv_transport(
+                    &model,
+                    &instance,
+                    temperature.ambient_kelvin(),
+                    delta,
+                )?
+                .thermal_branch
+                .ok_or("active thermal network")?;
+                let energy = network.heat_capacity_j_per_kelvin * delta;
+                assert!(energy > 0.);
+                assert_eq!(p.charge[row].to_bits(), energy.to_bits());
+                let conducted = p.residual.values[heat];
+                assert!(conducted > 0.);
+                assert_eq!(
+                    conducted.to_bits(),
+                    (network.conductance_w_per_kelvin * delta).to_bits()
+                );
+                let tile = PreparedTile::new(&artifact, &[(&defaults, temperature)])?;
+                let mut batch = BatchOutput::new(artifact.descriptor(), 1)?;
+                tile.evaluate(&x, &mut batch)?;
+                assert_eq!(batch.charge[row].to_bits(), energy.to_bits());
+                assert_eq!(batch.residual[heat].to_bits(), conducted.to_bits());
+                // Zero rise has no conducted heat or stored thermal energy,
+                // even though the same electrical point generates power.
+                x[row] = ambient_rise;
+                artifact.evaluate(&prepared, &x, &mut out.point())?;
+                let zero = out.point();
+                assert_eq!(zero.charge[row].abs().to_bits(), 0);
+                assert_eq!(zero.residual.values[heat].abs().to_bits(), 0);
+            }
         }
     }
     Ok(())

@@ -69,26 +69,40 @@ pub struct PreparedBsimSoiParasitics {
 }
 
 impl PreparedBsimSoiParasitics {
-    pub(super) fn gate_noise_conductance(&self, point: &BsimSoiParasiticPoint) -> f64 {
-        match self.gate.mode {
+    pub(super) fn gate_noise_conductance(
+        &self,
+        channel: &BsimSoiDrainChannelPoint,
+    ) -> Result<f64, ModelError> {
+        Ok(match self.gate.mode {
             1 | 3 => self.gate.electrode,
             2 => {
-                self.gate.electrode
-                    / (1. + self.gate.electrode / point.gate_relaxation.value).powi(2)
+                let relaxation = self
+                    .gate
+                    .relaxation(channel)
+                    .checked("gate relaxation conductance")?;
+                self.gate.electrode / (1. + self.gate.electrode / relaxation.value).powi(2)
             }
             _ => 0.,
-        }
+        })
+    }
+
+    pub(super) const fn body_resistors(&self) -> [f64; 2] {
+        [self.source_body, self.drain_body]
     }
 
     pub(super) const fn body_contact_noise(&self) -> f64 {
         self.body_contact_noise
     }
 
-    /// Evaluate the parasitics at the physical channel bias.
+    /// Evaluate the parasitics at the physical channel bias and exact rise above the bound ambient.
     /// # Errors
     /// Invalid physical bias or nonfinite constitutive output.
-    pub fn evaluate(&self, bias: BsimSoiChannelBias) -> Result<BsimSoiParasiticPoint, ModelError> {
-        self.evaluate_with_channel(bias, &self.drain.evaluate(bias)?)
+    pub fn evaluate(
+        &self,
+        bias: BsimSoiChannelBias,
+        temperature_rise: f64,
+    ) -> Result<BsimSoiParasiticPoint, ModelError> {
+        self.evaluate_with_channel(bias, &self.drain.evaluate(bias)?, temperature_rise)
     }
 
     /// Reuse an already evaluated channel point at the same bias and instance.
@@ -98,8 +112,9 @@ impl PreparedBsimSoiParasitics {
         &self,
         bias: BsimSoiChannelBias,
         channel: &BsimSoiDrainChannelPoint,
+        temperature_rise: f64,
     ) -> Result<BsimSoiParasiticPoint, ModelError> {
-        let thermal = self.temperature.evaluate(bias.kelvin)?;
+        let thermal = self.temperature.passive_heat(temperature_rise)?;
         // B4SOIload deliberately excludes bipolar and leakage dissipation.
         // Signed physical IDS times signed physical VDS is orientation invariant.
         let generated = if self.temperature.network().is_some() {
@@ -122,10 +137,10 @@ impl PreparedBsimSoiParasitics {
             source_body: self.source_body,
             heat: BsimSoiHeatPoint {
                 generated: generated.checked("generated heat")?,
-                conducted: Jet::thermal(thermal.conductive_heat),
-                residual: (Jet::thermal(thermal.conductive_heat) - generated)
+                conducted: Jet::thermal(thermal.conductive),
+                residual: (Jet::thermal(thermal.conductive) - generated)
                     .checked("thermal residual")?,
-                energy: Jet::thermal(thermal.stored_heat),
+                energy: Jet::thermal(thermal.stored),
             },
         })
     }

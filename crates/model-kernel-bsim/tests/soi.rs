@@ -4,7 +4,7 @@ use model_compact_intrinsic::{
     prepare_bsim_soi_model,
 };
 use model_kernel_api::{
-    Artifact, EquationKind, PointBuffer, Prepared,
+    Artifact, EquationKind, PointBuffer, Prepared, TemperatureContext,
     noise::{Sink, Source},
 };
 use model_kernel_bsim::soi::{BsimSoiGroup, BsimSoiKernel, Instance};
@@ -159,7 +159,7 @@ fn coordinates(a: &Artifact<BsimSoiKernel>, pmos: bool, reverse: bool) -> Vec<f6
                 _ => 0.,
             };
             if row.kind == EquationKind::Thermal {
-                325.15
+                25.
             } else {
                 s * v
             }
@@ -203,7 +203,8 @@ fn assembled_jacobians_conserve_across_topologies() -> TestResult {
                             vec![instance(count, flag, 5e-7)?],
                         )?;
                         let a = group.artifact(0, 1e-12, [1; 16])?;
-                        let p = a.prepare(&group.defaults(1e-12), 300.15)?;
+                        let p =
+                            a.prepare(&group.defaults(1e-12), TemperatureContext::uniform(300.15))?;
                         for reverse in [false, true] {
                             let x = coordinates(&a, pmos, reverse);
                             let base = sample(&a, &p, &x)
@@ -289,7 +290,7 @@ fn group_candidate_replays_and_does_not_mutate_reference() -> TestResult {
     )?;
     let a = group.artifact(0, 1e-12, [2; 16])?;
     let defaults = group.defaults(1e-12);
-    let original = a.prepare(&defaults, 300.15)?;
+    let original = a.prepare(&defaults, TemperatureContext::uniform(300.15))?;
     let x = coordinates(&a, false, false);
     let before = sample(&a, &original, &x)?;
     let mut edit = defaults.clone();
@@ -300,14 +301,17 @@ fn group_candidate_replays_and_does_not_mutate_reference() -> TestResult {
         .position(|s| s.name == "i1_l")
         .ok_or("length")?;
     edit[second_l] = 1.2e-6;
-    let candidate = a.prepare(&edit, 300.15)?;
+    let candidate = a.prepare(&edit, TemperatureContext::uniform(300.15))?;
     let updated = sample(&a, &candidate, &x)?;
     let independent = BsimSoiGroup::new(
         model,
         vec![instance(7, true, 5e-7)?, instance(7, true, 1.2e-6)?],
     )?;
     let b = independent.artifact(0, 1e-12, [3; 16])?;
-    let rebuilt = b.prepare(&independent.defaults(1e-12), 300.15)?;
+    let rebuilt = b.prepare(
+        &independent.defaults(1e-12),
+        TemperatureContext::uniform(300.15),
+    )?;
     let expected = sample(&b, &rebuilt, &x)?;
     assert_eq!(updated.f, expected.f);
     assert_eq!(updated.q, expected.q);
@@ -323,7 +327,10 @@ fn group_candidate_replays_and_does_not_mutate_reference() -> TestResult {
         .position(|s| s.name == "i0_rgatemod")
         .ok_or("rgatemod")?;
     structural[rg] = 0.;
-    assert!(a.prepare(&structural, 300.15).is_err());
+    assert!(
+        a.prepare(&structural, TemperatureContext::uniform(300.15))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -454,7 +461,10 @@ fn native_artifact(
     raw.parameters.assign("nrs", Real(0.))?;
     let model_group = BsimSoiGroup::new(model, vec![raw])?;
     let artifact = model_group.artifact(0, 1e-18, [4; 16])?;
-    let prepared = artifact.prepare(&model_group.defaults(1e-18), 300.15)?;
+    let prepared = artifact.prepare(
+        &model_group.defaults(1e-18),
+        TemperatureContext::uniform(300.15),
+    )?;
     Ok((artifact, prepared))
 }
 
@@ -494,8 +504,7 @@ fn native_clamped_terminal_residual_and_admittance() -> TestResult {
             .iter()
             .map(|value| value.parse::<f64>())
             .collect::<Result<Vec<_>, _>>()?;
-        let mut x = data[..7].to_vec();
-        x[6] += 300.15;
+        let x = data[..7].to_vec();
         let point = sample(a, p, &x)?;
         assert_eq!(point.f.len(), 7);
         for row in 0..7 {
@@ -555,7 +564,13 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     changed[slot("i1_l")?] *= 1.5;
     let mut invalid = changed.clone();
     invalid[slot("i1_l")?] = -1.;
-    let mut tile = PreparedTile::new(&artifact, &[(&defaults, 300.15), (&defaults, 300.15)])?;
+    let mut tile = PreparedTile::new(
+        &artifact,
+        &[
+            (&defaults, TemperatureContext::uniform(300.15)),
+            (&defaults, TemperatureContext::uniform(300.15)),
+        ],
+    )?;
     let x = coordinates(&artifact, false, false);
     let n = x.len();
     let xy = [x.as_slice(), x.as_slice()].concat();
@@ -577,12 +592,15 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
         LaneUpdate {
             lane: 0,
             values: &changed,
-            ambient_kelvin: 310.15,
+            temperature: TemperatureContext {
+                reference_kelvin: 300.15,
+                ambient_rise: 10.,
+            },
         },
         LaneUpdate {
             lane: 1,
             values: &invalid,
-            ambient_kelvin: 300.15,
+            temperature: TemperatureContext::uniform(300.15),
         },
     ];
     assert!(tile.stage_replacements(&artifact, &updates).is_err());
@@ -595,7 +613,17 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     assert_eq!(out.tolerances, tolerances);
     tile.stage_replacements(&artifact, &updates[..1])?.commit();
     tile.evaluate(&xy, &mut out)?;
-    let expected = sample(&artifact, &artifact.prepare(&changed, 310.15)?, &x)?;
+    let expected = sample(
+        &artifact,
+        &artifact.prepare(
+            &changed,
+            TemperatureContext {
+                reference_kelvin: 300.15,
+                ambient_rise: 10.,
+            },
+        )?,
+        &x,
+    )?;
     let after = snapshot(&out);
     let sizes = [
         n,
@@ -671,12 +699,10 @@ fn native_clamped_transient_storage() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?;
         let dt = data[1] - data[0];
         assert!(dt > 0.);
-        let mut previous = data[2..9].to_vec();
-        let mut current = data[9..16].to_vec();
-        previous[6] += 300.15;
-        current[6] += 300.15;
-        let old = sample(a, p, &previous)?;
-        let new = sample(a, p, &current)?;
+        let previous = &data[2..9];
+        let current = &data[9..16];
+        let old = sample(a, p, previous)?;
+        let new = sample(a, p, current)?;
         let mode = usize::try_from(key.1)?;
         for (i, &expected) in data[16..].iter().enumerate() {
             let storage = (new.q[i] - old.q[i]) / dt;
@@ -706,5 +732,77 @@ fn native_clamped_transient_storage() -> TestResult {
     assert_eq!(groups, 48);
     assert_eq!(count, 6144);
     assert_eq!(failures, [0; 3]);
+    Ok(())
+}
+
+#[test]
+fn shared_reference_preserves_sub_ulp_heat_and_energy() -> TestResult {
+    use model_compact_intrinsic::{BsimSoiInstanceInput, prepare_bsim_soi_setup};
+    use model_kernel_api::batch::{BatchOutput, PreparedTile};
+    use model_kernel_api::residual::Incidence;
+    for pmos in [false, true] {
+        let model = model(pmos, 0, 3, true, 0, 0, 0)?;
+        let raw = instance(7, true, 5e-7)?;
+        let setup = prepare_bsim_soi_setup(
+            &model,
+            &[BsimSoiInstanceInput {
+                parameters: &raw.parameters,
+                terminal_count: raw.terminal_count,
+                geometry_scale: raw.geometry_scale,
+            }],
+        )?;
+        let group = BsimSoiGroup::new(model, vec![raw])?;
+        let artifact = group.artifact(0, 1e-18, [55; 16])?;
+        let defaults = group.defaults(1e-18);
+        let row = artifact
+            .descriptor()
+            .equations
+            .iter()
+            .position(|e| e.kind == EquationKind::Thermal)
+            .ok_or("thermal row")?;
+        let heat = artifact
+            .descriptor()
+            .residual
+            .terms()
+            .iter()
+            .position(|term| *term == Incidence::Owned { row })
+            .ok_or("conducted heat term")?;
+        for reference_kelvin in [233.15, 300.15, 398.15] {
+            for (ambient_rise, delta) in [(0., 1e-22), (2_f64.powi(-30), 2_f64.powi(-60))] {
+                let temperature = TemperatureContext {
+                    reference_kelvin,
+                    ambient_rise,
+                };
+                let prepared = artifact.prepare(&defaults, temperature)?;
+                let mut x = coordinates(&artifact, pmos, false);
+                x[row] = ambient_rise + delta;
+                assert_eq!((x[row] - ambient_rise).to_bits(), delta.to_bits());
+                assert_eq!(
+                    (reference_kelvin + x[row]).to_bits(),
+                    temperature.ambient_kelvin().to_bits()
+                );
+                let point = sample(&artifact, &prepared, &x)?;
+                let network = setup
+                    .prepare_temperature(0, temperature.ambient_kelvin())?
+                    .network()
+                    .ok_or("active thermal network")?;
+                let energy = network.heat_capacity * delta;
+                assert!(energy > 0.);
+                assert_eq!(point.q[row].to_bits(), energy.to_bits());
+                let conducted = point.contributions[heat];
+                assert!(conducted > 0.);
+                assert_eq!(conducted.to_bits(), (network.conductance * delta).to_bits());
+                let tile = PreparedTile::new(&artifact, &[(&defaults, temperature)])?;
+                let mut batch = BatchOutput::new(artifact.descriptor(), 1)?;
+                tile.evaluate(&x, &mut batch)?;
+                assert_eq!(batch.charge[row].to_bits(), energy.to_bits());
+                assert_eq!(batch.residual[heat].to_bits(), conducted.to_bits());
+                x[row] = ambient_rise;
+                let zero = sample(&artifact, &prepared, &x)?;
+                assert_eq!(zero.q[row].abs().to_bits(), 0);
+                assert_eq!(zero.contributions[heat].abs().to_bits(), 0);
+            }
+        }
+    }
     Ok(())
 }

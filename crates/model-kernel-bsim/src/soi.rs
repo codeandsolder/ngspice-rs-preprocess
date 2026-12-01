@@ -14,7 +14,8 @@ use model_compact_intrinsic::{
     PreparedBsimSoiTransport, prepare_bsim_soi_setup,
 };
 use model_kernel_api::{
-    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result, noise,
+    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result,
+    TemperatureContext, noise,
 };
 use stamp::Biases;
 use std::sync::Arc;
@@ -206,7 +207,7 @@ impl BsimSoiGroup {
     ///
     /// The fingerprint must identify the source model, ordered group and selected
     /// topology. All electrical coordinates are physical volts, and the thermal
-    /// coordinate is absolute Kelvin. Candidate topology changes require rebinding.
+    /// coordinate is a rise above the shared thermal reference. Candidate topology changes require rebinding.
     ///
     /// # Errors
     /// Bad selected instance, gmin or descriptor identity.
@@ -280,7 +281,7 @@ pub struct BsimSoiKernel {
 /// Immutable candidate-local physical preparation.
 #[derive(Debug)]
 pub struct BsimSoiPrepared {
-    ambient: f64,
+    temperature: TemperatureContext,
     gmin: f64,
     drain: PreparedBsimSoiDrainChannel,
     intrinsic: PreparedBsimSoiIntrinsicCharges,
@@ -297,7 +298,8 @@ pub struct BsimSoiPrepared {
 impl Kernel for BsimSoiKernel {
     type Prepared = BsimSoiPrepared;
 
-    fn prepare(&self, values: &[f64], ambient: f64) -> Result<Self::Prepared> {
+    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared> {
+        let ambient = temperature.ambient_kelvin();
         let Some((&gmin, values)) = values.split_last() else {
             return Err(Error::Shape("BSIMSOI gmin slot"));
         };
@@ -316,7 +318,7 @@ impl Kernel for BsimSoiKernel {
         let result =
             (|| -> std::result::Result<BsimSoiPrepared, model_compact_intrinsic::ModelError> {
                 Ok(BsimSoiPrepared {
-                    ambient,
+                    temperature,
                     gmin: gmin * 1e-6 * m,
                     drain: setup.prepare_drain_channel(i, ambient)?,
                     intrinsic: setup.prepare_intrinsic_charges(i, ambient)?,
@@ -352,7 +354,7 @@ impl Kernel for BsimSoiKernel {
         if coordinates.len() != self.layout.width {
             return Err(Error::Shape("BSIMSOI coordinate count"));
         }
-        let bias = Biases::new(&self.layout, coordinates, prepared.ambient);
+        let bias = Biases::new(&self.layout, coordinates, prepared.temperature);
         let point = prepared
             .noise
             .evaluate(model_compact_intrinsic::BsimSoiNoiseBias {

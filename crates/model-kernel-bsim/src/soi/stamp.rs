@@ -2,7 +2,7 @@ use super::layout::{Layout, MAX_ROWS};
 use model_compact_intrinsic::{
     BsimSoiChannelScalar, BsimSoiJunctionCharge, BsimSoiJunctionCurrent, BsimSoiSeriesConductance,
 };
-use model_kernel_api::{Error, Point, Result};
+use model_kernel_api::{Error, Point, Result, TemperatureContext};
 use std::ops::{Add, Mul, Sub};
 
 /// Fixed-size physical derivative for all supported SOI coordinate layouts.
@@ -28,8 +28,15 @@ impl Differential {
         point
     }
 
-    pub(super) fn temperature(coordinates: &[f64], row: Option<usize>, ambient: f64) -> Self {
-        let mut point = Self::constant(row.map_or(ambient, |row| coordinates[row]));
+    pub(super) fn temperature(
+        coordinates: &[f64],
+        row: Option<usize>,
+        temperature: TemperatureContext,
+    ) -> Self {
+        let mut point = Self::constant(row.map_or_else(
+            || temperature.ambient_kelvin(),
+            |row| temperature.reference_kelvin + coordinates[row],
+        ));
         if let Some(row) = row {
             point.gradient[row] = 1.;
         }
@@ -132,10 +139,11 @@ pub(super) struct Biases {
     pub(super) contact: Differential,
     pub(super) junctions: [Differential; 2],
     pub(super) overlap_gate: Differential,
+    pub(super) temperature_rise: f64,
 }
 
 impl Biases {
-    pub(super) fn new(layout: &Layout, x: &[f64], ambient: f64) -> Self {
+    pub(super) fn new(layout: &Layout, x: &[f64], temperature: TemperatureContext) -> Self {
         let relative = |row| Differential::voltage(x, row, layout.source);
         let body = layout.body.map_or(Differential::constant(0.), relative);
         let drain = relative(layout.drain);
@@ -145,7 +153,7 @@ impl Biases {
                 drain,
                 body,
                 relative(3),
-                Differential::temperature(x, layout.thermal, ambient),
+                Differential::temperature(x, layout.thermal, temperature),
             ],
             contact: layout.contact.map_or(Differential::constant(0.), relative),
             junctions: [
@@ -157,6 +165,9 @@ impl Biases {
                 }),
             ],
             overlap_gate: relative(layout.overlap_gate),
+            temperature_rise: layout
+                .thermal
+                .map_or(0., |row| x[row] - temperature.ambient_rise),
         }
     }
 

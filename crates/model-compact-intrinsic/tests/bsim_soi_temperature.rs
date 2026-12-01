@@ -31,7 +31,7 @@ fn setup(
     )?)
 }
 
-const fn quantities(p: BsimSoiTemperaturePoint) -> [BsimSoiThermalScalar; 10] {
+const fn quantities(p: BsimSoiTemperaturePoint) -> [BsimSoiThermalScalar; 8] {
     [
         p.thermal_voltage,
         p.bandgap,
@@ -41,8 +41,6 @@ const fn quantities(p: BsimSoiTemperaturePoint) -> [BsimSoiThermalScalar; 10] {
         p.backgate_flatband,
         p.depletion_width,
         p.depletion_capacitance,
-        p.conductive_heat,
-        p.stored_heat,
     ]
 }
 
@@ -80,9 +78,22 @@ fn material_and_heat_derivatives() -> TestResult {
                         let temperature = ambient + rise;
                         let point = law.evaluate(temperature)?;
                         let step = 0.001;
-                        let high = quantities(law.evaluate(temperature + step)?);
-                        let low = quantities(law.evaluate(temperature - step)?);
-                        for ((exact, a), b) in quantities(point).into_iter().zip(high).zip(low) {
+                        let heat = |rise| -> Result<_, model_compact_intrinsic::ModelError> {
+                            let p = law.passive_heat(rise)?;
+                            Ok([p.conductive, p.stored])
+                        };
+                        let high = quantities(law.evaluate(temperature + step)?)
+                            .into_iter()
+                            .chain(heat(rise + step)?);
+                        let low = quantities(law.evaluate(temperature - step)?)
+                            .into_iter()
+                            .chain(heat(rise - step)?);
+                        for ((exact, a), b) in quantities(point)
+                            .into_iter()
+                            .chain(heat(rise)?)
+                            .zip(high)
+                            .zip(low)
+                        {
                             let numeric = (a.value - b.value) / (2. * step);
                             let tol = 3e-6_f64
                                 .mul_add(numeric.abs().max(exact.d_temperature.abs()), 1e-28);
@@ -106,7 +117,11 @@ fn inactive_thermal_coordinate_and_gamma_doping() -> TestResult {
     assert!(law.network().is_none());
     let point = law.evaluate(400.)?;
     assert_eq!(point.kelvin, 300.15);
-    for q in quantities(point) {
+    let heat = law.passive_heat(100.)?;
+    for q in quantities(point)
+        .into_iter()
+        .chain([heat.conductive, heat.stored])
+    {
         assert_eq!(q.d_temperature, 0.);
     }
     let oxide = 3.453_133e-11 / 1e-8;
@@ -171,10 +186,10 @@ fn native_passive_heat_port() -> TestResult {
                 let ac = read("ac.dat")?;
                 assert_eq!(op.len(), 2);
                 assert_eq!(ac.len(), 3);
-                let point = law.evaluate(ambient + 10.)?;
+                let point = law.passive_heat(10.)?;
                 let network = law.network().ok_or("no thermal network")?;
                 for (actual, reference) in [
-                    (point.conductive_heat.value, -op[1]),
+                    (point.conductive.value, -op[1]),
                     (network.conductance, -ac[1]),
                     (
                         network.heat_capacity,

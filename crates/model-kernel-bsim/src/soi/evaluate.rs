@@ -32,7 +32,7 @@ impl PhysicalPoint {
             .map_err(|error| super::super::domain(&error))?;
         let parasitics = prepared
             .parasitics
-            .evaluate_with_channel(channel, &drain)
+            .evaluate_with_channel(channel, &drain, bias.temperature_rise)
             .map_err(|error| super::super::domain(&error))?;
         Ok(Self {
             drain,
@@ -325,7 +325,7 @@ pub(super) fn evaluate(
     {
         return Err(Error::Shape("BSIMSOI point dimensions"));
     }
-    let bias = Biases::new(layout, coordinates, prepared.ambient);
+    let bias = Biases::new(layout, coordinates, prepared.temperature);
     let point = PhysicalPoint::evaluate(prepared, &bias)?;
     out.current.fill(0.);
     out.conductance.fill(0.);

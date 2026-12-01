@@ -11,7 +11,7 @@ use crate::{
 use model_kernel_api::residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout};
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Parameter, Point, Result, noise,
+    Parameter, Point, Result, TemperatureContext, noise,
 };
 use std::sync::Arc;
 
@@ -216,8 +216,8 @@ impl HiSimHvGroup {
             .map_err(|error| domain(&error))
     }
 
-    /// Create an artifact for one occurrence. Thermal coordinates are absolute
-    /// kelvin, electrical coordinates are volts, and NQS states are coulombs.
+    /// Create an artifact for one occurrence. Thermal coordinates are rises above the shared
+    /// thermal reference, electrical coordinates are volts, and NQS states are coulombs.
     ///
     /// The caller's fingerprint identifies the model, ordered group and selected topology.
     /// # Errors
@@ -389,7 +389,7 @@ pub struct HiSimHvKernel {
 #[derive(Debug)]
 pub struct HiSimHvPrepared {
     device: PreparedHiSimHvDevice,
-    ambient: f64,
+    temperature: TemperatureContext,
     fixed: Option<ThermalState>,
     gmin: f64,
 }
@@ -412,10 +412,15 @@ impl HiSimHvPrepared {
         local[..n].copy_from_slice(coordinates);
         if let Some(node) = self.device.topology().temperature {
             let i = self.index(node)?;
-            local[i] -= self.ambient;
+            local[i] -= self.temperature.ambient_rise;
         }
         self.device
-            .evaluate_trial(&local[..n], self.ambient, frequency, self.fixed.as_ref())
+            .evaluate_trial(
+                &local[..n],
+                self.temperature.ambient_kelvin(),
+                frequency,
+                self.fixed.as_ref(),
+            )
             .map_err(|error| domain(&error))
     }
 
@@ -478,7 +483,7 @@ impl HiSimHvPrepared {
 impl Kernel for HiSimHvKernel {
     type Prepared = HiSimHvPrepared;
 
-    fn prepare(&self, values: &[f64], ambient: f64) -> Result<Self::Prepared> {
+    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared> {
         let (&gmin, values) = values
             .split_last()
             .ok_or(Error::Shape("HiSIM-HV gmin slot"))?;
@@ -503,11 +508,11 @@ impl Kernel for HiSimHvKernel {
         validate_gmin(gmin)?;
         let device = self.group.device(self.index, instance)?;
         let fixed = device
-            .prepare_ambient(ambient)
+            .prepare_ambient(temperature.ambient_kelvin())
             .map_err(|error| domain(&error))?;
         Ok(HiSimHvPrepared {
             device,
-            ambient,
+            temperature,
             fixed,
             gmin,
         })

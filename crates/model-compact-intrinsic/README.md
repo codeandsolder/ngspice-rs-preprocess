@@ -210,8 +210,11 @@ instances use the bound ambient and have zero local thermal partials.
 The passive heat residual and stored energy use the native
 Rth0/(Weff+Wth0)*NSEG/NF and Cth0*(Weff+Wth0)*NF/NSEG expressions,
 including parallel multiplicity M. Self-heating is active only on a
-resolved thermal node. The heat-port coordinate is absolute kelvin;
-the zero of stored heat and conductive heat is the bound ambient.
+resolved thermal node. In ABI 8 the heat-port coordinate is a kelvin rise
+above the shared circuit reference. Conducted heat and stored energy use
+the local rise above the effective ambient, computed directly by subtracting
+the bound ambient offset from the relative coordinate. Absolute kelvin is
+formed only for material-law evaluation.
 Generated device heat is a separate physical contribution assembled by
 the parasitic and complete artifact layers.
 
@@ -1336,7 +1339,8 @@ Every comparison passes, including reversed nonlinear drift.
 equation ABI. Candidate preparation preserves original parameter
 presence and shared HV1 setup order; a topology change anywhere in the
 group requires rebinding. Artifact coordinates are physical volts,
-absolute kelvin and NQS charge in coulombs; ambient-only thermal and
+kelvin rise above the shared circuit reference and NQS charge in coulombs;
+ambient-only thermal and
 junction preparation is cached, with heated devices recomputing the
 temperature-dependent state. The artifact supplies conservative paired
 native resistor and channel noise injections and native family-specific

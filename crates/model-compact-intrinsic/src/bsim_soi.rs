@@ -30,7 +30,7 @@ pub use junction::{
     BsimSoiNeutralBody, PreparedBsimSoiJunctions,
 };
 pub use temperature::{
-    BsimSoiTemperaturePoint, BsimSoiThermalNetwork, BsimSoiThermalScalar,
+    BsimSoiPassiveHeat, BsimSoiTemperaturePoint, BsimSoiThermalNetwork, BsimSoiThermalScalar,
     PreparedBsimSoiTemperature,
 };
 

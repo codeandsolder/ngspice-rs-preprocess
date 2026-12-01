@@ -102,7 +102,7 @@ fn parasitic_derivatives() -> TestResult {
                             backgate: sign * e,
                             kelvin: 325.15,
                         };
-                        let point = law.evaluate(bias)?;
+                        let point = law.evaluate(bias, 25.)?;
                         let values = |p: model_compact_intrinsic::BsimSoiParasiticPoint| {
                             [
                                 p.gate_relaxation,
@@ -147,8 +147,12 @@ fn parasitic_derivatives() -> TestResult {
                                 }
                                 p
                             };
-                            let hi = values(law.evaluate(perturb(h))?);
-                            let lo = values(law.evaluate(perturb(-h))?);
+                            let hi = values(
+                                law.evaluate(perturb(h), 25. + if axis == 4 { h } else { 0. })?,
+                            );
+                            let lo = values(
+                                law.evaluate(perturb(-h), 25. - if axis == 4 { h } else { 0. })?,
+                            );
                             for ((exact, a), b) in outputs.into_iter().zip(hi).zip(lo) {
                                 let numerical = (a.value - b.value) / (2. * h);
                                 let floor = 64. * a.value.abs().max(b.value.abs()) * f64::EPSILON
@@ -200,13 +204,16 @@ fn native_parasitic_heat_and_gate() -> TestResult {
                         .map(str::parse::<f64>)
                         .collect::<Result<Vec<_>, _>>()?;
                     assert_eq!(native.len(), 5);
-                    let point = law.evaluate(BsimSoiChannelBias {
-                        gate: native[1],
-                        drain,
-                        body,
-                        backgate,
-                        kelvin: 325.15,
-                    })?;
+                    let point = law.evaluate(
+                        BsimSoiChannelBias {
+                            gate: native[1],
+                            drain,
+                            body,
+                            backgate,
+                            kelvin: 325.15,
+                        },
+                        25.,
+                    )?;
                     let terminal_current = -native[3];
                     near(point.heat.residual.value, -native[4], 3e-6, 1e-12);
                     if mode == 1 {
@@ -266,13 +273,16 @@ fn native_body_resistance() -> TestResult {
                     );
                     let native = native_body_values(&deck)?;
                     assert_eq!(native.len(), 6);
-                    let point = law.evaluate(BsimSoiChannelBias {
-                        gate,
-                        drain,
-                        body,
-                        backgate,
-                        kelvin: 325.15,
-                    })?;
+                    let point = law.evaluate(
+                        BsimSoiChannelBias {
+                            gate,
+                            drain,
+                            body,
+                            backgate,
+                            kelvin: 325.15,
+                        },
+                        25.,
+                    )?;
                     near(
                         point.body_contact * (body - contact),
                         native[3],

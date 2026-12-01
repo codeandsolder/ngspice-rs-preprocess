@@ -371,9 +371,7 @@ impl PreparedBsimSoiNoise {
             channel: bias.channel,
             contact: bias.contact,
         })?;
-        let parasitics = self
-            .parasitics
-            .evaluate_with_channel(bias.channel, &drain)?;
+        let [source_body, drain_body] = self.parasitics.body_resistors();
         let m = self.geometry.multiplicity;
         let [source, drain_access] = self.thermal.access(
             self.geometry,
@@ -393,7 +391,7 @@ impl PreparedBsimSoiNoise {
         BsimSoiNoisePoint {
             drain_access: thermal * drain_access * m,
             source_access: thermal * source * m,
-            gate_electrode: thermal * self.parasitics.gate_noise_conductance(&parasitics),
+            gate_electrode: thermal * self.parasitics.gate_noise_conductance(&drain)?,
             channel_thermal: thermal * self.thermal.conductance(self.geometry, op) * m,
             channel_flicker: self.flicker.evaluate(self.geometry, op, frequency) * m,
             source_body_excess: shot(self.excess * junction[0]),
@@ -402,8 +400,8 @@ impl PreparedBsimSoiNoise {
             gate_drain_shot: shot(gate.drain_edge.value + drain_channel.value),
             gate_body_shot: shot(gate.body.value),
             // Native source-side body resistor alone uses ambient temperature.
-            source_body_resistor: 4. * K * self.ambient * parasitics.source_body,
-            drain_body_resistor: thermal * parasitics.drain_body,
+            source_body_resistor: 4. * K * self.ambient * source_body,
+            drain_body_resistor: thermal * drain_body,
             body_contact: thermal * self.parasitics.body_contact_noise(),
         }
         .checked()

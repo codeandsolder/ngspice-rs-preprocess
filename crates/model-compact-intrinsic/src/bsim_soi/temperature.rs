@@ -42,8 +42,16 @@ pub struct BsimSoiThermalNetwork {
     pub heat_capacity: f64,
 }
 
-/// Leading physical inputs at a temperature trial. Generated heat is not
-/// part of the passive thermal row and must be supplied by the channel kernel.
+/// Conductive heat flow in watts and stored energy in joules, with
+/// derivatives with respect to the physical relative thermal coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BsimSoiPassiveHeat {
+    pub conductive: BsimSoiThermalScalar,
+    pub stored: BsimSoiThermalScalar,
+}
+
+/// Material-law inputs at an absolute temperature trial. Passive heat uses
+/// the independent relative thermal coordinate, not absolute subtraction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BsimSoiTemperaturePoint {
     pub kelvin: f64,
@@ -56,8 +64,6 @@ pub struct BsimSoiTemperaturePoint {
     pub backgate_flatband: BsimSoiThermalScalar,
     pub depletion_width: BsimSoiThermalScalar,
     pub depletion_capacitance: BsimSoiThermalScalar,
-    pub conductive_heat: BsimSoiThermalScalar,
-    pub stored_heat: BsimSoiThermalScalar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,7 +114,7 @@ impl Material {
 }
 
 /// Immutable material and passive thermal inputs for one resolved instance.
-/// The producer uses absolute kelvin at evaluation, with no circuit state mutation.
+/// Material laws use absolute kelvin; heat flow and energy use relative rise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreparedBsimSoiTemperature {
     material: Material,
@@ -128,9 +134,28 @@ impl PreparedBsimSoiTemperature {
     }
 
     /// Bound circuit ambient temperature in kelvin.
-    #[must_use = "absolute thermal coordinates use this zero-rise reference"]
+    #[must_use = "the bound ambient controls isothermal material evaluation"]
     pub const fn ambient_kelvin(&self) -> f64 {
         self.ambient
+    }
+
+    /// Evaluate passive heat flow and storage from the actual rise above the
+    /// effective instance ambient. Never recover the rise by subtracting
+    /// absolute Kelvin, which erases representable small thermal signals.
+    /// # Errors
+    /// Nonfinite rise or constitutive heat.
+    pub fn passive_heat(&self, rise: f64) -> Result<BsimSoiPassiveHeat, ModelError> {
+        if !rise.is_finite() {
+            return Err(ModelError::InvalidPhysicalParameter("BSIMSOI thermal rise"));
+        }
+        let (conductance, capacity) = self.network.map_or((0., 0.), |network| {
+            (network.conductance, network.heat_capacity)
+        });
+        Ok(BsimSoiPassiveHeat {
+            conductive: BsimSoiThermalScalar::new(conductance * rise, conductance)
+                .checked("conductive heat")?,
+            stored: BsimSoiThermalScalar::new(capacity * rise, capacity).checked("stored heat")?,
+        })
     }
 
     pub(super) fn ambient_point(self) -> Result<BsimSoiTemperaturePoint, ModelError> {
@@ -209,19 +234,6 @@ impl PreparedBsimSoiTemperature {
             scalar.d_temperature *= slope;
             scalar.checked(name)
         };
-        let (conductive_heat, stored_heat) = self.network.map_or(
-            (
-                BsimSoiThermalScalar::new(0., 0.),
-                BsimSoiThermalScalar::new(0., 0.),
-            ),
-            |network| {
-                let rise = temperature - self.ambient;
-                (
-                    BsimSoiThermalScalar::new(network.conductance * rise, network.conductance),
-                    BsimSoiThermalScalar::new(network.heat_capacity * rise, network.heat_capacity),
-                )
-            },
-        );
         Ok(BsimSoiTemperaturePoint {
             kelvin: temperature,
             thermal_voltage: scale(voltage, "thermal voltage")?,
@@ -238,8 +250,6 @@ impl PreparedBsimSoiTemperature {
                 BsimSoiThermalScalar::new(capacitance, -capacitance * relative_width),
                 "depletion capacitance",
             )?,
-            conductive_heat: conductive_heat.checked("conductive heat")?,
-            stored_heat: stored_heat.checked("stored heat")?,
         })
     }
 }
