@@ -21,10 +21,10 @@ analysis-grid endpoint or noise-integration equivalence.
 The fixtures span explicit parasitic placement, configured-gmin and LFT
 precedence, zero/very large LFT, positive/zero/negative nominal inductance,
 zero and fractional multiplicity, temperature, ordered coefficient
-setters and noise suppression. Circuits with a nonzero DC ideal voltage
-source directly across a zero-series-resistance inductor are outside this
-replay: the native DC operating point is inconsistent even though QSPICE
-can execute their AC-only analysis. The two-point linear AC grid is also outside the physical replay because
+setters and noise suppression. The separate bias-resistance fixture includes
+nonzero DC drive directly across a physically ideal winding, with a finite
+aggregate bias resistance selected by configured GMIN. Zero-GMIN inconsistent
+ideal loops are not accepted as physical reference results. The two-point linear AC grid is also outside the physical replay because
 QSPICE returns both endpoints and the native ngspice grid returns only the
 start. The same startup circuits were measured again on three-point grids.
 
@@ -49,3 +49,18 @@ history via the analytic RC/RL solutions. `multiplicity-noisy.json`
 qualifies removal of nonpositive capacitor copies and zero winding copies,
 and NOISY being ignored even in combination with NOISELESS. Negative
 winding multiplicity is an error, not a signed winding or removed copy.
+
+`winding-bias-signed-loss.json` contains 234 cases across OP/AC/noise and
+coupled transient histories, including nonzero DC drive with an otherwise
+ideal winding, configured GMIN from 1e-18 through 1e-3, positive/negative
+nonzero series losses, explicit IC, fractional multiplicity and signed
+nominal storage. Coupled windings and nonlinear I(L)^2 control distinguish
+actual finite bias from skipping initialization or adding physical ESR.
+Signed explicit resistance and derived conductance use their electrical
+sign and thermal PSD magnitude. The 64 thermal cases vary both loss signs,
+storage sign, M=.5/2, and instance temperature -40/77 Celsius, and agree
+with independent Johnson-noise equations to 9.2e-16 relative. Coupled
+OP/AC/transient/UIC results also match independent two-state RL solutions.
+Transient samples retain non-UIC initial points and positive physical times,
+not synthetic UIC startup output. Negative configured GMIN is outside the
+native solver's admitted option domain; singular vendor output is excluded.
