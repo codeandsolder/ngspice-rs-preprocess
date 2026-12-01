@@ -48,8 +48,8 @@ pub enum Device {
     NativeInductor,
     PspiceNonlinearCapacitor,
     PspiceNonlinearInductor,
-    NativeVoltageSwitch,
-    NativeCurrentSwitch,
+    PspiceThresholdVoltageSwitch,
+    PspiceThresholdCurrentSwitch,
     PspiceContinuousVoltageSwitch,
     PspiceContinuousCurrentSwitch,
     Diode1,
@@ -85,10 +85,10 @@ impl Device {
             Self::Jfet1 => 'J',
             Self::NativeCapacitor | Self::PspiceNonlinearCapacitor => 'C',
             Self::NativeInductor | Self::PspiceNonlinearInductor => 'L',
-            Self::NativeVoltageSwitch
+            Self::PspiceThresholdVoltageSwitch
             | Self::LtspiceVoltageSwitch
             | Self::PspiceContinuousVoltageSwitch => 'S',
-            Self::NativeCurrentSwitch | Self::PspiceContinuousCurrentSwitch => 'W',
+            Self::PspiceThresholdCurrentSwitch | Self::PspiceContinuousCurrentSwitch => 'W',
             Self::Resistor | Self::HspiceResistor => 'R',
             Self::GummelPoonLegacy
             | Self::GummelPoonNative
@@ -156,8 +156,8 @@ impl Device {
             | Self::NativeInductor
             | Self::PspiceNonlinearCapacitor
             | Self::PspiceNonlinearInductor
-            | Self::NativeVoltageSwitch
-            | Self::NativeCurrentSwitch
+            | Self::PspiceThresholdVoltageSwitch
+            | Self::PspiceThresholdCurrentSwitch
             | Self::PspiceContinuousVoltageSwitch
             | Self::PspiceContinuousCurrentSwitch => 0,
         }
@@ -939,6 +939,7 @@ impl ModelSelection {
         );
         let device = match kind {
             PhysicalKind::Diode => Device::NativeDiode,
+            PhysicalKind::BjtGummelPoon => Device::GummelPoonNative,
             PhysicalKind::Mos1 => Device::Mos1,
             PhysicalKind::Mos2 => Device::Mos2,
             PhysicalKind::Mos3 => Device::Mos3,
@@ -951,8 +952,8 @@ impl ModelSelection {
             PhysicalKind::Inductor => Device::NativeInductor,
             PhysicalKind::NonlinearCapacitor => Device::PspiceNonlinearCapacitor,
             PhysicalKind::NonlinearInductor => Device::PspiceNonlinearInductor,
-            PhysicalKind::ThresholdVoltageSwitch => Device::NativeVoltageSwitch,
-            PhysicalKind::ThresholdCurrentSwitch => Device::NativeCurrentSwitch,
+            PhysicalKind::ThresholdVoltageSwitch => Device::PspiceThresholdVoltageSwitch,
+            PhysicalKind::ThresholdCurrentSwitch => Device::PspiceThresholdCurrentSwitch,
             PhysicalKind::ContinuousVoltageSwitch => Device::PspiceContinuousVoltageSwitch,
             PhysicalKind::ContinuousCurrentSwitch => Device::PspiceContinuousCurrentSwitch,
         };

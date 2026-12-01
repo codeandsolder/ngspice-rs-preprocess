@@ -20,17 +20,48 @@ use std::{
     fmt::Write as _,
 };
 
+pub mod digital_corners;
+pub mod digital_instance;
+pub mod digital_interface;
+pub mod digital_io;
+pub mod digital_options;
+pub mod digital_source;
+pub mod digital_strength;
+pub mod digital_timing;
 mod initialization;
 mod instances;
 pub use initialization::{capture_bound_initialization, capture_initialization};
 mod physical;
 pub use physical::{PhysicalKind, PhysicalProjection};
-mod nodes;
+pub mod nodes;
+pub mod optional_ports;
 mod options;
 mod passive;
 mod scope;
+pub mod switch_source;
 mod temperature;
 use scope::Scopes;
+
+// Both numeric selectors use the same exact one-based domain. Zero is
+// inherited only for an occurrence, never for a circuit-wide option.
+fn select_four<T: Copy>(
+    fallback: T,
+    value: Option<f64>,
+    choices: [T; 4],
+    label: &str,
+    global: bool,
+) -> Result<T> {
+    Ok(match value {
+        None => fallback,
+        Some(0.) if !global => fallback,
+        Some(1.) => choices[0],
+        Some(2.) => choices[1],
+        Some(3.) => choices[2],
+        Some(4.) => choices[3],
+        Some(0.) => bail!("invalid global PSpice {label} zero"),
+        Some(value) => bail!("invalid PSpice {label} {value}"),
+    })
+}
 
 const FUNCTIONS: &[(&str, &str)] = &[
     (
@@ -55,8 +86,10 @@ struct Functions {
     scopes: Scopes,
     scope: usize,
     ground: String,
+    global_nodes: BTreeMap<String, (String, usize)>,
     identifiers: crate::IdentifierAllocator,
     passives: passive::PassiveModels,
+    switches: switch_source::SwitchModels,
     temperature: Option<usize>,
     uses_gmin: Option<usize>,
     temperature_name: String,
@@ -84,6 +117,7 @@ impl Functions {
         }
         let ground = String::from_utf8(identifiers.fresh(b"__ps_gnd")?)?;
         let passives = passive::PassiveModels::collect(&scopes, &mut identifiers)?;
+        let switches = switch_source::SwitchModels::collect(&scopes, &mut identifiers)?;
         let temperature_name = String::from_utf8(identifiers.fresh(b"ps_temperature")?)?;
         let thermal_voltage_name = String::from_utf8(identifiers.fresh(b"ps_thermal_voltage")?)?;
         let gmin_name = String::from_utf8(identifiers.fresh(b"ps_gmin")?)?;
@@ -94,8 +128,10 @@ impl Functions {
             scopes,
             scope: 0,
             ground,
+            global_nodes: BTreeMap::new(),
             identifiers,
             passives,
+            switches,
             temperature: None,
             uses_gmin: None,
             temperature_name,
@@ -157,6 +193,20 @@ impl Functions {
         Ok(String::from_utf8(self.identifiers.fresh(base.as_bytes())?)?)
     }
 
+    fn global_node(&mut self, node: &str) -> Result<String> {
+        let key = node.to_ascii_lowercase();
+        if let Some((alias, _)) = self.global_nodes.get(&key) {
+            return Ok(alias.clone());
+        }
+        let alias = self.allocate("__ps_global")?;
+        self.scopes.budget().charge(Resource::GeneratedNodes, 1)?;
+        self.scopes
+            .budget()
+            .charge(Resource::EmittedBytes, key.len())?;
+        self.global_nodes.insert(key, (alias.clone(), self.line));
+        Ok(alias)
+    }
+
     fn temperature_parameters(&self) -> String {
         format!(
             ".param {}='temper'\n.param {}='(temper+273.15)*8.6173303e-5'",
@@ -167,6 +217,10 @@ impl Functions {
     fn definitions(&self) -> Result<(String, Vec<usize>)> {
         let mut result = String::new();
         let mut origins = Vec::new();
+        for (alias, line) in self.global_nodes.values() {
+            writeln!(result, ".global {alias}")?;
+            origins.push(*line);
+        }
         for (name, body) in FUNCTIONS {
             if let Some(&line) = self.used.get(*name) {
                 let generated = self.names.get(*name).context("missing PSpice helper")?;
@@ -365,13 +419,7 @@ fn rename_parameter(card: &mut ModelCard, from: &str, to: &str) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SwitchLaw {
-    ThresholdVoltage,
-    ThresholdCurrent,
-    ContinuousVoltage,
-    ContinuousCurrent,
-}
+use switch_source::SwitchLaw;
 
 impl SwitchLaw {
     const fn physical_kind(self) -> PhysicalKind {
@@ -383,82 +431,39 @@ impl SwitchLaw {
         }
     }
 
-    fn from_model(card: &ModelCard) -> Result<Option<Self>> {
-        let voltage = card.family.eq_ignore_ascii_case("vswitch");
-        if !voltage && !card.family.eq_ignore_ascii_case("iswitch") {
-            return Ok(None);
-        }
-        let (threshold, hysteresis, on, off) = if voltage {
-            ("vt", "vh", "von", "voff")
-        } else {
-            ("it", "ih", "ion", "ioff")
-        };
-        let discrete = parameter(card, threshold).is_some()
-            || parameter(card, hysteresis).is_some()
-            || parameter(card, "td").is_some();
-        let continuous = parameter(card, on).is_some() || parameter(card, off).is_some();
-        ensure!(
-            !(discrete && continuous),
-            "PSpice switch cannot mix threshold and continuous laws"
-        );
-        let allowed = if discrete {
-            [threshold, hysteresis, "ron", "roff"]
-        } else {
-            [on, off, "ron", "roff"]
-        };
-        for field in &card.parameters {
-            if discrete && field.name.eq_ignore_ascii_case("td") {
-                ensure!(
-                    field.expression.as_deref().is_some_and(|value| matches!(
-                        parse_spice_constant(temperature::expression(value)),
-                        Ok(0.0)
-                    )),
-                    "PSpice nonzero threshold-switch delay requires a timed switch kernel"
-                );
-                continue;
-            }
-            ensure!(
-                allowed
-                    .iter()
-                    .any(|name| field.name.eq_ignore_ascii_case(name))
-                    && field.expression.is_some(),
-                "unsupported PSpice switch parameter {}",
-                field.name
-            );
-        }
-        Ok(Some(match (voltage, discrete) {
-            (true, true) => Self::ThresholdVoltage,
-            (false, true) => Self::ThresholdCurrent,
-            (true, false) => Self::ContinuousVoltage,
-            (false, false) => Self::ContinuousCurrent,
-        }))
-    }
-
     fn lower_model(self, card: &mut ModelCard, control_conductance: f64) -> Result<()> {
         match self {
             Self::ThresholdVoltage | Self::ThresholdCurrent => {
-                let (native, threshold, hysteresis) = if matches!(self, Self::ThresholdVoltage) {
-                    ("SW", "vt", "vh")
-                } else {
-                    ("CSW", "it", "ih")
-                };
-                native.clone_into(&mut card.family);
+                // Short-transition behavior is not the native SW/CSW law:
+                // its rising boundary is inclusive. Preserve candidate TD
+                // and explicitly require zero until its cancellation policy
+                // is qualified. A nonzero value is rejected by native binding.
+                "preprocess_timed_switch".clone_into(&mut card.family);
+                if matches!(self, Self::ThresholdCurrent) {
+                    rename_parameter(card, "it", "vt");
+                    rename_parameter(card, "ih", "vh");
+                }
+                let delay = parameter(card, "td").unwrap_or_else(|| "0".to_owned());
                 card.parameters
                     .retain(|field| !field.name.eq_ignore_ascii_case("td"));
-                for (name, value) in [
-                    (threshold, "0"),
-                    (hysteresis, "0"),
-                    ("ron", "1"),
-                    ("roff", "1e12"),
-                ] {
+                for (name, value) in [("vt", "0"), ("vh", "0"), ("ron", "1"), ("roff", "1e12")] {
                     default_parameter(card, name, value)?;
+                }
+                for (name, value) in [
+                    ("instantaneous", "1"),
+                    ("inclusive_rise", "1"),
+                    ("delay_policy", "0"),
+                    ("td_on", delay.as_str()),
+                    ("td_off", delay.as_str()),
+                ] {
+                    set_parameter(card, name, value)?;
                 }
             }
             Self::ContinuousVoltage | Self::ContinuousCurrent => {
-                let (on, off) = if matches!(self, Self::ContinuousVoltage) {
-                    ("von", "voff")
+                let (on, off, default_on) = if matches!(self, Self::ContinuousVoltage) {
+                    ("von", "voff", "1")
                 } else {
-                    ("ion", "ioff")
+                    ("ion", "ioff", "1m")
                 };
                 // PSpice specifies cubic log-resistance interpolation for
                 // both voltage and current control. Native aswitch is linear
@@ -473,7 +478,7 @@ impl SwitchLaw {
                     rename_parameter(card, from, to);
                 }
                 for (name, value) in [
-                    ("cntl_on", "1"),
+                    ("cntl_on", default_on),
                     ("cntl_off", "0"),
                     ("r_on", "1"),
                     ("r_off", "1e6"),
@@ -491,14 +496,29 @@ impl SwitchLaw {
         Ok(())
     }
 
-    fn lower_instance(
-        self,
-        fields: &[&str],
-        functions: &mut Functions,
-    ) -> Result<Option<SwitchEmission>> {
+    fn lower_instance(self, fields: &[&str], functions: &mut Functions) -> Result<SwitchEmission> {
         let mut prefix = String::new();
         let (model_index, input) = match self {
-            Self::ThresholdVoltage | Self::ThresholdCurrent => return Ok(None),
+            Self::ThresholdVoltage => {
+                ensure!(
+                    fields.len() == 6 && fields[0].starts_with(['s', 'S']),
+                    "invalid PSpice threshold voltage switch instance"
+                );
+                let shunt = functions.allocate(&format!("G__ps_{}", fields[0]))?;
+                writeln!(
+                    prefix,
+                    "{shunt} {} {} {} {} {:e}",
+                    fields[3], fields[4], fields[3], fields[4], functions.options.gmin
+                )?;
+                (5, format!("%vd({} {})", fields[3], fields[4]))
+            }
+            Self::ThresholdCurrent => {
+                ensure!(
+                    fields.len() == 5 && fields[0].starts_with(['w', 'W']),
+                    "invalid PSpice threshold current switch instance"
+                );
+                (4, format!("%vnam({})", fields[3]))
+            }
             Self::ContinuousVoltage => {
                 ensure!(
                     fields.len() == 6 && fields[0].starts_with(['s', 'S']),
@@ -526,10 +546,10 @@ impl SwitchLaw {
             "{name} {input} %gd({} {}) {}",
             fields[1], fields[2], fields[model_index]
         )?;
-        Ok(Some(SwitchEmission {
+        Ok(SwitchEmission {
             text: prefix,
             linked: name,
-        }))
+        })
     }
 }
 
@@ -547,7 +567,7 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
         b'w' => 4,
         _ => return Ok(text.to_owned()),
     };
-    let (positions, _) = crate::model_card::positional_prefix(text);
+    let (positions, tail) = crate::model_card::positional_prefix(text);
     let fields: Vec<_> = positions.iter().map(|(word, _)| *word).collect();
     let Some(name) = fields.get(index) else {
         return Ok(text.to_owned());
@@ -561,38 +581,14 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
     if !functions.scopes.is_pspice_model(model_line) {
         return Ok(text.to_owned());
     }
-    let model = functions.scopes.model(model_line)?;
-    let Some(law) = SwitchLaw::from_model(&model)? else {
+    let Some(law) = functions.switches.law(model_line) else {
         return Ok(text.to_owned());
     };
-    if matches!(law, SwitchLaw::ThresholdVoltage) {
-        let [declared, _, _, positive, negative, _, ..] = fields.as_slice() else {
-            bail!("invalid threshold voltage switch instance");
-        };
-        // Native SW has no control-port loading. Add the documented
-        // numerical shunt as a noiseless linear conductance; leave the
-        // original switch identity and state flags intact.
-        let shunt = functions.allocate(&format!("G__ps_{declared}"))?;
-        return Ok(format!(
-            "{shunt} {positive} {negative} {positive} {negative} {:e}\n{text}",
-            functions.options.gmin
-        ));
-    }
-    // Do not drop source instance assignments while changing its designator.
-    if matches!(
-        law,
-        SwitchLaw::ContinuousCurrent | SwitchLaw::ContinuousVoltage
-    ) {
-        ensure!(
-            lexical::tokens(text.as_bytes())?
-                .iter()
-                .all(|span| &text[span.clone()] != "="),
-            "continuous PSpice switch instance assignments are unsupported"
-        );
-    }
-    let Some(rewritten) = law.lower_instance(&fields, functions)? else {
-        return Ok(text.to_owned());
-    };
+    ensure!(
+        tail.trim().is_empty(),
+        "unsupported PSpice switch instance assignment"
+    );
+    let rewritten = law.lower_instance(&fields, functions)?;
     scope::charge_scope(
         functions.scopes.path(functions.scope),
         functions.scopes.budget(),
@@ -610,8 +606,55 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
     Ok(rewritten.text)
 }
 
+// Keep digital declarations out of native analog model emission. The
+// occurrence elaborator consumes their original typed source identity.
+fn digital_model(card: &ModelCard, deferred: bool) -> Result<Option<String>> {
+    if let Some(timing) = digital_timing::TimingModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!(
+                "* deferred PSpice timing model {}",
+                timing.name
+            )));
+        }
+        bail!(
+            "PSpice digital timing model {} ({:?}) requires occurrence-bound digital timing",
+            timing.name,
+            timing.family
+        );
+    }
+    if let Some(io) = digital_io::IoModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!("* deferred PSpice I/O model {}", io.name)));
+        }
+        bail!(
+            "PSpice digital I/O model {} requires occurrence-bound native digital execution",
+            io.name
+        );
+    }
+    if let Some(interface) = digital_interface::InterfaceModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!(
+                "* deferred PSpice interface model {}",
+                interface.name
+            )));
+        }
+        bail!(
+            "PSpice interface model {} requires occurrence-bound native digital execution",
+            interface.name
+        );
+    }
+    Ok(None)
+}
+
 fn model(line: usize, functions: &mut Functions) -> Result<String> {
-    let mut card = functions.scopes.model(line)?;
+    let switch = functions.switches.law(line);
+    let mut card = match functions.switches.card(line, functions.scopes.budget())? {
+        Some(card) => card,
+        None => functions.scopes.model(line)?,
+    };
+    if let Some(model) = digital_model(&card, functions.transfers.is_some())? {
+        return Ok(model);
+    }
     let family = card.family.to_ascii_lowercase();
     for p in &card.parameters {
         let name = p.name.to_ascii_lowercase();
@@ -656,7 +699,7 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
         set_parameter(&mut card, "level", "1")?;
         set_parameter(&mut card, "subs", "-1")?;
     }
-    if let Some(switch) = SwitchLaw::from_model(&card)? {
+    if let Some(switch) = switch {
         switch.lower_model(&mut card, functions.options.gmin)?;
         selected = Some((switch.physical_kind(), 0));
     }
@@ -668,6 +711,10 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
         functions.record_model(line, kind, source_level)?;
     }
     let mut output = String::new();
+    for alias in functions.switches.take_aliases(line) {
+        let value = functions.expression(temperature::expression(&alias.expression), false)?;
+        writeln!(output, ".param {}={{{value}}}", alias.name)?;
+    }
     if let Some((name, value)) = multiplier {
         let value = functions.expression(temperature::expression(&value), false)?;
         writeln!(output, ".param {name}={{{value}}}")?;
@@ -739,6 +786,65 @@ struct LoweredBody {
     renamed: Vec<RenamedDevice>,
     physical_models: BTreeMap<usize, PhysicalProjection>,
     transfers: BTreeMap<usize, ControlledTransfer>,
+    optional_ports: BTreeMap<usize, optional_ports::OptionalPorts>,
+    digital: BTreeMap<usize, digital_source::DigitalDeclaration>,
+}
+
+fn rewrite_device_row(
+    text: &str,
+    first: &str,
+    functions: &mut Functions,
+    source: SourceDialect,
+    in_control: bool,
+) -> Result<String> {
+    if !source.is_pspice() {
+        if in_control {
+            Ok(text.to_owned())
+        } else {
+            functions.scope = functions.scopes.scope(functions.line)?;
+            let text = functions.passives.rewrite_instance(
+                text,
+                functions.scope,
+                &functions.scopes,
+                source,
+            )?;
+            switch_instance(&text, functions.line, functions)
+        }
+    } else if in_control {
+        nodes::rewrite(text, false, &functions.ground, true, |node| {
+            functions.scopes.hierarchical_ground(0, node)
+        })
+    } else {
+        functions.scope = functions.scopes.scope(functions.line)?;
+        if functions.defer_transfer(text, functions.line)? {
+            // Keep the declaration row for provenance and hierarchy,
+            // but carry the physical transfer separately.
+            return Ok(text.to_owned());
+        }
+        let text = instances::rewrite(
+            text,
+            functions.scopes.local_ground(functions.scope),
+            &functions.ground,
+        )?;
+        let text = functions.passives.rewrite_instance(
+            &text,
+            functions.scope,
+            &functions.scopes,
+            source,
+        )?;
+        let rewritten = rewrite(&text, functions.line, functions)?;
+        if first.eq_ignore_ascii_case(".model") {
+            return Ok(rewritten);
+        }
+        let rewritten = nodes::rewrite(
+            &rewritten,
+            functions.scopes.local_ground(functions.scope),
+            &functions.ground,
+            false,
+            |node| functions.scopes.hierarchical_ground(functions.scope, node),
+        )?;
+        switch_instance(&rewritten, functions.line, functions)
+    }
 }
 
 fn rewrite_statements(
@@ -746,6 +852,8 @@ fn rewrite_statements(
     functions: &mut Functions,
     origins: &[usize],
     dialects: SourceDialects<'_>,
+    optional_ports: &mut BTreeMap<usize, optional_ports::OptionalPorts>,
+    digital: &mut BTreeMap<usize, digital_source::DigitalDeclaration>,
 ) -> Result<Vec<String>> {
     let mut rewritten_statements = Vec::with_capacity(statements.len());
     let mut in_control = false;
@@ -767,69 +875,67 @@ fn rewrite_statements(
             continue;
         }
         let source = dialects.at_mapped(origins, statement.line)?;
-        let rewritten = if !source.is_pspice() {
-            if in_control {
-                text.to_owned()
-            } else {
-                functions.scope = functions.scopes.scope(statement.line)?;
-                let text = functions.passives.rewrite_instance(
-                    text,
-                    functions.scope,
-                    &functions.scopes,
-                    source,
-                )?;
-                switch_instance(&text, statement.line, functions)?
-            }
-        } else if in_control {
-            nodes::rewrite(text, false, &functions.ground, true, |node| {
-                functions.scopes.hierarchical_ground(0, node)
-            })?
-        } else {
+        let origin = *origins
+            .get(statement.line - 1)
+            .context("missing PSpice statement origin")?;
+        if let Some(declaration) = digital.get_mut(&origin) {
             functions.scope = functions.scopes.scope(statement.line)?;
-            if functions.defer_transfer(text, statement.line)? {
-                // Keep the declaration row for provenance and hierarchy,
-                // but carry the physical transfer separately.
-                functions
-                    .scopes
-                    .budget()
-                    .charge(Resource::EmittedBytes, text.len())?;
-                rewritten_statements.push(text.to_owned());
-                continue;
+            let local_ground = functions.scopes.local_ground(functions.scope);
+            for pin in &mut declaration.instance.declaration.pins {
+                if nodes::implicit_global(&pin.node.name) {
+                    pin.node.name = functions.global_node(&pin.node.name)?;
+                } else if local_ground && pin.node.name.eq_ignore_ascii_case("gnd") {
+                    pin.node.name.clone_from(&functions.ground);
+                }
             }
-            let text = instances::rewrite(
-                text,
-                functions.scopes.local_ground(functions.scope),
-                &functions.ground,
-            )?;
-            let text = functions.passives.rewrite_instance(
-                &text,
-                functions.scope,
-                &functions.scopes,
-                source,
-            )?;
-            let rewritten = rewrite(&text, statement.line, functions).with_context(|| {
+            let comment = format!("* deferred PSpice digital device {first}");
+            functions
+                .scopes
+                .budget()
+                .charge(Resource::EmittedBytes, comment.len())?;
+            rewritten_statements.push(comment);
+            continue;
+        }
+        // The preliminary occurrence admission accepts PSpice N/O cards so
+        // lexical model binding can identify explicit digital interfaces.
+        // A card not captured above has no qualified physical lowering.
+        ensure!(
+            in_control
+                || source != SourceDialect::Pspice
+                || !first.starts_with(['n', 'N', 'o', 'O']),
+            "PSpice interface {first} requires a resolved DINPUT or DOUTPUT model"
+        );
+        let expanded;
+        let globals;
+        let text = if source.is_pspice() {
+            let origin = *origins
+                .get(statement.line - 1)
+                .context("missing PSpice optional port origin")?;
+            let text = if let Some(signature) = optional_ports.get_mut(&origin)
+                && first.eq_ignore_ascii_case(".subckt")
+            {
+                expanded = signature.expanded_header(text)?;
+                for port in &mut signature.optional {
+                    if nodes::implicit_global(&port.default.name) {
+                        port.default.name = functions.global_node(&port.default.name)?;
+                    }
+                }
+                expanded.as_str()
+            } else {
+                text
+            };
+            globals = nodes::rewrite_globals(text, in_control, |node| functions.global_node(node))?;
+            globals.as_str()
+        } else {
+            text
+        };
+        let rewritten = rewrite_device_row(text, first, functions, source, in_control)
+            .with_context(|| {
                 format!(
                     "{}: PSpice source statement",
                     dialects.describe_mapped(origins, statement.line)
                 )
             })?;
-            if first.eq_ignore_ascii_case(".model") {
-                functions
-                    .scopes
-                    .budget()
-                    .charge(Resource::EmittedBytes, rewritten.len())?;
-                rewritten_statements.push(rewritten);
-                continue;
-            }
-            let rewritten = nodes::rewrite(
-                &rewritten,
-                functions.scopes.local_ground(functions.scope),
-                &functions.ground,
-                false,
-                |node| functions.scopes.hierarchical_ground(functions.scope, node),
-            )?;
-            switch_instance(&rewritten, statement.line, functions)?
-        };
         functions
             .scopes
             .budget()
@@ -837,6 +943,27 @@ fn rewrite_statements(
         rewritten_statements.push(rewritten);
     }
     Ok(rewritten_statements)
+}
+
+fn require_supported_declarations(
+    declarations: &digital_source::SourceDeclarations,
+    defer_transfers: bool,
+) -> Result<()> {
+    if !defer_transfers && let Some(declaration) = declarations.digital.first() {
+        bail!(
+            "PSpice digital primitive {} at {:?} requires occurrence-bound native digital execution",
+            declaration.instance.declaration.name,
+            declaration.instance.location
+        );
+    }
+    if !defer_transfers && let Some(signature) = declarations.optional_ports.first() {
+        bail!(
+            "PSpice OPTIONAL: ports require occurrence binding: {} at {:?}",
+            signature.declaration.name,
+            signature.location
+        );
+    }
+    Ok(())
 }
 
 fn lower_body(
@@ -847,11 +974,37 @@ fn lower_body(
     defer_transfers: bool,
 ) -> Result<LoweredBody> {
     budget.charge(Resource::ScannedBytes, body.len())?;
-    let statements = lexical::statements(body)?;
+    let statements = lexical::statements_with(body, |line| {
+        Ok(dialects.at_mapped(origins, line)?.comment_syntax())
+    })?;
     let scopes = Scopes::collect(&statements, origins, dialects, budget)?;
+    let declarations = digital_source::capture(&statements, &scopes, origins, dialects)?;
+    require_supported_declarations(&declarations, defer_transfers)?;
     let options = options::GlobalOptions::collect(&statements)?;
     let mut functions = Functions::new(body, scopes, options, defer_transfers)?;
-    let rewritten_statements = rewrite_statements(&statements, &mut functions, origins, dialects)?;
+    let mut optional_ports = declarations
+        .optional_ports
+        .into_iter()
+        .map(|located| (*located.location.input_lines.start(), located.declaration))
+        .collect();
+    let mut digital = declarations
+        .digital
+        .into_iter()
+        .map(|declaration| {
+            (
+                *declaration.instance.location.input_lines.start(),
+                declaration,
+            )
+        })
+        .collect();
+    let rewritten_statements = rewrite_statements(
+        &statements,
+        &mut functions,
+        origins,
+        dialects,
+        &mut optional_ports,
+        &mut digital,
+    )?;
     let mut edits: Vec<Edit> = Vec::new();
     let mut inserted = BTreeMap::<usize, usize>::new();
     for (statement, mut rewritten) in statements.iter().zip(rewritten_statements) {
@@ -918,6 +1071,8 @@ fn lower_body(
         renamed: functions.renamed,
         physical_models: functions.physical_models,
         transfers: functions.transfers.unwrap_or_default(),
+        optional_ports,
+        digital,
     })
 }
 
@@ -1030,6 +1185,8 @@ fn project_mapped(
         mut renamed,
         physical_models,
         transfers,
+        optional_ports,
+        digital,
     } = lower_body(
         &shared.model.bytes[title_end..],
         &shared.input_lines[first..],
@@ -1092,5 +1249,7 @@ fn project_mapped(
         data_sources: Vec::new(),
         pspice_models: physical_models,
         pspice_transfers: transfers,
+        pspice_optional_ports: optional_ports,
+        pspice_digital: digital,
     })
 }
