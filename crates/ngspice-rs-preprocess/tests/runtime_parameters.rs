@@ -45,6 +45,32 @@ fn run_builtin_reference_cases(legacy_bjt: bool) -> Result<()> {
     Ok(())
 }
 
+fn reference_values(fixtures: &Path, name: &str, outcome: &str) -> Result<(String, Vec<f64>)> {
+    let (vectors, expected) = if outcome == "pass" {
+        let csv = fs::read_to_string(fixtures.join(format!("{name}.csv")))?;
+        let mut rows = csv.lines();
+        let vectors = rows
+            .next()
+            .context("missing reference columns")?
+            .split(',')
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let values = rows
+            .next()
+            .context("missing reference row")?
+            .split(',')
+            .skip(1)
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        (vectors, values)
+    } else {
+        ensure!(outcome == "undefined", "invalid outcome {outcome}");
+        (String::from("v(x)"), Vec::new())
+    };
+    Ok((vectors, expected))
+}
+
 fn run_case(fixtures: &Path, name: &str, outcome: &str, abs: f64, rel: f64) -> Result<()> {
     let request = Request {
         format: InputFormat::SimetrixDeck,
@@ -84,28 +110,7 @@ fn run_case(fixtures: &Path, name: &str, outcome: &str, abs: f64, rel: f64) -> R
     for artifact in &bundle.companions {
         fs::write(dir.path().join(&artifact.filename), &artifact.bytes)?;
     }
-    let (vectors, expected) = if outcome == "pass" {
-        let csv = fs::read_to_string(fixtures.join(format!("{name}.csv")))?;
-        let mut rows = csv.lines();
-        let vectors = rows
-            .next()
-            .context("missing reference columns")?
-            .split(',')
-            .skip(1)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let values = rows
-            .next()
-            .context("missing reference row")?
-            .split(',')
-            .skip(1)
-            .map(str::parse::<f64>)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        (vectors, values)
-    } else {
-        ensure!(outcome == "undefined", "invalid outcome {outcome}");
-        (String::from("v(x)"), Vec::new())
-    };
+    let (vectors, expected) = reference_values(fixtures, name, outcome)?;
     let mut deck = bundle
         .primary
         .bytes

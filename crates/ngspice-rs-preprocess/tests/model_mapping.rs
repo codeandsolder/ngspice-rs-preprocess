@@ -1,7 +1,9 @@
 mod prepared_diode;
 
 use anyhow::{Context, Result, ensure};
-use model_preprocess_simplis::source_dialect::model_mapping::{Device, SelectionOrigin};
+use model_preprocess_simplis::source_dialect::model_mapping::{
+    Device, ModelSelection, SelectionOrigin,
+};
 use ngspice_rs_preprocess::analysis_plan::{Directive, Disposition};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, LibraryInput, Options, ParsedLibrary, PreparedBundle, Request,
@@ -530,7 +532,7 @@ fn classic_bjt_selector_preserves_source_models_and_native_input() -> Result<()>
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert!(native.model_selections.is_empty());
+    assert_eq!(native.model_selections, [] as [ModelSelection; 0]);
     assert!(!std::str::from_utf8(&native.primary.bytes)?.contains("gummel_poon_legacy"));
     Ok(())
 }
@@ -612,6 +614,95 @@ fn classic_bjt_alias_retains_declared_polarity_in_raw_and_parsed_libraries() -> 
     Ok(())
 }
 
+fn check_bjt_occurrences(bundle: &PreparedBundle) -> Result<()> {
+    use model_normalize_ngspice::bjt_card::{
+        BjtPolarity::{Npn, Pnp},
+        BjtThermalConvention::{Legacy, Ngspice},
+        ClassicBjtFamily,
+    };
+    let source = prepared_diode::linked_library(bundle)?;
+    let top = source
+        .instantiate(model_normalize_ngspice::parameter_scope::topology::Limits::default())?;
+    assert_eq!(top.frames.len(), 2);
+    let mut families = source
+        .models
+        .iter()
+        .map(|model| {
+            (
+                model.scope,
+                model.card.name.to_ascii_lowercase(),
+                ClassicBjtFamily::parse(&model.card.family),
+            )
+        })
+        .collect::<Vec<_>>();
+    families.sort_by_key(|(scope, name, _)| (*scope, name.clone()));
+    assert_eq!(
+        families,
+        [
+            (
+                0,
+                "native_model".into(),
+                Some(ClassicBjtFamily {
+                    polarity: Npn,
+                    thermal: Ngspice
+                })
+            ),
+            (
+                0,
+                "same".into(),
+                Some(ClassicBjtFamily {
+                    polarity: Npn,
+                    thermal: Legacy
+                })
+            ),
+            (
+                1,
+                "same".into(),
+                Some(ClassicBjtFamily {
+                    polarity: Pnp,
+                    thermal: Legacy
+                })
+            )
+        ]
+    );
+    let local = source
+        .models
+        .iter()
+        .find(|model| model.scope == 1)
+        .context("local BJT model")?;
+    let current = local
+        .card
+        .parameters
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case("IS"))
+        .and_then(|p| p.expression.as_deref())
+        .context("local IS")?;
+    let overrides = top.frames[1]
+        .overrides
+        .iter()
+        .map(|(name, value)| (1, name.as_str(), *value))
+        .collect::<Vec<_>>();
+    assert!((source.evaluate_scalar(1, current, &overrides)? - 7e-12).abs() < 1e-25);
+    assert!(
+        local
+            .card
+            .parameters
+            .iter()
+            .all(|p| !p.name.eq_ignore_ascii_case("T_ABS"))
+    );
+    let deck = bundle
+        .artifacts()
+        .map(|a| String::from_utf8_lossy(&a.bytes))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_uppercase();
+    assert!(deck.contains("TEMP=45"), "{deck}");
+    assert!(deck.contains("TEMP=50"), "{deck}");
+    assert!(deck.contains("TEMP=60"), "{deck}");
+    assert!(deck.contains("DTEMP=5"), "{deck}");
+    Ok(())
+}
+
 #[test]
 fn classic_bjt_mapping_survives_raw_and_parsed_libraries_and_native_selection() -> Result<()> {
     use model_normalize_ngspice::bjt_card::{BjtPolarity, BjtThermalConvention, ClassicBjtFamily};
@@ -672,88 +763,7 @@ fn classic_bjt_mapping_survives_raw_and_parsed_libraries_and_native_selection() 
             .collect::<Vec<_>>()
     );
     for bundle in [&admitted, &restored] {
-        let source = prepared_diode::linked_library(bundle)?;
-        let top = source
-            .instantiate(model_normalize_ngspice::parameter_scope::topology::Limits::default())?;
-        assert_eq!(top.frames.len(), 2);
-        let mut families = source
-            .models
-            .iter()
-            .map(|model| {
-                (
-                    model.scope,
-                    model.card.name.to_ascii_lowercase(),
-                    ClassicBjtFamily::parse(&model.card.family),
-                )
-            })
-            .collect::<Vec<_>>();
-        families.sort_by_key(|(scope, name, _)| (*scope, name.clone()));
-        use BjtPolarity::{Npn, Pnp};
-        use BjtThermalConvention::{Legacy, Ngspice};
-        assert_eq!(
-            families,
-            [
-                (
-                    0,
-                    "native_model".into(),
-                    Some(ClassicBjtFamily {
-                        polarity: Npn,
-                        thermal: Ngspice
-                    })
-                ),
-                (
-                    0,
-                    "same".into(),
-                    Some(ClassicBjtFamily {
-                        polarity: Npn,
-                        thermal: Legacy
-                    })
-                ),
-                (
-                    1,
-                    "same".into(),
-                    Some(ClassicBjtFamily {
-                        polarity: Pnp,
-                        thermal: Legacy
-                    })
-                )
-            ]
-        );
-        let local = source
-            .models
-            .iter()
-            .find(|model| model.scope == 1)
-            .context("local BJT model")?;
-        let current = local
-            .card
-            .parameters
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case("IS"))
-            .and_then(|p| p.expression.as_deref())
-            .context("local IS")?;
-        let overrides = top.frames[1]
-            .overrides
-            .iter()
-            .map(|(name, value)| (1, name.as_str(), *value))
-            .collect::<Vec<_>>();
-        assert!((source.evaluate_scalar(1, current, &overrides)? - 7e-12).abs() < 1e-25);
-        assert!(
-            local
-                .card
-                .parameters
-                .iter()
-                .all(|p| !p.name.eq_ignore_ascii_case("T_ABS"))
-        );
-        let deck = bundle
-            .artifacts()
-            .map(|a| String::from_utf8_lossy(&a.bytes))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_ascii_uppercase();
-        assert!(deck.contains("TEMP=45"), "{deck}");
-        assert!(deck.contains("TEMP=50"), "{deck}");
-        assert!(deck.contains("TEMP=60"), "{deck}");
-        assert!(deck.contains("DTEMP=5"), "{deck}");
+        check_bjt_occurrences(bundle)?;
     }
     // Native source bypasses SIMetrix mapping entirely, even when its model
     // is the classic level and its instance temperature is explicit.
@@ -767,7 +777,7 @@ fn classic_bjt_mapping_survives_raw_and_parsed_libraries_and_native_selection() 
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert!(bundle.model_selections.is_empty());
+    assert_eq!(bundle.model_selections, [] as [ModelSelection; 0]);
     let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
     assert_eq!(
         ClassicBjtFamily::parse(&cards[0].family),
