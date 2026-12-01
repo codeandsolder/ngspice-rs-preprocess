@@ -1108,6 +1108,7 @@ impl<'a, 'd> Binder<'a, 'd> {
             }
             self.pending_digital.push(digital::Pending {
                 declaration,
+                line,
                 path,
                 scopes: self.digital_scopes.clone(),
                 pins: self
@@ -1203,7 +1204,7 @@ impl<'a, 'd> Binder<'a, 'd> {
             } else {
                 DigitalOptions::from_effective(&BTreeMap::new())?
             };
-            for pending in self.pending_digital {
+            for pending in std::mem::take(&mut self.pending_digital) {
                 digital.push(pending.bind(
                     self.source,
                     &library,
@@ -1242,12 +1243,31 @@ impl<'a, 'd> Binder<'a, 'd> {
             ModelBindingKind::PreparedBsim4 => bsim4.models.contains_key(&binding.alias),
             _ => true,
         });
-        let analog = self.digital_topology.analog(self.source, self.budget)?;
-        let event_graph = digital::graph::Graph::build(&digital, &analog, self.budget)?;
+        self.digital_topology
+            .resolve_probes(self.source, self.budget)?;
+        let event_graph =
+            digital::graph::Graph::build(&digital, self.digital_topology.analog(), self.budget)?;
+        if self.target == ModelTarget::PreparedSolverV1 {
+            let generated = digital::emit::rows(
+                &event_graph,
+                &digital,
+                &self.digital_topology,
+                &self.prefix,
+                self.budget,
+            )?;
+            let generated = generated
+                .into_iter()
+                .map(|(row, line)| self.account(row, line))
+                .collect::<Result<Vec<_>>>()?;
+            let end = result
+                .iter()
+                .position(|(row, _)| analysis_plan::command(row) == ".END")
+                .unwrap_or(result.len());
+            result.splice(end..end, generated);
+        }
         Ok(BoundRows {
             rows: result,
             digital,
-            analog,
             event_graph,
             waveforms: self.bound_waveforms,
             bsim3,
@@ -1300,7 +1320,6 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
 
 struct BoundRows<'a> {
     digital: Vec<digital::Occurrence<'a>>,
-    analog: BTreeSet<digital::Connection>,
     event_graph: digital::graph::Graph,
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
@@ -1311,7 +1330,6 @@ struct BoundRows<'a> {
 
 pub(super) struct BoundExpansion<'a> {
     pub digital: Vec<digital::Occurrence<'a>>,
-    pub analog: BTreeSet<digital::Connection>,
     pub event_graph: digital::graph::Graph,
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
@@ -1473,7 +1491,6 @@ fn project_bound_rows<'a>(
     }
     Ok(BoundExpansion {
         digital: bound.digital,
-        analog: bound.analog,
         event_graph: bound.event_graph,
         bytes: output,
         origins: mapped,

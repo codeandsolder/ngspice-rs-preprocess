@@ -861,28 +861,77 @@ struct LogicGateSpec {
     mode: LogicGateMode,
 }
 
-// The numeric discriminants are the interface of preprocess_logic_event,
-// shared with the independent native reference code model.
+/// Native event-logic operation selector shared by source dialect emitters.
+/// Discriminants are the numerical source contract of the native code model.
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
-enum LogicOperation {
+pub enum LogicOperation {
+    /// Conjunction.
     And = 0,
+    /// Disjunction.
     Or = 1,
+    /// Negated conjunction.
     Nand = 2,
+    /// Negated disjunction.
     Nor = 3,
+    /// Reset-dominant SR storage.
     ResetDominant = 4,
+    /// Set-dominant SR storage.
     SetDominant = 5,
+    /// SR storage holding on equal inputs.
     HoldWhenEqual = 6,
+    /// Rising-edge SR storage.
     ClockedSrRising = 7,
+    /// Falling-edge SR storage.
     ClockedSrFalling = 8,
+    /// Rising-edge JK storage.
     ClockedJkRising = 9,
+    /// Falling-edge JK storage.
     ClockedJkFalling = 10,
+    /// Rising-edge D storage.
     ClockedDRising = 11,
+    /// Falling-edge D storage.
     ClockedDFalling = 12,
+    /// Rising-edge toggle storage.
     ClockedTRising = 13,
+    /// Falling-edge toggle storage.
     ClockedTFalling = 14,
+    /// Active-high D latch.
     LatchHigh = 15,
+    /// Active-low D latch.
     LatchLow = 16,
+    /// Dual-edge SR storage.
+    ClockedSrBoth = 17,
+    /// Dual-edge JK storage.
+    ClockedJkBoth = 18,
+    /// Dual-edge D storage.
+    ClockedDBoth = 19,
+    /// Dual-edge toggle storage.
+    ClockedTBoth = 20,
+    /// Buffer with high-active enable.
+    BufferEnabledHigh = 21,
+    /// Buffer with low-active enable.
+    BufferEnabledLow = 22,
+    /// Exclusive disjunction.
+    Xor = 23,
+    /// Negated exclusive disjunction.
+    Xnor = 24,
+    /// Buffer.
+    Buffer = 25,
+    /// Inverter.
+    Inverter = 26,
+    /// Active-high gated SR storage.
+    SrLatchHigh = 27,
+    /// Active-low gated SR storage.
+    SrLatchLow = 28,
+    /// Single-stage compound AND-OR.
+    AndOr = 29,
+    /// Single-stage compound AND-NOR.
+    AndNor = 30,
+    /// Single-stage compound OR-AND.
+    OrAnd = 31,
+    /// Single-stage compound OR-NAND.
+    OrNand = 32,
 }
 
 impl From<LogicGateKind> for LogicOperation {

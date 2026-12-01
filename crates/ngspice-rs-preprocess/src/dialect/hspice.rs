@@ -1489,7 +1489,6 @@ fn prepare_expansion(
     let lowered = pspice::project(lowered, options.output_bytes, budget)?;
     let hierarchy::BoundExpansion {
         digital,
-        analog: _,
         event_graph,
         mut bytes,
         mut origins,
@@ -1499,14 +1498,16 @@ fn prepare_expansion(
         bsim4,
         model_bindings,
     } = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
-    if let Some(occurrence) = digital.first() {
-        anyhow::bail!(
-            "PSpice digital occurrence {} ({:?}): {} event lanes, {} nets and {} electrical interfaces require native event emission",
-            occurrence.path.join("."),
-            occurrence.device.declaration.instance.declaration.primitive,
-            event_graph.lanes.len(),
-            event_graph.nets.len(),
-            event_graph.interfaces.len(),
+    let emitted_digital = !digital.is_empty();
+    if emitted_digital {
+        ensure!(
+            options.model_target == ModelTarget::PreparedSolverV1,
+            "PSpice digital execution requires the prepared solver target"
+        );
+        ensure!(
+            event_graph.interfaces.is_empty(),
+            "PSpice digital execution requires binding {} electrical interfaces",
+            event_graph.interfaces.len()
         );
     }
     drop(digital);
@@ -1550,6 +1551,12 @@ fn prepare_expansion(
         Some(graph),
         budget,
     )?;
+    if emitted_digital {
+        bundle
+            .primary
+            .required_code_models
+            .push(crate::CodeModelRuntime::Logic);
+    }
     bundle.model_selections = selections.into_values().collect();
     bundle.model_bindings = model_bindings;
     bundle.device_identities = device_identities;

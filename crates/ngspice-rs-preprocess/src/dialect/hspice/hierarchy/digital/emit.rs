@@ -1,0 +1,402 @@
+//! Native event-model source contract for occurrence-bound digital lanes.
+//! Electrical interface requests retain their independently bound terminal
+//! identities; this module never substitutes an ideal analog interface.
+use super::{
+    Connection, Constant, Occurrence, Topology,
+    graph::{Graph, Lane, Operation},
+};
+use anyhow::{Context, Result, ensure};
+use model_normalize_ngspice::pspice::{
+    digital_corners::SelectedTiming,
+    digital_instance::{Gate, Sequential},
+    digital_io::PulseRejection,
+    digital_options::InitialState,
+    digital_source::BoundDigital,
+    digital_timing::TimingPath,
+};
+use model_preprocess_command::{Resource, WorkBudget};
+use model_translate_simplis::LogicOperation;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
+type Rows = Vec<(String, usize)>;
+
+fn gate(operation: Gate) -> LogicOperation {
+    match operation {
+        Gate::Buffer => LogicOperation::Buffer,
+        Gate::Inverter => LogicOperation::Inverter,
+        Gate::And => LogicOperation::And,
+        Gate::Nand => LogicOperation::Nand,
+        Gate::Or => LogicOperation::Or,
+        Gate::Nor => LogicOperation::Nor,
+        Gate::Xor => LogicOperation::Xor,
+        Gate::Xnor => LogicOperation::Xnor,
+        Gate::AndOr => LogicOperation::AndOr,
+        Gate::AndNor => LogicOperation::AndNor,
+        Gate::OrAnd => LogicOperation::OrAnd,
+        Gate::OrNand => LogicOperation::OrNand,
+    }
+}
+
+fn sequential(operation: Sequential) -> LogicOperation {
+    match operation {
+        Sequential::Dff => LogicOperation::ClockedDRising,
+        Sequential::Jkff => LogicOperation::ClockedJkFalling,
+        Sequential::DffDualEdge => LogicOperation::ClockedDBoth,
+        Sequential::JkffDualEdge => LogicOperation::ClockedJkBoth,
+        Sequential::DLatch => LogicOperation::LatchHigh,
+        Sequential::SrLatch => LogicOperation::SrLatchHigh,
+    }
+}
+
+fn vector<T: std::fmt::Display>(
+    out: &mut String,
+    name: &str,
+    values: impl IntoIterator<Item = T>,
+) -> Result<()> {
+    write!(out, " {name}=[")?;
+    for value in values {
+        write!(out, " {value}")?;
+    }
+    out.push_str(" ]");
+    Ok(())
+}
+
+struct Timing {
+    paths: BTreeMap<TimingPath, SelectedTiming>,
+    frequency: f64,
+}
+
+impl Timing {
+    fn new(device: &BoundDigital<'_>) -> Result<Self> {
+        Ok(Self {
+            paths: device.selected_timing().collect::<Result<_>>()?,
+            frequency: device.options.frequency,
+        })
+    }
+
+    fn path(&self, path: TimingPath) -> Result<SelectedTiming> {
+        self.paths
+            .get(&path)
+            .copied()
+            .with_context(|| format!("missing PSpice timing path {path:?}"))
+    }
+
+    fn ticks(&self, seconds: f64) -> Result<f64> {
+        ensure!(
+            seconds >= 0. && seconds.is_finite(),
+            "invalid PSpice timing duration"
+        );
+        let value = (seconds * self.frequency).round_ties_even() / self.frequency;
+        ensure!(value.is_finite(), "PSpice digital timing grid overflow");
+        Ok(value)
+    }
+
+    fn check(&self, path: TimingPath) -> Result<f64> {
+        // Worst-case constraint checks use the maximum selected requirement,
+        // while propagation retains both endpoints. Quantize once at binding.
+        self.ticks(match self.path(path)? {
+            SelectedTiming::Point { value } => value,
+            SelectedTiming::Window { maximum, .. } => maximum,
+        })
+    }
+
+    fn propagation(&self, out: &mut String, name: &str, paths: &[TimingPath]) -> Result<()> {
+        let values = paths
+            .iter()
+            .map(|&path| self.path(path))
+            .collect::<Result<Vec<_>>>()?;
+        let bounded = values
+            .iter()
+            .any(|value| matches!(value, SelectedTiming::Window { .. }));
+        let mut endpoints = Vec::with_capacity(values.len().saturating_mul(2));
+        for value in values {
+            match value {
+                SelectedTiming::Point { value } => {
+                    endpoints.push(value);
+                    if bounded {
+                        endpoints.push(value);
+                    }
+                }
+                SelectedTiming::Window { minimum, maximum } => endpoints.extend([minimum, maximum]),
+            }
+        }
+        // The solver applies loading and grid rounding in the actual event
+        // topology, so preserve raw selected nominal path durations here.
+        let key = if bounded {
+            if name == "delay_paths" {
+                "delay_windows".to_owned()
+            } else {
+                format!("{name}_windows")
+            }
+        } else {
+            name.to_owned()
+        };
+        vector(out, &key, endpoints)
+    }
+
+    fn sequential(&self, out: &mut String, operation: Sequential) -> Result<()> {
+        use TimingPath as P;
+        let latch = matches!(operation, Sequential::DLatch | Sequential::SrLatch);
+        let dual = matches!(
+            operation,
+            Sequential::DffDualEdge | Sequential::JkffDualEdge
+        );
+        let count = if matches!(
+            operation,
+            Sequential::Jkff | Sequential::JkffDualEdge | Sequential::SrLatch
+        ) {
+            2
+        } else {
+            1
+        };
+        let (primary, setup, hold, recovery) = if latch {
+            (
+                [P::DataRise, P::DataFall],
+                P::DataGateSetup,
+                P::DataGateHold,
+                P::PresetClearGateSetup,
+            )
+        } else {
+            (
+                [P::ClockRise, P::ClockFall],
+                P::DataClockSetup,
+                P::DataClockHold,
+                P::PresetClearClockSetup,
+            )
+        };
+        self.propagation(out, "delay_paths", &primary)?;
+        if latch {
+            self.propagation(out, "delay_gate", &[P::GateRise, P::GateFall])?;
+        }
+        for name in ["delay_preset", "delay_clear"] {
+            self.propagation(out, name, &[P::PresetClearRise, P::PresetClearFall])?;
+        }
+        vector(
+            out,
+            "timing_setup",
+            std::iter::repeat_n(self.check(setup)?, count),
+        )?;
+        vector(
+            out,
+            "timing_hold",
+            std::iter::repeat_n(self.check(hold)?, count),
+        )?;
+        vector(
+            out,
+            "timing_clock_min",
+            if latch {
+                [0., self.check(P::GateHighWidth)?]
+            } else {
+                [
+                    self.check(P::ClockLowWidth)?,
+                    self.check(P::ClockHighWidth)?,
+                ]
+            },
+        )?;
+        vector(
+            out,
+            "timing_async_min",
+            [self.check(P::PresetClearLowWidth)?; 2],
+        )?;
+        vector(out, "timing_recovery", [self.check(recovery)?; 2])?;
+        out.push_str(" async_policy=[0 0 1 2] timing_violation=[2 2 2 1 2]");
+        if dual {
+            out.push_str(" edge_enable=[1 1]");
+            vector(
+                out,
+                "timing_enable_setup",
+                [self.check(P::EnableClockSetup)?; 2],
+            )?;
+            vector(
+                out,
+                "timing_enable_hold",
+                [self.check(P::EnableClockHold)?; 2],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn electrical(out: &mut String, device: &BoundDigital<'_>) -> Result<()> {
+    vector(out, "strength_paths", device.strength.ranks)?;
+    write!(
+        out,
+        " override_margin={} zero_rank_competes=1 output_capacitance={:e}",
+        device.strength.margin, device.io.output_load
+    )?;
+    Ok(())
+}
+
+fn model(lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<String> {
+    use TimingPath as P;
+    if let Operation::Constant(high) = lane.operation {
+        let mut out = format!(
+            ".model {name} preprocess_logic_constant(ic={}",
+            u8::from(high)
+        );
+        electrical(&mut out, device)?;
+        out.push(')');
+        return Ok(out);
+    }
+    let timing = Timing::new(device)?;
+    let mut out = format!(".model {name} preprocess_logic_event(");
+    let operation = match lane.operation {
+        Operation::Gate { operation, .. } => gate(operation),
+        Operation::Sequential { operation, .. } => sequential(operation),
+        Operation::Transport => LogicOperation::Buffer,
+        Operation::Constant(_) => anyhow::bail!("constant lane passed to timed model encoder"),
+    };
+    write!(
+        out,
+        "operation={} delay_grid_frequency={:e}",
+        operation as u8, timing.frequency
+    )?;
+    electrical(&mut out, device)?;
+    vector(
+        &mut out,
+        "input_capacitance",
+        lane.inputs.iter().map(|input| input.capacitance),
+    )?;
+    vector(
+        &mut out,
+        "inverted",
+        lane.inputs.iter().map(|input| u8::from(input.inverted)),
+    )?;
+    vector(
+        &mut out,
+        "load_resistance",
+        [device.io.drive_low, device.io.drive_high, device.io.drive_z],
+    )?;
+    match lane.operation {
+        Operation::Gate {
+            group_width,
+            tristate,
+            ..
+        } => {
+            if let Some(width) = group_width {
+                write!(out, " group_width={width}")?;
+            }
+            if tristate {
+                out.push_str(" gate_enable=1");
+            }
+            let paths: &[_] = if tristate {
+                &[
+                    P::Rise,
+                    P::Fall,
+                    P::LowToZ,
+                    P::HighToZ,
+                    P::ZToLow,
+                    P::ZToHigh,
+                ]
+            } else {
+                &[P::Rise, P::Fall]
+            };
+            timing.propagation(&mut out, "delay_paths", paths)?;
+        }
+        Operation::Sequential {
+            operation,
+            complementary,
+        } => {
+            let initial = match device
+                .initialization
+                .context("missing sequential initialization")?
+            {
+                InitialState::Clear => u8::from(complementary),
+                InitialState::Set => u8::from(!complementary),
+                InitialState::Unknown => 2,
+            };
+            write!(out, " ic={initial}")?;
+            timing.sequential(&mut out, operation)?;
+        }
+        Operation::Transport => timing.propagation(&mut out, "delay_paths", &[P::Transport; 2])?,
+        Operation::Constant(_) => anyhow::bail!("constant lane passed to timed model encoder"),
+    }
+    if lane.operation == Operation::Transport {
+        out.push_str(" inertial=0");
+    } else {
+        match device.io.pulse_rejection {
+            PulseRejection::PropagationDelay => out.push_str(" inertial=1"),
+            PulseRejection::Explicit { seconds } => {
+                write!(out, " pulse_reject={:e}", timing.ticks(seconds)?)?
+            }
+        }
+    }
+    out.push(')');
+    Ok(out)
+}
+
+pub(in crate::dialect::hspice::hierarchy) fn rows(
+    graph: &Graph,
+    occurrences: &[Occurrence<'_>],
+    topology: &Topology,
+    prefix: &str,
+    budget: &WorkBudget,
+) -> Result<Rows> {
+    let Some(first) = occurrences.first() else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::with_capacity(graph.nets.len());
+    let mut used = BTreeSet::new();
+    for (index, net) in graph.nets.iter().enumerate() {
+        let name = match net {
+            Some(Connection::Electrical(node)) => topology.electrical_name(node, budget)?,
+            _ => format!("{prefix}e{index}"),
+        };
+        ensure!(
+            used.insert(name.clone()),
+            "colliding native event node name {name}"
+        );
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        names.push(name);
+    }
+    let mut rows = Vec::new();
+    for (index, net) in graph.nets.iter().enumerate() {
+        let Some(Connection::Constant(constant)) = net else {
+            continue;
+        };
+        let initial = match constant {
+            Constant::Low => 0,
+            Constant::High => 1,
+            Constant::Unknown => 2,
+        };
+        let name = format!("{prefix}cm{index}");
+        rows.push((
+            format!("a{prefix}c{index} %d {} {name}", names[index]),
+            first.line,
+        ));
+        rows.push((format!(".model {name} preprocess_logic_constant(ic={initial} strength_paths=[63 63 63] override_margin={} zero_rank_competes=1)",first.device.strength.margin),first.line));
+    }
+    for (index, lane) in graph.lanes.iter().enumerate() {
+        let occurrence = &occurrences[lane.output.occurrence];
+        let name = format!("{prefix}um{index}");
+        let mut instance = format!("a{prefix}u{index}");
+        if !lane.inputs.is_empty() {
+            instance.push_str(" %d[");
+            for input in &lane.inputs {
+                write!(instance, " {}", names[input.net.0])?;
+            }
+            instance.push_str(" ]");
+        }
+        write!(instance, " %d {} {name}", names[lane.net.0])?;
+        rows.push((instance, occurrence.line));
+        rows.push((model(lane, &occurrence.device, &name)?, occurrence.line));
+    }
+    for occurrence in occurrences {
+        for adjustment in &occurrence.device.timing.adjustments {
+            rows.push((
+                format!(
+                    "* PSpice timing adjustment {} {} {:e} -> {:e}",
+                    occurrence.path.join("."),
+                    adjustment.field.name,
+                    adjustment.requested,
+                    adjustment.effective
+                ),
+                occurrence.line,
+            ));
+        }
+    }
+    Ok(rows)
+}

@@ -1098,3 +1098,52 @@ fn optional_port_count_is_checked_before_occurrence_expansion() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn prepared_digital_event_rows_are_admitted_only_for_native_event_consumer() -> Result<()> {
+    use ngspice_rs_preprocess::{CodeModelRuntime, ModelTarget};
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("digital.cir");
+    fs::write(
+        &path,
+        b"digital emission
+V1 a 0 1
+R1 a 0 1k
+.model t UGATE(TPLHTY=1n TPHLTY=2n)
+.model io UIO()
+.subckt cell p y
+U1 BUF $G_DPWR $G_DGND p y t io
+.ends
+X1 $D_HI q cell
+U2 INV $G_DPWR $G_DGND q z t io
+.tran 1n 10n
+.end
+",
+    )?;
+    let request = Request {
+        format: InputFormat::PspiceDeck,
+        input: SourceInput::File(path),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    assert!(prepare(&request, &Options::default(), &Cancellation::default()).is_err());
+    let bundle = prepare(
+        &request,
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(bundle.required_code_models(), [CodeModelRuntime::Logic]);
+    assert_eq!(text.matches("preprocess_logic_constant(").count(), 1);
+    assert_eq!(text.matches("preprocess_logic_event(").count(), 2);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with('a') && line.contains(" %d q "))
+    );
+    assert!(!text.contains("$D_HI"));
+    ngspice_rs_preprocess::bundle::validate(&bundle)?;
+    Ok(())
+}

@@ -327,11 +327,15 @@ impl DigitalDeclaration {
                 "negative PSpice propagation expression {}",
                 field.name
             );
-            // The independently measured UEFF law clamps each negative
+            // The independently measured UEFF/UGFF law clamps each negative
             // check field before omitted-corner completion. Do not silently
             // apply the same law to propagation or an unqualified family.
-            let value = if value < 0. && family == super::digital_timing::TimingFamily::EdgeFlipFlop
-            {
+            let value = if value < 0.
+                && matches!(
+                    family,
+                    super::digital_timing::TimingFamily::EdgeFlipFlop
+                        | super::digital_timing::TimingFamily::GatedLatch
+                ) {
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 adjustments.push(TimingAdjustment {
                     location,

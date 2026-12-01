@@ -66,7 +66,8 @@ pub(in crate::dialect::hspice) struct Lane {
 #[derive(Debug, Default)]
 pub(in crate::dialect::hspice) struct Graph {
     /// A shared net has its original occurrence-aware connection; a split
-    /// interface net has none, and is owned by exactly one interface request.
+    /// interface net has none. A write to an immutable constant instead uses
+    /// an isolated sink, retaining its output lane and timing diagnostics.
     pub nets: Vec<Option<Connection>>,
     pub interfaces: Vec<Interface>,
     pub lanes: Vec<Lane>,
@@ -105,7 +106,11 @@ impl Graph {
                     occurrence: index,
                     pin,
                 };
-                let net = if analog.contains(&bound.connection) {
+                let net = if direction == InterfaceDirection::Drive
+                    && matches!(bound.connection, Connection::Constant(_))
+                {
+                    graph.net(None, budget)?
+                } else if analog.contains(&bound.connection) {
                     ensure!(
                         matches!(bound.connection, Connection::Electrical(_)),
                         "reserved digital terminal connected to analog circuitry"

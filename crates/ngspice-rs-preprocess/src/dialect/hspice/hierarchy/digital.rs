@@ -53,6 +53,7 @@ pub(in crate::dialect::hspice) struct BoundPin {
 struct Frame {
     ports: BTreeMap<String, Connection>,
     children: BTreeMap<String, usize>,
+    parent: Option<(usize, String)>,
 }
 
 pub(super) struct Topology {
@@ -198,6 +199,7 @@ impl Topology {
                 .is_none(),
             "duplicate subcircuit occurrence {instance}"
         );
+        frame.parent = Some((parent, instance.to_ascii_lowercase()));
         self.frames.push(frame);
         self.active.push(id);
         Ok(())
@@ -236,16 +238,46 @@ impl Topology {
         Ok(())
     }
 
-    pub(super) fn analog(
-        mut self,
+    pub(super) fn resolve_probes(
+        &mut self,
         source: &ModelLibrary,
         budget: &WorkBudget,
-    ) -> Result<BTreeSet<Connection>> {
+    ) -> Result<()> {
         for (frame, name) in std::mem::take(&mut self.probes) {
             budget.charge(Resource::EvaluationSteps, name.len())?;
             self.analog.insert(self.probe(source, frame, &name));
         }
-        Ok(self.analog)
+        Ok(())
+    }
+
+    pub(super) fn analog(&self) -> &BTreeSet<Connection> {
+        &self.analog
+    }
+
+    pub(super) fn electrical_name(&self, node: &Node, budget: &WorkBudget) -> Result<String> {
+        match node {
+            Node::Global(name) => {
+                budget.charge(Resource::EmittedBytes, name.len())?;
+                Ok(name.clone())
+            }
+            Node::Local { frame, name } => {
+                let mut components = vec![name.as_str()];
+                let mut current = *frame;
+                while let Some((parent, instance)) = &self.frames[current].parent {
+                    budget.charge(Resource::GeneratedNodes, 1)?;
+                    components.push(instance);
+                    current = *parent;
+                }
+                components.reverse();
+                for name in &components {
+                    budget.charge(Resource::EmittedBytes, name.len().saturating_add(1))?;
+                }
+                Ok(components.join("."))
+            }
+            Node::DeviceThermal { .. } => {
+                anyhow::bail!("thermal node cannot bind a source event terminal")
+            }
+        }
     }
 
     pub(super) fn pins(
@@ -279,12 +311,14 @@ impl Topology {
     }
 }
 
+pub(super) mod emit;
 pub(super) mod graph;
 
 pub(super) type ScopeFrame = (usize, Arc<Scope>);
 
 pub(super) struct Pending<'a> {
     pub declaration: &'a DigitalDeclaration,
+    pub line: usize,
     pub path: Vec<String>,
     pub scopes: Vec<ScopeFrame>,
     pub pins: Vec<BoundPin>,
@@ -292,6 +326,7 @@ pub(super) struct Pending<'a> {
 
 pub(in crate::dialect::hspice) struct Occurrence<'a> {
     pub path: Vec<String>,
+    pub line: usize,
     pub device: BoundDigital<'a>,
     pub pins: Vec<BoundPin>,
 }
@@ -368,6 +403,7 @@ impl<'a> Pending<'a> {
         )?;
         Ok(Occurrence {
             path: self.path,
+            line: self.line,
             device,
             pins: self.pins,
         })
@@ -580,10 +616,11 @@ R1 b 0 1k
         let lowered = lower(source, &budget, limit)?;
         let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
         let analog = |path: &[&str], role| -> Result<bool> {
-            let occurrence = bound
+            let (index, occurrence) = bound
                 .digital
                 .iter()
-                .find(|occurrence| {
+                .enumerate()
+                .find(|(_, occurrence)| {
                     occurrence
                         .path
                         .iter()
@@ -591,14 +628,18 @@ R1 b 0 1k
                         .eq(path.iter().copied())
                 })
                 .context("missing occurrence")?;
-            Ok(bound.analog.contains(
-                &occurrence
-                    .pins
-                    .iter()
-                    .find(|pin| pin.role == role)
-                    .context("missing pin")?
-                    .connection,
-            ))
+            let pin = occurrence
+                .pins
+                .iter()
+                .position(|pin| pin.role == role)
+                .context("missing pin")?;
+            Ok(bound.event_graph.interfaces.iter().any(|interface| {
+                interface.terminal
+                    == graph::Terminal {
+                        occurrence: index,
+                        pin,
+                    }
+            }))
         };
         use PinRole::{Input, Output};
         assert!(analog(&["X1", "U1"], Input)?);
@@ -637,7 +678,7 @@ R1 b 0 1k
         );
         for interface in &graph.interfaces {
             let pin = &bound.digital[interface.terminal.occurrence].pins[interface.terminal.pin];
-            assert!(bound.analog.contains(&pin.connection));
+            assert!(matches!(pin.connection, Connection::Electrical(_)));
         }
         Ok(())
     }
@@ -735,6 +776,90 @@ U5 PULLUP(2) p g a b io
                 .iter()
                 .all(|lane| lane.operation == Operation::Constant(true) && lane.inputs.is_empty())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn immutable_constants_have_sources_but_no_writable_bus() -> Result<()> {
+        let source = "digital immutable witness
+.model t UGATE(TPLHTY=1n TPHLTY=1n)
+.model io UIO()
+.subckt cell p y
+U1 BUF $G_DPWR $G_DGND $D_LO p t io
+U2 BUF $G_DPWR $G_DGND p y t io
+.ends
+X1 $D_HI q cell
+U3 BUF $G_DPWR $G_DGND $D_HI r t io
+.end
+";
+        let budget = WorkBudget::default();
+        let limit = 1 << 20;
+        let lowered = lower(source, &budget, limit)?;
+        let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
+        let graph = &bound.event_graph;
+        assert_eq!(graph.lanes.len(), 3);
+        assert_ne!(graph.lanes[0].net, graph.lanes[1].inputs[0].net);
+        assert_eq!(graph.lanes[1].inputs[0].net, graph.lanes[2].inputs[0].net);
+        assert_eq!(graph.nets[graph.lanes[0].net.0], None);
+        assert_eq!(
+            graph.nets[graph.lanes[1].inputs[0].net.0],
+            Some(Connection::Constant(Constant::High))
+        );
+        let text = std::str::from_utf8(&bound.bytes)?;
+        assert_eq!(text.matches("preprocess_logic_constant(").count(), 2);
+        assert_eq!(text.matches("preprocess_logic_event(").count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn emitted_models_retain_selected_timing_and_complementary_initialization() -> Result<()> {
+        let source = "digital emission witness
+.model t UEFF(TPCLKQLHMN=1n TPCLKQLHTY=2n TPCLKQLHMX=3n TPCLKQHLMN=4n TPCLKQHLTY=5n TPCLKQHLMX=6n TSUDCLKMN=1n TSUDCLKTY=2n TSUDCLKMX=3n THDCLKTY=-1n)
+.model io UIO(INLD=2p OUTLD=3p DRVL=25 DRVH=100 TPWRT=2n)
+U1 DFFDE(1) p g $D_HI $D_HI clk $D_HI $D_LO d q qb t io MNTYMXDLY=4
+.end
+";
+        let budget = WorkBudget::default();
+        let limit = 1 << 20;
+        let lowered = lower(source, &budget, limit)?;
+        let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
+        let text = std::str::from_utf8(&bound.bytes)?;
+        let models = text
+            .lines()
+            .filter(|line| line.contains("preprocess_logic_event("))
+            .collect::<Vec<_>>();
+        assert_eq!(models.len(), 2);
+        use model_normalize_ngspice::model_card::parse_model_card;
+        for (index, row) in models.iter().enumerate() {
+            let card = parse_model_card(row, 1, &[])?;
+            let field = |name: &str| -> Result<&str> {
+                card.parameters
+                    .iter()
+                    .find(|field| field.name.eq_ignore_ascii_case(name))
+                    .and_then(|field| field.expression.as_deref())
+                    .with_context(|| format!("missing emitted {name}"))
+            };
+            let values = |name| -> Result<Vec<f64>> {
+                field(name)?
+                    .trim_matches(['[', ']'])
+                    .split_ascii_whitespace()
+                    .map(|value| Ok(value.parse()?))
+                    .collect()
+            };
+            assert_eq!(field("operation")?, "19");
+            assert_eq!(values("delay_windows")?, [1., 3., 4., 6.].map(|n| n * 1e-9));
+            assert_eq!(values("timing_setup")?, [3e-9]);
+            assert_eq!(values("timing_hold")?, [0.]);
+            assert_eq!(values("edge_enable")?, [1., 1.]);
+            assert_eq!(values("async_policy")?, [0., 0., 1., 2.]);
+            assert_eq!(values("timing_violation")?, [2., 2., 2., 1., 2.]);
+            assert_eq!(values("load_resistance")?, [25., 100., 250_000.]);
+            assert_eq!(field("ic")?, "2");
+            assert_eq!(values("inverted")?[0], if index == 0 { 0. } else { 1. });
+            assert_eq!(field("delay_grid_frequency")?.parse::<f64>()?, 1e10);
+            assert_eq!(field("pulse_reject")?.parse::<f64>()?, 2e-9);
+        }
+        assert!(text.contains("PSpice timing adjustment U1 THDCLKTY"));
         Ok(())
     }
 }

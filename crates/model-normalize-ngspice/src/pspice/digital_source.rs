@@ -66,6 +66,8 @@ pub struct DigitalDeclaration {
 pub struct BoundDigital<'a> {
     /// Source topology and model declarations.
     pub declaration: &'a DigitalDeclaration,
+    /// Effective circuit-wide event policies, retained for execution binding.
+    pub options: DigitalOptions,
     /// Effective timing mode, absent for untimed pulls.
     pub selection: Option<DelaySelection>,
     /// Complete path corners before applying topology-dependent loading.
@@ -128,6 +130,7 @@ impl DigitalDeclaration {
             matches!(primitive, Primitive::Sequential { .. }).then_some(options.initial_state);
         let bound = BoundDigital {
             declaration: self,
+            options,
             selection,
             timing,
             io,
