@@ -432,16 +432,25 @@ fn native_deck_without_source_analysis_preserves_native_execution() -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CandidateBias {
+    resistance: f64,
+    temperature: f64,
+}
+
 fn native_rc_candidate(
     directory: &Path,
     name: &str,
     electrical: &[u8],
-    resistance: f64,
-    temperature: f64,
+    bias: CandidateBias,
     timing: &[String],
     uic: bool,
     alter_parameter: bool,
 ) -> Result<f64> {
+    let CandidateBias {
+        resistance,
+        temperature,
+    } = bias;
     let mut deck = std::str::from_utf8(electrical)?
         .strip_suffix(".end\n")
         .context("missing electrical deck terminator")?
@@ -558,8 +567,10 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("prepared-{ordinal}"),
             &bundle.primary.bytes,
-            r,
-            temp,
+            CandidateBias {
+                resistance: r,
+                temperature: temp,
+            },
             arguments,
             *uic,
             true,
@@ -571,8 +582,10 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("reference-{ordinal}"),
             reference.as_bytes(),
-            r,
-            temp,
+            CandidateBias {
+                resistance: r,
+                temperature: temp,
+            },
             arguments,
             *uic,
             false,

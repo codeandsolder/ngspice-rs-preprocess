@@ -1,4 +1,4 @@
-//! Independent source setup witnesses for HiSIM2 occurrence preparation.
+//! Independent source setup witnesses for `HiSIM2` occurrence preparation.
 use model_compact_intrinsic::{
     BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterType, ParameterValue,
     PreparedHiSim2Instance, prepare_hisim2_instance, prepare_hisim2_model,
@@ -24,11 +24,11 @@ fn compare(actual: f64, expected: f64, label: &str) {
     );
 }
 
-fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
+fn value(instance: &PreparedHiSim2Instance, name: &str) -> Result<f64, Box<dyn std::error::Error>> {
     let g = instance.geometry();
     let r = instance.resistance();
     let t = instance.temperature();
-    match name {
+    Ok(match name {
         "gate_length_m" => g.gate_length_m,
         "gate_width_per_finger_m" => g.gate_width_per_finger_m,
         "effective_length_m" => g.effective_length_m,
@@ -71,45 +71,53 @@ fn value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
         "source_forward_knee_v" => t.junctions[1].forward_knee_v,
         "source_forward_knee_exp" => t.junctions[1].forward_knee_exp,
         _ => {
-            let name = name.strip_prefix("bin:").unwrap();
+            let name = name
+                .strip_prefix("bin:")
+                .ok_or_else(|| format!("unknown witness field: {name}"))?;
             let slot = ModelVariant::HiSim2
                 .parameter(ParameterScope::Model, name)
-                .unwrap()
+                .ok_or_else(|| format!("unknown binned parameter: {name}"))?
                 .slot;
-            instance.binned_model_slot(slot).unwrap()
+            instance
+                .binned_model_slot(slot)
+                .ok_or_else(|| format!("missing binned parameter: {name}"))?
         }
-    }
+    })
 }
 
 fn prepare_fixture(
     fixture: &str,
 ) -> Result<(PreparedHiSim2Instance, &str), Box<dyn std::error::Error>> {
-    let (input, output) = fixture.split_once("--\n").unwrap();
+    let (input, output) = fixture
+        .split_once("--\n")
+        .ok_or("missing witness section separator")?;
     let mut lines = input.lines();
     let temperature = lines
         .next()
-        .unwrap()
+        .ok_or("missing witness temperature")?
         .strip_prefix("temperature ")
-        .unwrap()
+        .ok_or("invalid witness temperature")?
         .parse::<f64>()?;
     let mut model = Vec::new();
     let mut occurrence = Vec::new();
     for line in lines {
         let mut fields = line.split_whitespace();
-        let scope = fields.next().unwrap();
-        let name = fields.next().unwrap();
-        let raw = fields.next().unwrap();
-        let (scope, destination) = if scope == "m" {
-            (ParameterScope::Model, &mut model)
-        } else {
-            (ParameterScope::Instance, &mut occurrence)
+        let scope = fields.next().ok_or("missing parameter scope")?;
+        let name = fields.next().ok_or("missing parameter name")?;
+        let raw = fields.next().ok_or("missing parameter value")?;
+        let (scope, destination) = match scope {
+            "m" => (ParameterScope::Model, &mut model),
+            "i" => (ParameterScope::Instance, &mut occurrence),
+            _ => return Err(format!("unknown witness scope: {scope}").into()),
         };
-        let spec = ModelVariant::HiSim2.parameter(scope, name).unwrap();
+        let spec = ModelVariant::HiSim2
+            .parameter(scope, name)
+            .ok_or_else(|| format!("unknown parameter: {name}"))?;
         let parameter = match spec.kind {
             ParameterType::Real => ParameterValue::Real(raw.parse()?),
             ParameterType::Integer => ParameterValue::Integer(raw.parse()?),
             ParameterType::Flag => ParameterValue::Flag(raw.parse::<f64>()? != 0.),
-            _ => panic!("unexpected field: {name}"),
+            _ => return Err(format!("unexpected field: {name}").into()),
         };
         destination.push((name, parameter));
     }
@@ -126,8 +134,10 @@ fn witness(fixture: &str) -> TestResult {
     let (instance, output) = prepare_fixture(fixture)?;
     let mut count = 0;
     for line in output.lines() {
-        let (name, expected) = line.split_once(' ').unwrap();
-        compare(value(&instance, name), expected.parse()?, name);
+        let (name, expected) = line
+            .split_once(' ')
+            .ok_or("missing witness value separator")?;
+        compare(value(&instance, name)?, expected.parse()?, name);
         count += 1;
     }
     assert_eq!(count, 113);
@@ -249,7 +259,19 @@ fn native_junction_current_charge_and_derivatives() -> TestResult {
                 .split_whitespace()
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            let [gmin, bd, bs, ibd, ibs, gbd, gbs, qbd, qbs, capbd, capbs] = values.as_slice()
+            let [
+                gmin,
+                bd,
+                bs,
+                ibd,
+                ibs,
+                gbd,
+                gbs,
+                qbd,
+                qbs,
+                drain_capacitance,
+                source_capacitance,
+            ] = values.as_slice()
             else {
                 panic!("unexpected junction fixture row");
             };
@@ -262,11 +284,11 @@ fn native_junction_current_charge_and_derivatives() -> TestResult {
                 ("gbs", source.current.voltage, *gbs, 1e-24),
                 ("qbd", drain.charge.value, *qbd, 1e-28),
                 ("qbs", source.charge.value, *qbs, 1e-28),
-                ("capbd", drain.charge.voltage, *capbd, 1e-28),
-                ("capbs", source.charge.voltage, *capbs, 1e-28),
+                ("capbd", drain.charge.voltage, *drain_capacitance, 1e-28),
+                ("capbs", source.charge.voltage, *source_capacitance, 1e-28),
             ] {
                 assert!(
-                    (actual - expected).abs() <= floor + 2e-11 * expected.abs(),
+                    (actual - expected).abs() <= 2e-11_f64.mul_add(expected.abs(), floor),
                     "{name} at bd={bd}, bs={bs}: {actual:.17e} != {expected:.17e}"
                 );
                 count += 1;
@@ -299,7 +321,8 @@ fn junction_derivatives_match_constitutive_laws() -> TestResult {
                 ),
             ] {
                 assert!(
-                    (derivative - finite_difference).abs() <= floor + 1e-7 * derivative.abs(),
+                    (derivative - finite_difference).abs()
+                        <= 1e-7_f64.mul_add(derivative.abs(), floor),
                     "derivative at {voltage}: {derivative:.17e} != {finite_difference:.17e}"
                 );
             }
@@ -311,9 +334,12 @@ fn junction_derivatives_match_constitutive_laws() -> TestResult {
     Ok(())
 }
 
-fn channel_value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
+fn channel_value(
+    instance: &PreparedHiSim2Instance,
+    name: &str,
+) -> Result<f64, Box<dyn std::error::Error>> {
     let c = instance.channel();
-    match name {
+    Ok(match name {
         "nsubc" => c.doping.channel_m3,
         "nsubp" => c.doping.pocket_m3,
         "nsub" => c.doping.substrate_m3,
@@ -358,8 +384,8 @@ fn channel_value(instance: &PreparedHiSim2Instance, name: &str) -> f64 {
         "depmueback1" => c.depletion_mode.map_or(0., |d| d.mobility[1][1]),
         "depvdsef1" => c.depletion_mode.map_or(0., |d| d.drain_bias[0]),
         "depvdsef2" => c.depletion_mode.map_or(0., |d| d.drain_bias[1]),
-        _ => panic!("unknown channel fixture value: {name}"),
-    }
+        _ => return Err(format!("unknown channel fixture value: {name}").into()),
+    })
 }
 
 #[test]
@@ -375,7 +401,7 @@ fn native_layout_and_channel_material_preparation() -> TestResult {
         for line in output.lines() {
             let (name, expected) = line.split_once(' ').unwrap();
             let name = name.strip_prefix("channel:").unwrap();
-            compare(channel_value(&instance, name), expected.parse()?, name);
+            compare(channel_value(&instance, name)?, expected.parse()?, name);
             count += 1;
         }
         assert_eq!(count, 44);

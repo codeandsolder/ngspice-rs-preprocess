@@ -257,9 +257,9 @@ fn huge_vectors_and_recursive_expressions_fail_before_allocation() -> Result<()>
 
 #[test]
 fn repeated_specializations_share_budget() -> Result<()> {
+    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let mut source = String::new();
-    use std::fmt::Write as _;
     for i in 1..=100 {
         writeln!(source, "X{i} a 0 T vars: R={i}")?;
     }
@@ -286,9 +286,9 @@ fn repeated_specializations_share_budget() -> Result<()> {
 
 #[test]
 fn deeply_nested_library_and_expanded_sources_are_bounded() -> Result<()> {
+    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let mut source = String::new();
-    use std::fmt::Write as _;
     for i in 0..100 {
         writeln!(source, ".subckt T{i} a b")?;
     }

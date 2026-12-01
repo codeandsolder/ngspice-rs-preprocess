@@ -295,9 +295,9 @@ fn floating_resistor_physics_matches_independent_dc_laws() -> Result<()> {
             };
             let x = *coordinate;
             let expected = if x <= 0.0 {
-                3.0 * x + 2.0
+                3.0f64.mul_add(x, 2.0)
             } else if x <= 1.0 {
-                2.0 - 2.0 * x
+                2.0f64.mul_add(-x, 2.0)
             } else if x <= 2.0 {
                 2.0 * (x - 1.0)
             } else {
