@@ -7,9 +7,11 @@
 
 use super::{
     MosDepletionComponent, MosDepletionShape, MosDepletionTemperatureCoefficients,
-    MosJunctionBandgap, MosJunctionPoint, finite, nonnegative, positive,
+    MosJunctionBandgap, MosJunctionPoint, depletion_law, finite, finite_law, nonnegative,
+    nonnegative_law, positive,
 };
 use crate::ModelError;
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 const KBOQ: f64 = 8.617_087e-5;
 const EXP_THRESHOLD: f64 = 34.;
@@ -60,8 +62,10 @@ struct Tangent {
 }
 
 impl Tangent {
-    fn value(self, voltage: f64) -> f64 {
-        self.slope.mul_add(voltage - self.voltage, self.current)
+    fn value<S: Scalar>(self, voltage: S) -> S {
+        voltage
+            .offset(-self.voltage)
+            .mul_add(S::constant(self.slope), S::constant(self.current))
     }
 }
 
@@ -93,23 +97,39 @@ impl Breakdown {
     /// The reference exponential floor applies to mode 2 only during load.
     /// For a small bias in the same unclipped region use expm1 to avoid
     /// subtracting almost equal reverse current terms.
-    fn difference(self, voltage: f64, thermal: f64, limited: bool) -> (f64, f64) {
+    fn difference<S: Scalar>(
+        self,
+        voltage: S,
+        thermal: f64,
+        limited: bool,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
         if self.coefficient == 0. {
-            return (0., 0.);
+            return (S::constant(0.), S::constant(0.));
         }
-        let argument = voltage / thermal;
-        let reverse = (self.voltage + voltage) / thermal;
-        if limited && reverse > EXP_THRESHOLD {
+        let argument = voltage.scale(thermal.recip());
+        let reverse = voltage.offset(self.voltage).scale(thermal.recip());
+        if limited
+            && guards.select(
+                site,
+                GuardPredicate::Greater,
+                reverse,
+                S::constant(EXP_THRESHOLD),
+                true,
+            )
+        {
             let clipped = self.coefficient * MIN_EXP;
-            return (self.equilibrium - clipped, 0.);
+            return (S::constant(self.equilibrium - clipped), S::constant(0.));
         }
-        let value = self.coefficient * (-reverse).exp();
-        let difference = if argument.abs() < 0.5 && self.voltage / thermal <= EXP_THRESHOLD {
-            -self.equilibrium * (-argument).exp_m1()
+        let value = (-reverse).exp().scale(self.coefficient);
+        let difference = if argument.value().abs() < 0.5 && self.voltage / thermal <= EXP_THRESHOLD
+        {
+            (-argument).exp_m1().scale(-self.equilibrium)
         } else {
-            self.equilibrium - value
+            S::constant(self.equilibrium) - value
         };
-        (difference, value / thermal)
+        (difference, value.scale(thermal.recip()))
     }
 }
 
@@ -274,33 +294,59 @@ impl Diode {
         Ok(Some(diode))
     }
 
-    fn forward(self, voltage: f64, limited: bool) -> (f64, f64) {
-        let argument = voltage / self.thermal;
-        if limited && argument < -EXP_THRESHOLD {
-            return (self.saturation * (MIN_EXP - 1.), 0.);
+    fn forward<S: Scalar>(
+        self,
+        voltage: S,
+        limited: bool,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
+        let argument = voltage.scale(self.thermal.recip());
+        if limited
+            && guards.select(
+                site,
+                GuardPredicate::Less,
+                argument,
+                S::constant(-EXP_THRESHOLD),
+                true,
+            )
+        {
+            return (
+                S::constant(self.saturation * (MIN_EXP - 1.)),
+                S::constant(0.),
+            );
         }
-        let exponential = argument.exp();
+        let exponential = argument.value().exp();
         let weighted = if exponential.is_finite() && exponential > 0. {
             self.saturation * exponential
         } else {
-            (self.saturation.ln() + argument).exp()
+            (self.saturation.ln() + argument.value()).exp()
         };
-        let current = if argument.abs() < 0.5 {
-            self.saturation * argument.exp_m1()
+        let weighted = argument.exp_with_value(weighted);
+        let current = if argument.value().abs() < 0.5 {
+            argument.exp_m1().scale(self.saturation)
         } else {
-            weighted - self.saturation
+            weighted.offset(-self.saturation)
         };
-        (current, weighted / self.thermal)
+        (current, weighted.scale(self.thermal.recip()))
     }
 
-    fn evaluate(self, voltage: f64) -> (f64, f64) {
+    fn evaluate<S: Scalar>(self, voltage: S, site: u16, guards: &mut GuardRecorder<'_>) -> (S, S) {
         match self.branch {
-            DiodeBranch::Exponential(breakdown) => self.central(voltage, breakdown, false),
+            DiodeBranch::Exponential(breakdown) => {
+                self.central(voltage, breakdown, false, site, guards)
+            }
             DiodeBranch::Forward(forward) => {
-                if voltage > forward.voltage {
-                    (forward.value(voltage), forward.slope)
+                if guards.select(
+                    site + 1,
+                    GuardPredicate::Greater,
+                    voltage,
+                    S::constant(forward.voltage),
+                    true,
+                ) {
+                    (forward.value(voltage), S::constant(forward.slope))
                 } else {
-                    self.forward(voltage, true)
+                    self.forward(voltage, true, site + 2, guards)
                 }
             }
             DiodeBranch::Bidirectional {
@@ -308,38 +354,70 @@ impl Diode {
                 forward,
                 reverse,
             } => {
-                if voltage < reverse.voltage {
-                    let argument = voltage / self.thermal;
-                    let (difference, derivative) = limited_forward(argument, self.thermal);
+                if guards.select(
+                    site,
+                    GuardPredicate::Less,
+                    voltage,
+                    S::constant(reverse.voltage),
+                    true,
+                ) {
+                    let argument = voltage.scale(self.thermal.recip());
+                    let (difference, derivative) =
+                        limited_forward(argument, self.thermal, site + 2, guards);
                     let edge = reverse.value(voltage);
                     (
                         difference * edge,
-                        derivative.mul_add(edge, difference * reverse.slope),
+                        derivative.mul_add(edge, difference.scale(reverse.slope)),
                     )
-                } else if voltage <= forward.voltage {
-                    self.central(voltage, breakdown, true)
+                } else if guards.select(
+                    site + 1,
+                    GuardPredicate::Greater,
+                    voltage,
+                    S::constant(forward.voltage),
+                    true,
+                ) {
+                    (forward.value(voltage), S::constant(forward.slope))
                 } else {
-                    (forward.value(voltage), forward.slope)
+                    self.central(voltage, breakdown, true, site, guards)
                 }
             }
         }
     }
 
-    fn central(self, voltage: f64, breakdown: Breakdown, limited: bool) -> (f64, f64) {
-        let (current, slope) = self.forward(voltage, limited);
-        let (difference, derivative) = breakdown.difference(voltage, self.thermal, limited);
+    fn central<S: Scalar>(
+        self,
+        voltage: S,
+        breakdown: Breakdown,
+        limited: bool,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
+        let (current, slope) = self.forward(voltage, limited, site + 2, guards);
+        let (difference, derivative) =
+            breakdown.difference(voltage, self.thermal, limited, site + 3, guards);
         (
-            self.saturation.mul_add(difference, current),
-            self.saturation.mul_add(derivative, slope),
+            difference.mul_add(S::constant(self.saturation), current),
+            derivative.mul_add(S::constant(self.saturation), slope),
         )
     }
 }
 
-fn limited_forward(argument: f64, thermal: f64) -> (f64, f64) {
-    if argument < -EXP_THRESHOLD {
-        (MIN_EXP - 1., 0.)
+fn limited_forward<S: Scalar>(
+    argument: S,
+    thermal: f64,
+    site: u16,
+    guards: &mut GuardRecorder<'_>,
+) -> (S, S) {
+    if guards.select(
+        site,
+        GuardPredicate::Less,
+        argument,
+        S::constant(-EXP_THRESHOLD),
+        true,
+    ) {
+        (S::constant(MIN_EXP - 1.), S::constant(0.))
     } else {
-        (argument.exp_m1(), argument.exp() / thermal)
+        (argument.exp_m1(), argument.exp().scale(thermal.recip()))
     }
 }
 
@@ -374,11 +452,26 @@ struct PreparedTunneling {
 }
 
 /// The native DEXP tail is affine above 34 and constant below -34.
-fn limited_exp(argument: f64) -> (f64, f64) {
-    if argument > EXP_THRESHOLD {
-        (MAX_EXP * (1. + argument - EXP_THRESHOLD), MAX_EXP)
-    } else if argument < -EXP_THRESHOLD {
-        (MIN_EXP, 0.)
+fn limited_exp<S: Scalar>(argument: S, site: u16, guards: &mut GuardRecorder<'_>) -> (S, S) {
+    if guards.select(
+        site,
+        GuardPredicate::Greater,
+        argument,
+        S::constant(EXP_THRESHOLD),
+        true,
+    ) {
+        (
+            argument.offset(1. - EXP_THRESHOLD).scale(MAX_EXP),
+            S::constant(MAX_EXP),
+        )
+    } else if guards.select(
+        site + 1,
+        GuardPredicate::Less,
+        argument,
+        S::constant(-EXP_THRESHOLD),
+        true,
+    ) {
+        (S::constant(MIN_EXP), S::constant(0.))
     } else {
         let value = argument.exp();
         (value, value)
@@ -386,29 +479,38 @@ fn limited_exp(argument: f64) -> (f64, f64) {
 }
 
 impl PreparedTunneling {
-    fn evaluate(self, voltage: f64) -> (f64, f64) {
+    fn evaluate<S: Scalar>(self, voltage: S, site: u16, guards: &mut GuardRecorder<'_>) -> (S, S) {
         if self.saturation == 0. {
-            return (0., 0.);
+            return (S::constant(0.), S::constant(0.));
         }
-        let distance = self.threshold - voltage;
-        let (argument, slope) = if distance < self.threshold * 1e-3 {
-            (-voltage / self.thermal * 1e3, 1e3 / self.thermal)
-        } else {
-            let ratio = self.threshold / distance;
+        let distance = S::constant(self.threshold) - voltage;
+        let (argument, slope) = if guards.select(
+            site,
+            GuardPredicate::Less,
+            distance,
+            S::constant(self.threshold * 1e-3),
+            true,
+        ) {
             (
-                -voltage / self.thermal * ratio,
-                ratio * (ratio / self.thermal),
+                voltage.scale(-1e3 / self.thermal),
+                S::constant(1e3 / self.thermal),
+            )
+        } else {
+            let ratio = S::constant(self.threshold) / distance;
+            (
+                voltage.scale(-self.thermal.recip()) * ratio,
+                ratio * ratio.scale(self.thermal.recip()),
             )
         };
-        let (exponential, derivative) = limited_exp(argument);
-        let difference = if argument.abs() < 0.5 {
+        let (exponential, derivative) = limited_exp(argument, site + 1, guards);
+        let difference = if argument.value().abs() < 0.5 {
             argument.exp_m1()
         } else {
-            exponential - 1.
+            exponential.offset(-1.)
         };
         (
-            -self.saturation * difference,
-            self.saturation * derivative * slope,
+            difference.scale(-self.saturation),
+            (derivative * slope).scale(self.saturation),
         )
     }
 }
@@ -634,7 +736,7 @@ impl Temperature {
         let saturation = if density == 0. || extent == 0. {
             0.
         } else {
-            density * extent * limited_exp(exponent).0
+            density * extent * limited_exp(exponent, 0, &mut GuardRecorder::disabled()).0
         };
         Ok(PreparedTunneling {
             saturation: nonnegative(saturation, "BSIM4 tunneling saturation")?,
@@ -705,31 +807,48 @@ impl Bsim4JunctionModel {
 impl PreparedBsim4Junction {
     /// Physical current and charge, with voltage derivatives. No artificial
     /// gmin, polarity or parallel multiplicity is applied.
-    ///
     /// # Errors
     /// Nonfinite voltage or nonrepresentable output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
-        finite(voltage_v, "BSIM4 junction voltage")?;
-        let (mut current, mut conductance) = self
-            .diode
-            .map_or((0., 0.), |diode| diode.evaluate(voltage_v));
-        for part in self.tunneling {
-            let (i, g) = part.evaluate(voltage_v);
-            current += i;
-            conductance += g;
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    /// Evaluate the same physical law for a scalar or directional Taylor germ.
+    /// Fourteen consecutive guard-site identifiers starting at `site`
+    /// are reserved for this junction.
+    /// # Errors
+    /// Nonfinite voltage or nonrepresentable output.
+    pub fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
+        finite_law(voltage_v, "BSIM4 junction voltage")?;
+        let zero = S::constant(0.);
+        let (mut current, mut conductance) = self.diode.map_or((zero, zero), |diode| {
+            diode.evaluate(voltage_v, site, guards)
+        });
+        for (part, offset) in self.tunneling.into_iter().zip([5, 8, 11]) {
+            let (i, g) = part.evaluate(voltage_v, site + offset, guards);
+            current = current + i;
+            conductance = conductance + g;
         }
-        let mut charge = 0.;
-        let mut capacitance = 0.;
-        for part in self.depletion {
-            let point = part.evaluate(voltage_v)?;
-            charge += point.charge_c;
-            capacitance += point.capacitance_f;
-        }
+        let charge = depletion_law(
+            voltage_v,
+            &self.depletion,
+            super::MosDepletionPoint {
+                charge_c: zero,
+                capacitance_f: zero,
+            },
+            site + 4,
+            guards,
+        )?;
         Ok(MosJunctionPoint {
-            current_a: finite(current, "BSIM4 junction current")?,
-            conductance_s: nonnegative(conductance, "BSIM4 junction conductance")?,
-            charge_c: finite(charge, "BSIM4 junction charge")?,
-            capacitance_f: nonnegative(capacitance, "BSIM4 junction capacitance")?,
+            current_a: finite_law(current, "BSIM4 junction current")?,
+            conductance_s: nonnegative_law(conductance, "BSIM4 junction conductance")?,
+            charge_c: charge.charge_c,
+            capacitance_f: nonnegative_law(charge.capacitance_f, "BSIM4 junction capacitance")?,
         })
     }
 }

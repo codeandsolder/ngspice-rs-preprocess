@@ -658,3 +658,80 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
     );
     Ok(())
 }
+#[test]
+fn junction_taylor_chain_rule_and_distinct_guard_sites() -> TestResult {
+    use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
+    for revision in REVISIONS {
+        for mode in 0..3 {
+            for temperature in [273.15, 300.15, 358.15] {
+                for empty in [false, true] {
+                    let source = coefficients(revision, mode, false, true)
+                        .prepare(geometry(false, 4., empty), temperature)?;
+                    let drain = coefficients(revision, mode, true, true)
+                        .prepare(geometry(true, 4., empty), temperature)?;
+                    for voltage in [-3., -2.2, -1.7, -0.3, -1e-3, 0., 1e-3, 0.2, 0.6, 0.9] {
+                        for rate in [-0.031, 0.027] {
+                            let v = Series::from_coefficients([voltage, rate, -0.006, 0.001])?;
+                            let mut trace = GuardTrace::default();
+                            let mut recorder = GuardRecorder::new(&mut trace);
+                            for (law, site) in [(source, 100), (drain, 114)] {
+                                let scalar = law.evaluate(voltage)?;
+                                let germ = law.evaluate_law(v, site, &mut recorder)?;
+                                for (value, slope, reference, reference_slope, abs) in [
+                                    (
+                                        germ.current_a,
+                                        germ.conductance_s,
+                                        scalar.current_a,
+                                        scalar.conductance_s,
+                                        1e-27,
+                                    ),
+                                    (
+                                        germ.charge_c,
+                                        germ.capacitance_f,
+                                        scalar.charge_c,
+                                        scalar.capacitance_f,
+                                        1e-30,
+                                    ),
+                                ] {
+                                    close(
+                                        "Taylor value",
+                                        value.coefficient(0),
+                                        reference,
+                                        2e-12,
+                                        abs,
+                                    );
+                                    close(
+                                        "Taylor slope",
+                                        slope.coefficient(0),
+                                        reference_slope,
+                                        2e-12,
+                                        abs,
+                                    );
+                                    for degree in 0_u32..3 {
+                                        let expected = (0..=degree)
+                                            .map(|k| {
+                                                slope.coefficient(k as usize)
+                                                    * v.coefficient((degree + 1 - k) as usize)
+                                                    * f64::from(degree + 1 - k)
+                                            })
+                                            .sum::<f64>();
+                                        let actual = value.coefficient((degree + 1) as usize)
+                                            * f64::from(degree + 1);
+                                        close("Taylor chain rule", actual, expected, 2e-11, abs);
+                                    }
+                                }
+                            }
+                            assert!(!trace.records().is_empty());
+                            let mut seen = std::collections::BTreeSet::new();
+                            for guard in trace.records() {
+                                assert!((100..128).contains(&guard.site));
+                                assert!(seen.insert(guard.site));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
