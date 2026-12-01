@@ -5,7 +5,8 @@ use model_normalize_ngspice::{
     qspice::{
         Feature, Unsupported,
         builtin_device::{
-            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerWinding, builtin_devices,
+            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerParameter, TransformerWinding,
+            builtin_devices,
         },
     },
 };
@@ -298,5 +299,405 @@ fn builtin_inspection_preserves_mixed_dialect_origin_and_budget() -> Result<()> 
         Cancellation::default(),
     );
     assert!(builtin_devices(&linked, RootKind::Deck, &budget).is_err());
+    Ok(())
+}
+
+#[test]
+fn transformer_turns_bind_at_each_occurrence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    // The source declaration keeps its three ordered pairs. The shared
+    // numeric pass must interpret the embedded decimal 2k5 as 2.5k.
+    fs::write(
+        &path,
+        "\u{feff}.subckt tr a b c d e f n=2\n×T «a b c d e f» TuRnS=2k5 {n * 1k} -1250\n.ends tr\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    assert_eq!(recipe.declaration().instance, "×T");
+    for (n, expected) in [(2., [2500., 2000., -1250.]), (4., [2500., 4000., -1250.])] {
+        let turns = recipe.resolve(
+            &mut |name: &str| {
+                assert_eq!(name, "n");
+                Ok(n)
+            },
+            &budget,
+        )?;
+        assert_eq!(turns.windings.len(), expected.len());
+        assert!(turns.parameters.is_empty());
+        for (index, (winding, expected)) in turns.windings.iter().zip(expected).enumerate() {
+            assert_eq!(winding.turns, expected);
+            assert_eq!(winding.terminals.positive, ["a", "c", "e"][index]);
+            assert_eq!(winding.terminals.negative, ["b", "d", "f"][index]);
+        }
+    }
+    let invalid = recipe
+        .resolve(&mut |_: &str| Ok(0.), &budget)
+        .err()
+        .context("zero occurrence turns accepted")?;
+    let diagnostic = invalid
+        .downcast_ref::<Unsupported>()
+        .context("missing occurrence diagnostic")?;
+    assert_eq!(diagnostic.line, 2);
+    assert_eq!(diagnostic.feature, Feature::ModelLaw);
+    Ok(())
+}
+
+#[test]
+fn transformer_binding_rejects_invalid_or_unqualified_attributes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    for attributes in [
+        "Turns=1 0",
+        "Turns=1 {1/0}",
+        "Turns=1 {1^^0}",
+        "Turns=1 2 BOGUS=1",
+        "Turns=1 2 L=",
+        "Turns=1 2 L={1/0}",
+        "Turns 1 2",
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d» {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let error = declaration
+            .transformer_recipe(&budget)
+            .err()
+            .with_context(|| format!("invalid binding accepted: {attributes}"))?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .context("missing source diagnostic")?;
+        assert_eq!(diagnostic.feature, Feature::ModelLaw);
+        assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_turn_list_defaults_and_assignment_precedence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    // These source cases were checked independently against the vendor
+    // simulator with loaded secondary terminals, including unused values.
+    for (attributes, expected) in [
+        ("", [1., 1., 1.]),
+        ("Turns=", [1., 1., 1.]),
+        ("Turns=2", [2., 1., 1.]),
+        ("Turns=2 3", [2., 3., 1.]),
+        ("Turns=2 3 4 0 {undefined}", [2., 3., 4.]),
+        ("Turns=2,3,4", [2., 3., 4.]),
+        ("Turns=0 3 4 Turns=5", [5., 1., 1.]),
+        ("Turns=2 3 4 Turns=5 6", [5., 6., 1.]),
+        ("Turns=2 3 4 Turns=", [1., 1., 1.]),
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d e f» {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let bound = declaration.transformer_recipe(&budget)?.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        assert_eq!(
+            bound.windings.iter().map(|w| w.turns).collect::<Vec<_>>(),
+            expected,
+            "{attributes}"
+        );
+        assert!(bound.parameters.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_scalar_attributes_remain_typed_until_physical_preparation() -> Result<()> {
+    use TransformerParameter as P;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}* source\n×T «a b c d» Turns=1,2 C=1u CPAR={c} L=1m 9m L={l} LEAK=1u LLEAK=2u ISAT=3 K=.98 LSAT=4m RHIPOT=1Meg RPAR=1k RPARLEAK=2k RSER=.2 SATFRAC=.7\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    for (c, l) in [(2e-6, 1e-3), (4e-6, 2e-3)] {
+        let bound = recipe.resolve(
+            &mut |name: &str| match name {
+                "c" => Ok(c),
+                "l" => Ok(l),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        let expected = [
+            (P::Capacitance, c),
+            (P::Inductance, l),
+            (P::Leakage, 2e-6),
+            (P::SaturationCurrent, 3.),
+            (P::Coupling, 0.98),
+            (P::SaturatedInductance, 0.004),
+            (P::HipotResistance, 1e6),
+            (P::ParallelResistance, 1000.),
+            (P::LeakageParallelResistance, 2000.),
+            (P::SeriesResistance, 0.2),
+            (P::SaturationFraction, 0.7),
+        ];
+        assert_eq!(bound.parameters.len(), expected.len());
+        for (key, value) in expected {
+            assert_eq!(bound.parameters.get(&key), Some(&value), "{key:?}");
+        }
+    }
+    Ok(())
+}
+
+fn near(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= 2e-15 * expected.abs(),
+        "{actual:.17e} != {expected:.17e}"
+    );
+}
+
+#[test]
+fn transformer_physical_recipe_qualifies_combined_passive_topology() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}* source\n×T «a b c d e f» Turns=10000 20000 -30000 L=2m K=-.8 RSER=3 CPAR=2u RPAR=50 RPARLEAK=5 RHIPOT=10 ISAT=.25 LSAT=.2m SATFRAC=.7\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    let bound = recipe.resolve_physical(
+        &mut |name: &str| bail!("unexpected parameter {name}"),
+        &budget,
+    )?;
+    assert_eq!(
+        bound.windings.iter().map(|w| w.turns).collect::<Vec<_>>(),
+        [-10000., 20000., -30000.]
+    );
+    for (winding, (p, n)) in bound
+        .windings
+        .iter()
+        .zip([("a", "b"), ("c", "d"), ("e", "f")])
+    {
+        assert_eq!(winding.terminals.positive, p);
+        assert_eq!(winding.terminals.negative, n);
+    }
+    near(bound.edge_resistance, 5e-10);
+    near(bound.winding_shunt_conductance, 1e-9);
+    near(bound.capacitance, 2e-6);
+    near(bound.insulation_conductance, 0.1);
+    let series = bound.series.context("missing series winding")?;
+    near(series.inductance, 0.00072);
+    near(series.resistance, 3.);
+    near(series.parallel_conductance, 0.2);
+    let mag = bound.magnetization.context("missing magnetization")?;
+    near(mag.inductance, 0.002);
+    near(mag.parallel_conductance, 0.02);
+    let saturation = mag.saturation.context("missing saturation")?;
+    near(saturation.inductance, 0.0002);
+    near(saturation.knee_current, 0.25 * 2_f64.sqrt());
+    let differential = |i: f64| {
+        saturation.inductance
+            + (mag.inductance - saturation.inductance)
+                / (1. + (i / saturation.knee_current).powi(2))
+    };
+    near(differential(0.), 0.002);
+    near(differential(0.25), 0.0014);
+    near(differential(-0.25), 0.0014);
+    Ok(())
+}
+
+#[test]
+fn transformer_physical_topology_rebinds_lexical_occurrences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}.subckt tr a b c d l=1m k=1 isat=1\n×T «a b c d» Turns=1 2 L={l} K={k} ISAT={isat} RSER=3 RPAR=-2 C=1u\n.ends tr\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    for (l, k, isat) in [
+        (0., -1., 1.),
+        (0.001, 0.5, 0.),
+        (0.002, -0.8, 2.),
+        (0., 2., -1.),
+    ] {
+        let bound = recipe.resolve_physical(
+            &mut |name: &str| match name {
+                "l" => Ok(l),
+                "k" => Ok(k),
+                "isat" => Ok(isat),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        near(bound.edge_resistance, 1e-9);
+        near(bound.capacitance, 1e-6);
+        assert_eq!(bound.windings[0].turns, if k < 0. { -1. } else { 1. });
+        assert_eq!(bound.windings[1].turns, 2.);
+        if l > 0. {
+            let mag = bound.magnetization.context("missing magnetizing branch")?;
+            near(mag.inductance, l);
+            near(mag.parallel_conductance, -0.5);
+            let series = bound.series.context("missing series branch")?;
+            let leak = l * (1. - k * k);
+            near(series.inductance, leak);
+            near(series.resistance, 3.);
+            near(
+                series.parallel_conductance,
+                1e-12 / (std::f64::consts::TAU * leak),
+            );
+            if isat > 0. {
+                let sat = mag.saturation.context("missing saturation")?;
+                near(sat.inductance, 0.1 * l);
+                near(sat.knee_current, isat * 2_f64.sqrt());
+            } else {
+                assert!(mag.saturation.is_none());
+            }
+        } else {
+            assert!(bound.magnetization.is_none() && bound.series.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_physical_defaults_and_explicit_rejections() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    for (attributes, valid) in [
+        ("", true),
+        ("L=-1 K=-2 RSER=3 RPAR=-1 ISAT=1 C=-1u RHIPOT=-1", true),
+        ("K=-1 LEAK=1m RPARLEAK=0", true),
+        ("L=1 K=0 LEAK=1m RPARLEAK=-1", true),
+        ("L=1 K=.8 LEAK=-1", true),
+        ("L=1 RSER=3 RPARLEAK=1", true),
+        ("L=1 ISAT=1 LSAT=-1 SATFRAC=-1", true),
+        ("L=1 ISAT=0 LSAT=2 SATFRAC=.2", true),
+        ("L=1 ISAT=-1 LSAT=2 SATFRAC=.2", true),
+        ("L=1 K=.8 LEAK=1m", false),
+        ("K=.8", false),
+        ("L=0 K=-.5", false),
+        ("L=1 ISAT=1 LSAT=.2 SATFRAC=.2", false),
+        ("L=1 ISAT=1 LSAT=.9 SATFRAC=.7", false),
+        ("L=1 ISAT=1 SATFRAC=1", false),
+        ("L=1 ISAT=1 SATFRAC=1.1", false),
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d» Turns=1 2 {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let result = declaration.transformer_recipe(&budget)?.resolve_physical(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        );
+        assert_eq!(result.is_ok(), valid, "{attributes}: {result:?}");
+        if let Err(error) = result {
+            let diagnostic = error
+                .downcast_ref::<Unsupported>()
+                .context("missing physical diagnostic")?;
+            assert_eq!(diagnostic.feature, Feature::ModelLaw);
+            assert_eq!(diagnostic.line, 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_transformer_projection_preserves_lexical_inputs_and_identity() -> Result<()> {
+    use ngspice_rs_preprocess::{ModelTarget, Provenance};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("transformers.lib");
+    fs::write(
+        &root,
+        "\u{feff}.param a__qspice_transformer=1 __qspice_transformer_model=2\n.subckt FIRST p n s t params: scale=2\n×T «p n s t» TURNS=1 {scale}\n+ L={scale*1m} CPAR=1n\n.ends FIRST\n.subckt SECOND p n s t\n×T «p n s t» TURNS=3 4\n.ends SECOND\n",
+    )?;
+    let prepared = prepare(
+        &Request {
+            format: InputFormat::QspiceLibrary,
+            input: SourceInput::File(root.clone()),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let [first, second] = prepared.device_identities.as_slice() else {
+        bail!("expected two transformer identities");
+    };
+    assert_eq!(first.scope, ["first"]);
+    assert_eq!(second.scope, ["second"]);
+    assert_eq!(first.declared, "×T");
+    assert_eq!(second.declared, "×T");
+    assert_ne!(first.linked, second.linked);
+    assert_ne!(first.linked.to_ascii_lowercase(), "a__qspice_transformer");
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
+        bail!("missing native line map");
+    };
+    assert_eq!(text.lines().count(), lines.len());
+    let mut models = 0;
+    for (line, origin) in text.lines().zip(lines) {
+        if line.starts_with(&first.linked) || line.starts_with(&second.linked) {
+            assert_eq!(origin.source, root.canonicalize()?);
+            assert!(line.contains("%gd[(p n) (s t)]"));
+        }
+        if line.contains("prepared_qspice_transformer(") {
+            models += 1;
+            assert_eq!(origin.source, root.canonicalize()?);
+            if origin.line == 3 {
+                assert!(line.contains("turns=[{1} {scale}]"), "{line}");
+                assert!(line.contains("l={scale*1m}"), "{line}");
+                assert!(line.contains("c={1n}"), "{line}");
+            } else {
+                assert_eq!(origin.line, 7);
+                assert!(line.contains("turns=[{3} {4}]"), "{line}");
+            }
+        }
+    }
+    assert_eq!(models, 2);
+    assert!(prepare_library(&root).is_err());
     Ok(())
 }

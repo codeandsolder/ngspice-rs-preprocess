@@ -837,8 +837,12 @@ pub fn normalize_linked(
     }
     let mut passes = Vec::new();
     let mut waveforms = Vec::new();
+    let mut qspice_lines = None;
+    let mut qspice_renamed = Vec::new();
     let qspice = if dialects.includes(SourceDialect::Qspice) {
-        let lowered = qspice::lower_linked(linked, kind, budget)?;
+        let lowered = qspice::lower_linked(linked, kind, target, budget)?;
+        qspice_lines = lowered.input_lines;
+        qspice_renamed = lowered.renamed;
         waveforms = lowered.waveforms;
         if lowered.bytes.is_some() {
             passes.push(NormalizationPass::QspiceSource);
@@ -849,17 +853,37 @@ pub fn normalize_linked(
     };
     let input = qspice.as_deref().unwrap_or(&linked.bytes);
     let tina = if dialects.includes(SourceDialect::Tina) {
-        Some(tina::Projection::build(input, kind, dialects, budget)?)
+        let rows = qspice_lines
+            .as_ref()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|&line| dialects.at(line))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let projection_dialects = rows
+            .as_ref()
+            .map_or(dialects, |rows| SourceDialects::Rows(rows));
+        let mut projection = tina::Projection::build(input, kind, projection_dialects, budget)?;
+        if let Some(lines) = &qspice_lines {
+            for line in &mut projection.lines {
+                *line = *lines.get(*line - 1).context("missing QSPICE row origin")?;
+            }
+        }
+        Some(projection)
     } else {
         None
     };
-    let (input, origins) = tina.as_ref().map_or((input, None), |projection| {
-        passes.extend_from_slice(&projection.passes);
-        (
-            projection.bytes.as_slice(),
-            Some(projection.lines.as_slice()),
-        )
-    });
+    let (input, origins) = tina
+        .as_ref()
+        .map_or((input, qspice_lines.as_deref()), |projection| {
+            passes.extend_from_slice(&projection.passes);
+            (
+                projection.bytes.as_slice(),
+                Some(projection.lines.as_slice()),
+            )
+        });
     let mut resources = linked_source::DataResources {
         linked,
         session,
@@ -890,6 +914,8 @@ pub fn normalize_linked(
             }
         };
     result.data_sources = resources.visits;
+    result.renamed.extend(qspice_renamed);
+    result.renamed.sort_by_key(|device| device.input_line);
     Ok(result)
 }
 

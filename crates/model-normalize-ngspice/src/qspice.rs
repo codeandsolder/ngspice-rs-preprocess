@@ -9,8 +9,12 @@ mod numeric;
 mod source_declarations;
 mod sources;
 use crate::{
-    lexical::{Edit, Statement, apply_budgeted_edits, remove_spans, statements, tokens},
+    IdentifierAllocator, RenamedDevice,
+    lexical::{
+        Edit, Statement, apply_budgeted_edits, remove_spans, replace_span, statements, tokens,
+    },
     linked_source::{LinkedSource, RootKind, SourceDialect, SourceOrigin},
+    ltspice::NumericTarget,
     model_card::{ModelCard, parse_model_card, parse_spice_constant},
     parameter_scope::declarations::Declarations,
     waveform::{PreparedWaveform, WaveformSpec},
@@ -554,19 +558,130 @@ fn lower_statement(
     }
 }
 
+// A generated model line retains the original declaration's physical origin.
+struct TransformerProjection<'a> {
+    enabled: bool,
+    body: &'a [u8],
+    budget: &'a WorkBudget,
+    allocator: Option<IdentifierAllocator>,
+    inserted: Vec<usize>,
+    renamed: Vec<RenamedDevice>,
+}
+
+impl<'a> TransformerProjection<'a> {
+    const fn new(enabled: bool, body: &'a [u8], budget: &'a WorkBudget) -> Self {
+        Self {
+            enabled,
+            body,
+            budget,
+            allocator: None,
+            inserted: Vec::new(),
+            renamed: Vec::new(),
+        }
+    }
+
+    fn rewrite(
+        &mut self,
+        statement: &Statement,
+        origin: &SourceOrigin,
+        declarations: &Declarations,
+        line: usize,
+        edits: &mut Vec<Edit>,
+    ) -> Result<bool> {
+        if !self.enabled || !builtin_device::is_transformer(&statement.text) {
+            return Ok(false);
+        }
+        if self.allocator.is_none() {
+            self.allocator = Some(IdentifierAllocator::new(self.body, self.budget)?);
+        }
+        let allocator = self
+            .allocator
+            .as_mut()
+            .context("missing transformer name allocator")?;
+        let (mut text, identity) = builtin_device::project_transformer(
+            statement,
+            origin,
+            allocator,
+            declarations.scope_names(statement.line)?,
+            line,
+            self.budget,
+        )
+        .with_context(|| {
+            format!(
+                "QSPICE transformer {}:{}",
+                origin.path.display(),
+                origin.line
+            )
+        })?;
+        if self.body[statement.start..]
+            .split_inclusive(|byte| *byte == b'\n')
+            .next()
+            .is_some_and(|row| row.ends_with(b"\r\n"))
+        {
+            text = text.replace('\n', "\r\n");
+        }
+        replace_span(statement, 0..statement.text.len(), text.as_bytes(), edits);
+        for (plus, _) in &statement.continuations {
+            edits.push((*plus..*plus + 1, vec![b'*']));
+        }
+        self.inserted.push(line);
+        self.renamed.push(identity);
+        Ok(true)
+    }
+}
+
 /// Native source projection and mandatory occurrence-bound waveform metadata.
 pub struct Lowered {
     /// Rewritten bytes, or no change to the linked source.
     pub bytes: Option<Vec<u8>>,
     /// Mandatory waveform declarations for sources with symbolic timing.
     pub waveforms: Vec<PreparedWaveform>,
+    /// Original linked input line for every emitted row, when rows were inserted.
+    pub input_lines: Option<Vec<usize>>,
+    /// Original source identities of renamed native anchors.
+    pub renamed: Vec<RenamedDevice>,
 }
 
-/// Apply the source-specific pass to a linked graph. Rewrites preserve the
-/// physical line count, so every subsequent native pass retains provenance.
+fn lower_numeric(
+    linked: &LinkedSource,
+    body: &[u8],
+    has_title: bool,
+    target: NumericTarget,
+    declarations: &Declarations,
+    source_statements: Vec<Statement>,
+    budget: &WorkBudget,
+) -> Result<Option<Vec<u8>>> {
+    let mut numeric_edits = Vec::new();
+    for statement in source_statements {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        let line = statement.line + usize::from(has_title);
+        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
+            continue;
+        }
+        let origin = linked
+            .origin(line)
+            .context("missing QSPICE source location")?;
+        external_module::reject_unqualified(&statement, origin, budget)?;
+        if target == NumericTarget::Prepared && builtin_device::is_transformer(&statement.text) {
+            continue; // the typed transformer recipe owns its numeric grammar
+        }
+        builtin_device::reject_unqualified(&statement, origin, budget)?;
+        numeric::rewrite(&statement, origin, declarations, &mut numeric_edits)?;
+    }
+    apply_budgeted_edits(body, numeric_edits, budget)
+}
+
+/// Apply the source-specific pass to a linked graph. Inserted model rows retain their
+/// originating physical line, so subsequent native passes retain provenance.
 /// # Errors
 /// Unsupported source semantics, malformed statements or invalid source map.
-pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) -> Result<Lowered> {
+pub fn lower_linked(
+    linked: &LinkedSource,
+    kind: RootKind,
+    target: NumericTarget,
+    budget: &WorkBudget,
+) -> Result<Lowered> {
     let input = &linked.bytes;
     budget.charge(Resource::ScannedBytes, input.len())?;
     let title_len = if kind == RootKind::Deck {
@@ -588,25 +703,20 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                 |origin| reject(origin, Feature::Binding, &format!("{:#}", failure.error)),
             )
     })?;
-    let mut numeric_edits = Vec::new();
-    for statement in source_statements {
-        budget.charge(Resource::Statements, 1)?;
-        budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        let line = statement.line + usize::from(title_len != 0);
-        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
-            continue;
-        }
-        let origin = linked
-            .origin(line)
-            .context("missing QSPICE source location")?;
-        external_module::reject_unqualified(&statement, origin, budget)?;
-        builtin_device::reject_unqualified(&statement, origin, budget)?;
-        numeric::rewrite(&statement, origin, &declarations, &mut numeric_edits)?;
-    }
-    let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
+    let lowered = lower_numeric(
+        linked,
+        body,
+        title_len != 0,
+        target,
+        &declarations,
+        source_statements,
+        budget,
+    )?;
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
     let mut waveforms = Vec::new();
+    let mut transformers =
+        TransformerProjection::new(target == NumericTarget::Prepared, body, budget);
     let source_statements = statements(body)?;
     let settings = analysis::collect(&source_statements, linked, title_len != 0, &declarations)?;
     for statement in source_statements {
@@ -619,6 +729,9 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
         let origin = linked
             .origin(line)
             .context("missing QSPICE source location")?;
+        if transformers.rewrite(&statement, origin, &declarations, line, &mut edits)? {
+            continue;
+        }
         let fields = tokens(&statement.text)?;
         if settings.rewrite(&statement, origin, &fields, &mut edits, body)? {
             continue;
@@ -653,6 +766,8 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
         lower_statement(&statement, origin, &fields, &mut edits, body)
             .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
     }
+    let input_lines = crate::expanded_line_origins(input, &transformers.inserted, budget)?;
+    let renamed = transformers.renamed;
     let final_body = apply_budgeted_edits(body, edits, budget)?.or(lowered);
     if let Some(body) = &final_body {
         budget.charge(Resource::EmittedBytes, title_len.saturating_add(body.len()))?;
@@ -664,6 +779,8 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             bytes
         }),
         waveforms,
+        input_lines,
+        renamed,
     })
 }
 
