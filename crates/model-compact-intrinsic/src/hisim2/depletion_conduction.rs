@@ -153,8 +153,8 @@ impl ConductionPreparation {
         use super::instance::positive;
         Ok(Self {
             thickness: positive(input.model("tndep")?, "depletion film thickness")?,
-            front_phonon_power: positive(input.model("mueph0")?, "front phonon power")?,
-            parallel_phonon_power: positive(input.model("depmueph0")?, "depletion phonon power")?,
+            front_phonon_power: input.model("mueph0")?,
+            parallel_phonon_power: input.model("depmueph0")?,
             front_velocity_power: positive(input.model("bb")?, "front velocity power")?,
             parallel_velocity_power: positive(input.model("depbb")?, "depletion velocity power")?,
             roughness_scale: positive(input.bin("muesr1")?, "roughness mobility")?,

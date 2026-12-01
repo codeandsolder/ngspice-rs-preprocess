@@ -176,6 +176,8 @@ fn native_projected_channel_values() -> TestResult {
     let mut count = 0;
     let mut worst = 0_f64;
     let mut worst_absolute = [0_f64; 30];
+    let mut failures = [0_usize; 30];
+    let mut worst_failure = [0_f64; 30];
     for (card, (fixture, _, expected_rows)) in CARDS.into_iter().enumerate() {
         let (instance, rows) = prepare_fixture(fixture)?;
         let law = instance
@@ -193,17 +195,25 @@ fn native_projected_channel_values() -> TestResult {
                 let scale = field.value.abs().max(expected.abs());
                 worst = worst.max(error / scale.max(floor(j)));
                 worst_absolute[j] = worst_absolute[j].max(error);
-                assert!(
-                    error <= 5e-10_f64.mul_add(scale, floor(j)),
-                    "card {card}, external {:?}, field {j}: actual {:.17e}, expected {expected:.17e}, error {error:.17e}",
-                    &row[45..],
-                    field.value
-                );
+                let limit = 5e-10_f64.mul_add(scale, floor(j));
+                if error > limit {
+                    failures[j] += 1;
+                    if error / limit > worst_failure[j] {
+                        worst_failure[j] = error / limit;
+                        eprintln!(
+                            "value card {card} external {:?} field {j}: actual {:.17e}, expected {expected:.17e}, error {error:.17e}, limit {limit:.17e}",
+                            &row[45..],
+                            field.value
+                        );
+                    }
+                }
                 count += 1;
             }
         }
     }
     assert_eq!(count, 71970);
+    eprintln!("value failures by field {failures:?}; max limit ratios {worst_failure:?}");
+    assert!(failures.into_iter().all(|n| n == 0));
     println!(
         "{count} independent local values; maximum relative error {worst:e}; absolute maxima {worst_absolute:?}"
     );
@@ -214,6 +224,8 @@ fn native_projected_channel_values() -> TestResult {
 fn projected_channel_independent_partials() -> TestResult {
     let mut count = 0;
     let mut worst = 0_f64;
+    let mut failures = [0_usize; 30];
+    let mut worst_failure = [0_f64; 30];
     for (card, (_, fixture, _)) in CARDS.into_iter().enumerate() {
         let (instance, rows) = prepare_fixture(fixture)?;
         let law = instance
@@ -235,18 +247,25 @@ fn projected_channel_independent_partials() -> TestResult {
                         .max(field.value.abs() / coordinate_scale)
                         .max(floor(j) / coordinate_scale);
                     worst = worst.max(error / scale);
-                    assert!(
-                        error <= 5e-7 * scale,
-                        "card {card}, external {:?}, field {j} axis {axis}: actual {derivative:.17e}, expected {expected:.17e}, scaled error {:.17e}",
-                        &row[45..48],
-                        error / scale
-                    );
+                    if error > 5e-7 * scale {
+                        failures[j] += 1;
+                        if error / scale > worst_failure[j] {
+                            worst_failure[j] = error / scale;
+                            eprintln!(
+                                "partial card {card} external {:?} field {j} axis {axis}: actual {derivative:.17e}, expected {expected:.17e}, scaled error {:.17e}",
+                                &row[45..48],
+                                error / scale
+                            );
+                        }
+                    }
                     count += 1;
                 }
             }
         }
     }
     assert_eq!(count, 60060);
+    eprintln!("partial failures by field {failures:?}; max scaled errors {worst_failure:?}");
+    assert!(failures.into_iter().all(|n| n == 0));
     println!("{count} independent local partials; maximum scaled error {worst:e}");
     Ok(())
 }

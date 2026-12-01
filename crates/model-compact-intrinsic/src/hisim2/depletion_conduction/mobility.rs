@@ -28,9 +28,8 @@ impl Mobility {
         let coulomb = charge
             * (self.coulomb[1] / (ELECTRON_CHARGE * M2_TO_CM2 * REFERENCE_SHEET_CM2))
             + self.coulomb[0];
-        let inverse =
-            D::constant(1.) / coulomb + field.powf(self.phonon_power) * self.phonon + roughness;
-        D::constant(1. / M2_TO_CM2) / inverse
+        let scattering = field.powf(self.phonon_power) * self.phonon + roughness;
+        coulomb / M2_TO_CM2 / (coulomb * scattering + 1.)
     }
     fn saturated<const N: usize>(&self, mobility: D<N>, ratio: D<N>) -> D<N> {
         let power = self.velocity_power;
@@ -71,16 +70,23 @@ impl HiSim2DepletionConduction {
 
     fn parasitic<const N: usize>(&self, bias: &Bias<N>, drop: D<N>, front_mobility: D<N>) -> D<N> {
         let [ptl, pt4, gdl] = self.parasitic_coefficients;
-        let sym = symmetry_add((bias.drain - drop) * 0.5, 0.01);
-        let gate = smooth_zero(D::constant(1.1) - bias.source.surface - sym, 0.05) + NATIVE_SMALL;
-        let correction = bias.drain_symmetry * self.parasitic_drain_power
-            + 1.
-            + bias.drain_symmetry * (bias.source.surface + sym - bias.body_symmetry) * pt4;
-        let extra = (gate.powf(self.parasitic_power) * correction * ptl
-            + bias.drain_symmetry * gdl)
-            * bias.oxide
-            * self.material.beta;
-        extra.max(0.) * drop * front_mobility * self.beta_width_length
+        let pt = if ptl == 0. {
+            D::constant(0.)
+        } else {
+            let sym = symmetry_add((bias.drain - drop) * 0.5, 0.01);
+            let gate =
+                smooth_zero(D::constant(1.1) - bias.source.surface - sym, 0.05) + NATIVE_SMALL;
+            let correction = bias.drain_symmetry * self.parasitic_drain_power
+                + 1.
+                + bias.drain_symmetry * (bias.source.surface + sym - bias.body_symmetry) * pt4;
+            gate.powf(self.parasitic_power) * correction * ptl
+        };
+        let extra = (pt + bias.drain_symmetry * gdl) * bias.oxide * self.material.beta;
+        if extra.value > 0. {
+            extra * drop * front_mobility * self.beta_width_length
+        } else {
+            D::constant(0.)
+        }
     }
 
     pub(super) fn transport<const N: usize>(
@@ -128,12 +134,9 @@ impl HiSim2DepletionConduction {
             self.parallel(self.mobility[2], parallel[1], divisor, field);
         let parasitic = self.parasitic(bias, drop, front_mobility);
         let total = front_current + res_current + back_current + parasitic;
-        let corrected = if let Some(rd) = self.series_resistance {
-            let drive = bias.drain + NATIVE_SMALL;
-            total * drive / (drive + total * rd)
-        } else {
-            total
-        };
+        let corrected = self.series_resistance.map_or(total, |rd| {
+            series_corrected(total, bias.drain + NATIVE_SMALL, rd)
+        });
         Transport {
             drop,
             balance,
@@ -144,5 +147,22 @@ impl HiSim2DepletionConduction {
             total,
             corrected,
         }
+    }
+}
+
+// Differentiate the rational correction in factored form. Differentiating
+// the quotient directly subtracts nearly equal terms as VDS approaches zero.
+fn series_corrected<const N: usize>(total: D<N>, drive: D<N>, resistance: f64) -> D<N> {
+    if resistance == 0. {
+        return total;
+    }
+    let denominator = resistance.mul_add(total.value, drive.value);
+    let drive_share = drive.value / denominator;
+    let current_share = total.value / denominator;
+    let di = drive_share * drive_share;
+    let dv = resistance * current_share * current_share;
+    D {
+        value: total.value * drive_share,
+        gradient: std::array::from_fn(|i| di.mul_add(total.gradient[i], dv * drive.gradient[i])),
     }
 }

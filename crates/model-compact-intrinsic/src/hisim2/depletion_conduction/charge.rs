@@ -2,7 +2,7 @@
 
 use super::{
     D, Endpoint, HiSim2DepletionConduction,
-    math::{ceiling, floor, positive_root_remainder, remainder},
+    math::{ceiling, ceiling_gap, floor, positive_root_remainder, remainder},
 };
 use crate::ModelError;
 
@@ -121,20 +121,30 @@ impl HiSim2DepletionConduction {
         body: D<N>,
     ) -> Result<(Sheets<N>, [D<N>; 2]), ModelError> {
         let sheets = self.sheets(source, body, SOURCE_WIDTH_SMOOTHING_M)?;
-        let width = self.film_width(
-            floor(
-                source.layer - source.junction,
-                0.,
-                FILM_DROP_SMOOTHING_V,
-                2.,
-            ),
+        let unconstrained_width = (floor(
+            source.layer - source.junction,
+            0.,
+            FILM_DROP_SMOOTHING_V,
+            2.,
+        ) * self.material.film_width_factor)
+            .sqrt();
+        let width_gap = ceiling_gap(
+            unconstrained_width,
+            self.material.thickness,
             DRAIN_WIDTH_SMOOTHING_M,
+            2.,
+        );
+        let width = ceiling(
+            unconstrained_width,
+            D::constant(self.material.thickness),
+            DRAIN_WIDTH_SMOOTHING_M,
+            2.,
         );
         let surface_width = (floor(source.layer - source.surface, 0., FILM_DROP_SMOOTHING_V, 2.)
             * self.material.film_width_factor)
             .sqrt();
         let residual = floor(
-            D::constant(self.material.thickness) - width - surface_width,
+            width_gap - surface_width,
             RESIDUAL_WIDTH_FLOOR_M,
             RESIDUAL_WIDTH_SMOOTHING_M,
             2.,

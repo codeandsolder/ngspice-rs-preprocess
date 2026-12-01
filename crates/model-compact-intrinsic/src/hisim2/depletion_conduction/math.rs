@@ -4,18 +4,34 @@ use crate::differential::Jet;
 
 type D<const N: usize> = Jet<f64, N>;
 
-pub(super) fn ceiling<const N: usize>(value: D<N>, bound: D<N>, delta: f64, power: f64) -> D<N> {
-    let distance = value - bound;
-    if distance.value <= -delta {
-        return value;
-    }
+// Complement of the saturated portion of the bounded-power ceiling.
+fn saturated_gap<const N: usize>(distance: D<N>, delta: f64, power: f64) -> D<N> {
     let shifted = distance + delta;
     let exponent = 2. * power;
     if shifted.value < delta {
         let ratio = shifted / delta;
-        bound + (ratio / (ratio.powf(exponent) + 1.).powf(exponent.recip()) - 1.) * delta
+        (D::constant(1.) - ratio / (ratio.powf(exponent) + 1.).powf(exponent.recip())) * delta
     } else {
-        bound + ((D::constant(delta) / shifted).powf(exponent).ln_1p() / -exponent).exp_m1() * delta
+        -((D::constant(delta) / shifted).powf(exponent).ln_1p() / -exponent).exp_m1() * delta
+    }
+}
+
+pub(super) fn ceiling<const N: usize>(value: D<N>, bound: D<N>, delta: f64, power: f64) -> D<N> {
+    let distance = value - bound;
+    if distance.value <= -delta {
+        value
+    } else {
+        bound - saturated_gap(distance, delta, power)
+    }
+}
+
+// Preserve the ceiling complement directly for a remaining-width calculation.
+pub(super) fn ceiling_gap<const N: usize>(value: D<N>, bound: f64, delta: f64, power: f64) -> D<N> {
+    let distance = value - bound;
+    if distance.value <= -delta {
+        -distance
+    } else {
+        saturated_gap(distance, delta, power)
     }
 }
 
