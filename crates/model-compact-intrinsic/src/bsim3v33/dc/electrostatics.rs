@@ -346,8 +346,11 @@ mod tests {
 
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, context: &str) {
-        let tolerance =
-            f64::mul_add((64. * f64::EPSILON), scale, 2e-11 * actual.abs().max(expected.abs())) + 1e-15;
+        let tolerance = f64::mul_add(
+            (64. * f64::EPSILON),
+            scale,
+            2e-11 * actual.abs().max(expected.abs()),
+        ) + 1e-15;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}, tolerance {tolerance:.3e}"
