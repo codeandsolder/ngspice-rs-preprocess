@@ -410,7 +410,7 @@ impl ParameterInstance {
         let mut components = [Tangent::constant(0.); 8];
         let result =
             self.nqs_from_sample(bias, &point.dc, charge, deficit, guards, |relaxation| {
-                components = self.nqs_components(&point.dc, relaxation, deficit)
+                components = self.nqs_components(&point.dc, relaxation, deficit);
             })?;
         Ok((result, point, components))
     }
