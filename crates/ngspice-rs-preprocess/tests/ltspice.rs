@@ -1660,9 +1660,16 @@ fn malformed_triggers_are_not_emitted_as_native_sources() -> Result<()> {
         "PWL(0 1 1 2) TRIGGER 1 TRIGGER V(ctl)>",
         "PWL(0 1 1 2) TRIGGER 1 TRIGGER",
         "PWL(0 1 1 2) TRIGGER= TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER 0 TRIGGER TRIGGER 1",
+        "PWL(0 1 1 2) TRIGGER 1 + TRIGGER 0",
+        "TRIGGER TRIGGER 0 PWL(0 1 1 2)",
+        "TRIGGER 1 + TRIGGER 0 PWL(0 1 1 2)",
         "SINE(0 1 1) TRIGGER {V(ctl)>}",
     ] {
-        fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
+        fs::write(
+            &root,
+            format!("title\n.param trigger=1\nV1 a 0 {source}\n.end\n"),
+        )?;
         assert!(
             prepared(&root, InputFormat::LtspiceDeck).is_err(),
             "{source}"

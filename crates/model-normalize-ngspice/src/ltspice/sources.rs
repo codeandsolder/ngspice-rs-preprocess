@@ -306,10 +306,14 @@ fn parse_trigger(
     {
         first += 1;
     }
-    let start = fields
+    let operand = fields
         .get(first)
-        .context("missing LTspice trigger expression")?
-        .start;
+        .context("missing LTspice trigger expression")?;
+    ensure!(
+        !text[operand.clone()].eq_ignore_ascii_case(b"trigger"),
+        "missing LTspice trigger expression before next clause"
+    );
+    let start = operand.start;
     // A named source option can follow an unquoted expression. Test the
     // expression prefix rather than splitting at a symbol of the same name.
     let mut last_error = None;
@@ -337,6 +341,14 @@ fn parse_trigger(
             }
             Err(error) => {
                 budget.check()?;
+                // A top-level TRIGGER is always a new clause. It cannot
+                // stand in for the missing operand of the preceding one.
+                if fields
+                    .get(next)
+                    .is_some_and(|field| text[field.clone()].eq_ignore_ascii_case(b"trigger"))
+                {
+                    return Err(error).context("invalid LTspice trigger before next clause");
+                }
                 last_error = Some(error);
             }
         }
