@@ -1,7 +1,7 @@
 //! Bind `LTspice`'s fixed BSIM3 release to the shared Berkeley physical laws.
 use super::{
-    HspiceBsim3CompileOptions, HspiceMosModel, InstanceProjection, MosParameter, SourceBsim3Model,
-    SourcePolarity, instance_parameter,
+    HspiceBsim3CompileOptions, HspiceMosModel, InstanceProjection, LtspiceBsim3Source,
+    MosParameter, SourceBsim3Model, SourcePolarity, instance_parameter,
 };
 use crate::HspiceBsim3OccurrenceOptions;
 use crate::{MosBinAxis, mos_recipe::integer};
@@ -26,6 +26,31 @@ pub(super) fn occurrence_options(
     options
 }
 
+// These are independently diagnosed as unrecognized and ignored in LTspice
+// 24.0.12. In particular, do not feed native SOA limit fields into setup
+// merely because their names occur in the shared Berkeley catalog.
+fn ignored_model_parameter(name: &str) -> bool {
+    matches!(
+        name,
+        "rdc"
+            | "rsc"
+            | "wmlt"
+            | "lmlt"
+            | "vto"
+            | "vbd_max"
+            | "vbdr_max"
+            | "vbs_max"
+            | "vbsr_max"
+            | "vds_max"
+            | "vgb_max"
+            | "vgbr_max"
+            | "vgd_max"
+            | "vgdr_max"
+            | "vgs_max"
+            | "vgsr_max"
+    )
+}
+
 pub(super) fn bind_model(
     source: &HspiceMosModel,
     nominal_temperature_k: f64,
@@ -46,6 +71,7 @@ pub(super) fn bind_model(
     };
     let mut values = Vec::new();
     let mut bounds = [None; 4];
+    let mut ignored_model_parameters = Vec::new();
     for field in &source.parameters {
         let name = field.name.to_ascii_lowercase();
         let name = name.as_str();
@@ -65,6 +91,10 @@ pub(super) fn bind_model(
                     MosPolarity::Pmos
                 };
             }
+            continue;
+        }
+        if ignored_model_parameter(name) {
+            ignored_model_parameters.push(field.name.clone());
             continue;
         }
         let raw = field
@@ -110,7 +140,10 @@ pub(super) fn bind_model(
     Ok(SourceBsim3Model {
         context: ModelSetup::new(model, nominal_temperature_k)?,
         junctions: None,
-        ltspice_selection: Some(selection),
+        ltspice_source: Some(LtspiceBsim3Source {
+            selection,
+            ignored_model_parameters,
+        }),
         lithography: [1., 1.],
         bins: [
             MosBinAxis::ltspice(bounds[0].unwrap_or(0.), bounds[1].unwrap_or(f64::MAX))?,

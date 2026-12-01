@@ -1123,3 +1123,37 @@ fn vendor_nqs_transient_trajectories() -> Result<()> {
     assert_eq!(count, 144);
     Ok(())
 }
+
+#[test]
+fn vendor_model_parameter_admission() -> Result<()> {
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/model-fields.tsv").lines() {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [name, value, admission] = fields.as_slice() else {
+            anyhow::bail!("invalid parameter admission witness {row}");
+        };
+        let model = format!("LEVEL=7 TOX=10n VTH0=.5 U0=400 NCH=1e17 {name}={value}");
+        let case = Case {
+            name,
+            polarity: SourcePolarity::Nmos,
+            temperature: 300.15,
+            bias: [1., 1.2, 0., -0.2],
+            instance: "L=1u W=10u",
+            model: &model,
+        };
+        let artifact = case
+            .compile()
+            .with_context(|| format!("source parameter {name}={value}"))?;
+        let source = artifact
+            .ltspice_source
+            .context("missing source diagnostic metadata")?;
+        match *admission {
+            "accepted" => assert!(source.ignored_model_parameters.is_empty(), "{name}"),
+            "ignored" => assert_eq!(source.ignored_model_parameters, [*name], "{name}"),
+            _ => anyhow::bail!("invalid admission witness {admission}"),
+        }
+        count += 1;
+    }
+    assert_eq!(count, 428);
+    Ok(())
+}

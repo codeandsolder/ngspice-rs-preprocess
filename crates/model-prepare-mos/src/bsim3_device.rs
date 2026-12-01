@@ -37,12 +37,22 @@ use super::{HspiceMosCandidateContext, HspiceMosDeck, MosBinAxis};
 
 mod ltspice;
 
+/// Candidate-resolved source selection and diagnostic metadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LtspiceBsim3Source {
+    /// Ordered selector result, including the fixed-release version warning.
+    pub selection: model_normalize_ngspice::ltspice::bsim3::Bsim3Selection,
+    /// Source setters independently observed to produce ignored-parameter
+    /// diagnostics. Names retain source spelling and setter order.
+    pub ignored_model_parameters: Vec<String>,
+}
+
 /// Resolved source-card parameters and the ordered physical model context.
 #[derive(Debug)]
 pub struct SourceBsim3Model {
     context: ModelSetup,
     junctions: Option<HspiceBsim3Junctions>,
-    ltspice_selection: Option<model_normalize_ngspice::ltspice::bsim3::Bsim3Selection>,
+    ltspice_source: Option<LtspiceBsim3Source>,
     lithography: [f64; 2],
     bins: [MosBinAxis; 2],
 }
@@ -65,8 +75,8 @@ pub struct HspiceBsim3Artifact {
     pub prepared: Prepared<Bsim3V33Kernel>,
     pub instance: BoundParameters,
     pub drawn_geometry_m: [f64; 2],
-    /// Resolved source version and diagnostic for `LTspice` candidates.
-    pub ltspice_selection: Option<model_normalize_ngspice::ltspice::bsim3::Bsim3Selection>,
+    /// Resolved source selectors and diagnostics for `LTspice` candidates.
+    pub ltspice_source: Option<LtspiceBsim3Source>,
 }
 
 fn channel_name(name: &str) -> &str {
@@ -390,7 +400,7 @@ impl HspiceMosModel {
         Ok(SourceBsim3Model {
             context: ModelSetup::new_with_policy(channel, options.nominal_temperature_k)?,
             junctions: Some(resolved.bind_hspice_bsim3_junctions(options, parse_spice_constant)?),
-            ltspice_selection: None,
+            ltspice_source: None,
             lithography,
             bins: [
                 bin_axis(fields, scale, ["lmin", "lmax", "xl", "xlref"])?,
@@ -675,7 +685,7 @@ impl SourceBsim3Model {
             prepared,
             instance,
             drawn_geometry_m: projected.drawn,
-            ltspice_selection: self.ltspice_selection.clone(),
+            ltspice_source: self.ltspice_source.clone(),
         })
     }
 }

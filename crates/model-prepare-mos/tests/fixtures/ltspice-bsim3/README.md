@@ -99,3 +99,15 @@ unchanged. This tests the complete physical matrix rather than reproducing
 the vendor's inconsistent derivative stamps. The error budget includes
 the observed convergence spread of the measured charge gradients times
 angular frequency. The original uncorrected gate-response test remains.
+
+## Model parameter admission
+
+`model-fields.tsv` enumerates 426 native numeric model setters plus LMLT
+and VTO, with a value chosen from the ordinary seed model or a valid
+nominal default. Each is tested in a separate active LTspice 24.0.12
+NMOS model (same reverse-body-bias seed, 27°C, OP). 412 setters are
+accepted; 16 emit the unrecognized-parameter/ignored diagnostic.
+TOXM=10n is used instead of the invalid initial zero probe.
+Admission does not establish that each accepted setter affects every
+analysis. Known ignored setters retain source diagnostics and do not
+enter physical preparation.

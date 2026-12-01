@@ -2616,7 +2616,7 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
 
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("bsim3.cir");
-    fs::write(dir.path().join("cell.lib"), b".subckt cell d g s params: width=3u lev=8\n.model n nmos level=53 vlevel={lev} version=3.3.9 vth0=.5 tox=10n rsh=100\nM1 d g s s n L=1u W=2u W={width} NRD=2\n.ends cell\n")?;
+    fs::write(dir.path().join("cell.lib"), b".subckt cell d g s params: width=3u lev=8\n.model n nmos level=53 vlevel={lev} version=3.3.9 vth0=.5 tox=10n rsh=100 VGS_MAX=0.1 rdc=100 Rdc=200\nM1 d g s s n L=1u W=2u W={width} NRD=2\n.ends cell\n")?;
     fs::write(&root, b"* LTspice BSIM3 source bindings\n* legacy comment \xe9\n.include cell.lib\n.model p pmos level=49 version=3.2.4 vth0=-.5 tox=10n\nM0 d g 0 0 p\nX1 d g 0 cell width=3u lev=7\nX2 d g 0 cell width=6u lev=49\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
     let request = Request {
         format: InputFormat::LtspiceDeck,
@@ -2690,9 +2690,20 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
     let mut geometries = Vec::new();
     let mut levels = Vec::new();
     for (_, (_, candidate)) in candidates {
-        let source = candidate
-            .ltspice_selection
+        let metadata = candidate
+            .ltspice_source
             .context("missing LTspice source selection")?;
+        let source = metadata.selection;
+        if source.unrecognized_version {
+            let ignored: Vec<_> = metadata
+                .ignored_model_parameters
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            assert_eq!(ignored, ["vgs_max", "rdc", "rdc"]);
+        } else {
+            assert!(metadata.ignored_model_parameters.is_empty());
+        }
         let width = candidate.drawn_geometry_m[1];
         geometries.push(width);
         levels.push(source.level);
