@@ -288,7 +288,6 @@ fn damping_options_preserve_precedence_and_reject_unbound_losses() -> Result<()>
         ("L1 a 0 1m", ".option LFT=0\n.option LFT=1k"),
         ("L1 a 0 1m Q=10", ".option LFT=0"),
         ("L1 a 0 1m Qser=10", ".option LFT=0"),
-        ("L1 a 0 1m Rpar=0 Frequency=1k", ".option LFT=0"),
     ] {
         fs::write(&root, format!("Title\n{device}\n{option}\n.end\n"))?;
         let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
@@ -1134,6 +1133,108 @@ fn passive_noise_and_temperature_setters_preserve_source_order() -> Result<()> {
     for (value, expected) in [(-1., 0.), (0., 0.), (0.5, 0.), (0.51, 1.), (2., 1.)] {
         let actual = library.evaluate_scalar(0, scalar, &[(0, "noiseoff", value)])?;
         assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_quality_loss_resolves_at_each_occurrence() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param winding=1m loss=.1 shunt=113 freq=1k quality=10 seriesq=20\nL1 a 0 {winding} Rser=loss Rpar=shunt Q=quality Frequency=freq\nL2 b 0 {winding} Rser=loss Rpar=shunt Q=quality Qser=seriesq Frequency=freq\nL3 c 0 {winding} Rser=loss Qser=seriesq Q=quality Frequency=freq\n.option LFT=37\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let value = |name: &str, key: &str, overrides: &[(usize, &str, f64)]| -> Result<f64> {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing winding")?;
+        let fields = statement_token_spans(card)?;
+        let Some(index) = fields.iter().position(|span| &card[span.clone()] == key) else {
+            return Ok(0.);
+        };
+        library.evaluate_scalar(0, &card[fields[index + 2].clone()], overrides)
+    };
+    for (l, f, rs, rp, q, qs) in [
+        (0.001_f64, 1000., 0.1, 113., 10., 20.),
+        (0.003, 2500., 0.5, 500., 2., 4.),
+        (0.001, 1000., 17., 10., 10., 20.),
+        (0.001, 1000., 0., 0., 10., 20.),
+    ] {
+        let x = std::f64::consts::TAU * l * f;
+        let overrides = [
+            (0, "winding", l),
+            (0, "freq", f),
+            (0, "loss", rs),
+            (0, "shunt", rp),
+            (0, "quality", q),
+            (0, "seriesq", qs),
+        ];
+        let (g, explicit) = if rs == 0. || x / rs >= q {
+            (1. / (q * x) - rs / (x * x), 0.)
+        } else {
+            (0., rp)
+        };
+        let r = if rp == 0. || rp / x >= qs {
+            x / qs - if rp == 0. { 0. } else { x * x / rp }
+        } else {
+            rs
+        };
+        for (name, key, expected) in [
+            ("L1 ", "pn_gterminal_ac", g),
+            ("L1 ", "pn_rparallel", explicit),
+            ("L2 ", "pn_rseries", r),
+            ("L2 ", "pn_rparallel", rp),
+            (
+                "L3 ",
+                "pn_gterminal_ac",
+                if rs == 0. || x / rs >= q {
+                    g
+                } else {
+                    1. / (std::f64::consts::TAU * 37. * l)
+                },
+            ),
+        ] {
+            let actual = value(name, key, &overrides)?;
+            ensure!(
+                (actual - expected).abs() <= 1e-12 * expected.abs().max(1e-10),
+                "{name}{key}: {actual} != {expected}"
+            );
+        }
+    }
+    for overrides in [
+        [(0, "quality", 0.)],
+        [(0, "freq", 0.)],
+        [(0, "quality", -1.)],
+    ] {
+        ensure!(value("L1 ", "pn_gterminal_ac", &overrides).is_err());
+    }
+    ensure!(value("L2 ", "pn_rseries", &[(0, "quality", 0.)]).is_err());
+    for card in [
+        "L1 a 0 1m Q=0 Frequency=1k",
+        "L1 a 0 1m Qser=-1 Frequency=1k",
+        "L1 a 0 1m Q=10 Frequency=0",
+        "L1 a 0 1m Q=0 Qser=10 Frequency=1k",
+    ] {
+        fs::write(&root, format!("Title\n{card}\n.end\n"))?;
+        let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
+            .err()
+            .context("invalid quality setter accepted")?;
+        assert_eq!(
+            error
+                .downcast_ref::<Unsupported>()
+                .context("missing diagnostic")?
+                .feature,
+            Feature::PassiveParasitics
+        );
     }
     Ok(())
 }
