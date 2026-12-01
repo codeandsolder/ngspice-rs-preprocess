@@ -2846,7 +2846,6 @@ fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Resu
 
 #[test]
 fn reverse_root_composition_preserves_temperature_and_analysis_policy() -> Result<()> {
-    use model_preprocess_simplis::source_dialect::model_mapping::Device;
     use ngspice_rs_preprocess::analysis_plan::AnalysisDialect;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
@@ -2900,29 +2899,7 @@ Xp pd ps sat=2p
                 ),
             )?;
             let bundle = compile(&root, format)?;
-            let plan = bundle
-                .analysis_plan
-                .as_ref()
-                .context("missing root analysis plan")?;
-            assert_eq!(plan.dialect, dialect);
-            assert!(
-                plan.entries
-                    .iter()
-                    .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
-            );
-            assert_eq!(bundle.model_selections.len(), 2);
-            assert!(
-                bundle
-                    .model_selections
-                    .iter()
-                    .any(|selection| selection.mapping.device == Device::Diode3)
-            );
-            assert!(
-                bundle
-                    .model_selections
-                    .iter()
-                    .any(|selection| selection.mapping.device == Device::NativeDiode)
-            );
+            verify_foreign_root_policy(&bundle, dialect)?;
             let native = std::str::from_utf8(&bundle.primary.bytes)?;
             let script = "op\nwrdata actual.dat i(vd1) i(vd2) v(ambient_probe)\ndc Vd1 0.1 0.7 0.1\nwrdata dc.dat i(vd1) i(vd2)\nac lin 3 1k 3k\nwrdata ac.dat i(vd1) i(vd2)";
             measure_native(dir.path(), native, script)?;
@@ -3831,4 +3808,35 @@ fn verify_invalid_sweep_coordinates(
                 .is_err()
         );
     }
+}
+
+fn verify_foreign_root_policy(
+    bundle: &PreparedBundle,
+    dialect: ngspice_rs_preprocess::analysis_plan::AnalysisDialect,
+) -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let plan = bundle
+        .analysis_plan
+        .as_ref()
+        .context("missing root analysis plan")?;
+    assert_eq!(plan.dialect, dialect);
+    assert!(
+        plan.entries
+            .iter()
+            .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
+    );
+    assert_eq!(bundle.model_selections.len(), 2);
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|selection| selection.mapping.device == Device::Diode3)
+    );
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|selection| selection.mapping.device == Device::NativeDiode)
+    );
+    Ok(())
 }
