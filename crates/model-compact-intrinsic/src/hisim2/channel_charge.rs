@@ -116,8 +116,10 @@ pub(super) fn bulk_moment_ratio_delta<const N: usize>(
         -CHARGE_FLOOR
     };
     let square_delta = difference * (bulk0 + bulk1) + floor_difference;
-    let cube_delta =
-        difference * (bulk0 * bulk0 + bulk0 * bulk1 + bulk1 * bulk1) + floor_difference;
+    let source_square = bulk0 * bulk0;
+    let drain_square = bulk1 * bulk1;
+    let cross_product = bulk0 * bulk1;
+    let cube_delta = difference * (source_square + cross_product + drain_square) + floor_difference;
     let root_delta = difference + floor_difference;
     (cube_delta - root_delta * 0.5 - (low.cube - low.root * 0.5) / low.square * square_delta)
         / high.square

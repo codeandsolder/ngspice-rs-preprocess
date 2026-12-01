@@ -566,6 +566,10 @@ fn occurrence_temperature(
     )
 }
 
+fn surface_symmetry(parameters: &BoundParameters) -> Result<f64, ModelError> {
+    positive(real(parameters, "pzadd0")?, "surface symmetry voltage")
+}
+
 /// Resolve occurrence defaults, size binning, geometry, temperature and passive topology.
 ///
 /// Source dimensions are already scaled by the upstream netlist binding layer.
@@ -654,10 +658,6 @@ pub fn prepare_hisim2_instance(
         &temperature,
     )?;
     let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
-    let surface_symmetry = positive(
-        real(model.parameters(), "pzadd0")?,
-        "surface symmetry voltage",
-    )?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -677,7 +677,7 @@ pub fn prepare_hisim2_instance(
         poly,
         drain,
         threshold,
-        surface_symmetry,
+        surface_symmetry: surface_symmetry(model.parameters())?,
         initial_conditions,
     })
 }
