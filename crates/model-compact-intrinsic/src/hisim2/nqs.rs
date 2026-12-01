@@ -87,8 +87,10 @@ pub struct HiSim2NqsSample {
     pub drain_fraction: Physical,
 }
 
-/// Ten-role constitutive residual. First six roles are physical prime terminals,
-/// followed by scaled aggregate inversion and bulk charge, then their two
+/// Ten-role constitutive residual.
+///
+/// First six roles are physical prime terminals, followed by scaled aggregate
+/// inversion and bulk charge, then their two
 /// algebraic relaxation currents in amperes. Internal rows are not terminal KCL.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiSim2NqsPoint {
