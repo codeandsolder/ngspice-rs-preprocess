@@ -2076,6 +2076,7 @@ fn check_passive_occurrence_initialization(bundle: &PreparedBundle) -> Result<()
     use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
     let policy = bundle
         .initial_conditions
+        .as_ref()
         .context("missing PSpice initialization")?;
     assert_eq!(policy.devices.len(), 4);
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;

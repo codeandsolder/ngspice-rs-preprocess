@@ -1094,7 +1094,7 @@ mod typed_analysis_tests {
         let sweeps =
             plan.bind_independent_sweeps(2, |_, _, text| parse_spice_constant(text), &budget)?;
         assert_eq!(sweeps.count(), 9);
-        let mut coordinates = sweeps.coordinates();
+        let mut coordinates = sweeps.axes();
         let duration = coordinates.next().context("missing duration sweep")?;
         assert_eq!(duration.entry.command, ".STEP");
         assert_eq!(
