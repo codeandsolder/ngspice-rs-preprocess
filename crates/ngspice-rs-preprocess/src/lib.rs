@@ -318,6 +318,10 @@ pub struct PreparedBundle {
     /// Source declaration identities, before native primitive lowering or
     /// subcircuit specialization. Unused catalog declarations may be present.
     pub device_identities: Vec<model_preprocess_simplis::source_dialect::DeviceIdentity>,
+    /// Source program for the root circuit when source occurrence metadata is present.
+    pub root_program_id: Option<String>,
+    /// Exact emitted subcircuit definitions keyed by their source program and lexical identity.
+    pub scope_bindings: Vec<model_preprocess_simplis::LinkedScopeBinding>,
     /// Source model declarations and selected physical implementation, before
     /// specialization. Unused catalog declarations may be present.
     pub model_selections:
@@ -695,6 +699,8 @@ fn native_bundle(
         companions: Vec::new(),
         normalization: normalized.model.passes,
         device_identities,
+        root_program_id: None,
+        scope_bindings: Vec::new(),
         model_selections: Vec::new(),
         model_bindings: Vec::new(),
         model_sweep_recipe: None,
@@ -818,7 +824,63 @@ fn validate_bundle(
     validate_electrical_declarations(result, budget)
 }
 
+fn validate_scope_bindings(result: &PreparedBundle, budget: &WorkBudget) -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if result.scope_bindings.is_empty() {
+        return Ok(());
+    }
+    let mut expected = BTreeMap::<&str, BTreeSet<String>>::new();
+    for binding in &result.scope_bindings {
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(Resource::ScannedBytes, binding.emitted.len())?;
+        ensure!(
+            expected
+                .entry(&binding.program_id)
+                .or_default()
+                .insert(binding.emitted.to_ascii_uppercase()),
+            "duplicate emitted scope binding {}",
+            binding.emitted
+        );
+    }
+    for artifact in result.artifacts() {
+        let Provenance::Generated {
+            source_id: Some(program),
+            ..
+        } = &artifact.provenance
+        else {
+            continue;
+        };
+        let Some(names) = expected.get_mut(program.as_str()) else {
+            continue;
+        };
+        let mut control = false;
+        for row in
+            model_normalize_ngspice::source_statements(&artifact.bytes, RootKind::Include, budget)?
+        {
+            let text = std::str::from_utf8(&row.text)?;
+            let mut fields = text.split_ascii_whitespace();
+            let Some(first) = fields.next() else { continue };
+            if first.eq_ignore_ascii_case(".control") {
+                control = true;
+            } else if first.eq_ignore_ascii_case(".endc") {
+                control = false;
+            } else if !control && first.eq_ignore_ascii_case(".subckt") {
+                let name = fields.next().context("missing emitted subcircuit name")?;
+                names.remove(&name.to_ascii_uppercase());
+            }
+        }
+    }
+    for (program, names) in expected {
+        ensure!(
+            names.is_empty(),
+            "missing emitted definitions {names:?} in source program {program}"
+        );
+    }
+    Ok(())
+}
+
 fn validate_electrical_declarations(result: &PreparedBundle, budget: &WorkBudget) -> Result<()> {
+    validate_scope_bindings(result, budget)?;
     let artifact_names = result
         .artifacts()
         .map(|artifact| artifact.filename.as_str())

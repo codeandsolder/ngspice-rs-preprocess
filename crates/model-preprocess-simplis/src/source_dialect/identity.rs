@@ -39,13 +39,20 @@ impl ScopedStatement {
     }
 }
 
-/// Source declaration information needed to resolve SIMetrix output names.
+/// Source declaration information needed to resolve `SIMetrix` output names.
 /// This is lexical metadata, not a simulator occurrence or node index.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimetrixIdentity {
     /// Source-specific device type/name delimiter.
     pub separator: Option<char>,
+    /// Exact containing definition content identity, absent at the root.
+    pub definition_id: Option<String>,
+    /// Identity of the lexical parent of that definition, if nested.
+    pub owner_id: Option<String>,
+    /// Source program identity, supplied by the library/root admission stage.
+    /// A parsed library stores this externally to its own content digest.
+    pub program_id: Option<String>,
     /// For each enclosing definition, whether it is a schematic hierarchy.
     pub schematic_scopes: Vec<bool>,
     /// Explicit positional terminal names, if supplied on a subcircuit call.
@@ -77,6 +84,12 @@ impl DeviceIdentity {
                 "invalid schematic scope metadata for {}",
                 self.declared
             );
+            ensure!(
+                metadata.definition_id.is_some() == !self.scope.is_empty()
+                    && metadata.owner_id.is_some() == (self.scope.len() > 1),
+                "invalid lexical definition identity for {}",
+                self.declared
+            );
             if let Some(pins) = &metadata.pin_names {
                 ensure!(
                     self.declared
@@ -98,6 +111,16 @@ impl DeviceIdentity {
     pub fn charge_retention_metadata(&self, resource: Resource, budget: &WorkBudget) -> Result<()> {
         if let Some(metadata) = &self.simetrix {
             budget.charge(resource, metadata.schematic_scopes.len())?;
+            for id in [
+                &metadata.definition_id,
+                &metadata.owner_id,
+                &metadata.program_id,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                budget.charge(resource, id.len())?;
+            }
             if let Some(names) = &metadata.pin_names {
                 budget.charge(Resource::GeneratedNodes, names.len())?;
                 for name in names {
@@ -132,6 +155,8 @@ pub struct ResolvedDeviceSource {
 #[derive(Default)]
 struct Scope {
     schematic: bool,
+    start: usize,
+    end: usize,
     parent: Option<usize>,
     path: Vec<String>,
     displayed: BTreeMap<String, String>,
@@ -302,7 +327,7 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
     let mut assignments = Vec::with_capacity(statements.len());
     let mut identities = Vec::new();
     let mut opaque = OpaqueSource::default();
-    for line in statements {
+    for (line_index, line) in statements.iter().enumerate() {
         budget.charge(Resource::ScannedBytes, line.text.len())?;
         let scope = *stack.last().context("missing root identity scope")?;
         if opaque.consume(&line.text) {
@@ -324,6 +349,7 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     stack.push(scopes.len());
                     scopes.push(Scope {
                         parent: Some(scope),
+                        start: line_index,
                         path,
                         ..Scope::default()
                     });
@@ -337,6 +363,7 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     stack.len() > 1,
                     "unmatched .ends while resolving device identities"
                 );
+                scopes[scope].end = line_index + 1;
                 stack.pop();
             }
             _ if is_device(&line.text) => {
@@ -364,6 +391,9 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     simetrix: if line.context.language == SourceDialect::Simetrix {
                         Some(SimetrixIdentity {
                             separator: line.context.separator,
+                            definition_id: None,
+                            owner_id: None,
+                            program_id: None,
                             schematic_scopes: Vec::new(),
                             pin_names: explicit_pin_names(&line.text, budget)?,
                         })
@@ -506,10 +536,12 @@ pub fn resolve_device_identities(
     statements: &[ScopedStatement],
     budget: &WorkBudget,
 ) -> Result<ResolvedDeviceSource> {
-    let scan = collect(statements, budget)?;
+    let mut scan = collect(statements, budget)?;
+    let mut offsets = Vec::with_capacity(statements.len().saturating_add(1));
+    offsets.push(0);
     let mut output = String::new();
     let mut opaque = OpaqueSource::default();
-    for (line, (scope, identity)) in statements.iter().zip(scan.assignments) {
+    for (line, &(scope, identity)) in statements.iter().zip(&scan.assignments) {
         budget.charge(Resource::Statements, 1)?;
         budget.charge(Resource::ScannedBytes, line.text.len())?;
         let scope = &scan.scopes[scope];
@@ -531,6 +563,34 @@ pub fn resolve_device_identities(
         };
         budget.charge(Resource::EmittedBytes, rewritten.len().saturating_add(1))?;
         writeln!(output, "{rewritten}")?;
+        offsets.push(output.len());
+    }
+    let mut definition_ids = vec![None; scan.scopes.len()];
+    for (index, scope) in scan.scopes.iter().enumerate().skip(1) {
+        let bytes = &output.as_bytes()[offsets[scope.start]..offsets[scope.end]];
+        budget.charge(Resource::ScannedBytes, bytes.len())?;
+        definition_ids[index] = Some(crate::hierarchy::definition_scope_id(bytes));
+    }
+    for (scope, identity) in scan.assignments {
+        if let Some(index) = identity
+            && let Some(metadata) = &mut scan.identities[index].simetrix
+        {
+            for id in [
+                definition_ids[scope].as_ref(),
+                scan.scopes[scope]
+                    .parent
+                    .and_then(|parent| definition_ids[parent].as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                budget.charge(Resource::EmittedBytes, id.len())?;
+            }
+            metadata.definition_id = definition_ids[scope].clone();
+            metadata.owner_id = scan.scopes[scope]
+                .parent
+                .and_then(|parent| definition_ids[parent].clone());
+        }
     }
     Ok(ResolvedDeviceSource {
         text: output,
