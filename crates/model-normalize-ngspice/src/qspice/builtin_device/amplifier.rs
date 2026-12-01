@@ -266,16 +266,27 @@ pub struct AmplifierNoise {
     pub common_current: f64,
 }
 
-/// Numeric source contract for MULTGMAMP, not an electrical model.
-///
-/// The shared material law operates on the signed command after rail-relative
-/// input shaping, duplicate-input selection, offsets, gain polarity,
-/// output limiting and optional multiplication.
+/// Material for a complementary rail-powered driver stage. Its command
+/// voltage is already oriented and limited by the source-specific control
+/// law. Both amplifier families use the same physical stage representation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MultGmSettings {
-    /// Signed transconductance (negative reverses command polarity before
-    /// output clamps and multiplication).
+pub struct AmplifierStage {
+    /// Positive transconductance magnitude.
     pub transconductance: f64,
+    /// Source and sink compliance voltages, in that order.
+    pub compliance: [f64; 2],
+    /// Source and sink current limits, in that order.
+    pub limits: [Option<AmplifierCurrentLimit>; 2],
+    /// Actual half-width of complementary crossover, in amperes.
+    pub crossover: f64,
+    /// Passive conductance to each supply, excluding configured gmin.
+    pub passive_shunt: f64,
+}
+
+/// Common control settings, with the input offset already normalized to
+/// the sign of the noninverting-minus-inverting differential.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmplifierControl {
     /// Offset added to the selected differential input before gain polarity.
     pub input_offset: f64,
     /// Offset added to the multiplier differential only when both ports exist.
@@ -290,18 +301,25 @@ pub struct MultGmSettings {
     pub output_low: Option<f64>,
     /// Optional upper output-command clamp measured from VSS.
     pub output_high: Option<f64>,
-    /// Source and sink compliance voltages, in that order.
-    pub compliance: [f64; 2],
-    /// Source and sink current limits, in that order.
-    pub limits: [Option<AmplifierCurrentLimit>; 2],
-    /// Actual half-width of complementary crossover, in amperes.
-    pub crossover: f64,
-    /// Additional conductance from output to each supply, excluding gmin.
-    pub passive_shunt: f64,
     /// Explicit threshold offset, or None for supply midpoint.
     pub threshold: Option<f64>,
     /// Minimum operating supply span.
     pub minimum_supply: f64,
+}
+
+/// Numeric source contract for MULTGMAMP, not an electrical model.
+///
+/// Apply input shaping and selection, add the input offset, apply gain
+/// polarity, clamp the output-relative command, and then apply the optional
+/// multiplier before evaluating the shared driver stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MultGmSettings {
+    /// Single physical complementary driver stage.
+    pub drive: AmplifierStage,
+    /// Negative GM reverses the input command before output clamps.
+    pub polarity: f64,
+    /// Source-specific controls and optional initial command.
+    pub control: AmplifierControl,
     /// Input capacitance and optional internally buffered bandwidth network.
     pub input_network: AmplifierInputNetwork,
     /// Output capacitances to positive and negative rails, respectively.
@@ -313,14 +331,17 @@ pub struct MultGmSettings {
 /// supplied by this source adapter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RrOpAmpSettings {
-    /// Input-stage transconductance in siemens.
-    pub input_transconductance: f64,
-    /// Input-stage shunt conductance before adding configured leakage.
-    pub input_conductance: f64,
-    /// Output-stage transconductance in siemens.
-    pub output_transconductance: f64,
-    /// Passive output conductance to each rail, before configured leakage.
-    pub passive_shunt: f64,
+    /// First physical stage, driven by the negative oriented differential
+    /// command after optional multiplication. Its output is the internal
+    /// Miller node, not an ideal unlimited gain voltage.
+    pub input_stage: AmplifierStage,
+    /// Second physical stage, driven by supply midpoint minus Miller node,
+    /// subject to source output clamps. UVLO gates this stage only;
+    /// enable gates both physical stages.
+    pub output_stage: AmplifierStage,
+    /// Source controls. Explicit IC overrides the two commands with +IC
+    /// for the first stage and -IC for the second at initialization.
+    pub control: AmplifierControl,
     /// Miller capacitance between the two stage nodes.
     pub miller_capacitance: f64,
     /// Time constant of the additional phase compensation network.
@@ -401,6 +422,50 @@ impl Values<'_> {
         })
     }
 
+    fn control(&self, offset_sign: f64) -> Result<AmplifierControl> {
+        use AmplifierParameter as P;
+        let output_low = self.optional(P::OutputLow);
+        let output_high = self.optional(P::OutputHigh);
+        ensure!(
+            output_low.is_none_or(|value| value >= 0.),
+            "VOUTMIN must be nonnegative"
+        );
+        ensure!(
+            output_high.is_none_or(|value| value > 0.),
+            "VOUTMAX must be positive"
+        );
+        Ok(AmplifierControl {
+            input_offset: offset_sign * self.get(P::InputOffset, 0.),
+            multiply_offset: self.get(P::MultiplyOffset, 0.),
+            initial: self.optional(P::Initial),
+            input_low: self.input_limit(P::InputLow, P::InputLowKnee),
+            input_high: self.input_limit(P::InputHigh, P::InputHighKnee),
+            output_low,
+            output_high,
+            threshold: self.optional(P::Threshold),
+            minimum_supply: self.get(P::Undervoltage, 0.).max(0.),
+        })
+    }
+
+    fn output_stage(
+        &self,
+        magnitude: f64,
+        default_compliance: f64,
+        passive_shunt: f64,
+    ) -> Result<AmplifierStage> {
+        use AmplifierParameter as P;
+        let source = self.nonzero(P::SourceCompliance, default_compliance).abs();
+        let sink = self.nonzero(P::SinkCompliance, source).abs();
+        let limits = self.current_limits(magnitude);
+        AmplifierStage::new(
+            magnitude,
+            [source, sink],
+            limits,
+            self.nonzero(P::Crossover, 0.002).abs(),
+            passive_shunt,
+        )
+    }
+
     fn current_limits(&self, magnitude: f64) -> [Option<AmplifierCurrentLimit>; 2] {
         use AmplifierParameter as P;
         let source = self.optional(P::SourceLimit).map(f64::abs);
@@ -453,7 +518,7 @@ impl BoundAmplifier<'_> {
     /// Normalize measured noise settings without assigning solver noise stamps.
     /// Nonpositive amplitudes disable the corresponding noise source;
     /// signed corner parameters are preserved for frequency-domain diagnostics.
-    #[must_use]
+    #[must_use = "the coefficients describe the bound noise sources"]
     pub fn noise(&self) -> AmplifierNoise {
         use AmplifierParameter as P;
         let values = Values(&self.parameters);
@@ -521,11 +586,28 @@ impl BoundAmplifier<'_> {
         } else {
             None
         };
-        Ok(RrOpAmpSettings {
+        let output_stage = values.output_stage(output_transconductance, 0.25, passive_shunt)?;
+        let slew_limit = values
+            .optional(P::SlewRate)
+            .filter(|value| *value > 0.)
+            .map(|slew| {
+                let maximum = (miller_capacitance * slew) / (zx * output_transconductance);
+                AmplifierCurrentLimit {
+                    maximum,
+                    knee: (input_transconductance * 0.1).min(maximum),
+                }
+            });
+        let input_stage = AmplifierStage::new(
             input_transconductance,
-            input_conductance,
-            output_transconductance,
-            passive_shunt,
+            output_stage.compliance.map(|volts| volts * 0.25),
+            [slew_limit; 2],
+            0.002,
+            input_conductance * 0.5,
+        )?;
+        Ok(RrOpAmpSettings {
+            input_stage,
+            output_stage,
+            control: values.control(-1.)?,
             miller_capacitance,
             phase_time,
             input_network: values.input_network()?,
@@ -554,49 +636,12 @@ impl BoundAmplifier<'_> {
             gm != 0. && gm.is_finite(),
             "MULTGMAMP requires nonzero finite GM"
         );
-        ensure!(
-            values
-                .optional(P::OutputLow)
-                .is_none_or(|value| value >= 0.),
-            "VOUTMIN must be nonnegative"
-        );
-        ensure!(
-            values
-                .optional(P::OutputHigh)
-                .is_none_or(|value| value > 0.),
-            "VOUTMAX must be positive"
-        );
-        let magnitude = gm.abs();
-        let limits = values.current_limits(magnitude);
-        // Current limiting narrows the crossover before branch evaluation.
-        // If a hard limit is selected, the crossover disappears entirely.
-        let crossover = limits.iter().flatten().fold(
-            magnitude * (0.5 * values.nonzero(P::Crossover, 0.002).abs()),
-            |width, limit| width.min(0.01 * limit.knee),
-        );
-        let source_compliance = values.nonzero(P::SourceCompliance, 0.5).abs();
-        let sink_compliance = values.nonzero(P::SinkCompliance, source_compliance).abs();
         let rout = values.get(P::OutputResistance, 0.);
         let passive_shunt = if rout == 0. { 0. } else { 0.5 / rout };
-        ensure!(
-            crossover.is_finite() && passive_shunt.is_finite(),
-            "unrepresentable amplifier output material"
-        );
         Ok(MultGmSettings {
-            transconductance: gm,
-            input_offset: values.get(P::InputOffset, 0.),
-            multiply_offset: values.get(P::MultiplyOffset, 0.),
-            initial: values.optional(P::Initial),
-            input_low: values.input_limit(P::InputLow, P::InputLowKnee),
-            input_high: values.input_limit(P::InputHigh, P::InputHighKnee),
-            output_low: values.optional(P::OutputLow),
-            output_high: values.optional(P::OutputHigh),
-            compliance: [source_compliance, sink_compliance],
-            limits,
-            crossover,
-            passive_shunt,
-            threshold: values.optional(P::Threshold),
-            minimum_supply: values.get(P::Undervoltage, 0.).max(0.),
+            drive: values.output_stage(gm.abs(), 0.5, passive_shunt)?,
+            polarity: gm.signum(),
+            control: values.control(1.)?,
             input_network: values.input_network()?,
             output_capacitance: [
                 values.get(P::CapPositive, 0.).max(0.),
@@ -606,8 +651,46 @@ impl BoundAmplifier<'_> {
     }
 }
 
-impl MultGmSettings {
-    /// Resolve per-rail leakage from configured gmin plus explicit ROUT.
+impl AmplifierStage {
+    fn new(
+        transconductance: f64,
+        compliance: [f64; 2],
+        limits: [Option<AmplifierCurrentLimit>; 2],
+        crossover_volts: f64,
+        passive_shunt: f64,
+    ) -> Result<Self> {
+        // Current limiting narrows the crossover before branch evaluation.
+        // If a hard limit is selected, the crossover disappears entirely.
+        let crossover = limits.iter().flatten().fold(
+            transconductance * (0.5 * crossover_volts),
+            |width, limit| width.min(0.01 * limit.knee),
+        );
+        ensure!(
+            transconductance.is_finite()
+                && transconductance > 0.
+                && compliance.iter().all(|v| v.is_finite() && *v > 0.)
+                && limits
+                    .iter()
+                    .flatten()
+                    .all(|limit| limit.maximum.is_finite()
+                        && limit.maximum >= 0.
+                        && limit.knee.is_finite()
+                        && limit.knee >= 0.
+                        && limit.knee <= limit.maximum)
+                && crossover.is_finite()
+                && passive_shunt.is_finite(),
+            "unrepresentable amplifier stage material"
+        );
+        Ok(Self {
+            transconductance,
+            compliance,
+            limits,
+            crossover,
+            passive_shunt,
+        })
+    }
+
+    /// Resolve per-rail leakage from configured gmin and passive shunt.
     /// # Errors
     /// Nonfinite or negative gmin or unrepresentable resulting conductance.
     pub fn leakage(self, gmin: f64) -> Result<f64> {

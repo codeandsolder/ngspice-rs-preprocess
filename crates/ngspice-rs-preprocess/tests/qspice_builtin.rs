@@ -1,5 +1,5 @@
 //! Source-only specialized built-in grammar, not electrical qualification.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
     linked_source::{RootKind, SourceDialect, SourceLinker},
     qspice::{
@@ -1059,28 +1059,29 @@ fn amplifier_material_binds_independent_occurrences_and_aliases() -> Result<()> 
                 .all(|port| *port == BuiltinPort::Unassigned)
         );
         let settings = bound.multgm_settings()?;
-        near(settings.transconductance, gm);
-        near(settings.crossover, cross);
-        near(settings.compliance[0], 0.2);
-        near(settings.compliance[1], 0.2);
-        for branch in settings.limits {
+        near(settings.drive.transconductance * settings.polarity, gm);
+        near(settings.drive.crossover, cross);
+        near(settings.drive.compliance[0], 0.2);
+        near(settings.drive.compliance[1], 0.2);
+        for branch in settings.drive.limits {
             let branch = branch.context("missing measured current limit")?;
             near(branch.maximum, limit.abs());
             near(branch.knee, knee);
         }
         let low = settings
+            .control
             .input_low
             .context("missing explicit zero input limit")?;
         assert_eq!(low.offset, 0.);
         near(low.knee, 0.2);
-        assert!(settings.input_high.is_none());
-        assert_eq!(settings.output_low, Some(0.));
-        assert_eq!(settings.initial, Some(0.25));
-        assert_eq!(settings.threshold, None);
-        near(settings.input_offset, 0.01);
-        near(settings.multiply_offset, -0.02);
-        near(settings.leakage(1e-8)?, -0.005 + 1e-11);
-        assert!(settings.leakage(-1.).is_err());
+        assert!(settings.control.input_high.is_none());
+        assert_eq!(settings.control.output_low, Some(0.));
+        assert_eq!(settings.control.initial, Some(0.25));
+        assert_eq!(settings.control.threshold, None);
+        near(settings.control.input_offset, 0.01);
+        near(settings.control.multiply_offset, -0.02);
+        near(settings.drive.leakage(1e-8)?, -0.005 + 1e-11);
+        assert!(settings.drive.leakage(-1.).is_err());
         near(bound.parameters[&P::Bandwidth], 10_000.);
         near(bound.parameters[&P::CapInputCommon], 2e-12);
         near(bound.parameters[&P::CapInputDifferential], 3e-12);
@@ -1132,14 +1133,14 @@ fn amplifier_measured_defaults_keep_absent_and_explicit_zero_distinct() -> Resul
             &budget,
         )?;
         let settings = bound.multgm_settings()?;
-        assert_eq!(settings.compliance, compliance);
-        near(settings.crossover, cross);
-        assert!(settings.limits[0].is_none());
-        assert_eq!(settings.limits[1].is_some(), sink_limited);
+        assert_eq!(settings.drive.compliance, compliance);
+        near(settings.drive.crossover, cross);
+        assert!(settings.drive.limits[0].is_none());
+        assert_eq!(settings.drive.limits[1].is_some(), sink_limited);
         assert_eq!(bound.layout.multiply_positive, &BuiltinPort::Unassigned);
         assert_eq!(bound.layout.multiply_negative, &BuiltinPort::Unassigned);
-        assert!(settings.input_low.is_none());
-        assert!(settings.input_high.is_none());
+        assert!(settings.control.input_low.is_none());
+        assert!(settings.control.input_high.is_none());
     }
     fs::write(
         &root,
@@ -1241,12 +1242,13 @@ fn amplifier_explicit_zero_limits_distinguish_disabled_and_unlimited_branches() 
         let settings = bound.multgm_settings()?;
         assert_eq!(
             settings
+                .drive
                 .limits
                 .map(|limit| limit.map(|limit| limit.maximum)),
             expected
         );
         if expected.contains(&Some(0.)) {
-            assert_eq!(settings.crossover, 0.);
+            assert_eq!(settings.drive.crossover, 0.);
         }
     }
     Ok(())
@@ -1458,17 +1460,17 @@ fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()>
         )?;
         let settings = bound.rropamp_settings()?;
         near(settings.miller_capacitance, miller);
-        near(settings.passive_shunt, 0.5 / rout);
+        near(settings.output_stage.passive_shunt, 0.5 / rout);
         let gl = 1. / load + 1. / rout;
         let gm2 = 1. / zx - gl;
-        near(settings.output_transconductance, gm2);
+        near(settings.output_stage.transconductance, gm2);
         near(
-            settings.input_transconductance,
+            settings.input_stage.transconductance,
             std::f64::consts::TAU * bandwidth * miller / (zx * gm2),
         );
         near(
-            settings.input_conductance,
-            settings.input_transconductance * gm2 / (avol * gl),
+            settings.input_stage.passive_shunt * 2.,
+            settings.input_stage.transconductance * gm2 / (avol * gl),
         );
         near(settings.output_capacitance[0], 0.);
         near(settings.output_capacitance[1], 0.01 * miller);
@@ -1549,6 +1551,76 @@ fn amplifier_noise_amplitudes_and_signed_corners_bind_per_occurrence() -> Result
             assert_eq!(noise.current_corner, -1000.);
             near(noise.common_current, 2e-12);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn rropamp_slew_and_output_limits_share_the_complementary_driver_material() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    fs::write(
+        &root,
+        "\u{feff}.subckt amp dd ss out inn inp sr=10k\nÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP AVOL=1000 GBW=100k RLOAD=1k ROUT=10k SLEW={sr} VDSAT1=.2 VDSAT2=.8 VCROSS=.1 ISRC=.001 ISNK=.0005 ISRCKNEE=.02 ISNKKNEE=.03 VOS1=.001 VOS2=.1 IC=.25 UVLO=6 REF=1.5 VOUTMAX=4 VOUTMIN=1\n.ends amp\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected amplifier");
+    };
+    let recipe = device.amplifier_recipe(&budget)?;
+    for slew in [1000., 10_000., 100_000., 0., -1000.] {
+        let bound = recipe.resolve(
+            &mut |name: &str| {
+                ensure!(name == "sr", "unexpected parameter {name}");
+                Ok(slew)
+            },
+            &budget,
+        )?;
+        let settings = bound.rropamp_settings()?;
+        let first = settings.input_stage;
+        let second = settings.output_stage;
+        near(first.compliance[0], 0.05);
+        near(first.compliance[1], 0.2);
+        near(second.compliance[0], 0.2);
+        near(second.compliance[1], 0.8);
+        let gm1 = std::f64::consts::TAU * 1e-7 / (100. * 0.0089);
+        near(first.transconductance, gm1);
+        near(second.transconductance, 0.0089);
+        near(
+            first.leakage(1e-8)?,
+            gm1 * 0.0089 / (1000. * 0.0011) * 0.5 + 1e-11,
+        );
+        near(second.leakage(1e-8)?, 0.00005 + 1e-11);
+        if slew > 0. {
+            let maximum = 1e-12 * slew / (100. * 0.0089);
+            let knee = maximum.min(gm1 * 0.1);
+            for limit in first.limits {
+                let limit = limit.context("missing slew current limit")?;
+                near(limit.maximum, maximum);
+                near(limit.knee, knee);
+            }
+            near(first.crossover, (gm1 * 0.001).min(0.01 * knee));
+        } else {
+            assert_eq!(first.limits, [None, None]);
+            near(first.crossover, gm1 * 0.001);
+        }
+        let source = second.limits[0].context("missing output source limit")?;
+        let sink = second.limits[1].context("missing output sink limit")?;
+        near(source.maximum, 0.001);
+        near(sink.maximum, 0.0005);
+        near(source.knee, 0.0089 * 0.02);
+        near(sink.knee, 0.0089 * 0.03);
+        near(second.crossover, 0.01 * source.knee);
+        let control = settings.control;
+        near(control.input_offset, -0.001);
+        near(control.multiply_offset, 0.1);
+        assert_eq!(control.initial, Some(0.25));
+        assert_eq!(control.threshold, Some(1.5));
+        assert_eq!(control.minimum_supply, 6.);
+        assert_eq!(control.output_low, Some(1.));
+        assert_eq!(control.output_high, Some(4.));
     }
     Ok(())
 }
