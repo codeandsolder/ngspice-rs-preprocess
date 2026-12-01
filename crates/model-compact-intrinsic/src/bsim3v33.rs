@@ -174,6 +174,7 @@ pub struct PreparedInstance<P = f64, J = crate::PreparedMosJunction> {
 }
 
 /// Independent source coordinate of a prepared physical parameter germ.
+///
 /// The slots are the canonical model/instance catalogue identities; aliases
 /// therefore select exactly the same derivative. Temperature is in kelvin.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -278,7 +279,7 @@ impl<P: Scalar, J> PreparedInstance<P, J> {
     }
 
     /// Absolute nominal model temperature in kelvin.
-    #[must_use]
+    #[must_use = "nominal temperature identifies the prepared model reference"]
     pub fn nominal_temperature_k(&self) -> P {
         self.temperature.tnom
     }

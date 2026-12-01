@@ -102,8 +102,9 @@ pub trait Scalar:
     }
 }
 
-/// Lift immutable prepared coefficients into the evaluation scalar. Ordinary
-/// time germs use constant f64 coefficients; parameter germs carry their
+/// Lift immutable prepared coefficients into the evaluation scalar.
+///
+/// Ordinary time germs use constant f64 coefficients; parameter germs carry their
 /// seeded coefficients without constructing a second constitutive law.
 pub trait Lift<P: Scalar>: Scalar {
     fn lift(value: P) -> Self;
@@ -133,7 +134,7 @@ impl<S: Scalar> Lift<f64> for S {
     }
 }
 
-impl<const CAPACITY: usize> Lift<Polynomial<CAPACITY>> for Polynomial<CAPACITY> {
+impl<const CAPACITY: usize> Lift<Self> for Polynomial<CAPACITY> {
     fn lift(value: Self) -> Self {
         value
     }

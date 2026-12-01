@@ -59,7 +59,7 @@ pub struct Bias<S = f64> {
 /// They are carried out of the DC evaluation rather than recomputed so the
 /// charge model sees exactly the values (and rounding) C's single pass used.
 /// Derivatives are with respect to the polarity-scaled device bias.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CvIntermediates<S = f64> {
     /// Thermal voltage (C `model->BSIM3vtm`).
     pub vtm: S,
@@ -117,7 +117,7 @@ pub struct CvIntermediates<S = f64> {
 ///
 /// Currents are the C instance values (`here->BSIM3cd`, `cbs`, ...) before the
 /// multiplicity multiplier, which `*ask.c` applies separately.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DcEvaluation<S = f64> {
     /// Drain current (C `here->BSIM3cd`).
     pub ids: S,

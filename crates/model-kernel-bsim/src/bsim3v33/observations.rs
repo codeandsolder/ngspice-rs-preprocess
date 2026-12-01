@@ -4,7 +4,7 @@ use model_compact_intrinsic::bsim3v33::{Bias, Point as NativePoint};
 use model_kernel_api::taylor::arithmetic::Scalar;
 
 /// Physical D/G/S/B values, including polarity and multiplicity.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntrinsicTerminals<S = f64> {
     pub voltage: [S; 4],
     pub current: [S; 4],
@@ -13,7 +13,7 @@ pub struct IntrinsicTerminals<S = f64> {
 }
 
 /// The internal NQS equation is not an electrical terminal.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeficitObservation<S = f64> {
     pub coordinate: S,
     pub residual: S,
@@ -37,7 +37,7 @@ pub struct Bsim3Observations<S = f64> {
 
 /// Immutable occurrence geometry; dimensions in metres, areas in m² and
 /// conductances in siemens including multiplicity.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OccurrenceGeometry<S = f64> {
     pub drawn_length: S,
     pub drawn_width: S,
@@ -116,7 +116,7 @@ operating_asks! {
 impl<S: Scalar> Bsim3Observations<S> {
     /// Original source-referenced, polarity-normalized voltage coordinates,
     /// distinct from the mode-selected coordinates in the transport sample.
-    #[must_use]
+    #[must_use = "the returned bias has the native polarity convention"]
     pub fn normalized_bias(&self) -> Bias<S> {
         let [drain, gate, source, bulk] = self.intrinsic.voltage;
         let sign = f64::from(self.polarity);
@@ -132,7 +132,7 @@ impl<S: Scalar> Bsim3Observations<S> {
     /// Intrinsic capacitance asks are equilibrium partials, not the augmented
     /// F/Q matrix. Source columns use the corrected physical body derivative
     /// rather than the upstream erroneous readback. Missing storage is absent.
-    #[must_use]
+    #[must_use = "the returned observation may be unavailable"]
     pub fn ask(&self, ask: OperatingAsk) -> Option<S> {
         use OperatingAsk as A;
         let d = &self.native.dc;

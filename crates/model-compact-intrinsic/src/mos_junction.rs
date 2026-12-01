@@ -795,7 +795,7 @@ impl<P: Scalar> MosJunctionSaturation<P> {
                 if extent.value() == 0.
                     && perimeter.value() == 0.
                     && !(extent.is_zero() && perimeter.is_zero())
-                    && value.value() != total.value() =>
+                    && value.value().partial_cmp(&total.value()) != Some(Ordering::Equal) =>
             {
                 return Err(ModelError::InvalidPhysicalParameter(
                     "MOS zero-geometry saturation discontinuity",
