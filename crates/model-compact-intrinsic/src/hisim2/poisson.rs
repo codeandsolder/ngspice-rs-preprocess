@@ -5,6 +5,7 @@ use super::{HiSim2Electrostatics, HiSim2Temperature, instance::positive};
 use crate::{ModelError, differential::Jet};
 
 mod drop;
+pub(super) use drop::bulk_delta;
 
 pub(super) const POLYNOMIAL_LIMIT: f64 = 5.;
 pub(super) const WEAK_ZONE_LIMIT: f64 = 3.;
@@ -119,6 +120,14 @@ pub(super) fn bulk_component(chi: f64) -> (f64, f64) {
     } else {
         let bulk = (chi - 1.).sqrt();
         (bulk, 0.5 / bulk)
+    }
+}
+
+pub(super) fn bulk_jet<const N: usize>(chi: Jet<f64, N>) -> Jet<f64, N> {
+    let (value, slope) = bulk_component(chi.value);
+    Jet {
+        value,
+        gradient: chi.gradient.map(|d| d * slope),
     }
 }
 

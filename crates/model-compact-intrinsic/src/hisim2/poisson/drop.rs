@@ -53,6 +53,27 @@ fn exponential_delta<const N: usize>(base: D<N>, end: D<N>, log_ratio: D<N>) -> 
     }
 }
 
+pub(in crate::hisim2) fn bulk_delta<const N: usize>(
+    chi: D<N>,
+    delta: D<N>,
+    bulk0: D<N>,
+    bulk1: D<N>,
+) -> D<N> {
+    if chi.value >= POLYNOMIAL_LIMIT {
+        delta / (bulk0 + bulk1)
+    } else if delta.value < POLYNOMIAL_LIMIT - chi.value {
+        polynomial_delta(BULK_POLYNOMIAL, chi, delta)
+    } else {
+        let left = D::constant(POLYNOMIAL_LIMIT) - chi;
+        let right = delta - left;
+        let low_bulk = POLYNOMIAL_LIMIT * polynomial(DEPLETION, POLYNOMIAL_LIMIT).0;
+        let high_bulk = (POLYNOMIAL_LIMIT - 1.).sqrt();
+        polynomial_delta(BULK_POLYNOMIAL, chi, left)
+            + (high_bulk - low_bulk)
+            + right / (bulk1 + high_bulk)
+    }
+}
+
 fn component_deltas<const N: usize>(
     chi: D<N>,
     delta: D<N>,
@@ -63,13 +84,13 @@ fn component_deltas<const N: usize>(
 ) -> [D<N>; 2] {
     let [bulk0, inv0] = source;
     let [bulk1, inv1] = end;
+    let bulk = bulk_delta(chi, delta, bulk0, bulk1);
     if chi.value >= POLYNOMIAL_LIMIT {
         [
-            delta / (bulk0 + bulk1),
+            bulk,
             exponential_delta(inv0, inv1, high_log_ratio(chi, delta, drain)),
         ]
     } else if delta.value < POLYNOMIAL_LIMIT - chi.value {
-        let bulk = polynomial_delta(BULK_POLYNOMIAL, chi, delta);
         let inversion = polynomial_delta(INVERSION_POLYNOMIAL, chi, delta)
             * ((log_carrier - drain) * 0.5).exp()
             + inv0 * (-drain * 0.5).exp_m1();
@@ -79,11 +100,6 @@ fn component_deltas<const N: usize>(
         // small difference between the two native coefficient representations.
         let left = D::constant(POLYNOMIAL_LIMIT) - chi;
         let right = delta - left;
-        let low_bulk = POLYNOMIAL_LIMIT * polynomial(DEPLETION, POLYNOMIAL_LIMIT).0;
-        let high_bulk = (POLYNOMIAL_LIMIT - 1.).sqrt();
-        let bulk = polynomial_delta(BULK_POLYNOMIAL, chi, left)
-            + (high_bulk - low_bulk)
-            + right / (bulk1 + high_bulk);
         let low_inv = POLYNOMIAL_LIMIT.powi(3) * polynomial(INVERSION, POLYNOMIAL_LIMIT).0;
         let high_inv = POLYNOMIAL_LIMIT.exp_m1().sqrt();
         let carrier = ((log_carrier - drain) * 0.5).exp();

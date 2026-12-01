@@ -187,3 +187,17 @@ Series fixtures additionally retain the five integrated intrinsic charges:
 Qb, Qi, Qd, Qi-Qd, and -Qb-Qi, observed immediately after native
 metallurgical-area integration (before any overlap or NQS adjustment).
 The signed values precede multiplicity and polarity conversion.
+
+Impact fixtures observe the native state directly after the IBPC block.
+Each row begins with the first 11 series-state fields, followed by
+no-inversion flag, surface zone, internal VBS/VDS/VGS, symmetry voltage
+and drain derivative, effective gate, source/symmetric source potentials,
+channel-end difference, threshold reduction, total channel current,
+mobility, conductive length, saturation potential, ionization voltage,
+substrate current, induced body shift, additional channel current,
+source/drain square moments, source/drain root moments, source/drain
+cube moments, bulk coefficient, inverse thermal voltage and effective width.
+The IBPC moment precision fixture separately contains dimensionless source
+chi, drop, direct high-precision moment-ratio difference and its two
+coordinate derivatives. Direct subtraction at 180 decimal digits provides
+independent reference values, including drops below binary64 resolution.

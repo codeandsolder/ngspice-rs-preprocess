@@ -5,7 +5,7 @@ use super::{
     HiSim2CoordinateDifferential, HiSim2Electrostatics, HiSim2EnhancementPoint, HiSim2SurfaceZone,
     HiSim2Temperature,
     electrostatic::jet,
-    poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_component, charge_jets},
+    poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_delta, bulk_jet, charge_jets},
 };
 use crate::{ModelError, differential::Jet};
 
@@ -74,13 +74,13 @@ pub struct HiSim2ChannelCharge {
 }
 
 #[derive(Clone, Copy)]
-struct BulkMoments {
-    square: D,
-    root: D,
-    cube: D,
+struct BulkMoments<const N: usize> {
+    square: Jet<f64, N>,
+    root: Jet<f64, N>,
+    cube: Jet<f64, N>,
 }
 
-fn bulk_moments(chi: D, bulk: D) -> BulkMoments {
+fn bulk_moments<const N: usize>(chi: Jet<f64, N>, bulk: Jet<f64, N>) -> BulkMoments<N> {
     if chi.value < POLYNOMIAL_LIMIT {
         BulkMoments {
             square: bulk * bulk + CHARGE_FLOOR,
@@ -94,6 +94,33 @@ fn bulk_moments(chi: D, bulk: D) -> BulkMoments {
             cube: (chi - 1.) * bulk,
         }
     }
+}
+
+// Difference of the native cube/square - root/(2*square) moment ratios.
+pub(super) fn bulk_moment_ratio_delta<const N: usize>(
+    chi: Jet<f64, N>,
+    delta: Jet<f64, N>,
+) -> Jet<f64, N> {
+    let end = chi + delta;
+    let bulk0 = bulk_jet(chi);
+    let bulk1 = bulk_jet(end);
+    let difference = bulk_delta(chi, delta, bulk0, bulk1);
+    if chi.value >= POLYNOMIAL_LIMIT {
+        return difference * (Jet::constant(0.5) / (bulk0 * bulk1) + 1.);
+    }
+    let low = bulk_moments(chi, bulk0);
+    let high = bulk_moments(end, bulk1);
+    let floor_difference = if end.value < POLYNOMIAL_LIMIT {
+        0.
+    } else {
+        -CHARGE_FLOOR
+    };
+    let square_delta = difference * (bulk0 + bulk1) + floor_difference;
+    let cube_delta =
+        difference * (bulk0 * bulk0 + bulk0 * bulk1 + bulk1 * bulk1) + floor_difference;
+    let root_delta = difference + floor_difference;
+    (cube_delta - root_delta * 0.5 - (low.cube - low.root * 0.5) / low.square * square_delta)
+        / high.square
 }
 
 pub(super) fn eighth_root_plus_one<const N: usize>(x: Jet<f64, N>) -> [Jet<f64, N>; 4] {
@@ -128,7 +155,7 @@ struct IntegralState {
     source: D,
     difference: D,
     chi: D,
-    source_moments: BulkMoments,
+    source_moments: BulkMoments<5>,
     source_bulk: D,
     source_inversion: D,
     zone: HiSim2SurfaceZone,
@@ -193,11 +220,7 @@ impl HiSim2ChannelCharge {
             ];
         }
         let drain_chi = state.chi + state.difference / vt;
-        let (bulk, slope) = bulk_component(drain_chi.value);
-        let drain_bulk = D {
-            value: bulk,
-            gradient: drain_chi.gradient.map(|d| d * slope),
-        };
+        let drain_bulk = bulk_jet(drain_chi);
         let drain_moments = bulk_moments(drain_chi, drain_bulk);
         let f11 = state.source * f10 + drain_moments.cube * (2. * vt / 3.) - f30;
         let qbnm = ((state.gate + vt) * f10 - f11) * state.capacitance
@@ -333,4 +356,36 @@ pub(super) fn charge_coordinates(
         jet(electrostatics.source),
         jet(electrostatics.difference),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn impact_moment_difference_precision() {
+        let mut max_error = 0_f64;
+        let mut count = 0;
+        for row in include_str!("../../tests/fixtures/hisim2/impact_moment_precision.txt").lines() {
+            let values: Vec<f64> = row.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            let chi = Jet::<f64, 2>::coordinate(values[0], 0);
+            let delta = Jet::<f64, 2>::coordinate(values[1], 1);
+            let result = bulk_moment_ratio_delta(chi, delta);
+            for (a, &b) in [result.value, result.gradient[0], result.gradient[1]]
+                .into_iter()
+                .zip(&values[2..])
+            {
+                let error = (a - b).abs() / a.abs().max(b.abs()).max(1e-280);
+                max_error = max_error.max(error);
+                assert!(
+                    error <= 1e-10,
+                    "{a:e} != {b:e}, scaled error {error:e}: {row}"
+                );
+                count += 1;
+            }
+        }
+        println!(
+            "{count} independent precision moment comparisons, maximum scaled error {max_error:e}"
+        );
+    }
 }
