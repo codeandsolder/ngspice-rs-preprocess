@@ -103,7 +103,8 @@ pub struct ChargeEvaluation<S = f64> {
     pub(super) body_partials: [S; 3],
     /// Intrinsic mobile channel charge before folding in depletion.
     pub qinv: S,
-    pub(super) qinv_gradient: [S; 3],
+    /// Mobile-charge partials in mode-selected VGS, VDS, VBS coordinates.
+    pub qinv_gradient: [S; 3],
     pub(super) qsrc_gradient: [S; 3],
 }
 
@@ -234,6 +235,144 @@ struct CvPreamble<S = f64> {
     gradient: [S; 3],
 }
 
+#[derive(Clone, Copy)]
+struct OverlapModel<P> {
+    capmod: i32,
+    base: [P; 3],
+    edge: [P; 2],
+    ck: P,
+}
+
+fn assemble_charge<S: Scalar + Lift<P>, P: Scalar>(
+    channel: &ChannelCharge<S>,
+    bias: Bias<S>,
+    [drain, source]: [crate::MosJunctionPoint<S>; 2],
+    OverlapModel {
+        capmod,
+        base,
+        edge,
+        ck,
+    }: OverlapModel<P>,
+    guards: &mut GuardRecorder<'_>,
+) -> Result<ChargeEvaluation<S>> {
+    let vgs = bias.vgs;
+    let vgd = vgs - bias.vds;
+    let mut overlap = |voltage: S, base, extra, site| match capmod {
+        0 => (S::lift(base), voltage.scale_by(base)),
+        1 => abrupt_overlap(voltage, base, extra, ck, site, guards),
+        _ => overlap_cv(voltage, base, extra, ck),
+    };
+    let (cgdo, qgdo) = overlap(vgd, base[0], edge[0], 150);
+    let (cgso, qgso) = overlap(vgs, base[1], edge[1], 151);
+
+    let cgbo = S::lift(base[2]);
+
+    let (qbs, capbs) = (source.charge_c, source.capacitance_f);
+    let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
+
+    let result = ChargeEvaluation {
+        qgate: channel.qgate,
+        qbulk: channel.qbulk,
+        qdrn: channel.qdrn,
+        qsrc: channel.qsrc,
+        cggb: channel.cggb,
+        cgdb: channel.cgdb,
+        cgsb: channel.cgsb,
+        cdgb: channel.cdgb,
+        cddb: channel.cddb,
+        cdsb: channel.cdsb,
+        cbgb: channel.cbgb,
+        cbdb: channel.cbdb,
+        cbsb: channel.cbsb,
+        cgdo,
+        cgso,
+        cgbo,
+        qgdo,
+        qgso,
+        capbs,
+        capbd,
+        qbs,
+        qbd,
+        qinv: channel.qinv,
+        qinv_gradient: channel.qinv_gradient,
+        qsrc_gradient: channel.qsrc_gradient,
+        body_partials: channel.body_partials,
+    };
+    for (name, value) in [
+        ("qgate", result.qgate),
+        ("qbulk", result.qbulk),
+        ("qdrn", result.qdrn),
+        ("qsrc", result.qsrc),
+        ("qbs", result.qbs),
+        ("qbd", result.qbd),
+        ("capbs", result.capbs),
+        ("capbd", result.capbd),
+        ("cggb", result.cggb),
+        ("cgdb", result.cgdb),
+        ("cgsb", result.cgsb),
+        ("cdgb", result.cdgb),
+        ("cddb", result.cddb),
+        ("cdsb", result.cdsb),
+        ("cbgb", result.cbgb),
+        ("cbdb", result.cbdb),
+        ("cbsb", result.cbsb),
+        ("cgdo", result.cgdo),
+        ("cgso", result.cgso),
+        ("cgbo", result.cgbo),
+        ("qgdo", result.qgdo),
+        ("qgso", result.qgso),
+        ("qinv", result.qinv),
+        ("dqinv/dvg", result.qinv_gradient[0]),
+        ("dqinv/dvd", result.qinv_gradient[1]),
+        ("dqinv/dvb", result.qinv_gradient[2]),
+        ("dqsrc/dvg", result.qsrc_gradient[0]),
+        ("dqsrc/dvd", result.qsrc_gradient[1]),
+        ("dqsrc/dvb", result.qsrc_gradient[2]),
+    ] {
+        if !value.is_finite() {
+            return Err(Error::Numerical {
+                context: "BSIM3 charge evaluation (bsim3/b3ld.c)".into(),
+                message: format!("{name} is not finite"),
+            });
+        }
+    }
+    Ok(result)
+}
+
+pub fn evaluate_v31<S: Scalar>(
+    instance: &crate::bsim3v31::PreparedInstance,
+    dc: &DcEvaluation<S>,
+    bias: Bias<S>,
+    junctions: [crate::MosJunctionPoint<S>; 2],
+    guards: &mut GuardRecorder<'_>,
+) -> Result<ChargeEvaluation<S>> {
+    let capmod = instance.model.values.capmod.value;
+    if !(0..=2).contains(&capmod) {
+        return Err(Error::unsupported(
+            "unqualified BSIM3 v3.1 charge selector",
+            "b3v1ld.c",
+        ));
+    }
+    let adjusted = &instance.size.adjusted;
+    let [source, drain, bulk] = instance.overlaps;
+    let channel = earlier::v31(instance, dc, bias, capmod, guards);
+    assemble_charge(
+        &channel,
+        bias,
+        junctions,
+        OverlapModel {
+            capmod,
+            base: [drain, source, bulk],
+            edge: [
+                adjusted.geometry.weff_cv * adjusted.binned.cgdl,
+                adjusted.geometry.weff_cv * adjusted.binned.cgsl,
+            ],
+            ck: adjusted.binned.ckappa,
+        },
+        guards,
+    )
+}
+
 impl<P: Scalar, J> ChargeModel<'_, P, J> {
     /// Evaluate the charge model at `bias`, reusing the DC evaluation's
     /// intermediates.
@@ -249,8 +388,6 @@ impl<P: Scalar, J> ChargeModel<'_, P, J> {
     ) -> Result<ChargeEvaluation<S>> {
         let p = self.setup;
         let capmod = self.model.values.capmod.value;
-        let vgs = bias.vgs;
-        let vds = bias.vds;
         let channel = match capmod {
             0 => self.capmod_zero(dc, bias, guards),
             1 | 2 => self.capmod_one_two(dc, self.cv_preamble(&dc.cv, guards), capmod, guards),
@@ -262,92 +399,18 @@ impl<P: Scalar, J> ChargeModel<'_, P, J> {
                 ));
             }
         };
-        // Shared overlap and junction assembly, independently of intrinsic law.
-        let cgdo_param = p.cgdo;
-        let cgso_param = p.cgso;
-        let ck = p.binned.ckappa;
-        let vgd = vgs - vds;
-
-        let mut overlap = |voltage: S, base, extra, site| match capmod {
-            0 => (S::lift(base), voltage.scale_by(base)),
-            1 => abrupt_overlap(voltage, base, extra, ck, site, guards),
-            _ => overlap_cv(voltage, base, extra, ck),
-        };
-        let (cgdo, qgdo) = overlap(vgd, cgdo_param, p.weff_cv * p.binned.cgdl, 150);
-        let (cgso, qgso) = overlap(vgs, cgso_param, p.weff_cv * p.binned.cgsl, 151);
-
-        let cgbo = S::lift(p.derived.cgbo);
-
-        let (qbs, capbs) = (source.charge_c, source.capacitance_f);
-        let (qbd, capbd) = (drain.charge_c, drain.capacitance_f);
-
-        let result = ChargeEvaluation {
-            qgate: channel.qgate,
-            qbulk: channel.qbulk,
-            qdrn: channel.qdrn,
-            qsrc: channel.qsrc,
-            cggb: channel.cggb,
-            cgdb: channel.cgdb,
-            cgsb: channel.cgsb,
-            cdgb: channel.cdgb,
-            cddb: channel.cddb,
-            cdsb: channel.cdsb,
-            cbgb: channel.cbgb,
-            cbdb: channel.cbdb,
-            cbsb: channel.cbsb,
-            cgdo,
-            cgso,
-            cgbo,
-            qgdo,
-            qgso,
-            capbs,
-            capbd,
-            qbs,
-            qbd,
-            qinv: channel.qinv,
-            qinv_gradient: channel.qinv_gradient,
-            qsrc_gradient: channel.qsrc_gradient,
-            body_partials: channel.body_partials,
-        };
-        for (name, value) in [
-            ("qgate", result.qgate),
-            ("qbulk", result.qbulk),
-            ("qdrn", result.qdrn),
-            ("qsrc", result.qsrc),
-            ("qbs", result.qbs),
-            ("qbd", result.qbd),
-            ("capbs", result.capbs),
-            ("capbd", result.capbd),
-            ("cggb", result.cggb),
-            ("cgdb", result.cgdb),
-            ("cgsb", result.cgsb),
-            ("cdgb", result.cdgb),
-            ("cddb", result.cddb),
-            ("cdsb", result.cdsb),
-            ("cbgb", result.cbgb),
-            ("cbdb", result.cbdb),
-            ("cbsb", result.cbsb),
-            ("cgdo", result.cgdo),
-            ("cgso", result.cgso),
-            ("cgbo", result.cgbo),
-            ("qgdo", result.qgdo),
-            ("qgso", result.qgso),
-            ("qinv", result.qinv),
-            ("dqinv/dvg", result.qinv_gradient[0]),
-            ("dqinv/dvd", result.qinv_gradient[1]),
-            ("dqinv/dvb", result.qinv_gradient[2]),
-            ("dqsrc/dvg", result.qsrc_gradient[0]),
-            ("dqsrc/dvd", result.qsrc_gradient[1]),
-            ("dqsrc/dvb", result.qsrc_gradient[2]),
-        ] {
-            if !value.is_finite() {
-                return Err(Error::Numerical {
-                    context: "BSIM3 charge evaluation (bsim3/b3ld.c)".into(),
-                    message: format!("{name} is not finite"),
-                });
-            }
-        }
-        Ok(result)
+        assemble_charge(
+            &channel,
+            bias,
+            [drain, source],
+            OverlapModel {
+                capmod,
+                base: [p.cgdo, p.cgso, p.derived.cgbo],
+                edge: [p.weff_cv * p.binned.cgdl, p.weff_cv * p.binned.cgsl],
+                ck: p.binned.ckappa,
+            },
+            guards,
+        )
     }
 
     fn cv_preamble<S: Scalar + Lift<P>>(
@@ -387,19 +450,8 @@ impl<P: Scalar, J> ChargeModel<'_, P, J> {
             let dvd = vgsteff / noff;
             (vgsteff, S::constant(0.), dvd * dnoff_dvd, dvd * dnoff_dvb)
         } else {
-            // Scaled softplus: the positive-side identity retains the
-            // small nonlinear tail without subtracting nearly equal
-            // large terms in its voltage and scale derivatives.
-            let magnitude = vgst_nvt.abs();
-            let tail = (-magnitude).exp();
-            let log_tail = tail.ln_1p();
-            let denominator = tail.offset(1.);
-            let (vgsteff, dvg) = if vgst_nvt.compare(0.) == Some(Ordering::Less) {
-                (t0 * log_tail, tail / denominator)
-            } else {
-                (t0.mul_add(log_tail, vgst), denominator.recip())
-            };
-            let scale_slope = (magnitude * tail / denominator + log_tail) * cv.vtm;
+            let (vgsteff, dvg, scale_slope) = super::dc::scaled_softplus(vgst, t0);
+            let scale_slope = scale_slope * cv.vtm;
             let dvd = scale_slope.mul_add(dnoff_dvd, -dvg * cv.d_vth_dvd);
             let dvb = scale_slope.mul_add(dnoff_dvb, -dvg * cv.d_vth_dvb);
             (vgsteff, dvg * cv.d_vgs_eff_dvg, dvd, dvb)

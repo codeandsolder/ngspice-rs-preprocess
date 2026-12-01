@@ -1,6 +1,9 @@
 //! Shared conservative BSIM3 charge relaxation and exact AC elimination.
-use super::terminal::{TerminalPoint, TerminalStorage};
-use model_kernel_api::taylor::arithmetic::{Lift, Scalar};
+use super::terminal::{TerminalPoint, TerminalStorage, oriented_gradient};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 
 /// Charge (C) per unit of the signed internal deficit coordinate. This
 /// explicit numerical coordinate scale is not a terminal voltage or charge.
@@ -31,6 +34,67 @@ pub struct Relaxation<S = f64> {
     pub rate_gradient: [S; 4],
     pub partition: [S; 4],
     pub partition_gradient: [[S; 4]; 4],
+}
+
+/// The early Berkeley BSIM3 releases use a fixed 40/60 current
+/// partition, even when their equilibrium XPART selects another partition.
+#[derive(Clone, Copy)]
+pub struct FixedRelaxation<S = f64> {
+    pub sign: f64,
+    pub drift_per_charge: S,
+    pub diffusion: S,
+    pub reverse: bool,
+    pub guard_site: u16,
+}
+
+impl<S: Scalar> FixedRelaxation<S> {
+    pub fn evaluate(
+        self,
+        q: S,
+        [drain, gate, bulk]: [S; 3],
+        orientation: [usize; 2],
+        guards: &mut GuardRecorder<'_>,
+    ) -> Option<Relaxation<S>> {
+        let drift = self.drift_per_charge.abs();
+        let direction = if guards.select(
+            self.guard_site,
+            GuardPredicate::Greater,
+            q,
+            S::constant(0.),
+            !drift.is_zero(),
+        ) {
+            1.
+        } else {
+            -1.
+        };
+        let rate = q.scale(direction) * drift + self.diffusion;
+        if !rate.is_finite() || rate.value() <= 0. {
+            return None;
+        }
+        let partition = if self.reverse {
+            [0.6, -1., 0.4, 0.]
+        } else {
+            [0.4, -1., 0.6, 0.]
+        };
+        // Complete the reference column after multiplying independent
+        // partials by the drift germ. A mixed parameter derivative can
+        // cancel at large primal values; scaling the already completed
+        // reference column would lose the remaining small derivative.
+        let scale = drift.scale(direction * self.sign);
+        Some(Relaxation {
+            equilibrium: q.scale(self.sign),
+            equilibrium_gradient: oriented_gradient(orientation, drain, gate, bulk),
+            rate,
+            rate_gradient: oriented_gradient(
+                orientation,
+                drain * scale,
+                gate * scale,
+                bulk * scale,
+            ),
+            partition: partition.map(S::constant),
+            partition_gradient: [[S::constant(0.); 4]; 4],
+        })
+    }
 }
 
 pub fn augmented<S: Scalar + Lift<P>, P: Scalar>(
@@ -108,4 +172,42 @@ pub fn ac_relaxation(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model_kernel_api::taylor::arithmetic::Series;
+
+    #[test]
+    fn fixed_relaxation_completes_reference_after_parameter_scaling() {
+        let partial = Series::from_coefficients([1., -1.]).unwrap();
+        let small = f64::EPSILON;
+        let bulk = Series::constant(small);
+        let drift = Series::from_coefficients([1., 1.]).unwrap();
+        for orientation in [[0, 2], [2, 0]] {
+            let result = FixedRelaxation {
+                sign: 1.,
+                drift_per_charge: drift,
+                diffusion: Series::constant(1.),
+                reverse: orientation == [2, 0],
+                guard_site: 60,
+            }
+            .evaluate(
+                Series::constant(1.),
+                [partial, partial, bulk],
+                orientation,
+                &mut GuardRecorder::disabled(),
+            )
+            .unwrap();
+            let [high, low] = orientation;
+            // Each large independent product has exactly zero first
+            // coefficient. The tiny bulk derivative is preserved even
+            // though the primal reference column rounds 2+eps to 2.
+            assert_eq!(result.rate_gradient[high].coefficient(1), 0.);
+            assert_eq!(result.rate_gradient[1].coefficient(1), 0.);
+            assert_eq!(result.rate_gradient[3].coefficient(1), small);
+            assert_eq!(result.rate_gradient[low].coefficient(1), -small);
+        }
+    }
 }

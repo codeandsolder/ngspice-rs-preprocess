@@ -25,6 +25,25 @@ pub struct ForwardKnee<P = f64> {
     pub conductance_s: P,
 }
 
+// Use a weighted exponential rather than requiring the unweighted
+// exponential to fit in f64. The same calculation seeds the continuation.
+fn weighted_exponential(saturation: f64, exponent: f64) -> f64 {
+    let exponential = exponent.exp();
+    if exponential.is_finite() && exponential > 0. {
+        saturation * exponential
+    } else {
+        (saturation.ln() + exponent).exp()
+    }
+}
+
+fn exponential_current(saturation: f64, exponent: f64, weighted: f64) -> f64 {
+    if exponent.abs() < 0.5 {
+        saturation * exponent.exp_m1()
+    } else {
+        weighted - saturation
+    }
+}
+
 /// Berkeley BSIM3 conduction with an optional forward-current knee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bsim3BerkeleyJunction<P = f64> {
@@ -125,7 +144,6 @@ impl<P: Scalar> Bsim3BerkeleyJunction<P> {
         }
         let exponent = voltage_v / S::lift(self.emission_thermal_voltage_v);
         let constant = exponent.value();
-        let exponential = constant.exp();
         // Avoid unweighted overflow and reverse cancellation. Seed the
         // actual weighted exponential, rather than forming exp(germ) first.
         let scale = if saturation.value() == 0. {
@@ -138,11 +156,7 @@ impl<P: Scalar> Bsim3BerkeleyJunction<P> {
         } else {
             saturation.value()
         };
-        let weighted_value = if exponential.is_finite() && exponential > 0. {
-            scale * exponential
-        } else {
-            (scale.ln() + constant).exp()
-        };
+        let weighted_value = weighted_exponential(scale, constant);
         let weighted = exponent.exp_with_value(weighted_value) * (saturation / S::constant(scale));
         let current = if constant.abs() < 0.5 {
             saturation * exponent.exp_m1()
@@ -181,6 +195,40 @@ impl<P: Scalar> Bsim3BerkeleyJunction<P> {
 }
 
 impl Bsim3BerkeleyJunction {
+    /// Prepare a fixed-voltage tangent continuation, as used by BSIM3 v3.1.
+    /// Unlike the IJTH-controlled knee, this voltage is independent of geometry.
+    ///
+    /// # Errors
+    /// Invalid saturation current, thermal voltage or nonrepresentable knee.
+    pub fn with_voltage_knee(
+        saturation_current_a: f64,
+        emission_thermal_voltage_v: f64,
+        knee_voltage_v: f64,
+    ) -> Result<Self, ModelError> {
+        let saturation = nonnegative(saturation_current_a, "BSIM3 saturation current")?;
+        let thermal = positive(emission_thermal_voltage_v, "BSIM3 emission thermal voltage")?;
+        let voltage = nonnegative(knee_voltage_v, "BSIM3 forward knee voltage")?;
+        let knee = if saturation > 0. {
+            let exponent = voltage / thermal;
+            let weighted = weighted_exponential(saturation, exponent);
+            Some(ForwardKnee {
+                voltage_v: voltage,
+                current_a: finite_law(
+                    exponential_current(saturation, exponent, weighted),
+                    "BSIM3 forward knee current",
+                )?,
+                conductance_s: nonnegative(weighted / thermal, "BSIM3 forward knee conductance")?,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            saturation_current_a: saturation,
+            emission_thermal_voltage_v: thermal,
+            knee,
+        })
+    }
+
     /// Evaluate conduction and the supplied depletion contributions. No diffusion
     /// transit-time charge is part of the Berkeley BSIM3 junction model.
     ///

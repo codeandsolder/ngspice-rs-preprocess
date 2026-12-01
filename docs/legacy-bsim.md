@@ -403,6 +403,6 @@ Reproduction, using a pinned ngspice-47 executable and an existing
 scratch directory:
 ```sh
 for mode in ac transient transient-diffusion; do
-  uv run --no-project python -B .github/scripts/generate_bsim3v0_dynamic_oracle.py     /path/to/ngspice /path/to/scratch "$mode" > "$mode.txt"
+  uv run --no-project python -B .github/scripts/generate_bsim3_early_dynamic_oracle.py /path/to/ngspice /path/to/scratch 3.0 "$mode" > "$mode.txt"
 done
 ```

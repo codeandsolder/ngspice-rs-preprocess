@@ -11,7 +11,8 @@
 )]
 
 use super::Diagnostic;
-use super::defaults::ModelDefaults;
+use super::defaults::{ModelDefaults, ModelValues};
+use super::setup::SizeRevision;
 use super::{Error, Result};
 use model_kernel_api::taylor::arithmetic::Scalar;
 use std::cmp::Ordering;
@@ -59,47 +60,64 @@ pub struct TemperatureModel<S = f64> {
 }
 
 impl<S: Scalar> TemperatureModel<S> {
+    /// Native critical junction voltage.
+    #[must_use = "the critical voltage defines junction limiting"]
+    pub const fn critical_voltage(&self) -> S {
+        self.vcrit
+    }
+
     /// Apply C's model-level temperature pass. `temperature` is the circuit
     /// temperature in absolute Kelvin (`CKTtemp` in C).
     ///
     /// # Errors
     /// Nonfinite or nonphysical temperature, or nonfinite derived quantities.
     pub fn new(defaults: &ModelDefaults<S>, temp: S) -> Result<Self> {
-        let tnom = defaults.values.tnom.value;
+        Self::from_values(&defaults.values, temp, SizeRevision::V33)
+    }
+
+    pub(crate) fn from_values(
+        values: &ModelValues<S>,
+        temp: S,
+        revision: SizeRevision,
+    ) -> Result<Self> {
+        let tnom = values.tnom.value;
         if !tnom.is_finite() || tnom.value() <= 0. || !temp.is_finite() || temp.value() <= 0. {
             return Err(Error::Domain(
                 "BSIM3 temperature processing needs positive temperatures".into(),
             ));
         }
         let mut warnings = Vec::new();
+        let early = revision == SizeRevision::V31;
 
         // Junction potentials are clamped before anything uses them.
         let mut clamp_potential = |given: S, message: &'static str| {
             if given.value() < 0.1 {
-                warnings.push(Diagnostic::warning(
-                    message,
-                    "src/spicelib/devices/bsim3/b3temp.c",
-                ));
+                if !early {
+                    warnings.push(Diagnostic::warning(
+                        message,
+                        "src/spicelib/devices/bsim3/b3temp.c",
+                    ));
+                }
                 S::constant(0.1)
             } else {
                 floor(given, 0.1)
             }
         };
         let pb = clamp_potential(
-            defaults.values.pb.value,
+            values.pb.value,
             "Given pb is less than 0.1. Pb is set to 0.1.",
         );
         let pbsw = clamp_potential(
-            defaults.values.pbsw.value,
+            values.pbsw.value,
             "Given pbsw is less than 0.1. Pbsw is set to 0.1.",
         );
         let pbswg = clamp_potential(
-            defaults.values.pbswg.value,
+            values.pbswg.value,
             "Given pbswg is less than 0.1. Pbswg is set to 0.1.",
         );
 
         let vcrit = S::constant(CONST_VT0 * (CONST_VT0 / (CONST_ROOT2 * 1.0e-14)).ln());
-        let factor1 = defaults.values.tox.value.scale(EPS_SI / EPS_OX).sqrt();
+        let factor1 = values.tox.value.scale(EPS_SI / EPS_OX).sqrt();
 
         let vtm0 = tnom.scale(KB_OVER_Q);
         let eg0 = S::constant(1.16) - tnom.scale(7.02e-4) * tnom / tnom.offset(1108.);
@@ -111,23 +129,24 @@ impl<S: Scalar> TemperatureModel<S> {
         let eg = S::constant(1.16) - temp.scale(7.02e-4) * temp / temp.offset(1108.);
 
         let (jct_temp_sat_cur, jct_sidewall_temp_sat_cur) = if (temp - tnom).is_zero() {
-            (defaults.values.js.value, defaults.values.jsw.value)
+            (values.js.value, values.jsw.value)
         } else {
-            let exponent = defaults
-                .values
+            let exponent = values
                 .xti
                 .value
                 .mul_add((temp / tnom).ln(), eg0 / vtm0 - eg / vtm);
-            let scale = (exponent / defaults.values.nj.value).exp();
-            (
-                defaults.values.js.value * scale,
-                defaults.values.jsw.value * scale,
-            )
+            let scale = (exponent / values.nj.value).exp();
+            (values.js.value * scale, values.jsw.value * scale)
         };
+        if early && (!jct_temp_sat_cur.is_finite() || !jct_sidewall_temp_sat_cur.is_finite()) {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 v3.1 junction saturation density".into(),
+            ));
+        }
         let jct_temp_sat_cur_density = floor(jct_temp_sat_cur, 0.);
         let jct_sidewall_temp_sat_cur_density = floor(jct_sidewall_temp_sat_cur, 0.);
 
-        let delta_temp = temp - tnom;
+        let delta_temp = if early { S::constant(0.) } else { temp - tnom };
         let mut scale_capacitance = |cap: S, coefficient: S, message: &'static str| {
             let scaled = coefficient * delta_temp;
             if matches!(
@@ -148,24 +167,24 @@ impl<S: Scalar> TemperatureModel<S> {
             }
         };
         let unit_area_temp_jct_cap = scale_capacitance(
-            defaults.values.cj.value,
-            defaults.values.tcj.value,
+            values.cj.value,
+            values.tcj.value,
             "Temperature effect has caused cj to be negative. Cj is clamped to zero.",
         );
         let unit_length_sidewall_temp_jct_cap = scale_capacitance(
-            defaults.values.cjsw.value,
-            defaults.values.tcjsw.value,
+            values.cjsw.value,
+            values.tcjsw.value,
             "Temperature effect has caused cjsw to be negative. Cjsw is clamped to zero.",
         );
         let unit_length_gate_sidewall_temp_jct_cap = scale_capacitance(
-            defaults.values.cjswg.value,
-            defaults.values.tcjswg.value,
+            values.cjswg.value,
+            values.tcjswg.value,
             "Temperature effect has caused cjswg to be negative. Cjswg is clamped to zero.",
         );
 
-        let raw_pb = defaults.values.tpb.value.mul_add(-delta_temp, pb);
-        let raw_pbsw = defaults.values.tpbsw.value.mul_add(-delta_temp, pbsw);
-        let raw_pbswg = defaults.values.tpbswg.value.mul_add(-delta_temp, pbswg);
+        let raw_pb = values.tpb.value.mul_add(-delta_temp, pb);
+        let raw_pbsw = values.tpbsw.value.mul_add(-delta_temp, pbsw);
+        let raw_pbswg = values.tpbswg.value.mul_add(-delta_temp, pbswg);
         let phi_b = floor(raw_pb, 0.01);
         let phi_bsw = floor(raw_pbsw, 0.01);
         let phi_bswg = floor(raw_pbswg, 0.01);

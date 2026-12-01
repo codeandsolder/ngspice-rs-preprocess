@@ -109,19 +109,8 @@ static int read_inputs(BSIM3v0model *model, BSIM3v0instance *instance, CKTcircui
 
 /* Direct small-signal initialization evaluates the native physical law at
  * the supplied normalized state. Iteration limiting must never run. */
-double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
-double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
-double DEVpnjlim(double a, double b, double c, double d, int *check) {
-    (void)a; (void)b; (void)c; (void)d; (void)check; abort();
-}
-int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
-    /* The native NQS MODEINITSMSIG path calls integration before
-     * returning its state values. No time-domain companion is needed. */
-    if (ckt->CKTmode != MODEINITSMSIG || state < 0 || state >= BSIM3v0numStates ||
-        (cap != 0. && cap != 1.)) abort();
-    *geq = *ceq = 0.;
-    return 0;
-}
+#define BSIM3_ORACLE_STATES BSIM3v0numStates
+#include "bsim3_oracle_common.h"
 
 /* Source-level noise measurement: unity transfer for N_GAIN and the
  * standard native thermal source conversion for THERMNOISE. No noise
@@ -142,16 +131,8 @@ char *tprintf(const char *format, ...) { (void)format; abort(); }
 
 static int noise_at(BSIM3v0model *model, CKTcircuit *ckt, double frequency) {
     double density[BSIM3v0NSRCS] = {0};
-    NOISEAN job = {0};
-    Ndata data = {0};
     double total = 0.;
-    job.NstartFreq = frequency;
-    ckt->CKTcurJob = (JOB *)&job;
-    data.freq = frequency;
-    data.prtSummary = 1;
-    data.outpVector = density;
-    if (BSIM3v0noise(N_DENS, N_CALC, (GENmodel *)model, ckt, &data, &total)) return 1;
-    if (data.outNumber != BSIM3v0NSRCS) return 1;
+    if (observe_noise((GENmodel *)model, ckt, frequency, density, BSIM3v0NSRCS, &total, BSIM3v0noise)) return 1;
     OUT("noise_rd", density[BSIM3v0RDNOIZ]);
     OUT("noise_rs", density[BSIM3v0RSNOIZ]);
     OUT("noise_id", density[BSIM3v0IDNOIZ]);

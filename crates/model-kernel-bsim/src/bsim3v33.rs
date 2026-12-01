@@ -29,7 +29,7 @@ use model_kernel_api::{
 use super::{
     Layout, SeriesNodes, branch,
     noise::emit,
-    taylor::{PhysicalTaylor, stamp_taylor_output},
+    taylor::{TaylorArrays, TaylorFields, stamp_taylor_output},
 };
 mod observations;
 mod sensitivity;
@@ -506,6 +506,12 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
+        let mut arrays = TaylorArrays {
+            current: out.current,
+            charge: out.charge,
+            conductance: out.conductance,
+            capacitance: out.capacitance,
+        };
         let mut guards = GuardRecorder::new(out.guards);
         if let Some(deficit) = deficit {
             let physical = prepared
@@ -518,11 +524,11 @@ impl Kernel for Bsim3V33Kernel {
                 )
                 .map_err(|error| physical_error(&error))?;
             stamp_taylor_output(
-                out,
-                [drain, gate, source, bulk, deficit],
+                &mut arrays,
+                &[drain, gate, source, bulk, deficit],
                 width,
                 input.order,
-                (&physical).into(),
+                &TaylorFields::from(&physical),
                 &series,
             );
         } else {
@@ -535,11 +541,11 @@ impl Kernel for Bsim3V33Kernel {
                 .as_ref()
                 .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
             stamp_taylor_output(
-                out,
-                [drain, gate, source, bulk],
+                &mut arrays,
+                &[drain, gate, source, bulk],
                 width,
                 input.order,
-                PhysicalTaylor::terminal(&terminal, storage),
+                &TaylorFields::terminal(&terminal, storage),
                 &series,
             );
         }

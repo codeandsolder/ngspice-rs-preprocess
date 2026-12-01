@@ -37,17 +37,35 @@ pub fn terminal_germ(
     Ok(voltage)
 }
 
-/// Borrow the exact-width physical equations, without padding/copying a
-/// four-terminal series into an augmented NQS point.
-#[derive(Clone, Copy)]
-pub struct PhysicalTaylor<'a, const N: usize> {
-    current: &'a [Series; N],
-    charge: &'a [Series; N],
-    conductance: &'a [[Series; N]; N],
-    capacitance: &'a [[Series; N]; N],
+/// Disjoint numeric output borrow; the guard trace is owned by the
+/// constitutive evaluator until its series are ready to scatter.
+pub struct TaylorArrays<'a> {
+    pub current: &'a mut [f64],
+    pub charge: &'a mut [f64],
+    pub conductance: &'a mut [f64],
+    pub capacitance: &'a mut [f64],
 }
 
-impl<'a> From<&'a NqsPoint<Series>> for PhysicalTaylor<'a, 5> {
+impl<'a> From<&'a mut TaylorPoint<'_>> for TaylorArrays<'a> {
+    fn from(out: &'a mut TaylorPoint<'_>) -> Self {
+        Self {
+            current: out.current,
+            charge: out.charge,
+            conductance: out.conductance,
+            capacitance: out.capacitance,
+        }
+    }
+}
+
+/// A borrowed physical germ, of its actual equation width.
+pub struct TaylorFields<'a, const N: usize> {
+    pub current: &'a [Series; N],
+    pub charge: &'a [Series; N],
+    pub conductance: &'a [[Series; N]; N],
+    pub capacitance: &'a [[Series; N]; N],
+}
+
+impl<'a> From<&'a NqsPoint<Series>> for TaylorFields<'a, 5> {
     fn from(point: &'a NqsPoint<Series>) -> Self {
         Self {
             current: &point.current,
@@ -58,7 +76,7 @@ impl<'a> From<&'a NqsPoint<Series>> for PhysicalTaylor<'a, 5> {
     }
 }
 
-impl<'a> PhysicalTaylor<'a, 4> {
+impl<'a> TaylorFields<'a, 4> {
     pub const fn terminal(
         point: &'a TerminalPoint<Series>,
         storage: &'a TerminalStorage<Series>,
@@ -73,11 +91,11 @@ impl<'a> PhysicalTaylor<'a, 4> {
 }
 
 pub fn stamp_taylor_output<const N: usize>(
-    out: &mut TaylorPoint<'_>,
-    rows: [usize; N],
+    out: &mut TaylorArrays<'_>,
+    rows: &[usize],
     width: usize,
     order: usize,
-    physical: PhysicalTaylor<'_, N>,
+    physical: &TaylorFields<'_, N>,
     series: &[(usize, usize, Series, f64)],
 ) {
     out.current.fill(0.);
