@@ -34,7 +34,7 @@ fn vendor_selector_witnesses() -> Result<()> {
                 let sign = if *polarity == "NMOS" { 1. } else { -1. };
                 let actual = current.parse::<f64>()?;
                 assert!(
-                    (actual - sign * 1.462_916_594_273_471e-4).abs() < 1e-18,
+                    f64::mul_add(sign, -1.462_916_594_273_471e-4, actual).abs() < 1e-18,
                     "{case}"
                 );
             }

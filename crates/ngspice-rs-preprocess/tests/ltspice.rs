@@ -2635,8 +2635,7 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
 
 #[test]
 fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<()> {
-    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
-    use model_prepare_mos::{HspiceMosCandidateContext, HspiceMosKind};
+    use model_prepare_mos::HspiceMosKind;
     use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
 
     let dir = tempfile::tempdir()?;
@@ -2702,6 +2701,15 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
     assert_eq!(restored.bsim3, bundle.bsim3);
     assert_eq!(restored.model_bindings, bundle.model_bindings);
     let bundle = restored;
+    compare_prepared_bsim3_occurrences(&bundle)
+}
+
+fn compare_prepared_bsim3_occurrences(
+    bundle: &ngspice_rs_preprocess::PreparedBundle,
+) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_prepare_mos::HspiceMosCandidateContext;
+
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let candidates = bundle.bsim3.compile_bsim3_candidate(
         HspiceMosCandidateContext {
@@ -2727,7 +2735,7 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
                 .collect();
             assert_eq!(ignored, ["vgs_max", "rdc", "rdc"]);
         } else {
-            assert!(metadata.ignored_model_parameters.is_empty());
+            assert_eq!(metadata.ignored_model_parameters, [] as [String; 0]);
         }
         let width = candidate.drawn_geometry_m[1];
         geometries.push(width);
@@ -2847,15 +2855,28 @@ fn prepared_bsim3_bin_lookup_matches_source_declaration_precedence() -> Result<(
             "{models}, {reference}, {width}: {actual} != {expected}"
         );
     }
+    compare_swept_bsim3_bins(&root, &request, &options, context, low, high)
+}
+
+fn compare_swept_bsim3_bins(
+    root: &Path,
+    request: &Request,
+    options: &Options,
+    context: model_prepare_mos::HspiceMosCandidateContext,
+    low: &str,
+    high: &str,
+) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+
     // A runtime geometry change must reselect the bin, not reuse the nominal
     // declaration selected during source graph validation.
     fs::write(
-        &root,
+        root,
         format!(
             "* LTspice swept bin\n.param width=3u\n{low}\n{high}\nM1 d g 0 0 n L=1u W={{width}}\n.end\n"
         ),
     )?;
-    let bundle = prepare(&request, &options, &Cancellation::default())?;
+    let bundle = prepare(request, options, &Cancellation::default())?;
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     for (raw_width, threshold) in [("3u", 0.5), ("5u", 0.8), ("10u", 0.8)] {
         let width = model_normalize_ngspice::ltspice::parse_parameter_literal(raw_width)?;

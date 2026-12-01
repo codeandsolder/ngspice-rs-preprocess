@@ -141,7 +141,8 @@ fn close(actual: f64, expected: f64, name: &str) {
     assert!(
         actual.is_finite()
             && expected.is_finite()
-            && (actual - expected).abs() <= 5e-8 * expected.abs().max(actual.abs()) + 5e-13,
+            && (actual - expected).abs()
+                <= 5e-8_f64.mul_add(expected.abs().max(actual.abs()), 5e-13),
         "{name}: {actual:e} != {expected:e}"
     );
 }
@@ -770,10 +771,15 @@ impl RelaxationWitness {
         let h = 1. / x.mul_add(x, 1.);
         if acnqs {
             let filtered = |c| [omega * x * h * c, omega * h * c];
-            let d = filtered(delta[0]);
-            let s = filtered(delta[2]);
-            let b = omega * delta[3];
-            [d, [-d[0] - s[0], -d[1] - s[1] - b], s, [0., b]]
+            let drain = filtered(delta[0]);
+            let source = filtered(delta[2]);
+            let bulk = omega * delta[3];
+            [
+                drain,
+                [-drain[0] - source[0], -drain[1] - source[1] - bulk],
+                source,
+                [0., bulk],
+            ]
         } else if nqs {
             let equilibrium = -(delta[1] + delta[3]);
             [self.drain_fraction, -1., 1. - self.drain_fraction, 0.].map(|p| {
@@ -784,6 +790,71 @@ impl RelaxationWitness {
             delta.map(|v| [0., omega * v])
         }
     }
+}
+
+fn physical_charge_correction(
+    name: &str,
+    fine: &[DerivativeColumn; 4],
+    coarse: &[DerivativeColumn; 4],
+    raw_static: &AcMatrix,
+    static_omega: f64,
+) -> ([[f64; 4]; 4], [f64; 4]) {
+    let mut charge_delta = [[0.; 4]; 4];
+    let mut uncertainty = [0.; 4];
+    for column in 0..4 {
+        for row in 0..4 {
+            let physical_g = fine[column].conductance[row];
+            close_derivative(
+                physical_g,
+                coarse[column].conductance[row],
+                5e-14,
+                5e-9,
+                name,
+            );
+            close_derivative(physical_g, raw_static[column][row][0], 5e-14, 5e-9, name);
+            let physical_c = fine[column].capacitance[row];
+            let coarse_c = coarse[column].capacitance[row];
+            close_derivative(physical_c, coarse_c, 1e-21, 5e-6, name);
+            charge_delta[column][row] = physical_c - raw_static[column][row][1] / static_omega;
+            uncertainty[column] += (physical_c - coarse_c).abs();
+        }
+    }
+    (charge_delta, uncertainty)
+}
+
+fn compare_relaxation_pole(
+    artifact: &HspiceBsim3Artifact,
+    bias: [f64; 4],
+    deficit_row: Option<usize>,
+    relaxation: &RelaxationWitness,
+    name: &str,
+) -> Result<()> {
+    if let Some(state) = deficit_row {
+        let n = artifact.artifact.descriptor().equations.len();
+        let mut coordinates = bias.to_vec();
+        coordinates.resize(n, 0.);
+        let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
+        let mut point = buffer.point();
+        artifact
+            .artifact
+            .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+        let diagonal = state * n + state;
+        close_derivative(
+            point.conductance[diagonal] / point.capacitance[diagonal],
+            relaxation.rate,
+            1e-3,
+            1e-8,
+            name,
+        );
+        close_derivative(
+            point.conductance[state] / point.conductance[diagonal],
+            relaxation.drain_fraction,
+            1e-10,
+            1e-8,
+            name,
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -843,51 +914,9 @@ fn vendor_nqs_ac_frequency_dependence() -> Result<()> {
         assert_eq!(meta.charge_mode.transient_nqs(), *nqs == "1");
         assert_eq!(meta.charge_mode.ac_nqs(), *acnqs == "1");
         assert_eq!(meta.deficit_row.is_some(), *nqs == "1");
-        if let Some(state) = meta.deficit_row {
-            let n = artifact.artifact.descriptor().equations.len();
-            let mut coordinates = case.bias.to_vec();
-            coordinates.resize(n, 0.);
-            let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
-            let mut point = buffer.point();
-            artifact
-                .artifact
-                .evaluate(&artifact.prepared, &coordinates, &mut point)?;
-            let diagonal = state * n + state;
-            close_derivative(
-                point.conductance[diagonal] / point.capacitance[diagonal],
-                relaxation.rate,
-                1e-3,
-                1e-8,
-                name,
-            );
-            close_derivative(
-                point.conductance[state] / point.conductance[diagonal],
-                relaxation.drain_fraction,
-                1e-10,
-                1e-8,
-                name,
-            );
-        }
-        let mut charge_delta = [[0.; 4]; 4];
-        let mut uncertainty = [0.; 4];
-        for column in 0..4 {
-            for row in 0..4 {
-                let physical_g = fine[column].conductance[row];
-                close_derivative(
-                    physical_g,
-                    coarse[column].conductance[row],
-                    5e-14,
-                    5e-9,
-                    name,
-                );
-                close_derivative(physical_g, raw_static[column][row][0], 5e-14, 5e-9, name);
-                let physical_c = fine[column].capacitance[row];
-                let coarse_c = coarse[column].capacitance[row];
-                close_derivative(physical_c, coarse_c, 1e-21, 5e-6, name);
-                charge_delta[column][row] = physical_c - raw_static[column][row][1] / static_omega;
-                uncertainty[column] += (physical_c - coarse_c).abs();
-            }
-        }
+        compare_relaxation_pole(&artifact, case.bias, meta.deficit_row, &relaxation, name)?;
+        let (charge_delta, uncertainty) =
+            physical_charge_correction(name, fine, coarse, raw_static, static_omega);
         for (&key, raw) in points {
             let frequency = f64::from_bits(key);
             let omega = std::f64::consts::TAU * frequency;
@@ -1046,7 +1075,10 @@ fn nqs_transient_trajectory(name: &str, witnesses: &[NqsTransientWitness]) -> Re
     let mut time = 0.;
     let mut state = 0.;
     for witness in witnesses {
-        while time < witness.time {
+        loop {
+            if time >= witness.time {
+                break;
+            }
             let next = (time + 0.125e-12_f64).min(witness.time);
             ensure!(next > time, "unrepresentable transient reference step");
             let half_step = (next - time) * 0.5;
