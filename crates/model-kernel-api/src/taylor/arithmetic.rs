@@ -107,11 +107,29 @@ pub trait Scalar:
 /// seeded coefficients without constructing a second constitutive law.
 pub trait Lift<P: Scalar>: Scalar {
     fn lift(value: P) -> Self;
+
+    #[must_use = "scalar operations return a new value"]
+    fn scale_by(self, factor: P) -> Self {
+        self * Self::lift(factor)
+    }
+
+    #[must_use = "scalar operations return a new value"]
+    fn offset_by(self, value: P) -> Self {
+        self + Self::lift(value)
+    }
 }
 
 impl<S: Scalar> Lift<f64> for S {
     fn lift(value: f64) -> Self {
         Self::constant(value)
+    }
+
+    fn scale_by(self, factor: f64) -> Self {
+        self.scale(factor)
+    }
+
+    fn offset_by(self, value: f64) -> Self {
+        self.offset(value)
     }
 }
 

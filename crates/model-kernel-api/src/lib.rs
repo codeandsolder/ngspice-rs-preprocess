@@ -428,6 +428,45 @@ pub trait ObservedKernel: Kernel {
     ) -> Result<Self::Observations>;
 }
 
+/// Optional exact derivative of a prepared physical point with respect to a
+/// family-defined independent source coordinate. The output buffers hold
+/// derivatives of F, Q and both local Jacobians, not a perturbed point.
+pub trait SensitivityKernel: Kernel {
+    type Direction;
+    type Sensitivity;
+
+    /// Differentiate the prepared candidate at fixed physical coordinates.
+    /// # Errors
+    /// Unsupported direction, a nonregular germ or invalid physical state.
+    fn evaluate_parameter(
+        &self,
+        prepared: &Self::Prepared,
+        direction: Self::Direction,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<Self::Sensitivity>;
+}
+
+impl<K: SensitivityKernel> Artifact<K> {
+    /// Evaluate one exact source-coordinate derivative with candidate identity
+    /// and the same conservation, shape and finiteness checks as F/Q/J.
+    /// # Errors
+    /// Foreign artifact, invalid coordinates or nonregular derivative.
+    pub fn evaluate_parameter(
+        &self,
+        instance: &Prepared<K>,
+        direction: K::Direction,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<K::Sensitivity> {
+        self.check(instance)?;
+        self.evaluate_with(coordinates, out, |out| {
+            self.kernel
+                .evaluate_parameter(&instance.data, direction, coordinates, out)
+        })
+    }
+}
+
 /// Optional bias-dependent, frequency-independent noise-law observations.
 ///
 /// The family supplies the same physical coefficients used by its ordinary

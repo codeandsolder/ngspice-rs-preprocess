@@ -1,57 +1,58 @@
 //! Typed, history-free BSIM3 observations at the exact evaluated coordinates.
 //! Native asks and physical residual rows have distinct conventions.
 use model_compact_intrinsic::bsim3v33::{Bias, Point as NativePoint};
+use model_kernel_api::taylor::arithmetic::Scalar;
 
 /// Physical D/G/S/B values, including polarity and multiplicity.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IntrinsicTerminals {
-    pub voltage: [f64; 4],
-    pub current: [f64; 4],
+pub struct IntrinsicTerminals<S = f64> {
+    pub voltage: [S; 4],
+    pub current: [S; 4],
     /// Actual terminal storage, not equilibrium mobile charge in NQS.
-    pub charge: Option<[f64; 4]>,
+    pub charge: Option<[S; 4]>,
 }
 
 /// The internal NQS equation is not an electrical terminal.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DeficitObservation {
-    pub coordinate: f64,
-    pub residual: f64,
-    pub storage: f64,
+pub struct DeficitObservation<S = f64> {
+    pub coordinate: S,
+    pub residual: S,
+    pub storage: S,
 }
 
 /// One evaluation of the prepared kernel. Native equilibrium observations
 /// are distinct from the actual physical intrinsic F/Q and external residual.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Bsim3Observations {
-    pub native: NativePoint,
-    pub intrinsic: IntrinsicTerminals,
+pub struct Bsim3Observations<S = f64> {
+    pub native: NativePoint<S>,
+    pub intrinsic: IntrinsicTerminals<S>,
     /// External electrical residual, including series branches. Displacement
     /// currents are a consumer calculation; hidden-node residuals need not be
     /// zero at a trial point.
-    pub external_current: [f64; 4],
-    pub deficit: Option<DeficitObservation>,
-    pub multiplier: f64,
+    pub external_current: [S; 4],
+    pub deficit: Option<DeficitObservation<S>>,
+    pub multiplier: S,
     pub polarity: i8,
 }
 
 /// Immutable occurrence geometry; dimensions in metres, areas in m² and
 /// conductances in siemens including multiplicity.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OccurrenceGeometry {
-    pub drawn_length: f64,
-    pub drawn_width: f64,
-    pub effective_length: f64,
-    pub effective_width: f64,
-    pub cv_length: f64,
-    pub cv_width: f64,
-    pub drain_area: f64,
-    pub source_area: f64,
-    pub drain_perimeter: f64,
-    pub source_perimeter: f64,
-    pub drain_conductance: f64,
-    pub source_conductance: f64,
+pub struct OccurrenceGeometry<S = f64> {
+    pub drawn_length: S,
+    pub drawn_width: S,
+    pub effective_length: S,
+    pub effective_width: S,
+    pub cv_length: S,
+    pub cv_width: S,
+    pub drain_area: S,
+    pub source_area: S,
+    pub drain_perimeter: S,
+    pub source_perimeter: S,
+    pub drain_conductance: S,
+    pub source_conductance: S,
     /// Native L readback can differ from physical drawn length in v3.2.
-    pub reported_length: f64,
+    pub reported_length: S,
 }
 
 macro_rules! operating_asks {
@@ -112,17 +113,17 @@ operating_asks! {
     BulkSourceJunctionCapacitance => "capbs",
 }
 
-impl Bsim3Observations {
+impl<S: Scalar> Bsim3Observations<S> {
     /// Original source-referenced, polarity-normalized voltage coordinates,
     /// distinct from the mode-selected coordinates in the transport sample.
     #[must_use]
-    pub fn normalized_bias(&self) -> Bias {
+    pub fn normalized_bias(&self) -> Bias<S> {
         let [drain, gate, source, bulk] = self.intrinsic.voltage;
         let sign = f64::from(self.polarity);
         Bias {
-            vds: sign * (drain - source),
-            vgs: sign * (gate - source),
-            vbs: sign * (bulk - source),
+            vds: (drain - source).scale(sign),
+            vgs: (gate - source).scale(sign),
+            vbs: (bulk - source).scale(sign),
         }
     }
 
@@ -132,7 +133,7 @@ impl Bsim3Observations {
     /// F/Q matrix. Source columns use the corrected physical body derivative
     /// rather than the upstream erroneous readback. Missing storage is absent.
     #[must_use]
-    pub fn ask(&self, ask: OperatingAsk) -> Option<f64> {
+    pub fn ask(&self, ask: OperatingAsk) -> Option<S> {
         use OperatingAsk as A;
         let d = &self.native.dc;
         let m = self.multiplier;
@@ -161,7 +162,7 @@ impl Bsim3Observations {
                     A::DrainCharge => 0,
                     _ => 3,
                 };
-                charge[row] * f64::from(self.polarity)
+                charge[row].scale(f64::from(self.polarity))
             }
             other => {
                 let c = self.native.charge.as_ref()?;

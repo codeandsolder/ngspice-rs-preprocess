@@ -3068,3 +3068,157 @@ fn check_typed_ask_row(
     assert_eq!(observed.deficit.is_some(), metadata.deficit_row.is_some());
     Ok(())
 }
+
+fn sensitivity_reference(
+    polarity: MosPolarity,
+    capmod: i32,
+    nqs: i32,
+    name: &str,
+    scope: Option<ParameterScope>,
+    value: f64,
+    voltage: &[f64],
+) -> TestResult<Sample> {
+    let mut extra = vec![("nqsmod", Integer(nqs)), ("xpart", Real(0.))];
+    if scope == Some(ParameterScope::Model) {
+        let spec = ModelVariant::Bsim3V33
+            .parameter(ParameterScope::Model, name)
+            .ok_or("model parameter")?;
+        extra.push((spec.name, Real(value)));
+    }
+    let (a, _) = artifact(
+        &mut model_with_parameters(polarity, 1, capmod, extra)?,
+        &instance([2., 3.], 2.)?,
+        1e-12,
+        [99; 16],
+        ChargeRequirement::Dynamic,
+    )?;
+    let mut slots = values(&a);
+    if scope == Some(ParameterScope::Instance) {
+        edit(&a, &mut slots, name, value)?;
+    }
+    let t = if scope.is_none() { value } else { 335. };
+    let p = a.prepare(&slots, t)?;
+    sample(&a, &p, voltage)
+}
+
+#[test]
+fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
+    use model_kernel_api::taylor::arithmetic::Scalar;
+    use model_kernel_bsim::bsim3v33::{OperatingAsk, ParameterDirection};
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for capmod in 0..=3 {
+            for nqs in [0, 1] {
+                let (a, _) = artifact(
+                    &mut model_with_parameters(
+                        polarity,
+                        1,
+                        capmod,
+                        [("nqsmod", Integer(nqs)), ("xpart", Real(0.))],
+                    )?,
+                    &instance([2., 3.], 2.)?,
+                    1e-12,
+                    [98; 16],
+                    ChargeRequirement::Dynamic,
+                )?;
+                let candidate = a.prepare(&values(&a), 335.)?;
+                for drain in [-0.8_f64, 0.8] {
+                    let mut voltage =
+                        vec![drain, 1.8, 0., drain.min(0.) - 0.35, drain - 0.01, 0.01];
+                    if nqs == 1 {
+                        voltage.push(-1.8e-6);
+                    }
+                    for v in &mut voltage {
+                        *v *= sign;
+                    }
+                    for (scope, name, raw) in [
+                        (Some(ParameterScope::Model), "vth0", sign * 0.6),
+                        (Some(ParameterScope::Model), "tox", 8e-9),
+                        (Some(ParameterScope::Model), "rsh", 25.),
+                        (Some(ParameterScope::Instance), "l", 1e-6),
+                        (Some(ParameterScope::Instance), "m", 2.),
+                        (Some(ParameterScope::Instance), "nrd", 2.),
+                        (Some(ParameterScope::Instance), "ad", 2e-12),
+                        (None, "temperature", 335.),
+                    ] {
+                        let direction = match scope {
+                            Some(scope) => {
+                                let slot = ModelVariant::Bsim3V33
+                                    .parameter(scope, name)
+                                    .ok_or("sensitivity slot")?
+                                    .slot;
+                                if scope == ParameterScope::Model {
+                                    ParameterDirection::Model(slot)
+                                } else {
+                                    ParameterDirection::Instance(slot)
+                                }
+                            }
+                            None => ParameterDirection::Temperature,
+                        };
+                        let mut buffer = PointBuffer::new(voltage.len())?;
+                        let mut out = buffer.point();
+                        let result = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)
+                            .map_err(|error| format!("{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name}: {error}"))?;
+                        assert!(
+                            result
+                                .observations
+                                .ask(OperatingAsk::DrainCurrent)
+                                .ok_or("drain ask")?
+                                .is_finite()
+                        );
+                        let h = raw.abs() * 2e-5;
+                        let plus = sensitivity_reference(
+                            polarity,
+                            capmod,
+                            nqs,
+                            name,
+                            scope,
+                            raw + h,
+                            &voltage,
+                        )?;
+                        let minus = sensitivity_reference(
+                            polarity,
+                            capmod,
+                            nqs,
+                            name,
+                            scope,
+                            raw - h,
+                            &voltage,
+                        )?;
+                        for (kind, actual, high, low) in [
+                            ("F", &*out.current, &plus.current, &minus.current),
+                            ("Q", &*out.charge, &plus.charge, &minus.charge),
+                            (
+                                "J",
+                                &*out.conductance,
+                                &plus.conductance,
+                                &minus.conductance,
+                            ),
+                            (
+                                "C",
+                                &*out.capacitance,
+                                &plus.capacitance,
+                                &minus.capacitance,
+                            ),
+                        ] {
+                            for (i, ((a, p), m)) in actual.iter().zip(high).zip(low).enumerate() {
+                                let expected = (p - m) / (2. * h);
+                                let label = format!(
+                                    "{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name} {kind}[{i}]"
+                                );
+                                let numerical_floor =
+                                    128. * f64::EPSILON * p.abs().max(m.abs()) / (2. * h);
+                                close(&label, *a, expected, 8e-5, numerical_floor);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
