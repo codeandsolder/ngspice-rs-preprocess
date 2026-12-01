@@ -1711,3 +1711,77 @@ fn rropamp_negative_derived_gain_preserves_pole_limited_stage_and_phase() -> Res
     assert!(bound.rropamp_settings().is_err());
     Ok(())
 }
+
+
+#[test]
+fn amplifier_event_tolerance_is_optional_and_bound_per_occurrence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let budget = WorkBudget::default();
+    for (selector, required) in [("MULTGMAMP", "GM=.01"), ("RROPAMP", "AVOL=1000")] {
+        fs::write(&root, format!("\u{{feff}}.subckt amp dd ss out inn inp en t=1n\nÃG dd ss out inn inp ¥ ¥ ¥ ¥ en ¥ ¥ ¥ ¥ ¥ ¥ {selector} {required} TTOL={{t}} REF=2.5 UVLO=2.5\n.ends amp\n"))?;
+        let linked = linker().link(&root)?;
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else { bail!("expected amplifier"); };
+        let recipe = device.amplifier_recipe(&budget)?;
+        for (t, expected) in [(1e-9, Some(1e-9)), (100e-9, Some(100e-9)), (0., None), (-1e-6, None)] {
+            let bound = recipe.resolve(
+                &mut |name: &str| {
+                    ensure!(name == "t", "unexpected parameter {name}");
+                    Ok(t)
+                },
+                &budget,
+            )?;
+            let control = if selector == "MULTGMAMP" {
+                bound.multgm_settings()?.control
+            } else {
+                bound.rropamp_settings()?.control
+            };
+            assert_eq!(control.time_tolerance, expected);
+            assert_eq!(control.threshold, Some(2.5));
+            assert_eq!(control.minimum_supply, 2.5);
+        }
+    }
+    Ok(())
+}
+
+
+#[test]
+fn amplifier_secondary_selection_and_upper_limit_are_family_specific() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let budget = WorkBudget::default();
+    for (selector, required, crossed) in [
+        ("MULTGMAMP", "GM=.01", false),
+        ("RROPAMP", "AVOL=1000", true),
+    ] {
+        fs::write(&root, format!("\u{{feff}}ÃG dd ss out inn inp ¥ ¥ inn2 inp2 ¥ ¥ ¥ ¥ ¥ ¥ ¥ {selector} {required} VINLOW=0 VINHIGH=.1 VINHIGHKNEE=.02\n"))?;
+        let linked = linker().link(&root)?;
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else { bail!("expected amplifier"); };
+        let bound = device.amplifier_recipe(&budget)?.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let [[positive, secondary_positive], [negative, secondary_negative]] =
+            bound.layout.differential_candidates();
+        assert_eq!(positive, &BuiltinPort::Node("inp".into()));
+        assert_eq!(negative, &BuiltinPort::Node("inn".into()));
+        assert_eq!(secondary_positive, &BuiltinPort::Node(if crossed { "inn2" } else { "inp2" }.into()));
+        assert_eq!(secondary_negative, &BuiltinPort::Node(if crossed { "inp2" } else { "inn2" }.into()));
+        let control = if crossed {
+            bound.rropamp_settings()?.control
+        } else {
+            bound.multgm_settings()?.control
+        };
+        assert_eq!(control.input_low.context("missing lower limit")?.offset, 0.);
+        if crossed {
+            assert!(control.input_high.is_none());
+        } else {
+            let high = control.input_high.context("missing upper limit")?;
+            near(high.offset, 0.1);
+            near(high.knee, 0.02);
+        }
+    }
+    Ok(())
+}

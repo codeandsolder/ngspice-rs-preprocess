@@ -53,6 +53,29 @@ pub struct AmplifierLayout<'a> {
     pub reserved: &'a [BuiltinPort; 6],
 }
 
+impl<'a> AmplifierLayout<'a> {
+    /// Primary and secondary candidates for the oriented differential inputs.
+    ///
+    /// The two pairs are noninverting and inverting, respectively.
+    /// Each pair selects its lower connected input. The RROPAMP source
+    /// crosses the secondary terminals relative to MULTGMAMP.
+    #[must_use]
+    pub fn differential_candidates(&self) -> [[&'a BuiltinPort; 2]; 2] {
+        let (positive_secondary, negative_secondary) = match self.kind {
+            AmplifierKind::MultiplyingTransconductance => {
+                (self.noninverting_secondary, self.inverting_secondary)
+            }
+            AmplifierKind::RailToRailOpAmp => {
+                (self.inverting_secondary, self.noninverting_secondary)
+            }
+        };
+        [
+            [self.noninverting, positive_secondary],
+            [self.inverting, negative_secondary],
+        ]
+    }
+}
+
 /// Scalar source attributes. Alias identities are resolved before evaluation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum AmplifierParameter {
@@ -318,16 +341,22 @@ pub struct AmplifierControl {
     pub initial: Option<f64>,
     /// Optional lower input limit.
     pub input_low: Option<AmplifierInputLimit>,
-    /// Optional upper input limit.
+    /// Optional upper input limit, effective only for MULTGMAMP.
     pub input_high: Option<AmplifierInputLimit>,
     /// Optional lower output-command clamp measured from VSS.
+    /// Reversed bounds must not be reduced to ordinary interval clipping.
     pub output_low: Option<f64>,
     /// Optional upper output-command clamp measured from VSS.
     pub output_high: Option<f64>,
     /// Explicit threshold offset, or None for supply midpoint.
+    /// Enable requires its terminal voltage to exceed VSS plus this offset,
+    /// or the supply midpoint when absent.
     pub threshold: Option<f64>,
-    /// Minimum operating supply span.
+    /// Minimum operating supply span, with equality admitted.
     pub minimum_supply: f64,
+    /// Optional positive tolerance for locating enable and UVLO crossings.
+    /// This is a solver event-localization setting, not a physical delay.
+    pub time_tolerance: Option<f64>,
 }
 
 /// Numeric source contract for MULTGMAMP, not an electrical model.
@@ -448,7 +477,7 @@ impl Values<'_> {
         })
     }
 
-    fn control(&self, offset_sign: f64) -> Result<AmplifierControl> {
+    fn control(&self, kind: AmplifierKind) -> Result<AmplifierControl> {
         use AmplifierParameter as P;
         let output_low = self.optional(P::OutputLow);
         let output_high = self.optional(P::OutputHigh);
@@ -461,15 +490,24 @@ impl Values<'_> {
             "VOUTMAX must be positive"
         );
         Ok(AmplifierControl {
-            input_offset: offset_sign * self.get(P::InputOffset, 0.),
+            input_offset: match kind {
+                AmplifierKind::MultiplyingTransconductance => self.get(P::InputOffset, 0.),
+                AmplifierKind::RailToRailOpAmp => -self.get(P::InputOffset, 0.),
+            },
             multiply_offset: self.get(P::MultiplyOffset, 0.),
             initial: self.optional(P::Initial),
             input_low: self.input_limit(P::InputLow, P::InputLowKnee),
-            input_high: self.input_limit(P::InputHigh, P::InputHighKnee),
+            input_high: match kind {
+                AmplifierKind::MultiplyingTransconductance => {
+                    self.input_limit(P::InputHigh, P::InputHighKnee)
+                }
+                AmplifierKind::RailToRailOpAmp => None,
+            },
             output_low,
             output_high,
             threshold: self.optional(P::Threshold),
             minimum_supply: self.get(P::Undervoltage, 0.).max(0.),
+            time_tolerance: self.optional(P::TimeTolerance).filter(|value| *value > 0.),
         })
     }
 
@@ -650,7 +688,7 @@ impl BoundAmplifier<'_> {
             input_stage,
             output_stage,
             polarity,
-            control: values.control(-1.)?,
+            control: values.control(self.layout.kind)?,
             miller_capacitance,
             phase_time,
             input_network: values.input_network()?,
@@ -684,7 +722,7 @@ impl BoundAmplifier<'_> {
         Ok(MultGmSettings {
             drive: values.output_stage(gm.abs(), 0.5, passive_shunt)?,
             polarity: gm.signum(),
-            control: values.control(1.)?,
+            control: values.control(self.layout.kind)?,
             input_network: values.input_network()?,
             output_capacitance: [
                 values.get(P::CapPositive, 0.).max(0.),
