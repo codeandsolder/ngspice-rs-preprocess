@@ -2,7 +2,7 @@ use super::{
     Environment, GlobalBindings, Substitution, call_defaults, decode_simplis_text, eval_expression,
     find_ascii_case_insensitive, parameter_assignments, preprocess_control_flow, substitute_line,
 };
-use crate::source_dialect::{DeviceIdentity, NameExpansion, RetentionNames};
+use crate::source_dialect::{DeviceIdentity, ExecutedDeclaration, RetentionNames};
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::SourceSession;
 use model_preprocess_command::{Resource, WorkBudget};
@@ -232,8 +232,8 @@ impl ParsedLibrary {
             identity.validate()?;
             if let Some(metadata) = &identity.simetrix {
                 ensure!(
-                    metadata.program_id.is_none(),
-                    "parsed library contains an external program identity"
+                    metadata.program_id.is_none() && metadata.source_template.is_none(),
+                    "parsed library contains executed occurrence metadata"
                 );
             }
         }
@@ -1774,6 +1774,7 @@ fn parsed_library_digest(parsed: &ParsedLibrary) -> String {
         if let Some(metadata) = &identity.simetrix {
             hasher.update([1]);
             hasher.update(metadata.separator.map_or(0, u32::from).to_be_bytes());
+            hasher.update((metadata.declaration_ordinal as u64).to_be_bytes());
             for id in [&metadata.definition_id, &metadata.owner_id] {
                 if let Some(id) = id {
                     hasher.update(id.as_bytes());
@@ -2921,7 +2922,7 @@ struct FlatExpansion {
 
 struct OccurrenceSpecialization {
     bytes: Vec<u8>,
-    name_expansions: Vec<NameExpansion>,
+    executed_declarations: Vec<ExecutedDeclaration>,
     globals: GlobalBindings,
     imports: Option<std::sync::Arc<IncludeScope>>,
     source_ids: BTreeSet<IncludedSource>,
@@ -2974,7 +2975,7 @@ fn specialize_occurrence(
     let imports = IncludeScope::new(definition, captures, aliases, imports, &external.budget)?;
     Ok(OccurrenceSpecialization {
         bytes,
-        name_expansions: specialized.name_expansions,
+        executed_declarations: specialized.executed_declarations,
         globals: specialized.environment.globals,
         imports,
         source_ids,
@@ -3117,7 +3118,7 @@ pub fn preprocess_netlist(
 struct RootCatalog {
     extracted: Extracted,
     statements: Vec<String>,
-    name_expansions: Vec<NameExpansion>,
+    executed_declarations: Vec<ExecutedDeclaration>,
     globals: GlobalBindings,
     explicit_sources: BTreeSet<IncludedSource>,
     local: SubcircuitCatalog,
@@ -3133,7 +3134,7 @@ fn prepare_root_catalog(
     let PreparedRoot {
         mut extracted,
         statements: mut root_statements,
-        name_expansions,
+        executed_declarations,
         globals,
         explicit_sources,
     } = prepare_root(input, external, origin)?;
@@ -3156,7 +3157,7 @@ fn prepare_root_catalog(
     Ok(RootCatalog {
         extracted,
         statements: root_statements,
-        name_expansions,
+        executed_declarations,
         globals,
         explicit_sources,
         local,
@@ -3741,7 +3742,7 @@ fn definition_uses_preprocessor(definition: &Definition) -> bool {
 struct PreparedRoot {
     extracted: Extracted,
     statements: Vec<String>,
-    name_expansions: Vec<NameExpansion>,
+    executed_declarations: Vec<ExecutedDeclaration>,
     globals: GlobalBindings,
     explicit_sources: BTreeSet<IncludedSource>,
 }
@@ -3762,12 +3763,12 @@ fn prepare_root(
         return source_includes::prepare_root(&text, external, origin);
     }
     let extracted = extract_definitions_scoped(&text, None, &external.budget)?;
-    let (statements, globals, name_expansions) =
+    let (statements, globals, executed_declarations) =
         preprocess_root_statements(&extracted.root_lines, &external.budget)?;
     Ok(PreparedRoot {
         extracted,
         statements,
-        name_expansions,
+        executed_declarations,
         globals,
         explicit_sources: BTreeSet::new(),
     })
@@ -3776,7 +3777,7 @@ fn prepare_root(
 fn preprocess_root_statements(
     root_lines: &[String],
     budget: &WorkBudget,
-) -> Result<(Vec<String>, GlobalBindings, Vec<NameExpansion>)> {
+) -> Result<(Vec<String>, GlobalBindings, Vec<ExecutedDeclaration>)> {
     if !root_lines.iter().any(|line| is_preprocessor_control(line)) {
         return Ok((
             logical_statements(root_lines),
@@ -3794,7 +3795,7 @@ fn preprocess_root_statements(
     Ok((
         logical_statements(&lines),
         processed.environment.globals,
-        processed.name_expansions,
+        processed.executed_declarations,
     ))
 }
 
@@ -3885,7 +3886,7 @@ fn make_linked_unit(
     let needs_preprocessing = needs_substitution || needs_control_flow || !inherited.is_empty();
     let OccurrenceSpecialization {
         bytes,
-        name_expansions,
+        executed_declarations,
         globals,
         imports,
         source_ids: included_sources,
@@ -3902,7 +3903,7 @@ fn make_linked_unit(
     } else {
         OccurrenceSpecialization {
             bytes: definition.bytes.clone(),
-            name_expansions: Vec::new(),
+            executed_declarations: Vec::new(),
             globals: inherited.globals.clone(),
             imports,
             source_ids: BTreeSet::new(),
@@ -3925,7 +3926,7 @@ fn make_linked_unit(
                 definition.owner_scope_id.as_deref(),
             ),
             &mut statements,
-            &name_expansions,
+            &executed_declarations,
             &external.budget,
         )?;
         let mut resolved = statements.join("\n").into_bytes();
@@ -4628,7 +4629,7 @@ fn preprocess_netlist_linked_impl(
     let RootCatalog {
         extracted,
         statements: mut root_statements,
-        name_expansions,
+        executed_declarations,
         globals,
         explicit_sources,
         mut local,
@@ -4647,7 +4648,7 @@ fn preprocess_netlist_linked_impl(
             .resolve_scope(
                 (&root_source_id, None, None),
                 &mut root_statements,
-                &name_expansions,
+                &executed_declarations,
                 &external.budget,
             )?
             .into_iter()
@@ -4712,6 +4713,24 @@ fn preprocess_netlist_linked_impl(
     for (source_id, mut builder) in builders {
         scope_bindings.append(&mut builder.scope_bindings);
         device_identities.append(&mut builder.device_identities);
+        if let Some(retention) = &retention
+            && builder.support_materialized
+        {
+            device_identities.extend(
+                retention
+                    .resolve_scope(
+                        (&source_id, None, None),
+                        &mut builder.support_lines,
+                        &[],
+                        &external.budget,
+                    )?
+                    .into_iter()
+                    .map(|identity| LinkedDeviceIdentity {
+                        scope: None,
+                        identity,
+                    }),
+            );
+        }
         let mut output = String::new();
         for statement in &builder.support_lines {
             external

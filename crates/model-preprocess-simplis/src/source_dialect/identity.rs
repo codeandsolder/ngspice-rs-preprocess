@@ -59,6 +59,8 @@ pub struct SimetrixIdentity {
     pub subcircuit_pins: Option<SubcircuitPins>,
     /// Original declaration token when a compile-time expression generated the name.
     pub source_template: Option<String>,
+    /// Zero-based declaration ordinal within the original lexical circuit.
+    pub declaration_ordinal: usize,
 }
 
 /// Source subcircuit terminals, independent of external node aliasing.
@@ -175,6 +177,8 @@ pub struct ResolvedDeviceSource {
 #[derive(Default)]
 struct Scope {
     schematic: bool,
+    deferred_references: bool,
+    declarations: usize,
     start: usize,
     end: usize,
     parent: Option<usize>,
@@ -277,37 +281,48 @@ fn name_template(token: &str) -> bool {
     token.contains('{') || token.contains("%%")
 }
 
-/// An executed name substitution, captured at the interpreter's actual
-/// emission boundary rather than reconstructed from generated names.
+/// A declaration emitted by the interpreter, identified by its lexical ordinal.
+/// Repeated loop iterations retain the same source ordinal.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NameExpansion {
-    pub(crate) template: String,
-    pub(crate) rendered: String,
+pub(crate) struct ExecutedDeclaration {
+    ordinal: usize,
+    rendered: String,
 }
 
-impl NameExpansion {
-    pub(crate) fn capture(before: &str, after: &str, budget: &WorkBudget) -> Result<Option<Self>> {
-        let Some(template) = device_token(before)? else {
-            return Ok(None);
-        };
-        if !name_template(template) {
-            return Ok(None);
-        }
-        let Some(rendered) = device_token(after)? else {
-            // A dynamically generated non-device statement has no electrical
-            // identity. The normal statement parser still validates it.
-            return Ok(None);
-        };
+impl ExecutedDeclaration {
+    pub(crate) fn capture(ordinal: usize, after: &str, budget: &WorkBudget) -> Result<Self> {
+        let rendered = device_token(after)?.context("executed device declaration lost its name")?;
         budget.charge(Resource::GeneratedNodes, 1)?;
-        budget.charge(
-            Resource::EmittedBytes,
-            template.len().saturating_add(rendered.len()),
-        )?;
-        Ok(Some(Self {
-            template: template.to_owned(),
+        budget.charge(Resource::EmittedBytes, rendered.len())?;
+        Ok(Self {
+            ordinal,
             rendered: rendered.to_owned(),
-        }))
+        })
     }
+}
+
+/// Index original device rows once, outside recursive control execution.
+/// Continuations and opaque blocks never contribute device ordinals.
+pub(crate) fn declaration_ordinals(
+    lines: &[&str],
+    budget: &WorkBudget,
+) -> Result<Vec<Option<usize>>> {
+    budget.charge(Resource::GeneratedNodes, lines.len())?;
+    budget.charge(Resource::Statements, lines.len())?;
+    let mut opaque = OpaqueSource::default();
+    let mut ordinal = 0usize;
+    let mut result = Vec::with_capacity(lines.len());
+    for line in lines {
+        budget.charge(Resource::ScannedBytes, line.len())?;
+        if opaque.consume(line) || device_token(line)?.is_none() {
+            result.push(None);
+        } else {
+            result.push(Some(ordinal));
+            ordinal += 1;
+        }
+    }
+    opaque.finish()?;
+    Ok(result)
 }
 
 fn device_name(token: &str, context: DialectContext) -> Result<(String, String)> {
@@ -464,6 +479,9 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
             "*#HIERARCHY" if line.context.language == SourceDialect::Simetrix && scope != 0 => {
                 scopes[scope].schematic = true;
             }
+            ".IF" | ".ELSE" | ".ENDIF" | ".WHILE" | ".ENDWHILE" => {
+                scopes[scope].deferred_references = true;
+            }
             ".ENDS" => {
                 ensure!(
                     stack.len() > 1,
@@ -486,6 +504,9 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                         .saturating_add(first.len().saturating_mul(3)),
                 )?;
                 let (displayed, linked) = device_name(first, line.context)?;
+                let ordinal = scopes[scope].declarations;
+                scopes[scope].declarations += 1;
+                scopes[scope].deferred_references |= name_template(first);
                 budget.charge(
                     Resource::EmittedBytes,
                     displayed
@@ -513,9 +534,9 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                             subcircuit_pins(&line.text, budget)?
                         },
                         source_template: None,
+                        declaration_ordinal: ordinal,
                     }),
                 };
-                scopes[scope].insert(&mapping)?;
                 identity = Some(identities.len());
                 identities.push(mapping);
             }
@@ -528,6 +549,11 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
         "unterminated subcircuit while resolving device identities"
     );
     for &(scope, identity) in &assignments {
+        if let Some(index) = identity
+            && !scopes[scope].deferred_references
+        {
+            scopes[scope].insert(&identities[index])?;
+        }
         if let Some(index) = identity
             && let Some(metadata) = &mut identities[index].simetrix
         {
@@ -664,12 +690,18 @@ pub fn resolve_device_identities(
             let identity = &scan.identities[identity];
             let text = line.text.trim_start();
             let tail = &text[identity.declared.len()..];
-            let rewritten =
-                control_references(&format!("{}{tail}", identity.linked), identity, scope)?;
-            expression_references(&rewritten, scope, budget)?
-        } else if first_token(&line.text).is_some_and(|first| {
-            first.eq_ignore_ascii_case(".param") || first.eq_ignore_ascii_case(".func")
-        }) {
+            let statement = format!("{}{tail}", identity.linked);
+            if scope.deferred_references {
+                statement
+            } else {
+                let rewritten = control_references(&statement, identity, scope)?;
+                expression_references(&rewritten, scope, budget)?
+            }
+        } else if !scope.deferred_references
+            && first_token(&line.text).is_some_and(|first| {
+                first.eq_ignore_ascii_case(".param") || first.eq_ignore_ascii_case(".func")
+            })
+        {
             expression_references(&line.text, scope, budget)?
         } else {
             line.text.clone()
@@ -712,10 +744,10 @@ pub fn resolve_device_identities(
 }
 
 type SourceScope<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
-type ScopeTemplates<'a> = BTreeMap<String, &'a DeviceIdentity>;
+type ScopeTemplates<'a> = BTreeMap<usize, &'a DeviceIdentity>;
 
 /// Exact lexical declaration lookup, constructed once per source program.
-/// The interpreter supplies the original token for each generated name.
+/// The interpreter supplies the original declaration ordinal for each emission.
 /// No prefix, pattern, or flattened-name inference enters this join.
 pub(crate) struct RetentionNames<'a> {
     scopes: BTreeMap<SourceScope<'a>, ScopeTemplates<'a>>,
@@ -742,7 +774,7 @@ impl<'a> RetentionNames<'a> {
             let slot = scopes
                 .entry(key)
                 .or_default()
-                .entry(identity.linked.to_ascii_uppercase());
+                .entry(metadata.declaration_ordinal);
             match slot {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(identity);
@@ -763,32 +795,13 @@ impl<'a> RetentionNames<'a> {
         &self,
         key: SourceScope<'_>,
         statements: &mut [String],
-        expansions: &[NameExpansion],
+        expansions: &[ExecutedDeclaration],
         budget: &WorkBudget,
     ) -> Result<Vec<DeviceIdentity>> {
         let empty = BTreeMap::new();
         let templates = self.scopes.get(&key).unwrap_or(&empty);
-        let mut origins = BTreeMap::new();
-        for expansion in expansions {
-            // Opaque control commands are not electrical declarations.
-            let template = expansion.template.to_ascii_uppercase();
-            if !templates.contains_key(&template) {
-                continue;
-            }
-            budget.charge(Resource::GeneratedNodes, 1)?;
-            budget.charge(
-                Resource::ScannedBytes,
-                expansion.rendered.len().saturating_add(template.len()),
-            )?;
-            ensure!(
-                origins
-                    .insert(expansion.rendered.to_ascii_uppercase(), template)
-                    .is_none(),
-                "duplicate expanded electrical device {}",
-                expansion.rendered
-            );
-        }
-        let needs_rewrite = !origins.is_empty();
+        let mut executed = expansions.iter();
+        let mut ordinal = 0usize;
         let mut identities = Vec::new();
         let mut assignments = Vec::with_capacity(statements.len());
         let mut scope = Scope::default();
@@ -805,11 +818,22 @@ impl<'a> RetentionNames<'a> {
                 assignments.push(None);
                 continue;
             };
-            let rendered = token.to_ascii_uppercase();
-            let origin = origins.remove(&rendered);
-            let template = templates
-                .get(origin.as_deref().unwrap_or(&rendered))
-                .with_context(|| format!("missing executed source declaration for {token}"))?;
+            let source_ordinal = if expansions.is_empty() {
+                ordinal
+            } else {
+                let declaration = executed
+                    .next()
+                    .context("missing executed source declaration")?;
+                ensure!(
+                    token == declaration.rendered,
+                    "executed source declaration order disagrees with statement {token}"
+                );
+                declaration.ordinal
+            };
+            ordinal += 1;
+            let template = templates.get(&source_ordinal).with_context(|| {
+                format!("missing executed source declaration {source_ordinal} for {token}")
+            })?;
             let mut identity = template.clone_with_budget(budget)?;
             let metadata = identity
                 .simetrix
@@ -817,7 +841,7 @@ impl<'a> RetentionNames<'a> {
                 .context("missing retention source scope")?;
             budget.charge(Resource::EmittedBytes, key.0.len())?;
             metadata.program_id = Some(key.0.to_owned());
-            if origin.is_some() {
+            if name_template(&template.declared) {
                 let (displayed, linked) = concrete_device_name(
                     token,
                     DialectContext {
@@ -838,8 +862,8 @@ impl<'a> RetentionNames<'a> {
                 identity.linked = linked;
             } else {
                 ensure!(
-                    !token.contains(['{', '}']),
-                    "unexpanded source device name {token}"
+                    token.eq_ignore_ascii_case(&template.linked),
+                    "executed device token differs from its source declaration: {token}"
                 );
             }
             metadata.subcircuit_pins = subcircuit_pins(statement, budget)?;
@@ -850,33 +874,33 @@ impl<'a> RetentionNames<'a> {
         }
         opaque.finish()?;
         ensure!(
-            origins.is_empty(),
-            "expanded source device missing from executed scope"
+            executed.next().is_none(),
+            "executed source declaration missing from expanded circuit"
         );
-        if needs_rewrite {
-            let mut opaque = OpaqueSource::default();
-            for (statement, assignment) in statements.iter_mut().zip(assignments) {
-                if opaque.consume(statement) {
-                    continue;
-                }
-                if let Some(index) = assignment {
-                    let identity = &identities[index];
-                    let text = statement.trim_start();
-                    let token = device_token(text)?.context("missing expanded device token")?;
-                    let rewritten = control_references(
-                        &format!("{}{}", identity.linked, &text[token.len()..]),
-                        identity,
-                        &scope,
-                    )?;
-                    *statement = expression_references(&rewritten, &scope, budget)?;
-                } else if first_token(statement).is_some_and(|first| {
-                    first.eq_ignore_ascii_case(".param") || first.eq_ignore_ascii_case(".func")
-                }) {
-                    *statement = expression_references(statement, &scope, budget)?;
-                }
+        // Resolve current references against the actual active namespace, not
+        // the union of declarations in inactive control-flow branches.
+        let mut opaque = OpaqueSource::default();
+        for (statement, assignment) in statements.iter_mut().zip(assignments) {
+            if opaque.consume(statement) {
+                continue;
             }
-            opaque.finish()?;
+            if let Some(index) = assignment {
+                let identity = &identities[index];
+                let text = statement.trim_start();
+                let token = device_token(text)?.context("missing expanded device token")?;
+                let rewritten = control_references(
+                    &format!("{}{}", identity.linked, &text[token.len()..]),
+                    identity,
+                    &scope,
+                )?;
+                *statement = expression_references(&rewritten, &scope, budget)?;
+            } else if first_token(statement).is_some_and(|first| {
+                first.eq_ignore_ascii_case(".param") || first.eq_ignore_ascii_case(".func")
+            }) {
+                *statement = expression_references(statement, &scope, budget)?;
+            }
         }
+        opaque.finish()?;
         Ok(identities)
     }
 }

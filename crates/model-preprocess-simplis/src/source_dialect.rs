@@ -17,7 +17,9 @@ pub use identity::{
     DeviceIdentity, ResolvedDeviceSource, ScopedStatement, SimetrixIdentity, SubcircuitPins,
     resolve_device_identities,
 };
-pub(crate) use identity::{NameExpansion, RetentionNames, pin_name_range};
+pub(crate) use identity::{
+    ExecutedDeclaration, RetentionNames, declaration_ordinals, pin_name_range,
+};
 
 /// Explicit power-expression capability of the consumer.
 ///

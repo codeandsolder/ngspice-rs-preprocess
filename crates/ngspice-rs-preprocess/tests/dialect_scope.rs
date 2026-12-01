@@ -572,3 +572,56 @@ fn raw_file_options_are_projected_only_in_their_source_language() -> Result<()> 
     assert_eq!(origin.line, 4);
     Ok(())
 }
+
+#[test]
+fn expanded_source_identities_preserve_electrical_behavior() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("expanded-names.net");
+    fs::write(
+        &root,
+        include_bytes!("fixtures/retention/expanded-names.net"),
+    )?;
+    // Two 1k/2k pairs draw 18 mA; the current-controlled voltages are 6 V and 3 V.
+    run(&root, "v(out1) v(out2) i(v1)", &[6., 3., -0.018])?;
+    fs::write(
+        &root,
+        include_bytes!("fixtures/retention/conditional-declarations.net"),
+    )?;
+    // Only the active resistor in each specialization contributes current.
+    run(&root, "v(output) i(v1)", &[6., -0.009])
+}
+
+#[test]
+fn materialized_catalog_support_devices_have_source_bindings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.net");
+    let library = dir.path().join("cell.lb");
+    fs::write(
+        &root,
+        b"* Root supply\nV1 supply 0 6\nX1 supply 0 cell\n.keep bleed#P\n.op\n.end\n",
+    )?;
+    fs::write(
+        &library,
+        b"*#SIMETRIX sep=:\nR:bleed supply 0 2000\n.subckt cell p n\nR:load p n 1000\n.ends cell\n",
+    )?;
+    let request = Request {
+        format: InputFormat::SimetrixDeck,
+        input: SourceInput::File(root),
+        libraries: vec![LibraryInput::Source(SourceInput::File(library))],
+        search_paths: Vec::new(),
+    };
+    let bundle = prepare(&request, &Options::default(), &Cancellation::default())?;
+    let declaration = bundle
+        .device_identities
+        .iter()
+        .position(|identity| identity.displayed == "bleed")
+        .context("missing catalog support source identity")?;
+    let binding = bundle
+        .device_bindings
+        .iter()
+        .find(|binding| binding.declaration == declaration)
+        .context("missing catalog support device binding")?;
+    assert!(binding.scope.is_none());
+    assert_ne!(binding.artifact, bundle.primary.filename);
+    run_prepared(&bundle, "i(v1)", &[-0.009])
+}
