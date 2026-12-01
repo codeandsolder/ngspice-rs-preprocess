@@ -25,16 +25,14 @@ pub enum InterfaceLevel {
 }
 
 impl InterfaceLevel {
+    const CHOICES: [Self; 4] = [Self::One, Self::Two, Self::Three, Self::Four];
+
     /// Parse the global numeric interface selector.
     ///
     /// # Errors
     /// Invalid or nonintegral level.
     pub fn from_global(global: Option<f64>) -> Result<Self> {
-        ensure!(
-            global != Some(0.),
-            "invalid global PSpice interface level zero"
-        );
-        Self::One.override_with(global)
+        super::select_four(Self::One, global, Self::CHOICES, "interface level", true)
     }
 
     /// Select the interface level, using the validated global option for
@@ -43,14 +41,7 @@ impl InterfaceLevel {
     /// # Errors
     /// Invalid or nonintegral level.
     pub fn override_with(self, instance: Option<f64>) -> Result<Self> {
-        Ok(match instance {
-            None | Some(0.) => self,
-            Some(1.) => Self::One,
-            Some(2.) => Self::Two,
-            Some(3.) => Self::Three,
-            Some(4.) => Self::Four,
-            Some(value) => anyhow::bail!("invalid PSpice interface level {value}"),
-        })
+        super::select_four(self, instance, Self::CHOICES, "interface level", false)
     }
 
     const fn parse(level: &str) -> Option<Self> {

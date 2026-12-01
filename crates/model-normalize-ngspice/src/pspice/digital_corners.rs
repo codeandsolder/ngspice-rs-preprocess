@@ -28,16 +28,14 @@ pub enum DelaySelection {
 }
 
 impl DelaySelection {
+    const CHOICES: [Self; 4] = [Self::Minimum, Self::Typical, Self::Maximum, Self::WorstCase];
+
     /// Parse the circuit-wide numeric selector.
     ///
     /// # Errors
     /// Invalid or nonintegral selector.
     pub fn from_global(global: Option<f64>) -> Result<Self> {
-        ensure!(
-            global != Some(0.),
-            "invalid global PSpice delay selector zero"
-        );
-        Self::Typical.override_with(global)
+        super::select_four(Self::Typical, global, Self::CHOICES, "delay selector", true)
     }
 
     /// An omitted or zero instance selector delegates to the already
@@ -46,14 +44,7 @@ impl DelaySelection {
     /// # Errors
     /// Invalid or nonintegral selector.
     pub fn override_with(self, instance: Option<f64>) -> Result<Self> {
-        Ok(match instance {
-            None | Some(0.) => self,
-            Some(1.) => Self::Minimum,
-            Some(2.) => Self::Typical,
-            Some(3.) => Self::Maximum,
-            Some(4.) => Self::WorstCase,
-            Some(value) => anyhow::bail!("invalid PSpice delay selector {value}"),
-        })
+        super::select_four(self, instance, Self::CHOICES, "delay selector", false)
     }
 }
 

@@ -42,6 +42,27 @@ pub mod switch_source;
 mod temperature;
 use scope::Scopes;
 
+// Both numeric selectors use the same exact one-based domain. Zero is
+// inherited only for an occurrence, never for a circuit-wide option.
+fn select_four<T: Copy>(
+    fallback: T,
+    value: Option<f64>,
+    choices: [T; 4],
+    label: &str,
+    global: bool,
+) -> Result<T> {
+    Ok(match value {
+        None => fallback,
+        Some(0.) if !global => fallback,
+        Some(1.) => choices[0],
+        Some(2.) => choices[1],
+        Some(3.) => choices[2],
+        Some(4.) => choices[3],
+        Some(0.) => bail!("invalid global PSpice {label} zero"),
+        Some(value) => bail!("invalid PSpice {label} {value}"),
+    })
+}
+
 const FUNCTIONS: &[(&str, &str)] = &[
     (
         "limit",
