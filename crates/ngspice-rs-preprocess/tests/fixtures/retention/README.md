@@ -21,3 +21,20 @@ The original completed listing SHA-256 is
 The tab-separated fixture preserves the printed numerical values and names.
 
 Reference: [SIMetrix simulator output names](https://help.simetrix.co.uk/8.3/simetrix/simulator_reference/topics/runningthesimulator_simulatoroutput.htm).
+
+## Aliased MOSFET ports
+
+The synthetic `mos-aliased-ports.net` circuit was independently simulated
+with SIMetrix Elements 9.40d at 27 °C. Both level-17 transistors have their
+external gate and drain shorted. One has gate and drain series resistance
+and one has neither. The transient ramp exercises different currents at
+the aliased terminals and the nonlinear gate-drain charge contribution.
+
+The TSV preserves all 45 printed current samples, in amperes. The
+maximum absolute residual of the device and supply-node Kirchhoff
+current checks on the printed data is 0.41 nA.
+
+Input SHA-256:
+`c26d1a81a2bb47f2099fde756b7bf108a7de21798845beecf0c53047cabca4fc`.
+Completed listing SHA-256:
+`3cdcaba0aa4f1e5aa2c82b12f34f358a3086672278ab3bda2548f06db452dbed`.

@@ -2553,7 +2553,10 @@ fn call_target(statement: &str) -> Result<Option<(&str, &str, bool)>> {
 }
 
 /// Count call-site port positions using the same model token as specialization.
-pub(crate) fn subcircuit_port_count(statement: &str) -> Result<Option<usize>> {
+///
+/// # Errors
+/// Malformed parameter metadata or missing instance name.
+pub fn subcircuit_port_count(statement: &str) -> Result<Option<usize>> {
     let Some((model, _, _)) = call_target(statement)? else {
         return Ok(None);
     };
