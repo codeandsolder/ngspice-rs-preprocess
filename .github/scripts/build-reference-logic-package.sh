@@ -8,23 +8,31 @@ release=https://github.com/codeandsolder/ngspice/releases/download/ci-ngspice47-
 archive_digest=0eec72a8450f6b654ea13ac62ea74c09a1f74093c8b3b88d098100bd0193df24f07ffe723dfe174dd576f6488f95484b2898934a20dee0865c3491b560dc6583
 patch_digest=b32beb6b3da1d453d1088584c8463d3421d6fa263de5ea315f24e8520554f41c
 base_digest=d8673acd463eb147370d53f78612526adb5d77e2991c4492115997928c24e31d
-if [[ ${1:-} == --build ]]; then
+if [[ ${1:-} == --configure || ${1:-} == --build ]]; then
     [[ $# == 2 && -r /run/sccache-runtime-session ]]
     read -r actual_image < /run/sccache-runtime-session
     [[ "$actual_image" == "$image" ]]
     cd -- "$2"
-    printf '%s  %s\n' "$archive_digest" ngspice-47-source.tar.gz | sha512sum -c -
-    printf '%s  %s\n' "$patch_digest" cmpp-scanner-restart.patch | sha256sum -c -
-    bash "$source_root/.github/scripts/reference-logic-inputs.sh" "$source_root" > inputs.sha256
+    if [[ "$1" == --configure ]]; then
+        printf '%s  %s\n' "$archive_digest" ngspice-47-source.tar.gz | sha512sum -c -
+        printf '%s  %s\n' "$patch_digest" cmpp-scanner-restart.patch | sha256sum -c -
+        bash "$source_root/.github/scripts/reference-logic-inputs.sh" "$source_root" > inputs.sha256
+        tar -xzf ngspice-47-source.tar.gz
+        (
+            cd ngspice-47
+            patch -p1 < ../cmpp-scanner-restart.patch
+            ./configure --prefix=/opt/ngspice-47 --without-x --with-readline=no \
+                --enable-xspice --enable-cider --enable-openmp --disable-debug \
+                'CC=/usr/local/libexec/sccache-client gcc' 'CXX=/usr/local/libexec/sccache-client g++' || { tail -100 config.log; exit 1; }
+        )
+        exit 0
+    fi
+    # Compare the source recipe again before compilation, not merely at unpack.
+    bash "$source_root/.github/scripts/reference-logic-inputs.sh" "$source_root" | cmp inputs.sha256 -
     identity=$(sha256sum inputs.sha256 | cut -d ' ' -f1)
-    tar -xzf ngspice-47-source.tar.gz
     (
         cd ngspice-47
-        patch -p1 < ../cmpp-scanner-restart.patch
-        ./configure --prefix=/opt/ngspice-47 --without-x --with-readline=no \
-            --enable-xspice --enable-cider --enable-openmp --disable-debug \
-            'CC=/usr/local/libexec/sccache-client gcc' 'CXX=/usr/local/libexec/sccache-client g++' || { tail -100 config.log; exit 1; }
-        make -C src/xspice/cmpp -j1
+        make -C src/xspice/cmpp -j16
     )
     stage="$PWD/package"
     prefix="$stage/opt/ngspice-47"
@@ -70,6 +78,10 @@ curl -fsSL --retry 3 "$release/ngspice-47-source.tar.gz" -o "$directory/ngspice-
 curl -fsSL --retry 3 "$release/cmpp-scanner-restart.patch" -o "$directory/cmpp-scanner-restart.patch"
 # Select the pinned ABI-compatible build image explicitly, with a scratch project free of
 # the *consumer* package declaration. All compilation uses managed sccache.
+# Autoconf inspects compiler stderr: native-action diagnostics must not be
+# enabled until configure has completed.
+sccache-runtime --image "$image" --project-dir "$directory" --host-toolchain -- \
+    bash "$source_root/.github/scripts/build-reference-logic-package.sh" --configure "$directory"
 sccache-runtime --image "$image" --project-dir "$directory" --host-toolchain --report-actions -- \
     bash "$source_root/.github/scripts/build-reference-logic-package.sh" --build "$directory"
 complete=true
