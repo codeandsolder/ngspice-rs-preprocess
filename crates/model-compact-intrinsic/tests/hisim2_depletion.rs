@@ -376,8 +376,11 @@ fn depletion_neutral_guard_and_invalid_domains() -> TestResult {
         assert!(neighbor.neutral_surface);
         assert_eq!(neighbor.poisson.layer.value, point.poisson.layer.value);
         assert!(
-            (neighbor.surface_charge_c_m2.value - point.surface_charge_c_m2.value
-                + coordinates[2] * shift)
+            coordinates[2]
+                .mul_add(
+                    shift,
+                    neighbor.surface_charge_c_m2.value - point.surface_charge_c_m2.value
+                )
                 .abs()
                 < 1e-19
         );
@@ -396,6 +399,12 @@ fn depletion_neutral_guard_and_invalid_domains() -> TestResult {
         assert!(law.evaluate(input(invalid)).is_err());
     }
     assert!(prepare(300.15, &[], 0)?.depletion_endpoint().is_none());
-    assert!(prepare(300.15, &[("tndep", ParameterValue::Real(0.))], 1).is_err());
+    let normalized = prepare(300.15, &[("tndep", ParameterValue::Real(0.))], 1)?;
+    let mode = normalized
+        .channel()
+        .depletion_mode
+        .ok_or("missing depletion preparation")?;
+    assert_eq!(mode.layer_thickness_m, 1e-7);
+    assert!(normalized.depletion_endpoint().is_some());
     Ok(())
 }
