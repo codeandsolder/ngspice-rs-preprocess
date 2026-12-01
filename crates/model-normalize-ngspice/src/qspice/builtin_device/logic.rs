@@ -11,7 +11,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use model_kernel_mixed_signal::rail_divider::{RailConductances, RailDivider};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
+
+const OFF_SCALES: [f64; 2] = [0.1, 5.];
+const DAMPING_SCALE: f64 = 1.;
 
 /// Five-input combinational gate operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -197,10 +200,13 @@ impl GateOutput {
     /// Invalid or unrepresentable configured conductance.
     pub fn disconnected(gmin: f64) -> Result<RailConductances> {
         ensure!(
-            gmin.is_finite() && gmin >= 0. && (5. * gmin).is_finite(),
+            gmin.is_finite() && gmin >= 0. && (OFF_SCALES[1] * gmin).is_finite(),
             "invalid gate off conductance"
         );
-        Ok(RailConductances::new(0.1 * gmin, 5. * gmin)?)
+        Ok(RailConductances::new(
+            OFF_SCALES[0] * gmin,
+            OFF_SCALES[1] * gmin,
+        )?)
     }
 }
 
@@ -279,47 +285,163 @@ impl BoundGate<'_> {
     }
 }
 
-struct Values<'a>(&'a BTreeMap<GateParameter, f64>);
+// The same default/alias law serves both evaluated occurrence recipes and
+// lexical native projection. Symbolic values refer only to hygienic eagerly
+// evaluated parameter bindings, so an input expression is never duplicated.
+trait GateScalar: Clone {
+    fn constant(value: f64) -> Self;
+    fn nonzero_or(self, default: Self) -> Self;
+    fn nonnegative(self) -> Self;
+    fn rounded_nonzero(self) -> Self;
+}
 
-impl Values<'_> {
-    fn get(&self, key: GateParameter) -> f64 {
-        self.0.get(&key).copied().unwrap_or(0.)
+impl GateScalar for f64 {
+    fn constant(value: f64) -> Self {
+        value
     }
 
-    fn default_zero(&self, key: GateParameter, default: f64) -> f64 {
-        match self.get(key) {
-            value if value != 0. => value,
-            _ => default,
+    fn nonzero_or(self, default: Self) -> Self {
+        if self == 0. { default } else { self }
+    }
+
+    fn nonnegative(self) -> Self {
+        self.max(0.)
+    }
+
+    fn rounded_nonzero(self) -> Self {
+        f64::from(u8::from(self.round() != 0.))
+    }
+}
+
+impl GateScalar for String {
+    fn constant(value: f64) -> Self {
+        value.to_string()
+    }
+
+    fn nonzero_or(self, default: Self) -> Self {
+        format!("({self}!=0?{self}:{default})")
+    }
+
+    fn nonnegative(self) -> Self {
+        format!("({self}>0?{self}:0)")
+    }
+
+    fn rounded_nonzero(self) -> Self {
+        format!("({self}>=0.5?1:({self}<=-0.5?1:0))")
+    }
+}
+
+struct CanonicalGate<T> {
+    resistance: [T; 2],
+    capacitance: [T; 2],
+    multiplier: T,
+    delay: [T; 2],
+    duration: [T; 2],
+    time_tolerance: Option<T>,
+    minimum_supply: T,
+    threshold: Option<T>,
+    initial: Option<T>,
+}
+
+impl<T: GateScalar> CanonicalGate<T> {
+    fn from_attributes(parameters: &BTreeMap<GateParameter, T>) -> Self {
+        use GateParameter as P;
+        let get = |key| {
+            parameters
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| T::constant(0.))
+        };
+        let source = get(P::SourceResistance).nonzero_or(T::constant(100.));
+        let sink = get(P::SinkResistance).nonzero_or(source.clone());
+        let rise_delay = get(P::RiseDelay).nonnegative();
+        let fall_delay = get(P::FallDelay)
+            .nonzero_or(rise_delay.clone())
+            .nonnegative();
+        let rise_time = get(P::RiseTime).nonnegative();
+        let fall_time = get(P::FallTime).nonzero_or(rise_time.clone()).nonnegative();
+        Self {
+            resistance: [source, sink],
+            capacitance: [
+                get(P::CapPositive).nonnegative(),
+                get(P::CapNegative).nonnegative(),
+            ],
+            multiplier: get(P::ImpedanceMultiplier).nonzero_or(T::constant(1.)),
+            delay: [rise_delay, fall_delay],
+            duration: [rise_time, fall_time],
+            time_tolerance: parameters
+                .get(&P::TimeTolerance)
+                .cloned()
+                .map(GateScalar::nonnegative),
+            minimum_supply: get(P::Undervoltage).nonnegative(),
+            threshold: parameters.get(&P::Threshold).cloned(),
+            initial: parameters
+                .get(&P::Initial)
+                .cloned()
+                .map(GateScalar::rounded_nonzero),
         }
     }
+}
 
+impl CanonicalGate<f64> {
     fn output(&self) -> Result<GateOutput> {
-        use GateParameter as P;
-        let source_resistance = self.default_zero(P::SourceResistance, 100.);
-        let sink_resistance = self.default_zero(P::SinkResistance, source_resistance);
-        let impedance_multiplier = self.default_zero(P::ImpedanceMultiplier, 1.);
         let output = GateOutput {
-            source_resistance,
-            sink_resistance,
-            cap_positive: self.get(P::CapPositive).max(0.),
-            cap_negative: self.get(P::CapNegative).max(0.),
-            impedance_multiplier,
+            source_resistance: self.resistance[0],
+            sink_resistance: self.resistance[1],
+            cap_positive: self.capacitance[0],
+            cap_negative: self.capacitance[1],
+            impedance_multiplier: self.multiplier,
         };
         output.material()?;
         Ok(output)
     }
 
     fn timing(&self) -> GateTiming {
-        use GateParameter as P;
-        let rise_delay = self.get(P::RiseDelay).max(0.);
-        let rise_time = self.get(P::RiseTime).max(0.);
         GateTiming {
-            rise_delay,
-            fall_delay: self.default_zero(P::FallDelay, rise_delay).max(0.),
-            rise_time,
-            fall_time: self.default_zero(P::FallTime, rise_time).max(0.),
-            time_tolerance: self.0.get(&P::TimeTolerance).copied().filter(|v| *v > 0.),
+            rise_delay: self.delay[0],
+            fall_delay: self.delay[1],
+            rise_time: self.duration[0],
+            fall_time: self.duration[1],
+            time_tolerance: self.time_tolerance.filter(|v| *v > 0.),
         }
+    }
+}
+
+impl CanonicalGate<String> {
+    fn native_parameters(&self, kind: GateKind) -> Result<String> {
+        let operation = match kind {
+            GateKind::And => 0,
+            GateKind::Or => 1,
+            GateKind::ExactlyOne => 3,
+        };
+        let mut output = format!(
+            "operation={operation} off_upper_scale={} off_lower_scale={} damping_scale={DAMPING_SCALE}",
+            OFF_SCALES[0], OFF_SCALES[1]
+        );
+        for (name, value) in [
+            ("source_resistance", &self.resistance[0]),
+            ("sink_resistance", &self.resistance[1]),
+            ("cap_upper", &self.capacitance[0]),
+            ("cap_lower", &self.capacitance[1]),
+            ("impedance_multiplier", &self.multiplier),
+            ("rise_delay", &self.delay[0]),
+            ("fall_delay", &self.delay[1]),
+            ("rise_time", &self.duration[0]),
+            ("fall_time", &self.duration[1]),
+            ("minimum_supply", &self.minimum_supply),
+        ] {
+            write!(output, " {name}={{{value}}}")?;
+        }
+        for (name, value) in [
+            ("timetol", &self.time_tolerance),
+            ("threshold_offset", &self.threshold),
+            ("ic", &self.initial),
+        ] {
+            if let Some(value) = value {
+                write!(output, " {name}={{{value}}}")?;
+            }
+        }
+        Ok(output)
     }
 }
 
@@ -334,6 +456,34 @@ impl GateRecipe<'_> {
     ) -> Result<BoundGate<'_>> {
         self.bind(context, budget)
             .map_err(|error| source_error(self.declaration, &error))
+    }
+
+    pub(super) const fn layout(&self) -> GateLayout<'_> {
+        self.layout
+    }
+
+    pub(super) fn project_parameters(
+        &self,
+        allocator: &mut crate::IdentifierAllocator,
+        budget: &WorkBudget,
+    ) -> Result<(String, String)> {
+        let mut declarations = String::new();
+        let mut references = BTreeMap::new();
+        for (&key, value) in &self.parameters {
+            let name = String::from_utf8(allocator.fresh(b"__qspice_gate_value")?)?;
+            write!(declarations, " {name}={{{}}}", value.native())?;
+            references.insert(key, name);
+        }
+        if !declarations.is_empty() {
+            declarations.insert_str(0, ".param");
+        }
+        let parameters =
+            CanonicalGate::from_attributes(&references).native_parameters(self.layout.kind)?;
+        budget.charge(
+            Resource::EmittedBytes,
+            declarations.len().saturating_add(parameters.len()),
+        )?;
+        Ok((declarations, parameters))
     }
 
     fn bind(
@@ -354,22 +504,17 @@ impl GateRecipe<'_> {
                 Ok((key, value))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let values = Values(&parameters);
+        let values = CanonicalGate::from_attributes(&parameters);
         let output = values.output()?;
         let timing = values.timing();
-        let initial = parameters
-            .get(&GateParameter::Initial)
-            .map(|v| v.round() != 0.);
-        let threshold = parameters.get(&GateParameter::Threshold).copied();
-        let minimum_supply = values.get(GateParameter::Undervoltage).max(0.);
         Ok(BoundGate {
             layout: self.layout,
             parameters,
             output,
             timing,
-            initial,
-            threshold,
-            minimum_supply,
+            initial: values.initial.map(|value| value != 0.),
+            threshold: values.threshold,
+            minimum_supply: values.minimum_supply,
         })
     }
 }

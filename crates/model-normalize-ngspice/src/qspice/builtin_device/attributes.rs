@@ -11,14 +11,26 @@ use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub(super) struct StaticValue {
+    text: String,
     pub(super) expression: SpiceExpression,
 }
 
 impl StaticValue {
+    pub(super) fn native(&self) -> &str {
+        let text = self.text.trim();
+        text.strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .or_else(|| {
+                text.strip_prefix('\'')
+                    .and_then(|inner| inner.strip_suffix('\''))
+            })
+            .unwrap_or(text)
+    }
+
     pub(super) fn compile(raw: &str, origin: &SourceOrigin, budget: &WorkBudget) -> Result<Self> {
         let text = numeric::scalar_expression(raw, origin, budget)?;
         let expression = SpiceExpression::parse_with_budget(&text, budget)?;
-        Ok(Self { expression })
+        Ok(Self { text, expression })
     }
 }
 

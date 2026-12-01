@@ -559,7 +559,7 @@ fn lower_statement(
 }
 
 // A generated model line retains the original declaration's physical origin.
-struct TransformerProjection<'a> {
+struct BuiltinProjection<'a> {
     enabled: bool,
     body: &'a [u8],
     budget: &'a WorkBudget,
@@ -568,7 +568,7 @@ struct TransformerProjection<'a> {
     renamed: Vec<RenamedDevice>,
 }
 
-impl<'a> TransformerProjection<'a> {
+impl<'a> BuiltinProjection<'a> {
     const fn new(enabled: bool, body: &'a [u8], budget: &'a WorkBudget) -> Self {
         Self {
             enabled,
@@ -588,7 +588,7 @@ impl<'a> TransformerProjection<'a> {
         line: usize,
         edits: &mut Vec<Edit>,
     ) -> Result<bool> {
-        if !self.enabled || !builtin_device::is_transformer(&statement.text) {
+        if !self.enabled || !builtin_device::is_projectable(&statement.text) {
             return Ok(false);
         }
         if self.allocator.is_none() {
@@ -597,8 +597,8 @@ impl<'a> TransformerProjection<'a> {
         let allocator = self
             .allocator
             .as_mut()
-            .context("missing transformer name allocator")?;
-        let (mut text, identity) = builtin_device::project_transformer(
+            .context("missing built-in name allocator")?;
+        let (mut text, identity) = builtin_device::project_builtin(
             statement,
             origin,
             allocator,
@@ -606,13 +606,7 @@ impl<'a> TransformerProjection<'a> {
             line,
             self.budget,
         )
-        .with_context(|| {
-            format!(
-                "QSPICE transformer {}:{}",
-                origin.path.display(),
-                origin.line
-            )
-        })?;
+        .with_context(|| format!("QSPICE built-in {}:{}", origin.path.display(), origin.line))?;
         if self.body[statement.start..]
             .split_inclusive(|byte| *byte == b'\n')
             .next()
@@ -624,7 +618,10 @@ impl<'a> TransformerProjection<'a> {
         for (plus, _) in &statement.continuations {
             edits.push((*plus..*plus + 1, vec![b'*']));
         }
-        self.inserted.push(line);
+        self.inserted.extend(std::iter::repeat_n(
+            line,
+            text.lines().count().saturating_sub(1),
+        ));
         self.renamed.push(identity);
         Ok(true)
     }
@@ -663,8 +660,8 @@ fn lower_numeric(
             .origin(line)
             .context("missing QSPICE source location")?;
         external_module::reject_unqualified(&statement, origin, budget)?;
-        if target == NumericTarget::Prepared && builtin_device::is_transformer(&statement.text) {
-            continue; // the typed transformer recipe owns its numeric grammar
+        if target == NumericTarget::Prepared && builtin_device::is_projectable(&statement.text) {
+            continue; // the typed built-in recipe owns its numeric grammar
         }
         builtin_device::reject_unqualified(&statement, origin, budget)?;
         numeric::rewrite(&statement, origin, declarations, &mut numeric_edits)?;
@@ -715,8 +712,7 @@ pub fn lower_linked(
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
     let mut waveforms = Vec::new();
-    let mut transformers =
-        TransformerProjection::new(target == NumericTarget::Prepared, body, budget);
+    let mut builtins = BuiltinProjection::new(target == NumericTarget::Prepared, body, budget);
     let source_statements = statements(body)?;
     let settings = analysis::collect(&source_statements, linked, title_len != 0, &declarations)?;
     for statement in source_statements {
@@ -729,7 +725,7 @@ pub fn lower_linked(
         let origin = linked
             .origin(line)
             .context("missing QSPICE source location")?;
-        if transformers.rewrite(&statement, origin, &declarations, line, &mut edits)? {
+        if builtins.rewrite(&statement, origin, &declarations, line, &mut edits)? {
             continue;
         }
         let fields = tokens(&statement.text)?;
@@ -766,8 +762,8 @@ pub fn lower_linked(
         lower_statement(&statement, origin, &fields, &mut edits, body)
             .with_context(|| format!("QSPICE source {}:{}", origin.path.display(), origin.line))?;
     }
-    let input_lines = crate::expanded_line_origins(input, &transformers.inserted, budget)?;
-    let renamed = transformers.renamed;
+    let input_lines = crate::expanded_line_origins(input, &builtins.inserted, budget)?;
+    let renamed = builtins.renamed;
     let final_body = apply_budgeted_edits(body, edits, budget)?.or(lowered);
     if let Some(body) = &final_body {
         budget.charge(Resource::EmittedBytes, title_len.saturating_add(body.len()))?;

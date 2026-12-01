@@ -121,13 +121,36 @@ pub(crate) fn is_declaration(text: &[u8]) -> bool {
     })
 }
 
-pub(super) fn is_transformer(text: &[u8]) -> bool {
-    std::str::from_utf8(text).is_ok_and(|text| text.trim_start().starts_with('×'))
+pub(super) fn is_projectable(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|text| {
+        let text = text.trim_start();
+        text.starts_with('×')
+            || BuiltinClass::from_statement(text.as_bytes()) == Some(BuiltinClass::Function)
+    })
 }
 
-/// Lower a transformer to a prepared model declaration and a native anchor.
-/// The model carries lexical inputs, not prematurely resolved physical values.
-pub(super) fn project_transformer(
+fn native_terminal(terminal: &str) -> Result<&str> {
+    // The target grammar uses punctuation and null as port structure.
+    ensure!(
+        !terminal.contains(['(', ')', '[', ']', ',', '=', '{', '}', '"', '\'', ';'])
+            && !matches!(terminal, "~")
+            && !terminal.eq_ignore_ascii_case("null")
+            && !terminal.starts_with('%'),
+        "unrepresentable native port terminal {terminal}"
+    );
+    Ok(terminal)
+}
+
+fn native_port(port: &BuiltinPort) -> Result<&str> {
+    match port {
+        BuiltinPort::Unassigned => Ok("null"),
+        BuiltinPort::Node(terminal) => native_terminal(terminal),
+    }
+}
+
+/// Project qualified source declarations through one native anchor and preserve
+/// lexical source identity. Unsupported selectors are diagnosed by their recipe.
+pub(super) fn project_builtin(
     statement: &Statement,
     origin: &SourceOrigin,
     allocator: &mut crate::IdentifierAllocator,
@@ -135,42 +158,23 @@ pub(super) fn project_transformer(
     input_line: usize,
     budget: &WorkBudget,
 ) -> Result<(String, crate::RenamedDevice)> {
-    use std::fmt::Write as _;
     let declaration = parse_statement(statement, origin, budget)?;
-    let BuiltinLayout::Transformer { windings } = &declaration.layout else {
-        return Err(reject(
+    let (output, instance) = match &declaration.layout {
+        BuiltinLayout::Transformer { windings } => {
+            project_transformer(&declaration, windings, allocator, budget)
+        }
+        BuiltinLayout::Fixed {
+            class: BuiltinClass::Function,
+            ..
+        } => project_gate(&declaration, allocator, budget),
+        _ => Err(reject(
             origin,
             Feature::SpecialDevice,
-            "not a transformer declaration",
-        ));
-    };
-    let recipe = declaration.transformer_recipe(budget)?;
-    let instance = String::from_utf8(allocator.fresh(b"a__qspice_transformer")?)?;
-    let model = String::from_utf8(allocator.fresh(b"__qspice_transformer_model")?)?;
-    let mut output = format!("{instance} %gd[");
-    for (index, winding) in windings.iter().enumerate() {
-        if index != 0 {
-            output.push(' ');
-        }
-        // Native typed port grammar uses punctuation for grouping. Do not
-        // reinterpret a source terminal as a port delimiter.
-        for terminal in [&winding.positive, &winding.negative] {
-            ensure!(
-                !terminal.contains(['(', ')', ',', '=', '{', '}', '"', '\'', ';'])
-                    && !matches!(terminal.as_str(), "[" | "]" | "~")
-                    && !terminal.starts_with('%'),
-                "unrepresentable transformer terminal {terminal}"
-            );
-        }
-        write!(output, "({} {})", winding.positive, winding.negative)?;
-    }
-    write!(
-        output,
-        "] {model}\n.model {model} {PREPARED_TRANSFORMER_MODEL}({})",
-        recipe.native_parameters(budget)?
-    )?;
+            "unqualified built-in projection",
+        )),
+    }?;
     budget.charge(Resource::EmittedBytes, output.len())?;
-    budget.charge(Resource::GeneratedNodes, 2)?;
+    budget.charge(Resource::GeneratedNodes, output.lines().count())?;
     Ok((
         output,
         crate::RenamedDevice {
@@ -180,6 +184,70 @@ pub(super) fn project_transformer(
             linked: instance,
         },
     ))
+}
+
+fn project_transformer(
+    declaration: &BuiltinDeclaration,
+    windings: &[TransformerWinding],
+    allocator: &mut crate::IdentifierAllocator,
+    budget: &WorkBudget,
+) -> Result<(String, String)> {
+    use std::fmt::Write as _;
+    let recipe = declaration.transformer_recipe(budget)?;
+    let instance = String::from_utf8(allocator.fresh(b"a__qspice_transformer")?)?;
+    let model = String::from_utf8(allocator.fresh(b"__qspice_transformer_model")?)?;
+    let mut output = format!("{instance} %gd[");
+    for (index, winding) in windings.iter().enumerate() {
+        if index != 0 {
+            output.push(' ');
+        }
+        write!(
+            output,
+            "({} {})",
+            native_terminal(&winding.positive)?,
+            native_terminal(&winding.negative)?
+        )?;
+    }
+    write!(
+        output,
+        "] {model}\n.model {model} {PREPARED_TRANSFORMER_MODEL}({})",
+        recipe.native_parameters(budget)?
+    )?;
+    Ok((output, instance))
+}
+
+fn project_gate(
+    declaration: &BuiltinDeclaration,
+    allocator: &mut crate::IdentifierAllocator,
+    budget: &WorkBudget,
+) -> Result<(String, String)> {
+    use std::fmt::Write as _;
+    let recipe = declaration.gate_recipe(budget)?;
+    let layout = recipe.layout();
+    let instance = String::from_utf8(allocator.fresh(b"a__qspice_gate")?)?;
+    let model = String::from_utf8(allocator.fresh(b"__qspice_gate_model")?)?;
+    let mut output = format!(
+        "{instance} %vd({} {}) %v[{} {}] %v[",
+        native_port(layout.positive_supply)?,
+        native_port(layout.negative_supply)?,
+        native_port(layout.output)?,
+        native_port(layout.complement)?
+    );
+    for (index, input) in layout.inputs.iter().enumerate() {
+        if index != 0 {
+            output.push(' ');
+        }
+        output.push_str(native_port(input)?);
+    }
+    let (declarations, parameters) = recipe.project_parameters(allocator, budget)?;
+    write!(
+        output,
+        "] {model}\n.model {model} rail_powered_gate({parameters})"
+    )?;
+    if !declarations.is_empty() {
+        write!(output, "\n{declarations}")?;
+    }
+    Ok((output, instance))
 }
 
 fn validate_terminal(node: &str) -> Result<()> {
