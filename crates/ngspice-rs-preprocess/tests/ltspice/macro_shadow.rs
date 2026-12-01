@@ -153,7 +153,7 @@ fn mixed_occurrences_keep_trigger_intrinsics_and_definition_local_macros() -> Re
     let root = directory.path().join("root.sp");
     fs::write(
         directory.path().join("lt.lib"),
-        r#"*#LTSPICE
+        r"*#LTSPICE
 .func abs(x) {1}
 .func global(x) {abs(x)}
 .func sin(x) {1}
@@ -172,7 +172,7 @@ Varity p n PWL(0 2 1 4) TRIGGER {abs(-1)}
 Vstatic static 0 PWL(0 2 1 4) TRIGGER {sin(0)}
 Vruntime runtime 0 PWL(0 2 1 4) TRIGGER sin(0)
 Vconstant constant 0 2 TRIGGER {sin(0)} TRIGGER sin(0)
-"#,
+",
     )?;
     fs::write(
         &root,
