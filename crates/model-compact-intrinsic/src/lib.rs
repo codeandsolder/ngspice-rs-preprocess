@@ -52,8 +52,11 @@ mod mos_junction;
 mod soi3;
 
 pub use bsim3_soi_defaults::{
-    Bsim3SoiDimensions, Bsim3SoiGeometry, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdDimensions,
+    Bsim3SoiDiffusionCharge, Bsim3SoiDimensions, Bsim3SoiElectrostatics, Bsim3SoiFdFilm,
+    Bsim3SoiGeometry, Bsim3SoiJunction, Bsim3SoiMaterial, Bsim3SoiOccurrenceGeometry,
+    Bsim3SoiPdCoefficients, Bsim3SoiPdDimensions, Bsim3SoiPreparedOccurrence, Bsim3SoiTransport,
     PreparedBsim3SoiModel, prepare_bsim3_soi_geometry, prepare_bsim3_soi_model,
+    prepare_bsim3_soi_temperature,
 };
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,

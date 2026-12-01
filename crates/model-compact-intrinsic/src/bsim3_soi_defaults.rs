@@ -3,9 +3,15 @@
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
 mod geometry;
 mod rules;
+mod temperature;
 pub use geometry::{
     Bsim3SoiDimensions, Bsim3SoiGeometry, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdDimensions,
     prepare_bsim3_soi_geometry,
+};
+pub use temperature::{
+    Bsim3SoiDiffusionCharge, Bsim3SoiElectrostatics, Bsim3SoiFdFilm, Bsim3SoiJunction,
+    Bsim3SoiMaterial, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Bsim3SoiTransport,
+    prepare_bsim3_soi_temperature,
 };
 
 use crate::{

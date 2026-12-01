@@ -1,0 +1,206 @@
+/* Shared native BSIM3SOI occurrence driver.
+ * Geometry capture links an instrumented temp routine, full temperature
+ * capture links the untouched routine and enables BSIM3_SOI_TEMPERATURE.
+ * No model equations are reproduced. Use one device per invocation.
+ */
+#include "ngspice/ngspice.h"
+#include "ngspice/cktdefs.h"
+#include "ngspice/const.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if SOI_LEVEL == 55
+#include "b3soifddef.h"
+#undef B3SOIFD
+#define FAMILY B3SOIFD
+#elif SOI_LEVEL == 56
+#include "b3soidddef.h"
+#undef B3SOIDD
+#define FAMILY B3SOIDD
+#elif SOI_LEVEL == 57
+#include "b3soipddef.h"
+#undef B3SOIPD
+#define FAMILY B3SOIPD
+#else
+#error Select an exact SOI_LEVEL (55, 56 or 57)
+#endif
+#define JOIN_(a,b) a##b
+#define JOIN(a,b) JOIN_(a,b)
+#define SYM(name) JOIN(FAMILY,name)
+extern IFparm SYM(mPTable)[], SYM(pTable)[];
+extern int SYM(mPTSize), SYM(pTSize);
+extern int SYM(mParam)(int, IFvalue *, GENmodel *);
+extern int SYM(param)(int, IFvalue *, GENinstance *, IFvalue *);
+extern int SYM(setup)(SMPmatrix *, GENmodel *, CKTcircuit *, int *);
+extern int SYM(temp)(GENmodel *, CKTcircuit *);
+
+IFfrontEnd *SPfrontEnd;
+double CONSTvt0=CONSTboltz*REFTEMP/CHARGE;
+double CONSTroot2=1.4142135623730950488;
+void *tmalloc(size_t size) { return calloc(1,size); }
+void txfree(const void *p) { free((void *)p); }
+double *SMPmakeElt(SMPmatrix *matrix, int row, int col) {
+    (void)matrix; (void)row; (void)col; static double element; return &element;
+}
+int CKTmkVolt(CKTcircuit *ckt, CKTnode **node, IFuid name, char *suffix) {
+    (void)ckt; (void)name; (void)suffix;
+    static CKTnode nodes[128]; static int used;
+    if (used==128) abort();
+    *node=&nodes[used]; (*node)->number=8+used++; return 0;
+}
+int CKTinst2Node(CKTcircuit *ckt, void *inst, int terminal, CKTnode **node, IFuid *name) {
+    (void)ckt; (void)inst; (void)terminal; (void)node; (void)name; abort();
+}
+static void errorf(int error, const char *fmt, ...) {
+    (void)error; va_list ap; va_start(ap,fmt); vfprintf(stderr,fmt,ap); va_end(ap);
+}
+static const IFparm *find(const IFparm *table, int count, const char *name) {
+    for(int i=0;i<count;++i) if(!strcmp(table[i].keyword,name)) return &table[i];
+    return NULL;
+}
+static int inputs(GENmodel *model, GENinstance *device) {
+    char scope,name[128]; double scalar; int read;
+    while((read=scanf(" %c %127s %lf",&scope,name,&scalar))==3) {
+        const IFparm *spec=scope=='m' ? find(SYM(mPTable),SYM(mPTSize),name)
+            : scope=='i' ? find(SYM(pTable),SYM(pTSize),name) : NULL;
+        if(!spec) { fprintf(stderr,"Unknown input %c %s\n",scope,name); return 1; }
+        IFvalue v={0};
+        switch(spec->dataType & IF_VARTYPES) {
+            case IF_REAL: v.rValue=scalar; break;
+            case IF_INTEGER: v.iValue=(int)scalar; break;
+            case IF_FLAG: v.iValue=scalar!=0.; break;
+            default: return 1;
+        }
+        if(scope=='m' ? SYM(mParam)(spec->id,&v,model) : SYM(param)(spec->id,&v,device,NULL)) {
+            fprintf(stderr,"Setter rejected %c %s\n",scope,name); return 1;
+        }
+    }
+    return read==EOF ? 0 : 1;
+}
+int main(int argc, char **argv) {
+    if (argc > 2) return 1;
+    SYM(model) model={0};
+    SYM(instance) device={.SYM(dNode)=1,.SYM(gNode)=2,.SYM(sNode)=3,.SYM(eNode)=4,
+        .SYM(bNodeExt)=-1,.SYM(pNodeExt)=-1,.SYM(tempNodeExt)=-1};
+    CKTcircuit ckt={0}; IFfrontEnd frontend={0};
+    frontend.IFerrorf=errorf; SPfrontEnd=&frontend;
+    ckt.CKTnomTemp=300.15;
+    ckt.CKTtemp=argc==2 ? strtod(argv[1],NULL) : ckt.CKTnomTemp;
+    model.gen.GENinstances=(GENinstance *)&device;
+    model.SYM(modName)="model"; device.SYM(name)="device";
+    device.gen.GENmodPtr=(GENmodel *)&model;
+    if(inputs((GENmodel *)&model,(GENinstance *)&device)) return 1;
+    int states=0;
+    if(SYM(setup)(NULL,(GENmodel *)&model,&ckt,&states)) return 1;
+    if(SYM(temp)((GENmodel *)&model,&ckt)) return 1;
+#ifdef BSIM3_SOI_TEMPERATURE
+#define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
+#define SIZE(label, name) printf(label "\t%.17g\n", device.pParam->SYM(name))
+    FIELD("model:cox",model,cox);
+    FIELD("model:cbox",model,cbox);
+    FIELD("model:csi",model,csi);
+    FIELD("model:qsi",model,qsi);
+    FIELD("model:eg0",model,eg0);
+    FIELD("model:vtm",model,vtm);
+    FIELD("model:vcrit",model,vcrit);
+    FIELD("model:factor1",model,factor1);
+    FIELD("model:csdmin",model,csdmin);
+    FIELD("model:GatesidewallJctPotential",model,GatesidewallJctPotential);
+    FIELD("model:cgdo",model,cgdo);
+    FIELD("model:cgso",model,cgso);
+    FIELD("model:cgeo",model,cgeo);
+#if SOI_LEVEL != 57
+    FIELD("model:csieff",model,csieff);
+    FIELD("model:qsieff",model,qsieff);
+    FIELD("model:csit",model,csit);
+    FIELD("model:cboxt",model,cboxt);
+    FIELD("model:nfb",model,nfb);
+    FIELD("model:adice",model,adice);
+#endif
+    SIZE("size:uatemp",uatemp);
+    SIZE("size:ubtemp",ubtemp);
+    SIZE("size:uctemp",uctemp);
+    SIZE("size:ua",ua);
+    SIZE("size:ub",ub);
+    SIZE("size:uc",uc);
+    SIZE("size:u0",u0);
+    SIZE("size:u0temp",u0temp);
+    SIZE("size:vsattemp",vsattemp);
+    SIZE("size:rds0denom",rds0denom);
+    SIZE("size:rds0",rds0);
+    SIZE("size:rth",rth);
+    SIZE("size:cth",cth);
+    SIZE("size:rbody",rbody);
+    SIZE("size:a1",a1);
+    SIZE("size:a2",a2);
+    SIZE("size:rdsw",rdsw);
+    SIZE("size:cgdo",cgdo);
+    SIZE("size:cgso",cgso);
+    SIZE("size:cgeo",cgeo);
+    SIZE("size:jbjt",jbjt);
+    SIZE("size:jdif",jdif);
+    SIZE("size:jrec",jrec);
+    SIZE("size:jtun",jtun);
+    SIZE("size:npeak",npeak);
+    SIZE("size:nsub",nsub);
+    SIZE("size:vfbb",vfbb);
+    SIZE("size:vsdfb",vsdfb);
+    SIZE("size:vsdth",vsdth);
+    SIZE("size:phi",phi);
+    SIZE("size:sqrtPhi",sqrtPhi);
+    SIZE("size:phis3",phis3);
+    SIZE("size:Xdep0",Xdep0);
+    SIZE("size:sqrtXdep0",sqrtXdep0);
+    SIZE("size:litl",litl);
+    SIZE("size:vbi",vbi);
+    SIZE("size:cdep0",cdep0);
+    SIZE("size:gamma1",gamma1);
+    SIZE("size:gamma2",gamma2);
+    SIZE("size:vbx",vbx);
+    SIZE("size:vbm",vbm);
+    SIZE("size:k1",k1);
+    SIZE("size:k2",k2);
+    SIZE("size:vbsc",vbsc);
+    SIZE("size:vfb",vfb);
+    SIZE("size:vth0",vth0);
+    SIZE("size:theta0vb0",theta0vb0);
+    SIZE("size:thetaRout",thetaRout);
+    SIZE("size:sdt1",sdt1);
+    SIZE("size:st2",st2);
+    SIZE("size:st3",st3);
+    SIZE("size:dt2",dt2);
+    SIZE("size:dt3",dt3);
+#if SOI_LEVEL != 57
+    SIZE("size:csesw",csesw);
+    SIZE("size:cdesw",cdesw);
+    FIELD("inst:minIsub",device,minIsub);
+#else
+    SIZE("size:oxideRatio",oxideRatio);
+    SIZE("size:ahli0",ahli0);
+    SIZE("size:k1eff",k1eff);
+    SIZE("size:arfabjt",arfabjt);
+    SIZE("size:lratio",lratio);
+    SIZE("size:lratiodif",lratiodif);
+    SIZE("size:vearly",vearly);
+    SIZE("size:vfbzb",vfbzb);
+    SIZE("size:ldeb",ldeb);
+    SIZE("size:acde",acde);
+    FIELD("inst:csesw",device,csesw);
+    FIELD("inst:cdesw",device,cdesw);
+#endif
+    FIELD("inst:rbodyext",device,rbodyext);
+    FIELD("inst:drainConductance",device,drainConductance);
+    FIELD("inst:sourceConductance",device,sourceConductance);
+    FIELD("inst:drainPerimeter",device,drainPerimeter);
+    FIELD("inst:sourcePerimeter",device,sourcePerimeter);
+    FIELD("inst:csbox",device,csbox);
+    FIELD("inst:csmin",device,csmin);
+    FIELD("inst:cdbox",device,cdbox);
+    FIELD("inst:cdmin",device,cdmin);
+    FIELD("inst:st4",device,st4);
+    FIELD("inst:dt4",device,dt4);
+#endif
+    return 0;
+}

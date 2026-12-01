@@ -88,7 +88,7 @@ impl Bsim3SoiOccurrenceGeometry {
     }
 }
 
-fn slot(parameters: &BoundParameters, name: &str) -> Result<u16, ModelError> {
+pub(super) fn slot(parameters: &BoundParameters, name: &str) -> Result<u16, ModelError> {
     let specs = parameters.variant().parameters(parameters.scope());
     specs
         .binary_search_by_key(&name, |spec| spec.name)
@@ -96,7 +96,7 @@ fn slot(parameters: &BoundParameters, name: &str) -> Result<u16, ModelError> {
         .map_err(|_| ModelError::UnknownParameter(name.to_owned()))
 }
 
-fn real(parameters: &BoundParameters, name: &str) -> Result<f64, ModelError> {
+pub(super) fn real(parameters: &BoundParameters, name: &str) -> Result<f64, ModelError> {
     let index = slot(parameters, name)?;
     match parameters.get_slot(index) {
         Some(ParameterValue::Real(value)) => Ok(*value),
@@ -104,7 +104,7 @@ fn real(parameters: &BoundParameters, name: &str) -> Result<f64, ModelError> {
     }
 }
 
-fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
+pub(super) fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
     } else {
@@ -112,7 +112,7 @@ fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
     }
 }
 
-const fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
+pub(super) const fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
     if value.is_finite() {
         Ok(value)
     } else {

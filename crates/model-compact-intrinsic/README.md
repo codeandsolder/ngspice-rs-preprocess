@@ -931,3 +931,13 @@ arithmetic, not the physical FD/DD/PD constitutive equations. The result is a
 pre-temperature, pre-model-check stage; subsequent temperature preparation
 must consume the raw bins and original given bits before evaluating laws.
 See `tests/fixtures/bsim3-soi-geometry/README.md` for the native oracle.
+
+`prepare_bsim3_soi_temperature` consumes the prepared model and original
+instance card and computes ambient-temperature material, electrostatic,
+transport, junction, overlap and thermal coefficients. FD/DD share the
+verified ambient laws while PD retains its distinct junction scaling,
+segmented thermal dimensions, bipolar and CV3 coefficients. The typed
+occurrence includes model-check-corrected parameters and geometry; original
+model/instance given bits remain available. No bias-dependent constitutive
+laws are evaluated at this stage. Native oracle reproduction is documented
+in `tests/fixtures/bsim3-soi-temperature/README.md`.

@@ -12,7 +12,7 @@ import sys
 source, include, build, fixtures = map(lambda value: pathlib.Path(value).resolve(), sys.argv[1:])
 build.mkdir(parents=True, exist_ok=True)
 fixtures.mkdir(parents=True, exist_ok=True)
-harness = pathlib.Path(__file__).with_name('bsim3_soi_geometry_oracle.c').resolve()
+harness = pathlib.Path(__file__).with_name('bsim3_soi_occurrence_oracle.c').resolve()
 
 
 def mapping(family, device):
