@@ -890,17 +890,48 @@ fn boolean_xor_is_not_mistaken_for_exponentiation_or_node_identity() -> Result<(
     Ok(())
 }
 
+fn check_passive_thermal_coefficients(
+    library: &model_normalize_ngspice::parameter_scope::ModelLibrary,
+    card: &[u8],
+    fields: &[std::ops::Range<usize>],
+) -> Result<()> {
+    use model_normalize_ngspice::statement_comma_field_spans;
+    let index = fields
+        .iter()
+        .position(|span| card[span.clone()] == *b"pn_storage_tc")
+        .context("missing polynomial")?;
+    let raw = &card[fields[index + 2].clone()];
+    let raw = raw
+        .strip_prefix(b"(")
+        .and_then(|value| value.strip_suffix(b")"))
+        .context("unparenthesized coefficient vector")?;
+    let coefficients = statement_comma_field_spans(std::str::from_utf8(raw)?)?;
+    ensure!(coefficients.len() == 2, "{raw:?}");
+    for (span, expected) in coefficients.into_iter().zip([0.01, 0.0001]) {
+        let actual = library.evaluate_scalar(
+            1,
+            std::str::from_utf8(&raw[span])?,
+            &[(1, "alpha", 0.01), (1, "beta", 0.0001)],
+        )?;
+        ensure!(
+            (actual - expected).abs() < 1e-15,
+            "thermal coefficient: {actual}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Result<()> {
     use model_normalize_ngspice::{
         linked_source::RootKind, parameter_scope::ModelLibrary, source_statements,
-        statement_comma_field_spans, statement_token_spans,
+        statement_token_spans,
     };
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
     fs::write(
         &root,
-        "Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=\n+ 2u\n+ Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
+        b"Explicit physical networks\n.option LFT=0\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 nominal=27\nC1 p n 2u M=copies Rser=loss\n+ Rpar=shunt TC=alpha,beta TNOM=nominal\nL1 p n 3m M={copies} Rpar=shunt Rser=loss Cpar=3n TC1=alpha TC2=beta TEMP=77 TREF=nominal\nC2 p n 1u Rpar=0\n+ Rser=loss\nL2 p n 1m Rpar=0 Rser=0 M=copies\nC3 p n 1u M=0\nC4 p n Capacitance=\n+ 2u\n+ Rser=loss\nL3 p n Inductance=3m Rpar=shunt\n.ends\nX1 p 0 cell\n.end\n",
     )?;
     let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -966,28 +997,7 @@ fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Resul
             );
         }
         if matches!(name, "C1" | "L1") {
-            let index = fields
-                .iter()
-                .position(|span| card.text[span.clone()] == *b"pn_storage_tc")
-                .context("missing polynomial")?;
-            let raw = &card.text[fields[index + 2].clone()];
-            let raw = raw
-                .strip_prefix(b"(")
-                .and_then(|value| value.strip_suffix(b")"))
-                .context("unparenthesized coefficient vector")?;
-            let coefficients = statement_comma_field_spans(std::str::from_utf8(raw)?)?;
-            ensure!(coefficients.len() == 2, "{raw:?}");
-            for (span, expected) in coefficients.into_iter().zip([0.01, 0.0001]) {
-                let actual = library.evaluate_scalar(
-                    1,
-                    std::str::from_utf8(&raw[span])?,
-                    &[(1, "alpha", 0.01), (1, "beta", 0.0001)],
-                )?;
-                ensure!(
-                    (actual - expected).abs() < 1e-15,
-                    "thermal coefficient: {actual}"
-                );
-            }
+            check_passive_thermal_coefficients(&library, &card.text, &fields)?;
         }
         let card = std::str::from_utf8(&card.text)?;
         if name.starts_with('C') {
@@ -1386,7 +1396,7 @@ fn bias_resistance_uses_resolved_series_loss_and_independent_noise_sites() -> Re
     let root = dir.path().join("source.cir");
     fs::write(
         &root,
-        "Title\n.param loss=0 winding=1m quality=20 shunt=113 freq=1k\nL1 a 0 1m Rpar=0\nL2 b 0 1m Rser=loss Rpar=0\nL3 c 0 1m Rser=0 Rpar=0 IC=.1\nL4 d 0 {winding} Rser=loss Rpar=shunt Qser=quality Frequency=freq\nL5 e 0 1m Rser=-1p Rpar=0\nL6 f 0 1m\nC1 g 0 1u Rser=loss Rpar=-113\n.end\n",
+        b"Title\n.param loss=0 winding=1m quality=20 shunt=113 freq=1k\nL1 a 0 1m Rpar=0\nL2 b 0 1m Rser=loss Rpar=0\nL3 c 0 1m Rser=0 Rpar=0 IC=.1\nL4 d 0 {winding} Rser=loss Rpar=shunt Qser=quality Frequency=freq\nL5 e 0 1m Rser=-1p Rpar=0\nL6 f 0 1m\nC1 g 0 1u Rser=loss Rpar=-113\n.end\n",
     )?;
     let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
