@@ -40,6 +40,18 @@ pub trait Scalar:
     fn sqrt(self) -> Self;
     #[must_use = "scalar operations return a new value"]
     fn powf(self, exponent: f64) -> Self;
+    /// Raise a scalar to an independently varying exponent. Constant
+    /// exponents retain the existing integer-power behavior at zero and
+    /// negative bases; varying exponents require a positive base.
+    #[must_use = "scalar operations return a new value"]
+    fn pow(self, exponent: Self) -> Self {
+        let variation = exponent.with_value(0.);
+        if variation.is_zero() {
+            self.powf(exponent.value())
+        } else {
+            self.powf(exponent.value()) * (variation * self.ln()).exp()
+        }
+    }
     #[must_use = "scalar operations return a new value"]
     fn mul_add(self, multiplier: Self, addend: Self) -> Self;
     /// Coefficientwise midpoint, without overflowing or prematurely underflowing.
@@ -188,21 +200,28 @@ impl Scalar for f64 {
 
 /// Bounded, allocation-free local series. The inactive suffix is always zero.
 #[derive(Clone, Copy, Debug)]
-pub struct Series {
-    coefficients: [f64; MAX_ORDER + 1],
+pub struct Polynomial<const CAPACITY: usize> {
+    coefficients: [f64; CAPACITY],
     order: usize,
 }
 
-impl Default for Series {
+/// Full-order local time series used by the physical Taylor ABI.
+pub type Series = Polynomial<{ MAX_ORDER + 1 }>;
+
+/// First-order parameter germ; identical arithmetic with compact storage.
+pub type Tangent = Polynomial<2>;
+
+impl<const CAPACITY: usize> Default for Polynomial<CAPACITY> {
     fn default() -> Self {
         Self::constant_value(0.)
     }
 }
 
-impl Series {
+impl<const CAPACITY: usize> Polynomial<CAPACITY> {
     const fn zero(order: usize) -> Self {
+        const { assert!(CAPACITY > 0 && CAPACITY <= MAX_ORDER + 1) };
         Self {
-            coefficients: [0.; MAX_ORDER + 1],
+            coefficients: [0.; CAPACITY],
             order,
         }
     }
@@ -213,7 +232,7 @@ impl Series {
         let mut result = Self::zero(0);
         let mut count = 0;
         for coefficient in coefficients {
-            if count > MAX_ORDER {
+            if count >= CAPACITY {
                 return Err(Error::Shape("Taylor coefficient order"));
             }
             if !coefficient.is_finite() {
@@ -297,7 +316,7 @@ impl Series {
         // Coefficient k of the shifted entire function equals the integral
         // of exp(x0*t)*t^(k+moment-1) / k!. Compose with a zero-constant
         // germ; retaining exactly the requested polynomial order is enough.
-        let mut coefficients = [0.; MAX_ORDER + 1];
+        let mut coefficients = [0.; CAPACITY];
         let mut reciprocal_factorial = 1.;
         for (k, coefficient) in (0_u32..).zip(&mut coefficients[..=self.order]) {
             if k != 0 {
@@ -315,7 +334,7 @@ impl Series {
     }
 }
 
-impl Add for Series {
+impl<const CAPACITY: usize> Add for Polynomial<CAPACITY> {
     type Output = Self;
     fn add(mut self, rhs: Self) -> Self {
         self.order = self.order.max(rhs.order);
@@ -328,7 +347,7 @@ impl Add for Series {
         self
     }
 }
-impl Neg for Series {
+impl<const CAPACITY: usize> Neg for Polynomial<CAPACITY> {
     type Output = Self;
     fn neg(mut self) -> Self {
         for a in &mut self.coefficients[..=self.order] {
@@ -337,13 +356,13 @@ impl Neg for Series {
         self
     }
 }
-impl Sub for Series {
+impl<const CAPACITY: usize> Sub for Polynomial<CAPACITY> {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
         self + (-rhs)
     }
 }
-impl Mul for Series {
+impl<const CAPACITY: usize> Mul for Polynomial<CAPACITY> {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
         if self.order == 0 {
@@ -364,7 +383,7 @@ impl Mul for Series {
         result
     }
 }
-impl Div for Series {
+impl<const CAPACITY: usize> Div for Polynomial<CAPACITY> {
     type Output = Self;
     fn div(self, rhs: Self) -> Self {
         let order = self.order.max(rhs.order);
@@ -390,7 +409,7 @@ impl Div for Series {
     }
 }
 
-impl Scalar for Series {
+impl<const CAPACITY: usize> Scalar for Polynomial<CAPACITY> {
     fn constant(value: f64) -> Self {
         Self::constant_value(value)
     }
@@ -594,7 +613,9 @@ impl Scalar for Series {
         self
     }
     fn into_series(self) -> Series {
-        self
+        let mut result = Series::zero(self.order);
+        result.coefficients[..=self.order].copy_from_slice(self.active());
+        result
     }
     fn degree(self) -> usize {
         self.order
@@ -677,6 +698,31 @@ mod tests {
         assert_eq!(x.powf(2.).coefficient(4).to_bits(), 4_f64.to_bits());
         assert!(!x.powf(0.5).is_finite());
         assert!(!x.recip().is_finite());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+
+    #[test]
+    fn varying_exponent_uses_the_same_scalar_law() -> Result<()> {
+        let base = Tangent::from_coefficients([2., 0.3])?;
+        let exponent = Tangent::from_coefficients([1.7, -0.4])?;
+        let result = base.pow(exponent);
+        let expected = 2_f64.powf(1.7);
+        let derivative = expected * (1.7_f64.mul_add(0.3 / 2., -0.4 * 2_f64.ln()));
+        assert_eq!(result.value().to_bits(), expected.to_bits());
+        assert!((result.coefficient(1) - derivative).abs() < 1e-14);
+        assert!(std::mem::size_of::<Tangent>() < std::mem::size_of::<Series>());
+        let full = base.into_series().pow(exponent.into_series());
+        for n in 0..=1 {
+            assert_eq!(
+                result.coefficient(n).to_bits(),
+                full.coefficient(n).to_bits()
+            );
+        }
         Ok(())
     }
 }
