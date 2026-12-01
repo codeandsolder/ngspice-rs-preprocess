@@ -1,6 +1,8 @@
 //! Independent explicit resistor-network solution of coherent terminal noise.
 use model_kernel_mixed_signal::ladder::{R2rLadder, TerminalNoise};
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 #[derive(Clone, Copy)]
 struct Resistor {
     p: usize,
@@ -13,9 +15,13 @@ fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
     let count = rhs.len();
     // Row pivoting independently handles indefinite signed networks.
     for row in 0..count {
-        let best = (row..count)
-            .max_by(|&a, &b| matrix[a][row].abs().total_cmp(&matrix[b][row].abs()))
-            .unwrap();
+        let best = (row + 1..count).fold(row, |best, next| {
+            if matrix[next][row].abs() > matrix[best][row].abs() {
+                next
+            } else {
+                best
+            }
+        });
         matrix.swap(row, best);
         rhs.swap(row, best);
         let pivot = matrix[row][row];
@@ -23,14 +29,14 @@ fn solve(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Vec<f64> {
         for next in row + 1..count {
             let factor = matrix[next][row] / pivot;
             for col in row + 1..count {
-                matrix[next][col] -= factor * matrix[row][col];
+                matrix[next][col] = factor.mul_add(-matrix[row][col], matrix[next][col]);
             }
-            rhs[next] -= factor * rhs[row];
+            rhs[next] = factor.mul_add(-rhs[row], rhs[next]);
         }
     }
     for row in (0..count).rev() {
         for col in row + 1..count {
-            rhs[row] -= matrix[row][col] * rhs[col];
+            rhs[row] = matrix[row][col].mul_add(-rhs[col], rhs[row]);
         }
         rhs[row] /= matrix[row][row];
     }
@@ -96,7 +102,7 @@ fn terminal_solution(
     for r in resistors {
         for (row, col) in [(r.p, r.n), (r.n, r.p)] {
             if row < internal && col >= internal {
-                rhs[row] += r.conductance * terminals[col - internal];
+                rhs[row] = r.conductance.mul_add(terminals[col - internal], rhs[row]);
             }
         }
     }
@@ -107,7 +113,7 @@ fn terminal_solution(
     for r in resistors {
         let drop = voltages[r.p] - voltages[r.n];
         let current = r.conductance * drop;
-        power += current * drop;
+        power = current.mul_add(drop, power);
         if r.p >= internal {
             currents[r.p - internal] += current;
         }
@@ -191,21 +197,21 @@ fn explicit_noise(
         for branch in &resistors {
             for (row, col) in [(branch.p, branch.n), (branch.n, branch.p)] {
                 if row >= width && col < width {
-                    source[row] -= branch.conductance * voltage[col];
+                    source[row] = branch.conductance.mul_add(-voltage[col], source[row]);
                 }
             }
         }
         let a = source[reference] * r.conductance.sqrt();
         let b = source[output] * r.conductance.sqrt();
-        result.reference += a * a;
-        result.output += b * b;
-        result.cross += a * b;
+        result.reference = a.mul_add(a, result.reference);
+        result.output = b.mul_add(b, result.output);
+        result.cross = a.mul_add(b, result.cross);
     }
     result
 }
 
 #[test]
-fn disconnected_covariance_matches_independent_full_network() {
+fn disconnected_covariance_matches_independent_full_network() -> TestResult {
     for width in [1, 2, 7, 12] {
         for high in [false, true] {
             for (resistance, shunt, isolation) in [
@@ -217,10 +223,9 @@ fn disconnected_covariance_matches_independent_full_network() {
             ] {
                 let (_, actual) = R2rLadder::disconnected_with_thermal_noise(
                     width, high, resistance, shunt, isolation,
-                )
-                .unwrap();
+                )?;
                 let expected = explicit_noise(
-                    usize::try_from(width).unwrap(),
+                    usize::try_from(width)?,
                     high,
                     resistance.recip(),
                     shunt,
@@ -235,8 +240,8 @@ fn disconnected_covariance_matches_independent_full_network() {
                     // currents at the reference. Tiny residuals below the
                     // rounding scale of the original conductance are not
                     // a meaningful relative-error denominator.
-                    let tolerance =
-                        128. * f64::EPSILON * resistance.recip() + 2e-12 * reference.abs();
+                    let tolerance = 2e-12_f64
+                        .mul_add(reference.abs(), 128. * f64::EPSILON * resistance.recip());
                     assert!(
                         (value - reference).abs() <= tolerance,
                         "{width}, {high}, {resistance}, {shunt}: {value:.17e} != {reference:.17e}"
@@ -245,6 +250,7 @@ fn disconnected_covariance_matches_independent_full_network() {
             }
         }
     }
+    Ok(())
 }
 
 /// For a width-one ladder with no off shunts the physical network is two
@@ -252,14 +258,14 @@ fn disconnected_covariance_matches_independent_full_network() {
 /// equivalent conductance, even when one intermediate voltage ratio would
 /// underflow or the conductance sum would overflow.
 #[test]
-fn series_noise_retains_extreme_conductance_ratios() {
+fn series_noise_retains_extreme_conductance_ratios() -> TestResult {
     for (resistance, isolation, expected) in [
         (1e-300, 1e-300, 1e-300),
         (1e300, 1e300, 1e-300),
         (1e-308, 1e308, 5e307),
     ] {
         let (network, noise) =
-            R2rLadder::disconnected_with_thermal_noise(1, true, resistance, 0., isolation).unwrap();
+            R2rLadder::disconnected_with_thermal_noise(1, true, resistance, 0., isolation)?;
         for coefficient in [
             network.reference_output,
             noise.reference,
@@ -274,17 +280,18 @@ fn series_noise_retains_extreme_conductance_ratios() {
         assert_eq!(network.reference_return, 0.);
         assert_eq!(network.return_output, 0.);
     }
+    Ok(())
 }
 
 /// A near-singular signed network has a finite residual that would be lost
 /// if the star were normalized before cancellation or if x*y/sum had to
 /// form an overflowing quotient first.
 #[test]
-fn signed_star_preserves_representable_cancellation_residual() {
+fn signed_star_preserves_representable_cancellation_residual() -> TestResult {
     let resistance = -5e9_f64;
     let isolation = -0.5 * resistance.recip();
     let shunt = 1e-320;
-    let network = R2rLadder::disconnected(2, true, resistance, shunt, isolation).unwrap();
+    let network = R2rLadder::disconnected(2, true, resistance, shunt, isolation)?;
     let expected = -(isolation * isolation) / shunt;
     assert!((network.reference_output / expected - 1.).abs() <= 4. * f64::EPSILON);
     assert!((network.reference_return / -isolation - 1.).abs() <= 4. * f64::EPSILON);
@@ -293,18 +300,19 @@ fn signed_star_preserves_representable_cancellation_residual() {
     assert!(
         R2rLadder::disconnected_with_thermal_noise(2, true, resistance, shunt, isolation).is_err()
     );
+    Ok(())
 }
 
 #[test]
-fn arbitrary_width_reduction_preserves_terminal_currents_and_power() {
+fn arbitrary_width_reduction_preserves_terminal_currents_and_power() -> TestResult {
     for width in [1_u32, 2, 5, 12, 31, 64] {
         let mask = u64::MAX >> (64 - width);
         for word in [0, 1, mask >> 1, mask, 0xdead_beef_cafe_babe & mask] {
             for high in [false, true] {
                 for resistance in [-173_f64, 0.3, 1e9] {
                     let unit = resistance.recip();
-                    let network = R2rLadder::reduce(word, width, high, resistance).unwrap();
-                    let width = usize::try_from(width).unwrap();
+                    let network = R2rLadder::reduce(word, width, high, resistance)?;
+                    let width = usize::try_from(width)?;
                     let resistors = driven_network(width, word, high, unit);
                     for terminals in [[1.1, -0.5, 0.3], [-1., 2., 3.], [0.2, 0.2, 0.2]] {
                         let [reference, ret, output] = terminals;
@@ -320,9 +328,10 @@ fn arbitrary_width_reduction_preserves_terminal_currents_and_power() {
                                 "{width}, {word}, {high}, {resistance}: {actual:e} != {expected:e}"
                             );
                         }
-                        let reduced_power = ro * (reference - output)
-                            + so * (ret - output)
-                            + rs * (reference - ret);
+                        let reduced_power = rs.mul_add(
+                            reference - ret,
+                            so.mul_add(ret - output, ro * (reference - output)),
+                        );
                         assert!((reduced_power - power).abs() <= 128. * f64::EPSILON * scale);
                         assert!(
                             reduced.into_iter().sum::<f64>().abs() <= 32. * f64::EPSILON * scale
@@ -332,25 +341,27 @@ fn arbitrary_width_reduction_preserves_terminal_currents_and_power() {
             }
         }
     }
+    Ok(())
 }
 
 #[test]
-fn signed_finite_switches_are_deterministic_not_thermal() {
+fn signed_finite_switches_are_deterministic_not_thermal() -> TestResult {
     // One internal node, terminated to reference with g=1. The active
     // isolation conductance is -0.25 and the output shunt is -0.125.
-    let reduced = R2rLadder::disconnected(1, true, 1., -0.125, -0.25).unwrap();
+    let reduced = R2rLadder::disconnected(1, true, 1., -0.125, -0.25)?;
     assert!((reduced.reference_output - (-1. / 3.)).abs() <= f64::EPSILON);
     assert_eq!(reduced.reference_return, 0.);
     assert_eq!(reduced.return_output, -0.125);
     assert!(R2rLadder::disconnected_with_thermal_noise(1, true, 1., -0.125, -0.25).is_err());
+    Ok(())
 }
 
 #[test]
-fn signed_chain_eliminates_zero_scalar_pivots() {
+fn signed_chain_eliminates_zero_scalar_pivots() -> TestResult {
     for width in [3_u32, 4, 5, 6, 8, 12] {
         for high in [false, true] {
-            let ladder = R2rLadder::disconnected(width, high, -1., 1.5, 0.25).unwrap();
-            let width = usize::try_from(width).unwrap();
+            let ladder = R2rLadder::disconnected(width, high, -1., 1.5, 0.25)?;
+            let width = usize::try_from(width)?;
             let resistors = disconnected_network(width, high, -1., 1.5, 0.25);
             for terminals in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., -2., 4.]] {
                 let [r, s, o] = terminals;
@@ -364,8 +375,11 @@ fn signed_chain_eliminates_zero_scalar_pivots() {
                         "{width}, {high}: {actual} != {expected}"
                     );
                 }
-                assert!((ro * (r - o) + so * (s - o) + rs * (r - s) - power).abs() <= 1e-11);
+                assert!(
+                    (rs.mul_add(r - s, so.mul_add(s - o, ro * (r - o))) - power).abs() <= 1e-11
+                );
             }
         }
     }
+    Ok(())
 }

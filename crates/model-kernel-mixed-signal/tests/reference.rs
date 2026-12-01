@@ -27,11 +27,11 @@ fn powered_ladder_reference_currents() -> TestResult {
             ret,
             output,
             iref,
-            iret,
+            return_current,
             iout,
         ] = fields.as_slice()
         else {
-            panic!("invalid DAC fixture row");
+            return Err("invalid DAC fixture row".into());
         };
         let code = code.parse::<u64>()? ^ if *twos == "1" { 2048 } else { 0 };
         let ladder = R2rLadder::reduce(code, 12, *termination == "1", resistance.parse()?)?;
@@ -39,12 +39,18 @@ fn powered_ladder_reference_currents() -> TestResult {
         let ret = ret.parse::<f64>()?;
         let output = output.parse::<f64>()?;
         let actual = [
-            ladder.reference_output * (reference - output)
-                + ladder.reference_return * (reference - ret),
-            ladder.return_output * (ret - output) + ladder.reference_return * (ret - reference),
-            ladder.reference_output * (output - reference) + ladder.return_output * (output - ret),
+            ladder.reference_return.mul_add(
+                reference - ret,
+                ladder.reference_output * (reference - output),
+            ),
+            ladder
+                .reference_return
+                .mul_add(ret - reference, ladder.return_output * (ret - output)),
+            ladder
+                .return_output
+                .mul_add(output - ret, ladder.reference_output * (output - reference)),
         ];
-        for (value, expected) in actual.into_iter().zip([iref, iret, iout]) {
+        for (value, expected) in actual.into_iter().zip([iref, return_current, iout]) {
             close(value, expected.parse()?, 4e-17);
         }
         let noise = ladder.thermal_noise()?;
@@ -81,7 +87,7 @@ fn disconnected_ladder_reference_currents() -> TestResult {
             iout,
         ] = values.as_slice()
         else {
-            panic!("invalid DAC power-down fixture row");
+            return Err("invalid DAC power-down fixture row".into());
         };
         let (ladder, noise) = R2rLadder::disconnected_with_thermal_noise(
             12,
@@ -94,16 +100,19 @@ fn disconnected_ladder_reference_currents() -> TestResult {
             ladder,
             R2rLadder::disconnected(12, *termination != 0., *resistance, *gmin, 0.1 * gmin)?
         );
-        let actual_ref = ladder.reference_output * (reference - output)
-            + ladder.reference_return * (reference - ret);
-        let actual_out =
-            ladder.reference_output * (output - reference) + ladder.return_output * (output - ret);
+        let actual_ref = ladder.reference_return.mul_add(
+            reference - ret,
+            ladder.reference_output * (reference - output),
+        );
+        let actual_out = ladder
+            .return_output
+            .mul_add(output - ret, ladder.reference_output * (output - reference));
         for (actual, expected) in [(actual_ref, *iref), (actual_out, *iout)] {
             close(actual, expected, 5e-14 * expected.abs().max(gmin.abs()));
         }
         assert!(noise.output <= ladder.reference_output + ladder.return_output);
         // All thermal covariance is a sum of independent generators.
-        assert!(noise.cross.abs() <= noise.reference.sqrt() * noise.output.sqrt() + 1e-18);
+        assert!(noise.cross.abs() <= noise.reference.sqrt().mul_add(noise.output.sqrt(), 1e-18));
     }
     let (ladder, noise) = R2rLadder::disconnected_with_thermal_noise(12, true, 1e3, 0., 0.)?;
     assert_eq!(
@@ -135,7 +144,7 @@ fn complementary_driver_dc_reference() -> TestResult {
             iout,
         ] = fields.as_slice()
         else {
-            panic!("invalid driver fixture row");
+            return Err("invalid driver fixture row".into());
         };
         let (dd, ss, reference, buffer, output) = (
             dd.parse::<f64>()?,
@@ -146,7 +155,10 @@ fn complementary_driver_dc_reference() -> TestResult {
         );
         let ladder = R2rLadder::reduce(code.parse()?, 12, false, 1000.)?;
         let total = ladder.reference_output + ladder.return_output;
-        let target = (ladder.reference_output * reference + ladder.return_output * ss) / total;
+        let target = ladder
+            .return_output
+            .mul_add(ss, ladder.reference_output * reference)
+            / total;
         let reference_current = -(ladder.reference_return
             + ladder.reference_output * ladder.return_output / total)
             * (reference - ss);
@@ -235,7 +247,7 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
             iout_im,
         ] = f.as_slice()
         else {
-            panic!("invalid driver AC row");
+            return Err("invalid driver AC row".into());
         };
         let (dd, ss, reference, output, buffer, cp, cn, freq) = (
             dd.parse::<f64>()?,
@@ -250,7 +262,10 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
         let word = word.parse::<u64>()? ^ if *twos == "1" { 2048 } else { 0 };
         let ladder = R2rLadder::reduce(word, 12, *lsb == "1", 1000.)?;
         let total = ladder.reference_output + ladder.return_output;
-        let target = (ladder.reference_output * reference + ladder.return_output * ss) / total;
+        let target = ladder
+            .return_output
+            .mul_add(ss, ladder.reference_output * reference)
+            / total;
         let response = ComplementaryDriver::new(buffer, 0.001, 0.5, 1e-15)?.small_signal(
             target - output,
             dd - output,
@@ -266,40 +281,49 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
         // Independent complex KCL solution for the loaded internal ladder
         // node. The pure material driver returns real local derivatives.
         let w = std::f64::consts::TAU * freq;
-        let denominator_re = total + (cp + cn) * 1e-12;
+        let denominator_re = (cp + cn).mul_add(1e-12, total);
         let denominator_im = (cp + cn) * w;
-        let rhs_re =
-            ladder.reference_output * rp + ladder.return_output * sp + 1e-12 * (cp * dp + cn * sp);
-        let rhs_im = w * (cp * dp + cn * sp);
-        let denominator = denominator_re * denominator_re + denominator_im * denominator_im;
-        let z_re = (rhs_re * denominator_re + rhs_im * denominator_im) / denominator;
-        let z_im = (rhs_im * denominator_re - rhs_re * denominator_im) / denominator;
+        let rhs_re = 1e-12_f64.mul_add(
+            cn.mul_add(sp, cp * dp),
+            ladder
+                .return_output
+                .mul_add(sp, ladder.reference_output * rp),
+        );
+        let rhs_im = w * cn.mul_add(sp, cp * dp);
+        let denominator = denominator_im.mul_add(denominator_im, denominator_re * denominator_re);
+        let z_re = rhs_im.mul_add(denominator_im, rhs_re * denominator_re) / denominator;
+        let z_im = rhs_re.mul_add(-denominator_im, rhs_im * denominator_re) / denominator;
         let mut actual = [[0.; 2]; 4];
         for (quadrature, z, dp, sp, rp, op) in
             [(0, z_re, dp, sp, rp, op), (1, z_im, 0., 0., 0., 0.)]
         {
             let command = z - op;
-            let source = response.source.command_derivative * command
-                + response.source.drop_derivative * (dp - op);
-            let sink = -response.sink.command_derivative * command
-                + response.sink.drop_derivative * (op - sp);
+            let source = response
+                .source
+                .drop_derivative
+                .mul_add(dp - op, response.source.command_derivative * command);
+            let sink = response
+                .sink
+                .drop_derivative
+                .mul_add(op - sp, -response.sink.command_derivative * command);
             let cap_top = if quadrature == 0 {
-                cp * (1e-12 * (dp - z) + w * z_im)
+                cp * w.mul_add(z_im, 1e-12 * (dp - z))
             } else {
-                cp * (-1e-12 * z + w * (f64::from(u8::from(col == 0)) - z_re))
+                cp * w.mul_add(f64::from(u8::from(col == 0)) - z_re, -1e-12 * z)
             };
             let cap_bottom = if quadrature == 0 {
-                cn * (1e-12 * (sp - z) + w * z_im)
+                cn * w.mul_add(z_im, 1e-12 * (sp - z))
             } else {
-                cn * (-1e-12 * z + w * (f64::from(u8::from(col == 1)) - z_re))
+                cn * w.mul_add(f64::from(u8::from(col == 1)) - z_re, -1e-12 * z)
             };
             actual[0][quadrature] = -source - cap_top;
-            actual[1][quadrature] = sink
-                - ladder.return_output * (sp - z)
-                - ladder.reference_return * (sp - rp)
+            actual[1][quadrature] = ladder
+                .reference_return
+                .mul_add(rp - sp, ladder.return_output.mul_add(z - sp, sink))
                 - cap_bottom;
-            actual[2][quadrature] =
-                -ladder.reference_output * (rp - z) - ladder.reference_return * (rp - sp);
+            actual[2][quadrature] = ladder
+                .reference_return
+                .mul_add(sp - rp, -ladder.reference_output * (rp - z));
             actual[3][quadrature] = source - sink;
         }
         for (value, expected) in actual.into_iter().flatten().zip([
