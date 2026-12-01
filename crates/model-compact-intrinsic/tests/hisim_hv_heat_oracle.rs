@@ -10,7 +10,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -20,23 +19,10 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_transport,
 };
 
-fn source_checkout() -> Result<PathBuf, String> {
-    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in crate_root.ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let checkout = ancestor.join(suffix);
-            if checkout
-                .join("src/spicelib/devices/hisimhv1/hsmhvld.c")
-                .is_file()
-            {
-                return Ok(checkout);
-            }
-        }
-    }
-    Err("ngspice 47 source checkout not found in an ancestor's projects/ngspice or ngspice; this opt-in native oracle requires its C source".to_owned())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::PinnedNativeSource;
 
-fn extract_native_source(version: u8, checkout: &Path) -> Result<String, String> {
+fn extract_native_source(version: u8, checkout: &PinnedNativeSource) -> Result<String, String> {
     let family = if version == 1 { "hisimhv1" } else { "hisimhv2" };
     let source_name = if version == 1 {
         "hsmhvld.c"
@@ -44,11 +30,7 @@ fn extract_native_source(version: u8, checkout: &Path) -> Result<String, String>
         "hsmhv2ld.c"
     };
     let prefix = if version == 1 { "HSMHV" } else { "HSMHV2" };
-    let path = checkout
-        .join("src/spicelib/devices")
-        .join(family)
-        .join(source_name);
-    let source = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let source = checkout.device_file(&format!("{family}/{source_name}"))?;
     let macro_start = source
         .find("#define Fn_SU(")
         .ok_or("native Fn_SU macro missing")?;
@@ -381,22 +363,7 @@ fn power_case(
 #[ignore = "requires ngspice 47 source checkout and existing managed sccache C compiler"]
 fn original_hv1_and_hv2_c_power_blocks_match_rust_thermal_derivatives()
 -> Result<(), Box<dyn std::error::Error>> {
-    let checkout = source_checkout()?;
-    let revision = Command::new("git")
-        .args(["-C"])
-        .arg(&checkout)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    let source_commit = String::from_utf8(revision.stdout)?;
-    if !revision.status.success()
-        || source_commit.trim() != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-    {
-        return Err(format!(
-            "expected pinned ngspice 47 source revision, got {}",
-            source_commit.trim()
-        )
-        .into());
-    }
+    let checkout = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let version = if variant == ModelVariant::HiSimHv1 {
             1

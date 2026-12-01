@@ -6,7 +6,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -16,34 +15,11 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_model,
 };
 
-fn ngspice47() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let path = ancestor.join(suffix);
-            if path
-                .join("src/spicelib/devices/hisimhv2/hsmhv2eval.c")
-                .exists()
-            {
-                let revision = Command::new("git")
-                    .arg("-C")
-                    .arg(&path)
-                    .args(["rev-parse", "HEAD"])
-                    .output()?;
-                if !revision.status.success()
-                    || String::from_utf8(revision.stdout)?.trim()
-                        != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-                {
-                    return Err("requires pinned original ngspice-47 source".into());
-                }
-                return Ok(path);
-            }
-        }
-    }
-    Err("pinned ngspice 47 checkout not available".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::PinnedNativeSource;
 
 fn original_program(
-    source_root: &Path,
+    source_root: &PinnedNativeSource,
     family: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (folder, prefix, set_file, eval_file) = match family {
@@ -51,9 +27,8 @@ fn original_program(
         ModelVariant::HiSimHv2 => ("hisimhv2", "HSMHV2", "hsmhv2set.c", "hsmhv2eval.c"),
         _ => return Err("not a HiSIM-HV family".into()),
     };
-    let folder = source_root.join("src/spicelib/devices").join(folder);
-    let setup = fs::read_to_string(folder.join(set_file))?;
-    let evaluate = fs::read_to_string(folder.join(eval_file))?;
+    let setup = source_root.device_file(&format!("{folder}/{set_file}"))?;
+    let evaluate = source_root.device_file(&format!("{folder}/{eval_file}"))?;
     let source_line = |source: &str, marker: &str| -> Result<String, Box<dyn std::error::Error>> {
         source
             .lines()
@@ -296,7 +271,7 @@ fn check_native_match(variant: ModelVariant, c_rows: &[[f64; 10]], rust_rows: &[
 #[ignore = "requires pinned original ngspice 47 and managed sccache C compiler"]
 fn original_hv1_hv2_direct_gate_edge_tunneling_matches_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = ngspice47()?;
+    let root = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let source = original_program(&root, variant)?;
         let mut inputs = Vec::new();

@@ -5,7 +5,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -14,34 +13,11 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_lateral_field_charge, prepare_hisim_hv_model,
 };
 
-fn native_source_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let candidate = ancestor.join(suffix);
-            if candidate
-                .join("src/spicelib/devices/hisimhv2/hsmhv2eval.c")
-                .exists()
-            {
-                let git = Command::new("git")
-                    .arg("-C")
-                    .arg(&candidate)
-                    .args(["rev-parse", "HEAD"])
-                    .output()?;
-                if !git.status.success()
-                    || String::from_utf8(git.stdout)?.trim()
-                        != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-                {
-                    return Err("HiSIM-HV lateral-field oracle requires pinned ngspice 47".into());
-                }
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("pinned ngspice 47 source checkout not found".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::PinnedNativeSource;
 
 fn extract_original(
-    root: &Path,
+    root: &PinnedNativeSource,
     variant: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (folder, prefix, temp_file, eval_file) = match variant {
@@ -49,9 +25,8 @@ fn extract_original(
         ModelVariant::HiSimHv2 => ("hisimhv2", "HSMHV2", "hsmhv2temp.c", "hsmhv2eval.c"),
         _ => return Err("not a HiSIM-HV family".into()),
     };
-    let folder = root.join("src/spicelib/devices").join(folder);
-    let temp = fs::read_to_string(folder.join(temp_file))?;
-    let eval = fs::read_to_string(folder.join(eval_file))?;
+    let temp = root.device_file(&format!("{folder}/{temp_file}"))?;
+    let eval = root.device_file(&format!("{folder}/{eval_file}"))?;
     let coefficient_start = temp
         .find(&format!("here->{prefix}_cqyb0 = C_m2um"))
         .ok_or("upstream body-field geometry coefficient missing")?;
@@ -255,7 +230,7 @@ fn run_original(
 #[ignore = "requires pinned original ngspice 47 source and managed sccache C compiler"]
 fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = native_source_root()?;
+    let root = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let native_c = extract_original(&root, variant)?;
         let mut cases = Vec::new();

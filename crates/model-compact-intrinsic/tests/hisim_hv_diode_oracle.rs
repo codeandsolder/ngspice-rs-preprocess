@@ -6,7 +6,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -82,25 +81,12 @@ const TEMPERATURE_VARIABLES: &[&str] = &[
     "Gbs",
 ];
 
-fn ngspice_checkout() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in root.ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let path = ancestor.join(suffix);
-            if path
-                .join("src/spicelib/devices/hisimhv2/hsmhv2eval_dio.c")
-                .exists()
-            {
-                return Ok(path);
-            }
-        }
-    }
-    Err("pinned ngspice 47 source checkout not found".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::PinnedNativeSource;
 
 fn source_blocks(
     family: ModelVariant,
-    source_root: &Path,
+    source_root: &PinnedNativeSource,
 ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
     let (prefix, temp_file, eval_file, temp_begin, temp_end, eval_begin) =
         if family == ModelVariant::HiSimHv1 {
@@ -127,9 +113,8 @@ fn source_blocks(
     } else {
         "hisimhv2"
     };
-    let source = source_root.join("src/spicelib/devices").join(folder);
-    let temperature_code = fs::read_to_string(source.join(temp_file))?;
-    let eval_code = fs::read_to_string(source.join(eval_file))?;
+    let temperature_code = source_root.device_file(&format!("{folder}/{temp_file}"))?;
+    let eval_code = source_root.device_file(&format!("{folder}/{eval_file}"))?;
     let temperature_start = temperature_code
         .find(temp_begin)
         .ok_or("native diode temp entry missing")?;
@@ -181,7 +166,7 @@ fn field_names(section: &str, prefix: &str) -> Vec<String> {
 
 fn original_c_program(
     family: ModelVariant,
-    root: &Path,
+    root: &PinnedNativeSource,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (prefix, temperature, current) = source_blocks(family, root)?;
     let model_fields = if family == ModelVariant::HiSimHv1 {
@@ -501,20 +486,6 @@ fn physical_model_fields(variant: ModelVariant, flavor: u8) -> Vec<(&'static str
     fields
 }
 
-fn original_revision_is_pinned(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let git = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    if !git.status.success()
-        || String::from_utf8(git.stdout)?.trim() != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-    {
-        return Err("original ngspice source checkout is not pinned revision 972dbf45".into());
-    }
-    Ok(())
-}
-
 fn check_native(family: ModelVariant, native: &[[f64; 6]], expected: &[[f64; 6]]) {
     for (index, (actual, rust)) in native.iter().zip(expected).enumerate() {
         for (field, (&c, &r)) in actual.iter().zip(rust).enumerate() {
@@ -531,8 +502,7 @@ fn check_native(family: ModelVariant, native: &[[f64; 6]], expected: &[[f64; 6]]
 #[ignore = "requires pinned ngspice 47 C source and managed sccache C compiler"]
 fn hv1_and_hv2_original_diode_temperature_and_iv_match_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let source_root = ngspice_checkout()?;
-    original_revision_is_pinned(&source_root)?;
+    let source_root = PinnedNativeSource::discover()?;
     for family in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let native_source = original_c_program(family, &source_root)?;
         let mut inputs = Vec::new();

@@ -6,7 +6,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Write as _,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -27,22 +26,11 @@ const HV2_MODEL: &[&str] = &[
     "tcjbs", "tcjbssw", "tcjbsswg",
 ];
 
-fn upstream_checkout() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in root.ancestors() {
-        let candidate = ancestor.join("projects/ngspice");
-        if candidate
-            .join("src/spicelib/devices/hisimhv2/hsmhv2eval_dio.c")
-            .is_file()
-        {
-            return Ok(candidate);
-        }
-    }
-    Err("ngspice 47 checkout must be available beneath an ancestor's projects/ngspice".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::PinnedNativeSource;
 
 fn compiled_c_source(
-    checkout: &Path,
+    checkout: &PinnedNativeSource,
     family: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (path, prefix, fields) = match family {
@@ -50,7 +38,7 @@ fn compiled_c_source(
         ModelVariant::HiSimHv2 => ("hisimhv2/hsmhv2eval_dio.c", "HSMHV2", HV2_MODEL),
         _ => return Err("unsupported HiSIM-HV source family".into()),
     };
-    let c = fs::read_to_string(checkout.join("src/spicelib/devices").join(path))?;
+    let c = checkout.device_file(path)?;
     let start_token = if family == ModelVariant::HiSimHv1 {
         "tcjbd = model->HSMHV_tcjbd ;"
     } else {
@@ -305,17 +293,7 @@ fn assert_native_matches(family: ModelVariant, native: &[[f64; 6]], expected: &[
 #[test]
 #[ignore = "requires pinned ngspice 47 C source and managed sccache C compiler"]
 fn original_hv1_hv2_junction_depletion_c_matches_rust() -> Result<(), Box<dyn std::error::Error>> {
-    let source_root = upstream_checkout()?;
-    let revision = Command::new("git")
-        .arg("-C")
-        .arg(&source_root)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    if !revision.status.success()
-        || String::from_utf8(revision.stdout)?.trim() != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-    {
-        return Err("junction oracle expects the pinned ngspice 47 checkout".into());
-    }
+    let source_root = PinnedNativeSource::discover()?;
     for family in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let original = compiled_c_source(&source_root, family)?;
         let mut input_cases = Vec::new();
