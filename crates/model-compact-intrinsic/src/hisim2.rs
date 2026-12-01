@@ -30,6 +30,8 @@ pub use post_gate::{
     HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2PolyDepletion,
 };
 mod rules;
+mod sti;
+pub use sti::{HiSim2Sti, HiSim2StiInput, HiSim2StiPoint};
 mod temperature;
 mod threshold;
 mod transport;
