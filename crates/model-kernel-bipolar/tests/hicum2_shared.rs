@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Binding, EquationKind, Error, PointBuffer, Result as KernelResult,
     noise::{Injection, Sink, Source},
@@ -81,7 +82,7 @@ fn every_reduced_topology_reuses_native_physics() -> TestResult {
                 }
                 let instance = artifact.prepare(
                     &[options.area, options.multiplicity, options.dt_kelvin],
-                    model_kernel_api::TemperatureContext::uniform(temperature.kelvin()),
+                    Temp::uniform(temperature.kelvin()),
                 )?;
                 let sign = if polarity == Polarity::Npn { 1. } else { -1. };
                 let mut x = vec![0.; layout.count()];
@@ -150,10 +151,7 @@ fn correlated_noise_preserves_complex_spectrum_and_physical_nodes() -> TestResul
     let direct = model.bind(temperature, options)?;
     let layout = direct.layout();
     let artifact = shared::artifact(&model, temperature, options)?;
-    let candidate = artifact.prepare(
-        &[1., 1., 0.],
-        model_kernel_api::TemperatureContext::uniform(temperature.kelvin()),
-    )?;
+    let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(temperature.kelvin()))?;
     let mut x = vec![0.; layout.count()];
     for node in Node::ALL {
         x[layout.node(node)] = match node {
@@ -219,17 +217,11 @@ fn topology_changing_candidates_rejected_and_live_thermal_models_supported() -> 
     let artifact = shared::artifact(&model, ambient, reference)?;
     assert!(
         artifact
-            .prepare(
-                &[1., 1., 0., 60.],
-                model_kernel_api::TemperatureContext::uniform(350.)
-            )
+            .prepare(&[1., 1., 0., 60.], Temp::uniform(350.))
             .is_ok()
     );
     assert!(matches!(
-        artifact.prepare(
-            &[10., 1., 0., 40.],
-            model_kernel_api::TemperatureContext::uniform(350.)
-        ),
+        artifact.prepare(&[10., 1., 0., 40.], Temp::uniform(350.)),
         Err(Error::Unsupported(_))
     ));
     nominal.auxiliary.flsh = 2;
@@ -243,10 +235,7 @@ fn topology_changing_candidates_rejected_and_live_thermal_models_supported() -> 
             .iter()
             .any(|row| row.kind == EquationKind::Thermal)
     );
-    thermal_artifact.prepare(
-        &[1., 1., 0., 40.],
-        model_kernel_api::TemperatureContext::uniform(350.),
-    )?;
+    thermal_artifact.prepare(&[1., 1., 0., 40.], Temp::uniform(350.))?;
     Ok(())
 }
 
@@ -307,10 +296,8 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                     let width = layout.count();
                     let thermal = layout.thermal_slot().ok_or("thermal slot missing")?;
                     let artifact = shared::artifact(&model, ambient, options)?;
-                    let instance = artifact.prepare(
-                        &[1.3, 2., 4., 42.],
-                        model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
-                    )?;
+                    let instance =
+                        artifact.prepare(&[1.3, 2., 4., 42.], Temp::uniform(ambient.kelvin()))?;
                     assert_eq!(
                         artifact.descriptor().equations[thermal].kind,
                         EquationKind::Thermal
@@ -430,10 +417,7 @@ fn native_ngspice47_hot_collector_noise() -> TestResult {
         let ambient = Temperature::new(number(0)? + 273.15)?;
         let model = Model::new(&dynamic_model(2, fields[3] == "1"), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
-        let candidate = artifact.prepare(
-            &[1., 1., 0.],
-            model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
-        )?;
+        let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(ambient.kelvin()))?;
         let x = [1.2, number(2)?, 0., -0.1, number(1)?];
         let mut sink = Noise::default();
         artifact.evaluate_noise(&candidate, &x, number(4)?, &mut sink)?;
@@ -474,10 +458,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         let ambient = Temperature::new(first[1].parse::<f64>()? + 273.15)?;
         let model = Model::new(&dynamic_model(first[0].parse()?, false), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
-        let candidate = artifact.prepare(
-            &[1., 1., 0.],
-            model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
-        )?;
+        let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(ambient.kelvin()))?;
         let mut x = [1.2, 0.68, 0., -0.1, 0.];
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut previous_time = 0.;

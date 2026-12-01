@@ -233,6 +233,7 @@ impl Layout {
 }
 
 /// Prepared nominal source equations and fixed geometry.
+///
 /// Thermal coordinates are rises above the common circuit reference.
 /// Native thermal flow uses the difference from the effective instance ambient rise.
 #[derive(Clone, Copy, Debug)]

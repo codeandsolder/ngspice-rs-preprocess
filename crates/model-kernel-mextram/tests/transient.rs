@@ -1,4 +1,5 @@
 use model_kernel_api::PointBuffer;
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_mextram::{Model, Node, Occurrence, Polarity, ThermalMode, artifact};
 
 #[test]
@@ -30,10 +31,8 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
             ..Occurrence::default()
         };
         let artifact = artifact(&model, occurrence, [3; 16])?;
-        let instance = artifact.prepare(
-            &[multiplicity, occurrence.gmin],
-            model_kernel_api::TemperatureContext::uniform(ambient),
-        )?;
+        let instance =
+            artifact.prepare(&[multiplicity, occurrence.gmin], Temp::uniform(ambient))?;
         let layout = model_kernel_mextram::Layout::new(&model, true, ThermalMode::External)?;
         let width = layout.count();
         let coarse = rows
@@ -48,21 +47,7 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
         assert_eq!(coarse.len(), data.len());
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         for (sample, coarse_sample) in data.chunks_exact(width).zip(coarse.chunks_exact(width)) {
-            let mut x = Vec::with_capacity(width);
-            let mut rate = Vec::with_capacity(width);
-            for (index, row) in sample.iter().enumerate() {
-                let node = layout.row(index).ok_or("missing node")?;
-                assert_eq!(
-                    row[3],
-                    if node == Node::Thermal {
-                        "dt"
-                    } else {
-                        node.name()
-                    }
-                );
-                x.push(row[4].parse::<f64>()? - if node == Node::Thermal { ambient } else { 0. });
-                rate.push(row[5].parse::<f64>()?);
-            }
+            let (x, rate) = sample_coordinates(sample, &layout, ambient)?;
             let mut point = buffer.point();
             artifact.evaluate(&instance, &x, &mut point)?;
             for (index, row) in sample.iter().enumerate() {
@@ -120,4 +105,28 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
             .join("\n")
     );
     Ok(())
+}
+
+fn sample_coordinates(
+    sample: &[&Vec<&str>],
+    layout: &model_kernel_mextram::Layout,
+    ambient: f64,
+) -> Result<(Vec<f64>, Vec<f64>), Box<dyn std::error::Error>> {
+    let width = layout.count();
+    let mut x = Vec::with_capacity(width);
+    let mut rate = Vec::with_capacity(width);
+    for (index, row) in sample.iter().enumerate() {
+        let node = layout.row(index).ok_or("missing node")?;
+        assert_eq!(
+            row[3],
+            if node == Node::Thermal {
+                "dt"
+            } else {
+                node.name()
+            }
+        );
+        x.push(row[4].parse::<f64>()? - if node == Node::Thermal { ambient } else { 0. });
+        rate.push(row[5].parse::<f64>()?);
+    }
+    Ok((x, rate))
 }

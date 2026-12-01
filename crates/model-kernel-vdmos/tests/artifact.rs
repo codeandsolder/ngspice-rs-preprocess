@@ -1,5 +1,6 @@
 //! Test the shared generalized equation representation, not a second device law.
 
+use model_kernel_api::TemperatureContext as Temp;
 use std::sync::Arc;
 
 use model_kernel_api::{
@@ -40,8 +41,7 @@ fn generalized_jacobian_matches_numerical_derivatives()
         for thermal in [false, true] {
             let model = Arc::new(model(polarity).prepare()?);
             let artifact = artifact(Arc::clone(&model), thermal, [7; 16])?;
-            let prepared =
-                artifact.prepare(&[1.5], model_kernel_api::TemperatureContext::uniform(310.))?;
+            let prepared = artifact.prepare(&[1.5], Temp::uniform(310.))?;
             let descriptor = artifact.descriptor();
             let width = descriptor.equations.len();
             let sign = polarity.sign();
@@ -145,8 +145,7 @@ fn recovery_row_transformation_preserves_physical_current()
         m.diode.ttt1 = 0.002;
         let model = Arc::new(m.prepare()?);
         let artifact = artifact(Arc::clone(&model), true, [9; 16])?;
-        let instance =
-            artifact.prepare(&[2.], model_kernel_api::TemperatureContext::uniform(300.))?;
+        let instance = artifact.prepare(&[2.], Temp::uniform(300.))?;
         let width = artifact.descriptor().equations.len();
         let idx = |name: &str| {
             artifact
@@ -232,14 +231,11 @@ fn artifact_tiles_and_noise_preserve_native_model_laws()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let model = Arc::new(Model::defaults(Polarity::N).prepare()?);
     let artifact = artifact(Arc::clone(&model), false, [5; 16])?;
-    let one = artifact.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.))?;
-    let two = artifact.prepare(&[2.], model_kernel_api::TemperatureContext::uniform(300.))?;
+    let one = artifact.prepare(&[1.], Temp::uniform(300.))?;
+    let two = artifact.prepare(&[2.], Temp::uniform(300.))?;
     let tile = PreparedTile::new(
         &artifact,
-        &[
-            (&[1.], model_kernel_api::TemperatureContext::uniform(300.)),
-            (&[2.], model_kernel_api::TemperatureContext::uniform(300.)),
-        ],
+        &[(&[1.], Temp::uniform(300.)), (&[2.], Temp::uniform(300.))],
     )?;
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 3);
@@ -286,20 +282,17 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
         )?;
         let x = [2. * sign, 5. * sign, 0.];
         let coords = x.repeat(3);
-        let unchanged =
-            artifact.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.))?;
-        let changed =
-            artifact.prepare(&[2.], model_kernel_api::TemperatureContext::uniform(310.))?;
-        let expected =
-            artifact.prepare(&[3.], model_kernel_api::TemperatureContext::uniform(375.))?;
+        let unchanged = artifact.prepare(&[1.], Temp::uniform(300.))?;
+        let changed = artifact.prepare(&[2.], Temp::uniform(310.))?;
+        let expected = artifact.prepare(&[3.], Temp::uniform(375.))?;
         let mut out = BatchOutput::new(artifact.descriptor(), 3)?;
         let mut point = PointBuffer::new(artifact.descriptor())?;
         let mut tile = PreparedTile::from_prepared(
             &artifact,
             vec![
-                artifact.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.))?,
+                artifact.prepare(&[1.], Temp::uniform(300.))?,
                 changed,
-                artifact.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.))?,
+                artifact.prepare(&[1.], Temp::uniform(300.))?,
             ],
         )?;
         tile.stage_replacements(
@@ -307,7 +300,7 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
             &[LaneUpdate {
                 lane: 1,
                 values: &[3.],
-                temperature: model_kernel_api::TemperatureContext::uniform(375.),
+                temperature: Temp::uniform(375.),
             }],
         )?
         .commit();
@@ -348,8 +341,7 @@ fn changing_temperature_backward_euler_recovery_is_equivalent()
         model.diode.ttt1 = 0.005;
         let native = Arc::new(model.prepare()?);
         let kernel = artifact(Arc::clone(&native), true, [2; 16])?;
-        let instance =
-            kernel.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.))?;
+        let instance = kernel.prepare(&[1.], Temp::uniform(300.))?;
         let device = native.bind(Instance {
             multiplier: 1.,
             self_heating: true,
@@ -434,8 +426,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                     nbv: 1.2,
                 });
                 let compiled = artifact(Arc::new(parameters.prepare()?), thermal, [8; 16])?;
-                let prepared = compiled
-                    .prepare(&[1.5], model_kernel_api::TemperatureContext::uniform(310.))?;
+                let prepared = compiled.prepare(&[1.5], Temp::uniform(310.))?;
                 let width = compiled.descriptor().equations.len();
                 let mut coefficients = vec![0.; width * (ORDER + 1)];
                 let sign = polarity.sign();
@@ -574,7 +565,7 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
         let m = Model::defaults(polarity);
         let gate = m.gate;
         let a = artifact(Arc::new(m.prepare()?), false, [11; 16])?;
-        let prepared = a.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.15))?;
+        let prepared = a.prepare(&[1.], Temp::uniform(300.15))?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 3);
         // Both tanh and atan have the same first and third coefficients;
@@ -639,11 +630,8 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
             nbv: 1.,
         });
         let a = artifact(Arc::new(m.prepare()?), true, [15; 16])?;
-        let p = a.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.15))?;
-        let tile = PreparedTile::new(
-            &a,
-            &[(&[1.], model_kernel_api::TemperatureContext::uniform(300.15))],
-        )?;
+        let p = a.prepare(&[1.], Temp::uniform(300.15))?;
+        let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(300.15))])?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 6);
         let mut buffer = TaylorBuffer::new(width, 2)?;
@@ -778,11 +766,8 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                         * 1.602_176_634e-19
                         / 1.380_649e-23);
             let a = artifact(Arc::new(m.prepare()?), true, [16; 16])?;
-            let p = a.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(T))?;
-            let tile = PreparedTile::new(
-                &a,
-                &[(&[1.], model_kernel_api::TemperatureContext::uniform(T))],
-            )?;
+            let p = a.prepare(&[1.], Temp::uniform(T))?;
+            let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(T))])?;
             let width = a.descriptor().equations.len();
             assert_eq!(width, 6);
             let mut buffer = TaylorBuffer::new(width, 2)?;

@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     PointBuffer, Result,
     trial::{TrialInput, TrialOutcome, TrialPhase},
@@ -18,10 +19,7 @@ fn polarity_and_thermal_trial_limits_preserve_the_physical_point() -> Result<()>
         };
         let layout = Layout::new(&model, true, occurrence.thermal)?;
         let artifact = artifact(&model, occurrence, [6; 16])?;
-        let instance = artifact.prepare(
-            &[1., occurrence.gmin],
-            model_kernel_api::TemperatureContext::uniform(300.),
-        )?;
+        let instance = artifact.prepare(&[1., occurrence.gmin], Temp::uniform(300.))?;
         let width = layout.count();
         let thermal = layout
             .node(Node::Thermal)

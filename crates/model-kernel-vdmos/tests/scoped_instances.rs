@@ -1,6 +1,7 @@
 //! Actual source bindings feed the typed model-kernel ABI without source parsing
 //! or name lookup in the numerical evaluation path.
 
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{Binding, PointBuffer};
 use model_kernel_vdmos::{Polarity, artifact::artifact, compile_ngspice};
 use model_normalize_ngspice::{
@@ -78,10 +79,7 @@ fn prepared_currents(topology: &Topology<'_>) -> Result<Vec<f64>> {
             }
         };
         let ambient = binding.instance.ambient_kelvin(300.15)?;
-        let prepared = compiled.prepare(
-            &[binding.instance.multiplier],
-            model_kernel_api::TemperatureContext::uniform(ambient),
-        )?;
+        let prepared = compiled.prepare(&[binding.instance.multiplier], Temp::uniform(ambient))?;
         assert_eq!(
             compiled
                 .descriptor()

@@ -42,9 +42,10 @@ pub enum EquationKind {
     Internal,
 }
 
-/// The effective instance ambient and the common circuit thermal origin are
-/// independent absolute temperatures. All thermal coordinates are rises
-/// above the latter, including when a device overrides its ambient.
+/// Common thermal reference and effective instance ambient.
+///
+/// All thermal coordinates are rises above the reference, even when an
+/// instance overrides its ambient.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TemperatureContext {
     pub reference_kelvin: f64,
@@ -69,6 +70,9 @@ impl TemperatureContext {
     }
 
     /// Validate both the common reference and effective absolute ambient.
+    ///
+    /// # Errors
+    /// Either absolute temperature is nonfinite or nonpositive.
     pub fn validate(self) -> Result<()> {
         if [self.ambient_kelvin(), self.reference_kelvin]
             .into_iter()

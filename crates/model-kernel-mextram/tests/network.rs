@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{PointBuffer, Result};
 use model_kernel_mextram::{
     Device, DeviceKernel, MAX_ROWS, Model, Node, Occurrence, Polarity, ThermalMode, artifact,
@@ -120,7 +121,7 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
         let artifact = case.artifact()?;
         let instance = artifact.prepare(
             &[case.multiplicity, 1e-13],
-            model_kernel_api::TemperatureContext::uniform(case.ambient + 273.15),
+            Temp::uniform(case.ambient + 273.15),
         )?;
         let layout =
             model_kernel_mextram::Layout::new(&case.model(), case.substrate, case.thermal)?;
@@ -218,14 +219,8 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     let mut model = Model::default();
                     model.resistances.rcblx = outer;
                     model.resistances.rcbli = inner;
-                    let device = Device::new(
-                        &model,
-                        model_kernel_api::TemperatureContext::uniform(300.),
-                        1.,
-                        substrate,
-                        thermal,
-                        1e-13,
-                    )?;
+                    let device =
+                        Device::new(&model, Temp::uniform(300.), 1., substrate, thermal, 1e-13)?;
                     let layout = device.layout();
                     assert_eq!(
                         layout.count(),
@@ -241,10 +236,7 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     assert_eq!(layout.node(Node::C3) == layout.node(Node::C4), outer == 0.);
                     assert_eq!(layout.node(Node::C4) == layout.node(Node::C1), inner == 0.);
                     assert_eq!(layout.node(Node::S).is_some(), substrate);
-                    let mut coordinates = [0.; MAX_ROWS];
-                    if let Some(row) = layout.node(Node::Thermal) {
-                        coordinates[row] = 300.;
-                    }
+                    let coordinates = [0.; MAX_ROWS];
                     let point = device.evaluate(&coordinates[..layout.count()])?;
                     assert!(point.current().iter().all(|value| value.abs() < 1e-12));
                 }

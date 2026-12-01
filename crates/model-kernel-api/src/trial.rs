@@ -63,7 +63,9 @@ impl<'a> TrialReference<'a> {
     }
 }
 
-/// All coordinates are in descriptor order: electrical potentials in volts,
+/// Coordinates in descriptor order.
+///
+/// Electrical potentials in volts,
 /// thermal temperature rises above the shared reference in kelvin, internal coordinates in their
 /// declared family units. Input slices are never mutated.
 #[derive(Clone, Copy, Debug)]

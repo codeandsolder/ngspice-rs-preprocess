@@ -1,4 +1,5 @@
 //! Verify conservative generalized equations, topology and source placement.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Binding, Error, PointBuffer,
     noise::{Sink, Source},
@@ -51,10 +52,7 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
         };
         let local = model.bind(instance)?;
         let compiled = artifact(model, instance, [1; 16])?;
-        let candidate = compiled.prepare(
-            &[2., 3., 1e-12, 0.],
-            model_kernel_api::TemperatureContext::uniform(300.15),
-        )?;
+        let candidate = compiled.prepare(&[2., 3., 1e-12, 0.], Temp::uniform(300.15))?;
         let width = if resistance == 0. { 2 } else { 3 };
         assert_eq!(compiled.descriptor().equations.len(), width);
         if width == 3 {
@@ -137,15 +135,9 @@ fn candidate_temperature_policy_and_topology() -> Result<()> {
         ..Instance::default()
     };
     let compiled = artifact(model, reference, [2; 16])?;
-    let regular = compiled.prepare(
-        &[1., 1., 1e-12, 0., 304.15],
-        model_kernel_api::TemperatureContext::uniform(340.),
-    )?;
+    let regular = compiled.prepare(&[1., 1., 1e-12, 0., 304.15], Temp::uniform(340.))?;
     assert!(matches!(
-        compiled.prepare(
-            &[1., 1., 1e-12, 0., 308.15],
-            model_kernel_api::TemperatureContext::uniform(340.)
-        ),
+        compiled.prepare(&[1., 1., 1e-12, 0., 308.15], Temp::uniform(340.)),
         Err(Error::Unsupported(
             "diode series topology requires new artifact"
         ))
@@ -158,10 +150,7 @@ fn candidate_temperature_policy_and_topology() -> Result<()> {
     assert_eq!(short.descriptor().equations.len(), 2);
     assert!(
         short
-            .prepare(
-                &[1., 1., 1e-12, 0., 304.15],
-                model_kernel_api::TemperatureContext::uniform(340.)
-            )
+            .prepare(&[1., 1., 1e-12, 0., 304.15], Temp::uniform(340.))
             .is_err()
     );
     let mut buffer = PointBuffer::new(compiled.descriptor())?;
@@ -227,10 +216,8 @@ fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<
             multiplier,
             series,
         })?;
-        let prepared = compiled.prepare(
-            &[length, width, multiplier, series],
-            model_kernel_api::TemperatureContext::uniform(300.15),
-        )?;
+        let prepared =
+            compiled.prepare(&[length, width, multiplier, series], Temp::uniform(300.15))?;
         for voltage in [-10., -4., 0., 4., 10.] {
             let coordinates = [voltage + 2., 2.];
             let expected = local.evaluate(voltage)?;
@@ -255,10 +242,7 @@ fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<
     }
     assert!(
         compiled
-            .prepare(
-                &[2., 3., 1., 0.],
-                model_kernel_api::TemperatureContext::uniform(300.15)
-            )
+            .prepare(&[2., 3., 1., 0.], Temp::uniform(300.15))
             .is_err()
     );
     Ok(())
@@ -289,10 +273,7 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                 ("RS", rs),
             ])?;
             let compiled = artifact(model, Instance::default(), [6; 16])?;
-            let prepared = compiled.prepare(
-                &[1., 1., 1e-12, 0.],
-                model_kernel_api::TemperatureContext::uniform(300.15),
-            )?;
+            let prepared = compiled.prepare(&[1., 1., 1e-12, 0.], Temp::uniform(300.15))?;
             let width = compiled.descriptor().equations.len();
             let anode = if width == 3 { 2 } else { 0 };
             for bias in [-4.1, -1., 0., 0.35, 0.6, 0.8] {
@@ -364,14 +345,8 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
     let mut tile = PreparedTile::new(
         &a,
         &[
-            (
-                &[1., 1., 0., 0.],
-                model_kernel_api::TemperatureContext::uniform(300.15),
-            ),
-            (
-                &[2., 1., 0., 0.],
-                model_kernel_api::TemperatureContext::uniform(300.15),
-            ),
+            (&[1., 1., 0., 0.], Temp::uniform(300.15)),
+            (&[2., 1., 0., 0.], Temp::uniform(300.15)),
         ],
     )?;
     let vt = model_kernel_diode::K_OVER_Q * 300.15;
@@ -401,7 +376,7 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
     let replacement = [LaneUpdate {
         lane: 1,
         values: &[3., 1., 0., 0.],
-        temperature: model_kernel_api::TemperatureContext::uniform(300.15),
+        temperature: Temp::uniform(300.15),
     }];
     tile.stage_replacements(&a, &replacement)?.commit();
     tile.evaluate_lane_taylor(1, input, &mut buffer.point())?;
@@ -427,10 +402,7 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
         ("FC", 0.),
     ])?;
     let a = artifact(model, Instance::default(), [10; 16])?;
-    let prepared = a.prepare(
-        &[1., 1., 0., 0.],
-        model_kernel_api::TemperatureContext::uniform(300.15),
-    )?;
+    let prepared = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
     let mut buffer = TaylorBuffer::new(2, 4)?;
     for slope in [-0.1, 0.1] {
         let coefficients = [0., 0., slope, 0., 0., 0., 0., 0., 0., 0.];
@@ -470,10 +442,7 @@ fn scaled_exponential_series_avoids_unscaled_overflow() -> Result<()> {
     use model_kernel_api::taylor::{MAX_ORDER, TaylorBuffer, TaylorInput};
     let model = compile_simetrix([("IS", 1e-300)])?;
     let a = artifact(model, Instance::default(), [12; 16])?;
-    let p = a.prepare(
-        &[1., 1., 0., 0.],
-        model_kernel_api::TemperatureContext::uniform(300.15),
-    )?;
+    let p = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
     let vt = model_kernel_diode::K_OVER_Q * 300.15;
     let mut x = vec![0.; 2 * (MAX_ORDER + 1)];
     x[0] = 700. * vt;
@@ -519,17 +488,8 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
             ("RS", resistance),
         ])?;
         let a = artifact(model, Instance::default(), [13; 16])?;
-        let p = a.prepare(
-            &[1., 1., 0., 0.],
-            model_kernel_api::TemperatureContext::uniform(300.15),
-        )?;
-        let tile = PreparedTile::new(
-            &a,
-            &[(
-                &[1., 1., 0., 0.],
-                model_kernel_api::TemperatureContext::uniform(300.15),
-            )],
-        )?;
+        let p = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
+        let tile = PreparedTile::new(&a, &[(&[1., 1., 0., 0.], Temp::uniform(300.15))])?;
         let width = a.descriptor().equations.len();
         let anode = if width == 3 { 2 } else { 0 };
         let mut buffer = TaylorBuffer::new(width, 3)?;
@@ -578,10 +538,7 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
     // A linear depletion charge (M=0) and disabled IKF have no physical joins.
     let model = compile_simetrix([("IS", 1e-12), ("CJO", 20e-12), ("M", 0.)])?;
     let a = artifact(model, Instance::default(), [14; 16])?;
-    let p = a.prepare(
-        &[1., 1., 0., 0.],
-        model_kernel_api::TemperatureContext::uniform(300.15),
-    )?;
+    let p = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
     let mut buffer = TaylorBuffer::new(2, 1)?;
     a.evaluate_taylor(
         &p,
