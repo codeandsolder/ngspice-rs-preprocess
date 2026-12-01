@@ -306,7 +306,7 @@ mod tests {
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance = f64::mul_add(
-            (128. * f64::EPSILON),
+            128. * f64::EPSILON,
             scale,
             relative * actual.abs().max(expected.abs()),
         ) + 1e-21;
@@ -353,7 +353,7 @@ mod tests {
     #[track_caller]
     fn charge_close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance = f64::mul_add(
-            (256. * f64::EPSILON),
+            256. * f64::EPSILON,
             scale,
             relative * actual.abs().max(expected.abs()),
         ) + 1e-31;
