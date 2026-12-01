@@ -566,7 +566,7 @@ fn qspice_symbolic_waveform_points_use_cumulative_node_budget() -> Result<()> {
         "GeneratedNodes budget exceeded",
     )?;
     let bundle = run(&req, WorkLimits::default())?;
-    assert_eq!(bundle.waveforms.len(), 1);
+    assert_eq!(bundle.independent_sources.len(), 1);
     Ok(())
 }
 
@@ -715,7 +715,7 @@ fn ltspice_source_expression_and_waveform_share_cumulative_budget() -> Result<()
     deck.push_str(")\nR1 a 0 1k\n.end\n");
     let req = request(dir.path(), InputFormat::LtspiceDeck, &deck);
     let bundle = run(&req, WorkLimits::default())?;
-    assert_eq!(bundle.waveforms.len(), 1);
+    assert_eq!(bundle.independent_sources.len(), 1);
     fails(
         &req,
         WorkLimits {

@@ -572,14 +572,14 @@ fn conditional_resources_are_not_eagerly_opened() -> Result<()> {
 fn symbolic_waveforms_bind_per_instance_and_preserve_bias() -> Result<()> {
     use model_normalize_ngspice::{
         param_expression::SpiceExpression,
-        waveform::{Forcing, PreparedWaveform},
+        waveform::{Forcing, PreparedSource},
     };
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("deck.cir");
     let source = "* symbolic sources\n.subckt stim a b dt=1u height=2 bias=7\nVlocal a 0 DC {BIAS} AC 2 PWL(0 0 {DT} {HEIGHT},\n+ +{DT} -1 +{DT} {HEIGHT}) ; source law\nIlocal 0 b PULSE(0 {HEIGHT} {DT} 1n 1n {DT} {3*DT})\n.ends stim\nX1 a b stim dt=1u height=3 bias=7\nX2 c d stim dt=2u height=4 bias=9\nR1 a 0 1k\nR2 b 0 1\nR3 c 0 1k\nR4 d 0 1\n.tran 0 9u 0 1n\n.end\n";
     fs::write(&root, source)?;
     let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
-    assert_eq!(bundle.waveforms.len(), 2);
+    assert_eq!(bundle.independent_sources.len(), 2);
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(text.contains("Vlocal a 0 DC 0 AC 2"));
     assert!(text.contains("Ilocal 0 b DC 0"));
@@ -590,13 +590,13 @@ fn symbolic_waveforms_bind_per_instance_and_preserve_bias() -> Result<()> {
         bail!("missing source map");
     };
     assert_eq!(lines.len(), source.lines().count());
-    let json = serde_json::to_string(&bundle.waveforms)?;
-    let declarations: Vec<PreparedWaveform> = serde_json::from_str(&json)?;
-    assert_eq!(declarations, bundle.waveforms);
+    let json = serde_json::to_string(&bundle.independent_sources)?;
+    let declarations: Vec<PreparedSource> = serde_json::from_str(&json)?;
+    assert_eq!(declarations, bundle.independent_sources);
     for (dt, height, bias) in [(1e-6, 3., 7.), (2e-6, 4., 9.)] {
         for declaration in &declarations {
             assert_eq!(declaration.scope, ["stim"]);
-            let bound = declaration.resolve(|raw| {
+            let bound = declaration.resolve_waveform(|raw| {
                 SpiceExpression::parse(raw)?.evaluate(|name| match name {
                     "dt" => Ok(dt),
                     "height" => Ok(height),
@@ -630,7 +630,7 @@ fn symbolic_waveforms_bind_per_instance_and_preserve_bias() -> Result<()> {
             }
         }
     }
-    let invalid = declarations[0].resolve(|raw| {
+    let invalid = declarations[0].resolve_waveform(|raw| {
         SpiceExpression::parse(raw)?.evaluate(|name| match name {
             "dt" => Ok(0.),
             "height" | "bias" => Ok(1.),

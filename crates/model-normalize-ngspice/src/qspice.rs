@@ -13,7 +13,7 @@ use crate::{
     linked_source::{LinkedSource, RootKind, SourceDialect, SourceOrigin},
     model_card::{ModelCard, parse_model_card, parse_spice_constant},
     parameter_scope::declarations::Declarations,
-    waveform::{PreparedWaveform, WaveformSpec},
+    waveform::{PreparedSource, PreparedSourceKind, PreparedWaveform, WaveformSpec},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -559,7 +559,7 @@ pub struct Lowered {
     /// Rewritten bytes, or no change to the linked source.
     pub bytes: Option<Vec<u8>>,
     /// Mandatory waveform declarations for sources with symbolic timing.
-    pub waveforms: Vec<PreparedWaveform>,
+    pub independent_sources: Vec<PreparedSource>,
 }
 
 /// Apply the source-specific pass to a linked graph. Rewrites preserve the
@@ -606,7 +606,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
     let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
-    let mut waveforms = Vec::new();
+    let mut independent_sources = Vec::new();
     let source_statements = statements(body)?;
     let settings = analysis::collect(&source_statements, linked, title_len != 0, &declarations)?;
     for statement in source_statements {
@@ -633,7 +633,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             {
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 budget.charge(Resource::EmittedBytes, name.len().saturating_add(10))?;
-                waveforms.push(PreparedWaveform {
+                independent_sources.push(PreparedSource {
                     artifact: if kind == RootKind::Deck {
                         "deck.cir"
                     } else {
@@ -642,9 +642,11 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                     .to_owned(),
                     scope: declarations.scope_names(statement.line)?,
                     source: std::str::from_utf8(name)?.to_owned(),
-                    spec: WaveformSpec::Qspice(binding.waveform),
-                    dc_override: binding.dc_override,
-                    idle_in_pop: "0".to_owned(),
+                    kind: PreparedSourceKind::Waveform(PreparedWaveform {
+                        spec: WaveformSpec::Qspice(binding.waveform),
+                        dc_override: binding.dc_override,
+                        idle_in_pop: "0".to_owned(),
+                    }),
                 });
             }
             continue;
@@ -663,7 +665,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
             bytes.extend_from_slice(&body);
             bytes
         }),
-        waveforms,
+        independent_sources,
     })
 }
 

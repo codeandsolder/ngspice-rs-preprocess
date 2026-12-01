@@ -73,7 +73,7 @@ impl LoweredExpansion {
             contexts,
             mut selections,
             mut transfers,
-            mut waveforms,
+            mut independent_sources,
             mut native_functions,
             device_identities,
             mut passes,
@@ -88,7 +88,7 @@ impl LoweredExpansion {
             contexts: Vec::new(),
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
-            waveforms: BTreeMap::new(),
+            independent_sources: BTreeMap::new(),
             native_functions,
             device_identities,
             passes,
@@ -134,13 +134,13 @@ impl LoweredExpansion {
                         .context("missing projected transfer")?,
                 );
             }
-            if waveforms
+            if independent_sources
                 .get(&index)
                 .is_some_and(|waveform| command.eq_ignore_ascii_case(&waveform.source))
             {
-                output.waveforms.insert(
+                output.independent_sources.insert(
                     row,
-                    waveforms
+                    independent_sources
                         .remove(&index)
                         .context("missing projected waveform")?,
                 );
@@ -157,7 +157,7 @@ impl LoweredExpansion {
             output.contexts.push(context);
         }
         ensure!(
-            selections.is_empty() && transfers.is_empty() && waveforms.is_empty(),
+            selections.is_empty() && transfers.is_empty() && independent_sources.is_empty(),
             "unconsumed physical projection metadata"
         );
         Ok(output)

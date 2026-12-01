@@ -7,7 +7,7 @@ use crate::{
     Artifact, CodeModelRuntime, InputFormat, ModelBinding, ModelBindingKind, ModelSweepRecipe,
     ModelTarget, PowerTarget, PreparedBundle, Provenance, Resource, WorkBudget,
     analysis_plan::AnalysisPlan, passive_ic::InitialConditions, pwl_resistor::PreparedPwlResistor,
-    waveform::PreparedWaveform,
+    waveform::PreparedSource,
 };
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{NormalizationPass, conditioning::CurrentScaling};
@@ -52,7 +52,7 @@ struct Manifest<'a> {
     initial_conditions: Cow<'a, Option<InitialConditions>>,
     #[serde(deserialize_with = "required")]
     analysis_plan: Cow<'a, Option<AnalysisPlan>>,
-    waveforms: Cow<'a, [PreparedWaveform]>,
+    independent_sources: Cow<'a, [PreparedSource]>,
     pwl_resistors: Cow<'a, [PreparedPwlResistor]>,
     bsim3: Cow<'a, HspiceMosDeck>,
     bsim4: Cow<'a, HspiceMosDeck>,
@@ -90,7 +90,7 @@ impl<'a> Manifest<'a> {
             model_sweep_recipe: Cow::Borrowed(&bundle.model_sweep_recipe),
             initial_conditions: Cow::Borrowed(&bundle.initial_conditions),
             analysis_plan: Cow::Borrowed(&bundle.analysis_plan),
-            waveforms: Cow::Borrowed(&bundle.waveforms),
+            independent_sources: Cow::Borrowed(&bundle.independent_sources),
             pwl_resistors: Cow::Borrowed(&bundle.pwl_resistors),
             bsim3: Cow::Borrowed(&bundle.bsim3),
             bsim4: Cow::Borrowed(&bundle.bsim4),
@@ -119,7 +119,7 @@ impl<'a> Manifest<'a> {
             model_sweep_recipe: self.model_sweep_recipe.into_owned(),
             initial_conditions: self.initial_conditions.into_owned(),
             analysis_plan: self.analysis_plan.into_owned(),
-            waveforms: self.waveforms.into_owned(),
+            independent_sources: self.independent_sources.into_owned(),
             pwl_resistors: self.pwl_resistors.into_owned(),
             bsim3: self.bsim3.into_owned(),
             bsim4: self.bsim4.into_owned(),

@@ -850,6 +850,126 @@ pub(crate) fn lower_ltspice_if_needed(
     Ok(Some(output))
 }
 
+/// Compile a trigger's runtime phase after replacing each static group by an
+/// opaque placeholder. Unlike behavioral macros, TRIGGER cannot see user
+/// parameters or user functions outside a successful static substitution.
+pub(crate) fn lower_ltspice_trigger(
+    raw: &str,
+    placeholders: &std::collections::BTreeSet<String>,
+    budget: &WorkBudget,
+) -> Result<String> {
+    budget.charge(Resource::EvaluationSteps, raw.len().max(1))?;
+    let tokens = tokenize(raw, Dialect::Ltspice, LtspicePhase::Runtime, budget)?;
+    let mut parser = Parser {
+        tokens,
+        offset: 0,
+        dialect: Dialect::Ltspice,
+        budget,
+    };
+    let mut expression = parser.expression(0)?.expr;
+    ensure!(
+        parser.peek() == &Token::End,
+        "trailing LTspice trigger expression tokens"
+    );
+    expression.admit_trigger_runtime(placeholders, budget)?;
+    let mut output = String::new();
+    expression.render_ltspice(&mut output, LtspicePhase::PreparedAlternative, budget)?;
+    Ok(output)
+}
+
+// Independently qualified LTspice 24.0.12 trigger-runtime vocabulary. This
+// is not the static .param/.func vocabulary and is not the generic B-source
+// macro language. Stateful intrinsics remain unevaluated until execution.
+fn trigger_arity(name: &str, count: usize) -> bool {
+    match name {
+        "abs" | "sgn" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "arctan" | "sinh"
+        | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp" | "ln" | "log" | "log10"
+        | "sqrt" | "u" | "uramp" | "buf" | "inv" | "floor" | "ceil" | "round" | "int" | "rand"
+        | "random" | "white" | "ddt" => count == 1,
+        "atan2" | "pow" | "pwr" | "pwrs" | "hypot" | "min" | "max" | "delay" => count == 2,
+        "limit" | "if" => count == 3,
+        "idt" => (1..=3).contains(&count),
+        "table" => count >= 3 && !count.is_multiple_of(2),
+        _ => false,
+    }
+}
+
+fn admit_trigger_atom(raw: &str) -> Result<Option<f64>> {
+    if let Ok(value) = crate::ltspice::parse_numeric_literal(raw) {
+        return Ok(Some(value));
+    }
+    let (name, tail) = raw
+        .split_once('(')
+        .context("invalid LTspice trigger runtime atom")?;
+    let body = tail
+        .strip_suffix(')')
+        .context("invalid LTspice trigger probe")?;
+    let arguments = body.split(',').map(str::trim).collect::<Vec<_>>();
+    ensure!(
+        arguments.iter().all(|arg| !arg.is_empty()),
+        "empty LTspice trigger probe identifier"
+    );
+    ensure!(
+        if name.trim().eq_ignore_ascii_case("v") {
+            (1..=2).contains(&arguments.len())
+        } else {
+            name.trim().eq_ignore_ascii_case("i") && arguments.len() == 1
+        },
+        "invalid LTspice trigger probe {raw}"
+    );
+    Ok(None)
+}
+
+impl Expr {
+    fn admit_trigger_runtime(
+        &mut self,
+        placeholders: &std::collections::BTreeSet<String>,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        let _depth = budget.enter()?;
+        budget.charge(Resource::EvaluationSteps, 1)?;
+        match self {
+            Self::Number(_) => {}
+            Self::SourceAtom(raw) => {
+                if let Some(value) = admit_trigger_atom(raw)? {
+                    *self = Self::Number(value);
+                }
+            }
+            Self::Symbol(name) if placeholders.contains(name) => {
+                *self = Self::SourceAtom(format!("({name})"));
+            }
+            Self::Symbol(name) => ensure!(
+                matches!(name.as_str(), "time" | "temp"),
+                "unknown LTspice trigger runtime symbol {name}"
+            ),
+            Self::Unary(_, child) => child.admit_trigger_runtime(placeholders, budget)?,
+            Self::SourceBinary(_, lhs, rhs) => {
+                lhs.admit_trigger_runtime(placeholders, budget)?;
+                rhs.admit_trigger_runtime(placeholders, budget)?;
+            }
+            Self::Conditional(condition, yes, no) => {
+                condition.admit_trigger_runtime(placeholders, budget)?;
+                yes.admit_trigger_runtime(placeholders, budget)?;
+                no.admit_trigger_runtime(placeholders, budget)?;
+            }
+            Self::Call(name, arguments) => {
+                ensure!(
+                    trigger_arity(name, arguments.len()),
+                    "unsupported LTspice trigger runtime function or arity {name}/{}",
+                    arguments.len()
+                );
+                for argument in arguments {
+                    argument.admit_trigger_runtime(placeholders, budget)?;
+                }
+            }
+            Self::Binary(_, _, _) | Self::ParameterGroup(_) => {
+                bail!("invalid trigger runtime phase")
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Expr {
     fn render_parameter_group(
         value: &Self,

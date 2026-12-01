@@ -483,6 +483,13 @@ fn plan_rewrites(
     })
 }
 
+#[derive(Default)]
+struct SourceNormalization {
+    waveform_origins: Vec<usize>,
+    lowered_parameters: BTreeSet<Vec<u8>>,
+    static_functions: BTreeSet<Vec<u8>>,
+}
+
 fn normalize_sources(
     input: &mut MappedNormalization,
     kind: crate::linked_source::RootKind,
@@ -491,7 +498,7 @@ fn normalize_sources(
     resources: Option<&mut DataResources<'_>>,
     target: NumericTarget,
     budget: &WorkBudget,
-) -> Result<(Vec<usize>, BTreeSet<Vec<u8>>)> {
+) -> Result<SourceNormalization> {
     let title_lines = usize::from(title != 0);
     let artifact = if kind == crate::linked_source::RootKind::Deck {
         "deck.cir"
@@ -511,15 +518,21 @@ fn normalize_sources(
         input.model.bytes.extend_from_slice(&lowered.bytes);
         input.input_lines.truncate(title_lines);
         input.input_lines.extend(lowered.origins);
-        input.waveforms.extend(lowered.waveforms);
+        input
+            .independent_sources
+            .extend(lowered.independent_sources);
         let waveform_origins = lowered.waveform_origins;
         input
             .model
             .passes
             .push(NormalizationPass::LtspiceSourceWaveforms);
-        return Ok((waveform_origins, lowered.lowered_parameters));
+        return Ok(SourceNormalization {
+            waveform_origins,
+            lowered_parameters: lowered.lowered_parameters,
+            static_functions: lowered.static_functions,
+        });
     }
-    Ok((Vec::new(), BTreeSet::new()))
+    Ok(SourceNormalization::default())
 }
 
 /// Apply documented source-specific rewrites to a linked and normalized
@@ -592,8 +605,11 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
-    let (waveform_origins, lowered_parameters) =
-        normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
+    let SourceNormalization {
+        waveform_origins,
+        lowered_parameters,
+        static_functions,
+    } = normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
@@ -607,20 +623,21 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceOutputOptions);
     }
-    let mut static_macros = BTreeSet::new();
+    let mut static_macros = static_functions;
     if let Some(specialization) = functions::specialize(
         &input.model.bytes,
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
         dialects,
         target,
+        &static_macros,
         budget,
     )? {
         input.model.bytes.truncate(title);
         input.model.bytes.extend_from_slice(&specialization.bytes);
         input.input_lines.truncate(title_lines);
         input.input_lines.extend(specialization.origins);
-        static_macros = specialization.static_macros;
+        static_macros.extend(specialization.static_macros);
         input
             .model
             .passes
@@ -666,7 +683,7 @@ fn normalize_with_origins(
 #[derive(Debug)]
 pub struct OccurrenceProjection {
     pub mapped: MappedNormalization,
-    pub waveforms: BTreeMap<usize, crate::waveform::PreparedWaveform>,
+    pub independent_sources: BTreeMap<usize, crate::waveform::PreparedSource>,
 }
 
 /// Project `LTspice` resources in a mixed deck before hierarchy specialization.
@@ -710,7 +727,7 @@ pub fn project_rows(
         },
         input_lines: vec![1],
         native_functions: BTreeSet::new(),
-        waveforms: Vec::new(),
+        independent_sources: Vec::new(),
     };
     if let Some(series) = series {
         mapped.model.bytes.extend_from_slice(&series.bytes);
@@ -739,14 +756,17 @@ pub fn project_rows(
     let (mut mapped, waveform_origins) =
         normalize_with_origins(mapped, RootKind::Deck, sources, None, target, budget)?;
     ensure!(
-        mapped.waveforms.len() == waveform_origins.len(),
+        mapped.independent_sources.len() == waveform_origins.len(),
         "LTspice waveform origin mismatch"
     );
-    let waveforms = waveform_origins
+    let independent_sources = waveform_origins
         .into_iter()
-        .zip(std::mem::take(&mut mapped.waveforms))
+        .zip(std::mem::take(&mut mapped.independent_sources))
         .collect::<BTreeMap<_, _>>();
-    Ok(OccurrenceProjection { mapped, waveforms })
+    Ok(OccurrenceProjection {
+        mapped,
+        independent_sources,
+    })
 }
 
 fn apply_plan(

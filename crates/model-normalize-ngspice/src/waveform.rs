@@ -24,12 +24,29 @@ pub use pwl_program::PwlProgram;
 /// Scalar expressions use the emitted circuit's parameter grammar.
 pub type Scalar = String;
 
-/// Source identity after hierarchy linkage and device-name normalization.
+/// Independent-source identity after hierarchy linkage and device-name normalization.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PreparedWaveform {
+#[serde(deny_unknown_fields)]
+pub struct PreparedSource {
     pub artifact: String,
     pub scope: Vec<String>,
     pub source: String,
+    pub kind: PreparedSourceKind,
+}
+
+/// Prepared electrical metadata. Constant-source controls require admission
+/// but never introduce a time-domain forcing law or a clock.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
+pub enum PreparedSourceKind {
+    Waveform(PreparedWaveform),
+    ValidateVoltageControls(TriggerControl),
+}
+
+/// A time-dependent independent-source declaration.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedWaveform {
     pub spec: WaveformSpec,
     /// Explicit source bias value, independent of transient time-zero forcing.
     pub dc_override: Option<Scalar>,
@@ -38,7 +55,31 @@ pub struct PreparedWaveform {
     pub idle_in_pop: Scalar,
 }
 
-/// Prepared source specification, prior to occurrence parameter binding.
+impl PreparedSource {
+    /// Require a real waveform declaration, never validation-only controls.
+    /// # Errors
+    /// The source has no time-dependent forcing.
+    pub fn waveform(&self) -> Result<&PreparedWaveform> {
+        match &self.kind {
+            PreparedSourceKind::Waveform(waveform) => Ok(waveform),
+            PreparedSourceKind::ValidateVoltageControls(_) => {
+                anyhow::bail!("source {} has no prepared waveform", self.source)
+            }
+        }
+    }
+
+    /// Resolve only actual time-dependent forcing in the occurrence.
+    /// # Errors
+    /// The declaration is validation-only or the waveform coefficients are invalid.
+    pub fn resolve_waveform(
+        &self,
+        resolve: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<ResolvedWaveform> {
+        self.waveform()?.resolve(resolve)
+    }
+}
+
+/// Time-domain source specification, prior to occurrence parameter binding.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "kebab-case")]
 pub enum WaveformSpec {
@@ -48,10 +89,6 @@ pub enum WaveformSpec {
     Ltspice(LtspiceWaveform),
     LtspiceTriggered {
         waveform: LtspiceWaveform,
-        control: TriggerControl,
-    },
-    /// Constant voltage source: validate all controls without adding a forcing law or clock.
-    LtspiceValidationOnly {
         control: TriggerControl,
     },
     Pulse(PulseSpec),
@@ -292,49 +329,141 @@ impl ExponentialDefaults {
     }
 }
 
-/// Ordered controls of an independently clocked law or a validation-only source.
-///
-/// Each expression names a runtime function in the source's occurrence scope.
-/// Every clause must bind successfully through the ordinary behavioral
-/// expression path, but only the last clause controls the clock. Superseded
-/// clauses must be bound, not evaluated or used as event surfaces.
+/// A trigger program after lexical runtime admission, with deferred static
+/// substitutions. Runtime text belongs to the restricted LTspice trigger
+/// namespace, never the ordinary user-defined behavioral macro namespace.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriggerExpression {
+    pub(crate) parts: Vec<TriggerPart>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
+pub(crate) enum TriggerPart {
+    Runtime(String),
+    Substitute {
+        static_expression: Option<String>,
+        fallback: Option<Box<TriggerExpression>>,
+    },
+}
+
+impl TriggerExpression {
+    fn map_expressions(&mut self, map: &mut impl FnMut(&str) -> Result<String>) -> Result<()> {
+        for part in &mut self.parts {
+            if let TriggerPart::Substitute {
+                static_expression,
+                fallback,
+            } = part
+            {
+                if let Some(expression) = static_expression {
+                    *expression = map(expression)?;
+                }
+                if let Some(program) = fallback {
+                    program.map_expressions(map)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn render(
+        &self,
+        output: &mut String,
+        budget: &WorkBudget,
+        resolve_static: &mut impl FnMut(&str) -> Result<Option<f64>>,
+    ) -> Result<()> {
+        use std::fmt::Write as _;
+        let _depth = budget.enter()?;
+        ensure!(!self.parts.is_empty(), "empty trigger expression");
+        for part in &self.parts {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            match part {
+                TriggerPart::Runtime(text) => {
+                    budget.charge(Resource::EmittedBytes, text.len())?;
+                    output.push_str(text);
+                }
+                TriggerPart::Substitute {
+                    static_expression,
+                    fallback,
+                } => {
+                    let value = match static_expression {
+                        Some(expression) => resolve_static(expression)?,
+                        None => None,
+                    };
+                    if let Some(value) = value {
+                        let value = crate::ltspice::substitute_parameter(value)?;
+                        let start = output.len();
+                        write!(output, "ltspice_runtime_value({value:e})")?;
+                        budget.charge(Resource::EmittedBytes, output.len() - start)?;
+                    } else {
+                        let program = fallback.as_ref().context("LTspice trigger static substitution failed and no valid runtime alternative exists")?;
+                        budget.charge(Resource::EmittedBytes, 2)?;
+                        output.push('(');
+                        program.render(output, budget, resolve_static)?;
+                        output.push(')');
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Ordered runtime controls of an independently clocked forcing law, or
+/// validation-only controls attached to an ordinary constant voltage source.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerControl {
-    first: String,
-    following: Vec<String>,
+    first: TriggerExpression,
+    following: Vec<TriggerExpression>,
 }
 
 impl TriggerControl {
-    /// Preserve the required first control and subsequent clauses in source order.
-    #[must_use = "all clauses must be preserved until occurrence binding"]
-    pub const fn new(first: String, following: Vec<String>) -> Self {
+    pub(crate) const fn new(first: TriggerExpression, following: Vec<TriggerExpression>) -> Self {
         Self { first, following }
     }
 
-    /// The expressions in source order, including superseded clauses.
-    pub fn expressions(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.first.as_str()).chain(self.following.iter().map(String::as_str))
+    /// Transform only static helper references during hierarchy specialization.
+    /// # Errors
+    /// An expression cannot be rewritten in the specialized occurrence.
+    pub fn map_expressions(&mut self, mut map: impl FnMut(&str) -> Result<String>) -> Result<()> {
+        self.first.map_expressions(&mut map)?;
+        for expression in &mut self.following {
+            expression.map_expressions(&mut map)?;
+        }
+        Ok(())
     }
 
-    /// Bind every clause in the actual occurrence, returning only the last.
-    /// The callback must bind and validate (including electrical references),
-    /// not evaluate a transient control value.
+    /// The expressions in source order, including superseded clauses.
+    pub fn expressions(&self) -> impl Iterator<Item = &TriggerExpression> {
+        std::iter::once(&self.first).chain(&self.following)
+    }
+
+    /// Substitute static groups and admit every clause in occurrence order.
+    /// Static resolution returns None only for a failed scalar substitution;
+    /// budget/cancellation failures must propagate. Runtime admission must
+    /// use intrinsic-only trigger scope and validate all voltage-node reads.
+    /// It must not evaluate the control or resolve current-device references
+    /// in superseded clauses. Resolve current reads on the returned last law.
     /// # Errors
-    /// Any clause fails to bind, even one superseded by a later clause.
-    pub fn bind<T, E>(&self, mut bind: impl FnMut(&str) -> Result<T, E>) -> Result<T, E> {
+    /// Failed substitution without runtime fallback, or failed admission.
+    pub fn bind<T>(
+        &self,
+        budget: &WorkBudget,
+        mut resolve_static: impl FnMut(&str) -> Result<Option<f64>>,
+        mut admit_runtime: impl FnMut(&str) -> Result<T>,
+    ) -> Result<T> {
+        let mut bind = |expression: &TriggerExpression| {
+            let mut output = String::new();
+            expression.render(&mut output, budget, &mut resolve_static)?;
+            admit_runtime(&output)
+        };
         let mut active = bind(&self.first)?;
         for expression in &self.following {
             active = bind(expression)?;
         }
         Ok(active)
-    }
-
-    /// Validate every clause without selecting an active control.
-    ///
-    /// # Errors
-    /// Any clause fails to bind in the actual occurrence.
-    pub fn validate<E>(&self, validate: impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
-        self.bind(validate)
     }
 
     /// An exact threshold comparison defines the trigger's Boolean value.
@@ -681,9 +810,6 @@ impl WaveformSpec {
                 control: control.clone(),
                 waveform: Box::new(waveform.resolve(&mut resolve)?),
             }),
-            Self::LtspiceValidationOnly { .. } => {
-                anyhow::bail!("validation-only voltage source has no prepared forcing law")
-            }
             Self::Pulse(spec) => pulse_forcing(spec, &mut resolve),
             Self::Saw {
                 first,
@@ -909,7 +1035,7 @@ impl PreparedWaveform {
 /// # Errors
 /// Duplicate metadata, missing source, or ambiguous emitted source identity.
 pub fn validate_artifact(
-    declarations: &[PreparedWaveform],
+    declarations: &[PreparedSource],
     artifact: &str,
     bytes: &[u8],
     budget: &WorkBudget,
@@ -925,19 +1051,17 @@ pub fn validate_artifact(
             .iter()
             .map(|name| name.to_ascii_lowercase())
             .collect::<Vec<_>>();
-        if matches!(declaration.spec, WaveformSpec::LtspiceValidationOnly { .. }) {
-            ensure!(
-                declaration
-                    .source
-                    .as_bytes()
-                    .first()
-                    .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'v'))
-                    && declaration.dc_override.is_none()
-                    && declaration.idle_in_pop == "0",
-                "invalid validation-only voltage source declaration {}",
-                declaration.source
-            );
-        }
+        ensure!(
+            !matches!(
+                declaration.kind,
+                PreparedSourceKind::ValidateVoltageControls(_)
+            ) || declaration
+                .source
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'V')),
+            "validation-only trigger controls require a voltage source"
+        );
         let key = (scope, declaration.source.to_ascii_lowercase());
         ensure!(
             expected.insert(key, false).is_none(),

@@ -158,13 +158,8 @@ controls the clock: native PWL probes with TRIGGER 0 TRIGGER 1 run,
 whereas TRIGGER 1 TRIGGER 0 remain at startup. Malformed or unresolved
 earlier clauses are still errors, just as malformed final clauses are.
 
-Each clause is emitted as a separate scoped function, participating in
-ordinary expression, intrinsic and current-read normalization. Explicit
-static substitutions (including static source functions) bind in the
-occurrence parameter scope. Native LTspice does not expand source-defined
-functions in the trigger runtime grammar, including calls with electrical
-arguments inside braces. Runtime intrinsics and direct electrical references
-remain available.
+Each clause is emitted as a separate scoped runtime function, participating
+in ordinary expression, intrinsic, macro and current-read normalization.
 The prepared `TriggerControl` owns the ordered nonempty sequence rather
 than an independently accessible active expression. Its `bind` method
 requires the consumer to bind and validate every clause in the actual
@@ -172,24 +167,14 @@ occurrence, including electrical references, then returns only the final
 bound expression. Superseded controls are neither evaluated nor used for
 event localization. No artificial electrical devices are introduced.
 Occurrence parameter binding resolves waveform coefficients independently.
-The ordered-control and validation-only schema requires prepared manifest
-version 21; no legacy singleton decoder is retained. The independent native reference
+The ordered-control schema requires prepared manifest version 20; no
+legacy singleton decoder is retained. The independent native reference
 fixture `trigger-precedence.tsv` covers direct and occurrence-overridden
 PWL, repeated PWL, SINE, PULSE and EXP, and braced static functions in
 both local and global lexical scope. Measurements are at 0.5 s with
 0.1 ms integration cap. Native errors were independently checked for
 malformed expressions, unknown symbols and unknown functions in both
 the first and last clause.
-
-On a constant voltage source the ordered clauses require the same occurrence
-validation, but never affect DC, AC or transient forcing. The
-`WaveformSpec::LtspiceValidationOnly` declaration preserves the native source
-and exposes `TriggerControl::validate` to validate all clauses without
-selecting an active expression. It cannot resolve to a prepared forcing law
-and creates no clock or event surfaces. Independent LTspice 24.0.12 probes
-confirmed the constant 2 V result for both leading and interleaved DC fields
-and unchanged AC options, as well as the static versus runtime macro
-distinction.
 
 A numerical control is enabled strictly when greater than 0.5. Initially
 enabled sources start their local clock at zero; a disabled source holds
