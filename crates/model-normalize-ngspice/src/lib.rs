@@ -384,9 +384,17 @@ fn expression_start(text: &[u8], first: &[u8]) -> Result<Option<usize>> {
         [b'e' | b'g', ..] => {
             if fields.get(3).is_some_and(|span| {
                 let field = &text[span.clone()];
-                [b"value".as_slice(), b"table", b"poly", b"vol", b"cur"]
-                    .iter()
-                    .any(|keyword| {
+                let next = fields.get(4).map(|span| &text[span.clone()]);
+                let named = next == Some(b"=".as_slice());
+                let delimited =
+                    next.is_some_and(|value| matches!(value.first(), Some(b'{' | b'\'')));
+                let value_law = field.eq_ignore_ascii_case(b"value") && (named || delimited);
+                let alias = (field.eq_ignore_ascii_case(b"vol")
+                    || field.eq_ignore_ascii_case(b"cur"))
+                    && named;
+                value_law
+                    || alias
+                    || [b"table".as_slice(), b"poly"].iter().any(|keyword| {
                         field
                             .get(..keyword.len())
                             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(keyword))

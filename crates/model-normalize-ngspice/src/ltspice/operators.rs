@@ -392,6 +392,51 @@ fn rewrite_card(
     }
 }
 
+/// Make the optional VALUE separator explicit before macro specialization.
+/// A plain VALUE control node in a linear E/G card is not a law keyword.
+pub(super) fn normalize_value_forms(
+    body: &[u8],
+    origins: &[usize],
+    dialects: crate::SourceDialects<'_>,
+    budget: &WorkBudget,
+) -> Result<Option<Vec<u8>>> {
+    budget.charge(Resource::ScannedBytes, body.len())?;
+    let mut edits = Vec::new();
+    let mut control = false;
+    for statement in lexical::statements(body)? {
+        budget.charge(Resource::Statements, 1)?;
+        let text = &statement.text;
+        let first = text
+            .split(u8::is_ascii_whitespace)
+            .next()
+            .unwrap_or_default();
+        if first.eq_ignore_ascii_case(b".control") {
+            control = true;
+        } else if first.eq_ignore_ascii_case(b".endc") {
+            control = false;
+        }
+        if control
+            || !first
+                .first()
+                .is_some_and(|byte| matches!(byte.to_ascii_lowercase(), b'e' | b'g'))
+            || dialects.at_mapped(origins, statement.line)?
+                != crate::linked_source::SourceDialect::Ltspice
+        {
+            continue;
+        }
+        let fields = lexical::tokens(text)?;
+        if let Some(keyword) = fields.get(3)
+            && text[keyword.clone()].eq_ignore_ascii_case(b"VALUE")
+            && fields
+                .get(4)
+                .is_some_and(|span| matches!(text[span.start], b'{' | b'\''))
+        {
+            lexical::replace_span(&statement, keyword.clone(), b"VALUE=", &mut edits);
+        }
+    }
+    lexical::apply_budgeted_edits(body, edits, budget)
+}
+
 pub(super) fn rewrite(
     body: &[u8],
     origins: &[usize],
@@ -619,6 +664,79 @@ mod current_read_tests {
             input.split_inclusive(|byte| *byte == b'\n').count()
                 == output.split_inclusive(|byte| *byte == b'\n').count()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod value_form_tests {
+    use super::*;
+    use crate::{
+        SourceDialects,
+        linked_source::{RootKind, SourceDialect},
+    };
+
+    #[test]
+    fn assignmentless_laws_match_explicit_laws_in_both_numeric_targets() -> Result<()> {
+        let input = "title\n.param p=.3\n.func adjust(x) {x+.3}\nE1 a 0 VaLuE {if(v(in)>0,adjust(v(in)),{p})}\nG1 b 0 VALUE 'if(i(Vsense)>0,2m,1m)'\nE2 c 0 VALUE\n+ {if(v(in)>0,2,0)}\nG2 d 0 VALUE {if(v(in)>0,2m,1m)} m=2\nElinear e 0 VALUE 0 {2**2}\nGlinear f 0 VOL 0 {2**2}\n.end\n";
+        let explicit = input
+            .replace("VaLuE {", "VALUE= {")
+            .replace("VALUE '", "VALUE= '")
+            .replace("VALUE\n+", "VALUE=\n+")
+            .replace("VALUE {", "VALUE= {");
+        for target in [
+            super::super::NumericTarget::Portable,
+            super::super::NumericTarget::Prepared,
+        ] {
+            let normalize = |text: &str| {
+                crate::normalize_selected(
+                    text.as_bytes(),
+                    RootKind::Deck,
+                    SourceDialects::Uniform(SourceDialect::Ltspice),
+                    None,
+                    None,
+                    target,
+                    &WorkBudget::default(),
+                )
+            };
+            let implicit = normalize(input)?;
+            let explicit = normalize(&explicit)?;
+            ensure!(
+                implicit.model.bytes == explicit.model.bytes,
+                "assignmentless law diverged from explicit law:\n{}\n{}",
+                String::from_utf8_lossy(&implicit.model.bytes),
+                String::from_utf8_lossy(&explicit.model.bytes)
+            );
+            ensure!(
+                implicit.input_lines == explicit.input_lines,
+                "source mapping changed"
+            );
+            let output = std::str::from_utf8(&implicit.model.bytes)?;
+            ensure!(
+                output.contains("branch_or_sampled_current(i(Vsense))"),
+                "{output}"
+            );
+            ensure!(output.contains("Elinear e 0 VALUE 0"), "{output}");
+            ensure!(output.contains("Glinear f 0 VOL 0"), "{output}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn value_form_projection_respects_source_dialect_and_card_boundaries() -> Result<()> {
+        let input = b"E1 a 0 VALUE {v(in)}\nG1 b 0 VALUE 'v(in)'\nE2 c 0 VALUE\n+ {v(in)}\nE3 d 0 VALUE 0 2\nG2 e 0 CUR 0 2\nE4 f 0 VOL {v(in)}\nE5 g 0 VALUE= {v(in)}\nE6 h 0 VALUE {v(in)}\n* E7 h 0 VALUE {v(in)}\n.control\nE8 i 0 VALUE {v(in)}\n.endc\n";
+        let mut dialects =
+            vec![SourceDialect::Ltspice; input.split_inclusive(|byte| *byte == b'\n').count()];
+        dialects[8] = SourceDialect::Native;
+        let origins = (1..=dialects.len()).collect::<Vec<_>>();
+        let output = normalize_value_forms(
+            input,
+            &origins,
+            SourceDialects::Rows(&dialects),
+            &WorkBudget::default(),
+        )?
+        .context("missing VALUE normalization")?;
+        assert_eq!(output, b"E1 a 0 VALUE= {v(in)}\nG1 b 0 VALUE= 'v(in)'\nE2 c 0 VALUE=\n+ {v(in)}\nE3 d 0 VALUE 0 2\nG2 e 0 CUR 0 2\nE4 f 0 VOL {v(in)}\nE5 g 0 VALUE= {v(in)}\nE6 h 0 VALUE {v(in)}\n* E7 h 0 VALUE {v(in)}\n.control\nE8 i 0 VALUE {v(in)}\n.endc\n");
         Ok(())
     }
 }

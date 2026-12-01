@@ -607,6 +607,16 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceOutputOptions);
     }
+    if let Some(lowered) = operators::normalize_value_forms(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+        budget,
+    )? {
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&lowered);
+        input.model.passes.push(NormalizationPass::LtspiceOperators);
+    }
     let mut static_macros = BTreeSet::new();
     if let Some(specialization) = functions::specialize(
         &input.model.bytes,
@@ -637,7 +647,13 @@ fn normalize_with_origins(
     )? {
         input.model.bytes.truncate(title);
         input.model.bytes.extend_from_slice(&lowered);
-        input.model.passes.push(NormalizationPass::LtspiceOperators);
+        if !input
+            .model
+            .passes
+            .contains(&NormalizationPass::LtspiceOperators)
+        {
+            input.model.passes.push(NormalizationPass::LtspiceOperators);
+        }
     }
     project_physical_network(&mut input, title, title_lines, dialects, budget)?;
     let mut input = apply_plan(input, title, title_lines, &static_macros, dialects, budget)?;

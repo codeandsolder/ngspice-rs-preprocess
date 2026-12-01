@@ -2607,3 +2607,37 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
     assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }
+
+#[test]
+fn assignmentless_controlled_source_laws_preserve_voltage_current_and_gain() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(&root, b"Controlled source forms\nVdrive in 0 1\nVnode VALUE 0 1\nE1 eo 0 VALUE {if(v(in)>0,2,0)}\nE2 eq 0 VALUE 'if(v(in)>0,2,0)'\nE3 ec 0 VALUE\n+ {if(v(in)>0,2,0)}\nG1 go 0 VALUE {if(v(in)>0,2m,1m)}\nG2 gq 0 VALUE 'if(v(in)>0,2m,1m)'\nG3 gc 0 VALUE\n+ {if(v(in)>0,2m,1m)}\nElinear el 0 VALUE 0 {2**2}\nR1 eo 0 1k\nR2 eq 0 1k\nR3 ec 0 1k\nR4 go 0 1k\nR5 gq 0 1k\nR6 gc 0 1k\nR7 el 0 1k\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let mut deck = bundle
+        .primary
+        .bytes
+        .strip_suffix(b".end\n")
+        .context("missing terminator")?
+        .to_vec();
+    deck.extend_from_slice(b".control\nset numdgt=17\nset wr_singlescale\ndc Vdrive -1 1 1\nwrdata forms.dat v(in) v(eo) v(eq) v(ec) v(go) v(gq) v(gc) v(el) i(e1)\nquit\n.endc\n.end\n");
+    native(dir.path(), &deck)?;
+    let rows = data(&dir.path().join("forms.dat"))?;
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let [_, input, eo, eq, ec, go, gq, gc, el, branch] = row.as_slice() else {
+            anyhow::bail!("unexpected controlled-source row {row:?}");
+        };
+        let voltage = if *input > 0. { 2. } else { 0. };
+        let current = if *input > 0. { 2e-3 } else { 1e-3 };
+        for actual in [eo, eq, ec] {
+            near(*actual, voltage)?;
+        }
+        for actual in [go, gq, gc] {
+            near(*actual, -1000. * current)?;
+        }
+        near(*el, 4.)?;
+        near(*branch, -voltage / 1000.)?;
+    }
+    Ok(())
+}
