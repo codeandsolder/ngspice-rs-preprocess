@@ -128,11 +128,7 @@ impl R2rLadder {
         let scale = series.abs().max(a.abs()).max(b.abs());
         if scale == 0. {
             self.return_output = shunt;
-            return Ok(Elimination {
-                reference: 0.,
-                transfer: 0.,
-                internal: 0.,
-            });
+            return Ok(Elimination::ZERO);
         }
         let denominator = series / scale + a / scale + b / scale;
         require(
@@ -209,42 +205,57 @@ impl R2rLadder {
                 && isolation_conductance >= 0.,
             "invalid passive disconnected ladder",
         )?;
-        let mut terms = [NoiseTerm::ZERO; 65];
-        terms[0] = NoiseTerm {
-            conductance: unit,
-            reference: if high_termination { -1. } else { 0. },
-            output: 1.,
-        };
-        let mut count = 1;
+        let mut eliminations = [Elimination::ZERO; 64];
+        let mut count = 0;
         let network = Self::disconnected_network(
             width,
             high_termination,
             unit,
             off_conductance,
             isolation_conductance,
-            |weights, series| {
-                for term in &mut terms[..count] {
-                    term.reference = weights.reference.mul_add(term.output, term.reference);
-                    term.output *= weights.transfer;
-                }
-                terms[count] = NoiseTerm {
-                    conductance: series,
-                    reference: weights.reference,
-                    output: -weights.internal,
-                };
+            |weights, _| {
+                eliminations[count] = weights;
                 count += 1;
             },
         )?;
-        let noise = terms[..count]
-            .iter()
-            .fold(TerminalNoise::ZERO, |mut noise, term| {
-                let reference = term.reference * term.conductance.sqrt();
-                let output = term.output * term.conductance.sqrt();
-                noise.reference = reference.mul_add(reference, noise.reference);
-                noise.output = output.mul_add(output, noise.output);
-                noise.cross = reference.mul_add(output, noise.cross);
-                noise
-            });
+
+        // Reciprocity gives the terminal noise injection of each physical
+        // resistor from two unit terminal voltage excitations. Back-substitute
+        // the positive output excitation and the reference excitation on
+        // the eliminated chain. For the latter, propagate branch current
+        // upstream by adding the shunt currents, not by subtracting nearly
+        // equal internal voltages. This also makes a completely open ladder
+        // exactly noiseless rather than leaving a rounding residual.
+        let mut noise = TerminalNoise::ZERO;
+        let mut reference_current = network.reference_output;
+        let mut reference_voltage = 0.;
+        let mut output_voltage = 1.;
+        for (index, weights) in eliminations[..count].iter().enumerate().rev() {
+            let series = if index + 1 == count {
+                isolation_conductance
+            } else {
+                unit
+            };
+            if series != 0. {
+                let root = series.sqrt();
+                noise.accumulate(
+                    reference_current / root,
+                    root * weights.internal * output_voltage,
+                );
+            }
+            reference_voltage = weights
+                .transfer
+                .mul_add(reference_voltage, weights.reference);
+            output_voltage *= weights.transfer;
+            if index != 0 {
+                reference_current = off_conductance.mul_add(reference_voltage, reference_current);
+            }
+        }
+        // The terminating resistor is the final thermal generator. It
+        // connects to reference or return; reference excitation vanishes
+        // identically if the termination is low.
+        let root = unit.sqrt();
+        noise.accumulate(reference_current / root, root * output_voltage);
         noise.validate()?;
         Ok((network, noise))
     }
@@ -257,18 +268,11 @@ struct Elimination {
     internal: f64,
 }
 
-#[derive(Clone, Copy)]
-struct NoiseTerm {
-    conductance: f64,
-    reference: f64,
-    output: f64,
-}
-
-impl NoiseTerm {
+impl Elimination {
     const ZERO: Self = Self {
-        conductance: 0.,
         reference: 0.,
-        output: 0.,
+        transfer: 0.,
+        internal: 0.,
     };
 }
 
@@ -292,6 +296,14 @@ impl TerminalNoise {
         output: 0.,
         cross: 0.,
     };
+
+    fn accumulate(&mut self, reference: f64, output: f64) {
+        self.reference = reference.mul_add(reference, self.reference);
+        self.output = output.mul_add(output, self.output);
+        // Both voltage excitations have nonnegative branch-drop magnitudes
+        // but flow in opposite directions along the chain.
+        self.cross = (-reference).mul_add(output, self.cross);
+    }
 
     fn validate(self) -> Result<()> {
         require(
