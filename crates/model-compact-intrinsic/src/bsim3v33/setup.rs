@@ -33,7 +33,7 @@ use crate::{
     bsim3v32::{JunctionPreparation, OccurrenceState},
     mos_junction::NativeBsim3Acm,
 };
-use model_kernel_api::taylor::arithmetic::Scalar;
+use model_kernel_api::taylor::arithmetic::{Scalar, Tangent};
 use std::{cmp::Ordering, sync::Arc};
 
 const EXP_THRESHOLD: f64 = 34.0;
@@ -92,23 +92,23 @@ fn c_g<S: Scalar>(value: S) -> String {
 /// Effective geometry, size-dependent parameters and instance-level setup
 /// results. Every `pparam` entry is a `b3temp.c` `pParam` field by keyword.
 #[derive(Debug, Clone, PartialEq)]
-pub struct InstanceSetup {
+pub struct InstanceSetup<S = f64, J = PreparedMosJunction> {
     /// Scaled deck L (C `here->BSIM3l`), after the 5 µm default.
-    pub length: f64,
+    pub length: S,
     /// Scaled deck W (C `here->BSIM3w`), after the 5 µm default.
-    pub width: f64,
+    pub width: S,
     /// Effective length (C `pParam->BSIM3leff`).
-    pub leff: f64,
+    pub leff: S,
     /// Effective width (C `pParam->BSIM3weff`).
-    pub weff: f64,
+    pub weff: S,
     /// Effective length for C-V.
-    pub leff_cv: f64,
+    pub leff_cv: S,
     /// Effective width for C-V.
-    pub weff_cv: f64,
+    pub weff_cv: S,
     /// Model polarity (+1 NMOS, -1 PMOS).
     pub polarity: i8,
     /// Instance multiplicity (C `here->BSIM3m`).
-    pub multiplier: f64,
+    pub multiplier: S,
     /// NQS selector after instance/model resolution.
     pub nqs_mod: i32,
     /// AC NQS selector after instance/model resolution.
@@ -116,56 +116,56 @@ pub struct InstanceSetup {
     /// Geometry selector (C `here->BSIM3geo`).
     pub geo: i32,
     /// Drain/source junction areas (m²).
-    pub drain_area: f64,
+    pub drain_area: S,
     /// Source junction area (m²).
-    pub source_area: f64,
+    pub source_area: S,
     /// Drain junction perimeter (m).
-    pub drain_perimeter: f64,
+    pub drain_perimeter: S,
     /// Source junction perimeter (m).
-    pub source_perimeter: f64,
+    pub source_perimeter: S,
     /// Drain squares (ACM off: C defaults to 1).
-    pub drain_squares: f64,
+    pub drain_squares: S,
     /// Source squares (ACM off: C defaults to 1).
-    pub source_squares: f64,
+    pub source_squares: S,
     /// Instance threshold shift (V).
-    pub delvto: f64,
+    pub delvto: S,
     /// Instance mobility multiplier.
-    pub mulu0: f64,
+    pub mulu0: S,
     /// Initial VBS.
-    pub ic_vbs: f64,
+    pub ic_vbs: S,
     /// Initial VDS.
-    pub ic_vds: f64,
+    pub ic_vds: S,
     /// Initial VGS.
-    pub ic_vgs: f64,
+    pub ic_vgs: S,
     /// Instance threshold after `delvto` (C `here->BSIM3vth0`).
-    pub vth0: f64,
+    pub vth0: S,
     /// Instance flat-band voltage after `delvto`.
-    pub vfb: f64,
+    pub vfb: S,
     /// Instance zero-bias flat-band voltage after `delvto`.
-    pub vfbzb: f64,
+    pub vfbzb: S,
     /// Temperature-adjusted mobility times `mulu0`.
-    pub u0temp: f64,
+    pub u0temp: S,
     /// C's recomputed `tconst` (see `InstanceSetup::new` for its quirk).
-    pub tconst: f64,
+    pub tconst: S,
     /// Gate-source overlap capacitance (F).
-    pub cgso: f64,
+    pub cgso: S,
     /// Gate-drain overlap capacitance (F).
-    pub cgdo: f64,
+    pub cgdo: S,
     /// Drain series conductance (S).
-    pub drain_conductance: f64,
+    pub drain_conductance: S,
     /// Source series conductance (S).
-    pub source_conductance: f64,
+    pub source_conductance: S,
     /// Prepared drain and source junction laws, respectively.
-    pub(super) junctions: [PreparedMosJunction; 2],
+    pub(super) junctions: [J; 2],
     /// Geometry deltas, distinct from the public effective dimensions.
-    dl: f64,
-    dw: f64,
-    dlc: f64,
-    dwc: f64,
+    dl: S,
+    dw: S,
+    dlc: S,
+    dwc: S,
     /// Complete binning/temperature/derivation records for numerical load.
-    pub(super) binned: BinnedParameters,
-    pub(super) thermal: ThermalParameters,
-    pub(super) derived: DerivedParameters,
+    pub(super) binned: BinnedParameters<S>,
+    pub(super) thermal: ThermalParameters<S>,
+    pub(super) derived: DerivedParameters<S>,
     /// Nonfatal `b3temp.c`/`b3check.c` messages in C order.
     pub warnings: Vec<Diagnostic>,
 }
@@ -536,6 +536,55 @@ impl<S: Scalar> InstanceInputs<S> {
             nqs_mod,
             acnqs_mod,
         })
+    }
+    fn size(
+        &self,
+        model: &ModelDefaults<S>,
+        temperature: &TemperatureModel<S>,
+        checks: &mut ModelChecks<S>,
+        modifiers: OccurrenceModifiers,
+        native_junctions: bool,
+        warnings: &mut Vec<Diagnostic>,
+    ) -> Result<DerivedSize<S>> {
+        let geometry = Geometry::new(model, self.length, self.width)?;
+        let mut adjusted = AdjustedSize::new(model, temperature, geometry)?;
+        adjusted.binned.ua = adjusted.binned.ua.scale(modifiers.ua_multiplier);
+        adjusted.binned.ub = adjusted.binned.ub.scale(modifiers.ub_multiplier);
+        adjusted
+            .check(
+                model,
+                checks,
+                [self.drain_perimeter, self.source_perimeter],
+                native_junctions,
+                warnings,
+            )?
+            .derive(model, temperature, checks, warnings)
+    }
+
+    fn native_junctions(
+        &self,
+        model: &ModelDefaults<S>,
+        temperature: &TemperatureModel<S>,
+        weff: S,
+    ) -> Result<[PreparedBsim3Junction<S>; 2]> {
+        Ok([
+            native_junction(
+                model,
+                temperature,
+                weff,
+                self.drain_area,
+                self.drain_perimeter,
+                self.drain_squares,
+            )?,
+            native_junction(
+                model,
+                temperature,
+                weff,
+                self.source_area,
+                self.source_perimeter,
+                self.source_squares,
+            )?,
+        ])
     }
 }
 
@@ -1551,6 +1600,110 @@ impl ModelSetup {
         self.prepare_with(state.source(), None, Some(length))
     }
 
+    /// Prepare a unit derivative of an explicitly bound real input or
+    /// absolute operating temperature. Source presence and integer selectors
+    /// are immutable; the germ does not alter accepted model-check state.
+    ///
+    /// # Errors
+    /// Non-real or absent source coordinate, invalid parameter germ, topology
+    /// change, or a revision requiring separate historical preparation.
+    pub fn prepare_parameter(
+        &self,
+        instance: &BoundParameters,
+        direction: super::ParameterDirection,
+    ) -> Result<super::ParameterInstance> {
+        use super::ParameterDirection as D;
+        if self.defaults.revision() != Bsim3Revision::V33
+            || instance.variant() != Bsim3Revision::V33.variant()
+            || instance.scope() != ParameterScope::Instance
+        {
+            return Err(ModelError::WrongModelScope.into());
+        }
+        let source = &self.defaults.source;
+        match direction {
+            D::Model(slot) if !matches!(source.get_slot(slot), Some(ParameterValue::Real(_))) => {
+                return Err(Error::Domain(
+                    "BSIM3 parameter derivative requires an explicitly bound real model slot"
+                        .into(),
+                ));
+            }
+            D::Instance(slot)
+                if !matches!(instance.get_slot(slot), Some(ParameterValue::Real(_))) =>
+            {
+                return Err(Error::Domain(
+                    "BSIM3 parameter derivative requires an explicitly bound real instance slot"
+                        .into(),
+                ));
+            }
+            _ => {}
+        }
+        let unit = Tangent::from_coefficients([0., 1.])
+            .map_err(|error| Error::Domain(error.to_string()))?;
+        let seed = |scope: ParameterScope, name: &str, value: f64| {
+            let selected = match direction {
+                D::Model(slot) if scope == ParameterScope::Model => Some(slot),
+                D::Instance(slot) if scope == ParameterScope::Instance => Some(slot),
+                _ => None,
+            };
+            if selected.is_some_and(|slot| {
+                source
+                    .variant()
+                    .parameter(scope, name)
+                    .is_some_and(|spec| spec.slot == slot)
+            }) {
+                unit.with_value(value)
+            } else {
+                Tangent::constant(value)
+            }
+        };
+        let polarity = if self.defaults.polarity > 0 {
+            crate::MosPolarity::Nmos
+        } else {
+            crate::MosPolarity::Pmos
+        };
+        let defaults = ModelDefaults::prepare_revision_with(
+            source,
+            polarity,
+            Tangent::constant(self.defaults.nominal_temperature_input),
+            self.defaults.revision(),
+            self.defaults.overlap_defaults,
+            |name, value| seed(ParameterScope::Model, name, value),
+        )?;
+        let temperature = TemperatureModel::new(
+            &defaults,
+            if direction == D::Temperature {
+                unit.with_value(self.temperature.temp)
+            } else {
+                Tangent::constant(self.temperature.temp)
+            },
+        )?;
+        let mut warnings = Vec::new();
+        let mut checks = ModelChecks::new(&defaults);
+        checks.prepare(&defaults, &mut warnings)?;
+        let inputs =
+            InstanceInputs::new(instance, &defaults, &mut warnings, None, |name, value| {
+                seed(ParameterScope::Instance, name, value)
+            })?;
+        let size = inputs.size(
+            &defaults,
+            &temperature,
+            &mut checks,
+            OccurrenceModifiers::IDENTITY,
+            true,
+            &mut warnings,
+        )?;
+        let junctions = inputs.native_junctions(&defaults, &temperature, size.geometry.weff)?;
+        let resistance = junctions.map(|junction| junction.resistance_ohm());
+        let setup =
+            InstanceSetup::finish(&defaults, inputs, size, junctions, resistance, warnings)?;
+        Ok(super::PreparedInstance {
+            model: Arc::new(defaults),
+            temperature: Arc::new(temperature),
+            setup,
+            junction_noise_compatible: true,
+        })
+    }
+
     fn prepare_with(
         &mut self,
         instance: &BoundParameters,
@@ -1681,14 +1834,14 @@ pub trait OccurrencePreparation: std::fmt::Debug + Send + Sync {
     fn noise_compatible(&self) -> bool;
 }
 
-fn native_junction(
-    model: &ModelDefaults,
-    temperature: &TemperatureModel,
-    effective_width_m: f64,
-    area: f64,
-    perimeter: f64,
-    squares: f64,
-) -> Result<PreparedMosJunction> {
+fn native_junction<S: Scalar>(
+    model: &ModelDefaults<S>,
+    temperature: &TemperatureModel<S>,
+    effective_width_m: S,
+    area: S,
+    perimeter: S,
+    squares: S,
+) -> Result<PreparedBsim3Junction<S>> {
     let geometry = MosDiffusionGeometry {
         bottom: MosBottomMeasure::AreaM2(area),
         perimeter_m: perimeter,
@@ -1696,7 +1849,7 @@ fn native_junction(
     let saturation = MosJunctionSaturation {
         bottom: MosBottomDensity::PerSquareMetre(temperature.jct_temp_sat_cur_density),
         sidewall_a_per_m: temperature.jct_sidewall_temp_sat_cur_density,
-        fallback: MosSaturationFallback::ZeroGeometry(1e-14),
+        fallback: MosSaturationFallback::ZeroGeometry(S::constant(1e-14)),
     }
     .prepare(geometry)?;
     let depletion = MosJunctionDepletion {
@@ -1715,7 +1868,7 @@ fn native_junction(
             potential_v: temperature.phi_bswg,
             grading: model.values.mjswg.value,
         },
-        fallback_f: 0.,
+        fallback_f: S::constant(0.),
     }
     .prepare(geometry, MosSidewallRule::SplitPerimeter, effective_width_m)?;
     let conduction = Bsim3BerkeleyJunction::new(
@@ -1724,13 +1877,15 @@ fn native_junction(
         model.values.ijth.value,
         saturation,
     )?;
-    Ok(PreparedMosJunction::BerkeleyBsim3(
-        PreparedBsim3Junction::from_coefficients(
-            conduction,
-            depletion,
-            (model.values.rsh.value * squares).max(0.),
-        )?,
-    ))
+    let resistance = model.values.rsh.value * squares;
+    let resistance = if resistance.compare(0.) == Some(Ordering::Less) {
+        S::constant(0.)
+    } else {
+        resistance
+    };
+    Ok(PreparedBsim3Junction::from_coefficients(
+        conduction, depletion, resistance,
+    )?)
 }
 
 /// Every `b3temp.c` size-dependent parameter keyword, in C order.
@@ -1899,17 +2054,50 @@ impl InstanceSetup {
             v32.map(|context| context.length),
             |_, value| value,
         )?;
-        let geometry = Geometry::new(model, inputs.length, inputs.width)?;
-        let mut adjusted = AdjustedSize::new(model, temperature, geometry)?;
-        adjusted.binned.ua *= modifiers.ua_multiplier;
-        adjusted.binned.ub *= modifiers.ub_multiplier;
-        let checked = adjusted.check(
+        let size = inputs.size(
             model,
+            temperature,
             checks,
-            [inputs.drain_perimeter, inputs.source_perimeter],
+            modifiers,
             prepare.is_none(),
             &mut warnings,
         )?;
+        let weff = size.geometry.weff;
+        let v32_junctions = v32
+            .map(|context| {
+                context.junctions(model, temperature, instance, &inputs, weff, checks.calcacm)
+            })
+            .transpose()?;
+        let junctions = if let Some(prepare) = prepare {
+            prepare.prepare_junctions(
+                instance,
+                JunctionGeometry {
+                    drawn_width_m: inputs.width,
+                    effective_width_m: weff,
+                    temperature_k: temperature.temp,
+                },
+            )?
+        } else if let Some(junctions) = v32_junctions {
+            junctions
+        } else {
+            inputs
+                .native_junctions(model, temperature, weff)?
+                .map(PreparedMosJunction::BerkeleyBsim3)
+        };
+        let resistance = junctions.map(|junction| junction.resistance_ohm());
+        Self::finish(model, inputs, size, junctions, resistance, warnings)
+    }
+}
+
+impl<S: Scalar, J> InstanceSetup<S, J> {
+    fn finish(
+        model: &ModelDefaults<S>,
+        inputs: InstanceInputs<S>,
+        size: DerivedSize<S>,
+        junctions: [J; 2],
+        resistance: [S; 2],
+        warnings: Vec<Diagnostic>,
+    ) -> Result<Self> {
         let DerivedSize {
             geometry,
             binned,
@@ -1918,7 +2106,7 @@ impl InstanceSetup {
             cgdo,
             cgso,
             sqrt_length_factor,
-        } = checked.derive(model, temperature, checks, &mut warnings)?;
+        } = size;
         let Geometry {
             dl,
             dw,
@@ -1929,11 +2117,6 @@ impl InstanceSetup {
             leff_cv,
             weff_cv,
         } = geometry;
-        let v32_junctions = v32
-            .map(|context| {
-                context.junctions(model, temperature, instance, &inputs, weff, checks.calcacm)
-            })
-            .transpose()?;
         let InstanceInputs {
             length,
             width,
@@ -1953,57 +2136,32 @@ impl InstanceSetup {
             nqs_mod,
             acnqs_mod,
         } = inputs;
-        let polarity = f64::from(model.polarity);
+        let polarity = S::constant(f64::from(model.polarity));
 
         // Instance-level adjustments: DELVTO and MULU0.
         let vth0 = binned.vth0 + delvto;
-        let vfb = f64::mul_add(polarity, delvto, binned.vfb);
-        let vfbzb = f64::mul_add(polarity, delvto, derived.vfbzb);
+        let vfb = polarity.mul_add(delvto, binned.vfb);
+        let vfbzb = polarity.mul_add(delvto, derived.vfbzb);
         let u0temp_instance = thermal.u0temp * mulu0;
         // C recomputes `tconst` here with `T0 = sqrt(1 + nlx/leff)` from above.
         let tconst_quirk = u0temp_instance * binned.elm
             / (model.oxide_capacitance * weff_cv * leff_cv * sqrt_length_factor);
 
-        let junctions = if let Some(prepare) = prepare {
-            prepare.prepare_junctions(
-                instance,
-                JunctionGeometry {
-                    drawn_width_m: width,
-                    effective_width_m: weff,
-                    temperature_k: temperature.temp,
-                },
-            )?
-        } else if let Some(junctions) = v32_junctions {
-            junctions
-        } else {
-            [
-                native_junction(
-                    model,
-                    temperature,
-                    weff,
-                    drain_area,
-                    drain_perimeter,
-                    drain_squares,
-                )?,
-                native_junction(
-                    model,
-                    temperature,
-                    weff,
-                    source_area,
-                    source_perimeter,
-                    source_squares,
-                )?,
-            ]
-        };
-        let [drain_conductance, source_conductance] = junctions.map(|junction| {
-            let resistance = junction.resistance_ohm();
-            if resistance > 0. {
-                resistance.recip()
+        let conductance = |resistance: S| {
+            if resistance.value() > 0. {
+                Ok(resistance.recip())
+            } else if resistance.is_zero() {
+                Ok(S::constant(0.))
             } else {
-                0.
+                Err(Error::Domain(
+                    "BSIM3 series resistance changes the equation layout".into(),
+                ))
             }
-        });
-        let setup = Self {
+        };
+        let [drain_conductance, source_conductance] = resistance.map(conductance);
+        let drain_conductance = drain_conductance?;
+        let source_conductance = source_conductance?;
+        Ok(Self {
             length,
             width,
             leff,
@@ -2044,8 +2202,7 @@ impl InstanceSetup {
             thermal,
             derived,
             warnings,
-        };
-        Ok(setup)
+        })
     }
 }
 
@@ -2115,16 +2272,14 @@ mod parameter_tests {
         let mut checks = ModelChecks::new(model);
         checks.prepare(model, &mut warnings)?;
         let inputs = InstanceInputs::new(instance, model, &mut warnings, None, seed)?;
-        let geometry = Geometry::new(model, inputs.length, inputs.width)?;
-        AdjustedSize::new(model, &thermal, geometry)?
-            .check(
-                model,
-                &mut checks,
-                [inputs.drain_perimeter, inputs.source_perimeter],
-                true,
-                &mut warnings,
-            )?
-            .derive(model, &thermal, &checks, &mut warnings)
+        inputs.size(
+            model,
+            &thermal,
+            &mut checks,
+            OccurrenceModifiers::IDENTITY,
+            true,
+            &mut warnings,
+        )
     }
 
     fn values<S: Scalar>(p: &DerivedSize<S>) -> [S; 20] {

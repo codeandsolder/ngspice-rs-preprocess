@@ -12,7 +12,7 @@ use crate::{
 };
 
 use model_kernel_api::taylor::arithmetic::Scalar;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 const EPS_OXIDE: f64 = 3.453_133e-11;
 // b3set.c uses this rounded constant, not the platform's full-precision pi.
@@ -200,6 +200,9 @@ impl SelectedVersion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDefaults<S = f64> {
     pub(super) values: ModelValues<S>,
+    pub(super) source: Arc<BoundParameters>,
+    pub(super) nominal_temperature_input: S,
+    pub(super) overlap_defaults: OverlapDefaults,
     version_given: bool,
     revision: Bsim3Revision,
     length_multiplier: Option<ModelField<S>>,
@@ -439,6 +442,9 @@ impl<S: Scalar> ModelDefaults<S> {
         };
         let mut result = Self {
             revision,
+            source: Arc::new(source.clone()),
+            nominal_temperature_input: nominal_temperature_k,
+            overlap_defaults,
             length_multiplier,
             values: ModelValues::from_bound(source, &mut seed)?,
             version_given: version.is_some(),

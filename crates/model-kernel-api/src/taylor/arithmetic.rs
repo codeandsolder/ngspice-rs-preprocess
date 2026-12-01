@@ -102,6 +102,25 @@ pub trait Scalar:
     }
 }
 
+/// Lift immutable prepared coefficients into the evaluation scalar. Ordinary
+/// time germs use constant f64 coefficients; parameter germs carry their
+/// seeded coefficients without constructing a second constitutive law.
+pub trait Lift<P: Scalar>: Scalar {
+    fn lift(value: P) -> Self;
+}
+
+impl<S: Scalar> Lift<f64> for S {
+    fn lift(value: f64) -> Self {
+        Self::constant(value)
+    }
+}
+
+impl<const CAPACITY: usize> Lift<Polynomial<CAPACITY>> for Polynomial<CAPACITY> {
+    fn lift(value: Self) -> Self {
+        value
+    }
+}
+
 // Integral of exp(value*t)*t^(moment-1) on [0,1] near zero.
 // |value| <= 1/8: 12 terms bound the omitted tail below binary64 rounding
 // even at the largest requested moment. No subtraction of nearly equal
