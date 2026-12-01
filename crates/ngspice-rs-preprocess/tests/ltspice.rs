@@ -2617,7 +2617,7 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("bsim3.cir");
     fs::write(dir.path().join("cell.lib"), b".subckt cell d g s params: width=3u lev=8\n.model n nmos level=53 vlevel={lev} version=3.3.9 vth0=.5 tox=10n rsh=100\nM1 d g s s n L=1u W=2u W={width} NRD=2\n.ends cell\n")?;
-    fs::write(&root, b"* LTspice BSIM3 source bindings\n.include cell.lib\n.model p pmos level=49 version=3.2.4 vth0=-.5 tox=10n\nM0 d g 0 0 p\nX1 d g 0 cell width=3u lev=7\nX2 d g 0 cell width=6u lev=49\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    fs::write(&root, b"* LTspice BSIM3 source bindings\n* legacy comment \xe9\n.include cell.lib\n.model p pmos level=49 version=3.2.4 vth0=-.5 tox=10n\nM0 d g 0 0 p\nX1 d g 0 cell width=3u lev=7\nX2 d g 0 cell width=6u lev=49\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
     let request = Request {
         format: InputFormat::LtspiceDeck,
         input: SourceInput::File(root),
@@ -2656,6 +2656,27 @@ fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<
             .iter()
             .all(|selection| selection.effective_version.as_deref() == Some("3.3.0"))
     );
+    // A prepared bundle must carry its source policy, occurrence identities
+    // and version diagnostic through the actual wire contract, with no
+    // requirement to reopen the original source or library.
+    let output = dir.path().join("prepared");
+    fs::create_dir(&output)?;
+    for artifact in bundle.artifacts() {
+        fs::write(output.join(&artifact.filename), &artifact.bytes)?;
+    }
+    ngspice_rs_preprocess::bundle::write_manifest(
+        &bundle,
+        fs::File::create(output.join("manifest.json"))?,
+    )?;
+    fs::remove_file(dir.path().join("cell.lib"))?;
+    fs::remove_file(dir.path().join("bsim3.cir"))?;
+    let restored = ngspice_rs_preprocess::bundle::read_bundle(
+        &output,
+        &ngspice_rs_preprocess::WorkBudget::default(),
+    )?;
+    assert_eq!(restored.bsim3, bundle.bsim3);
+    assert_eq!(restored.model_bindings, bundle.model_bindings);
+    let bundle = restored;
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let candidates = bundle.bsim3.compile_bsim3_candidate(
         HspiceMosCandidateContext {
@@ -2890,6 +2911,66 @@ fn prepared_bsim3_retains_native_mixed_model_occurrences() -> Result<()> {
             let value = library.evaluate_scalar(0, &raw, &[])?;
             assert!((value - 3.).abs() < 1e-14);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_retains_existing_native_classic_mos_families() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("companion-levels.cir");
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root.clone()),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let options = Options {
+        model_target: ModelTarget::PreparedSolverV1,
+        ..Options::default()
+    };
+    for (level, expected) in [
+        (0, Device::Mos1),
+        (1, Device::Mos1),
+        (2, Device::Mos2),
+        (3, Device::Mos3),
+        (4, Device::Bsim1),
+        (5, Device::Bsim2),
+        (6, Device::Mos6),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "* companion level\n.model n nmos level=7 tox=10n vth0=.5\n.model other pmos level={level}\nM1 d g 0 0 n L=1u W=10u\nM2 s g 0 0 other L=1u W=10u\n.end\n"
+            ),
+        )?;
+        let bundle = prepare(&request, &options, &Cancellation::default())?;
+        let binding = bundle
+            .model_bindings
+            .iter()
+            .find(|binding| binding.kind == ModelBindingKind::Native)
+            .context("missing native companion")?;
+        let selection = &bundle.model_selections[binding.selection];
+        assert_eq!(selection.mapping.device, expected);
+        assert_eq!(selection.declared_level, Some(level));
+        assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    }
+    for level in [9, 12, 14, 54] {
+        fs::write(
+            &root,
+            format!(
+                "* distinct source family\n.model n nmos level=7\n.model other nmos level={level}\nM1 d g 0 0 n L=1u W=10u\nM2 d g 0 0 other L=1u W=10u\n.end\n"
+            ),
+        )?;
+        let error = prepare(&request, &options, &Cancellation::default())
+            .expect_err("unqualified family must not be substituted");
+        assert!(
+            format!("{error:#}").contains("unqualified LTspice MOS level"),
+            "{error:#}"
+        );
     }
     Ok(())
 }

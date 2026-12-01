@@ -582,14 +582,17 @@ fn requires_ltspice_bsim3(
         if linked.dialect_at(row.first_line) != Some(SourceDialect::Ltspice) {
             continue;
         }
-        let text = std::str::from_utf8(&row.text)?;
-        if !text
-            .split_ascii_whitespace()
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case(".model"))
+        // A non-model row is not a selector and may contain legacy-encoded
+        // comment text. Leave its encoding policy to the source projector.
+        if !row
+            .text
+            .split(|byte| byte.is_ascii_whitespace())
+            .find(|word| !word.is_empty())
+            .is_some_and(|word| word.eq_ignore_ascii_case(b".model"))
         {
             continue;
         }
+        let text = std::str::from_utf8(&row.text)?;
         let card = parse_model_card(text, row.first_line, &[])?;
         if !matches!(card.family.to_ascii_lowercase().as_str(), "nmos" | "pmos") {
             continue;

@@ -61,6 +61,9 @@ pub enum Device {
     Mos1,
     Mos2,
     Mos3,
+    Bsim1,
+    Bsim2,
+    Mos6,
     PspiceEkv26,
     PspiceMextram50412p1,
     Mos17,
@@ -137,7 +140,9 @@ impl Device {
             | Self::GummelPoonNative => 1,
             Self::HspiceResistor | Self::Mos2 | Self::PspiceMextram50412p1 => 2,
             Self::Diode3 | Self::Mos3 => 3,
-            Self::Vbic => 4,
+            Self::Vbic | Self::Bsim1 => 4,
+            Self::Bsim2 => 5,
+            Self::Mos6 => 6,
             Self::PspiceEkv26 => 5,
             Self::Bsim3Pspice | Self::LtspiceBsim3 => 7,
             Self::Bsim3Berkeley | Self::Hicum211 => 8,
@@ -1023,9 +1028,15 @@ impl ModelSelection {
                 // These already use the native MOS declaration path. Do not
                 // make an otherwise valid deck fail merely because it also
                 // contains a prepared BSIM3 occurrence.
-                Some(1) => Device::Mos1,
+                Some(0 | 1) => Device::Mos1,
                 Some(2) => Device::Mos2,
                 Some(3) => Device::Mos3,
+                Some(4) => Device::Bsim1,
+                Some(5) => Device::Bsim2,
+                Some(6) => Device::Mos6,
+                // Source LEVEL 9 is BSIMSOI, not native MOS9; source
+                // LEVEL 12 is EKV and 14/54 require separate BSIM4
+                // source-release qualification. Do not silently substitute.
                 Some(level) => {
                     bail!("unqualified LTspice MOS level {level} in prepared occurrence graph")
                 }
