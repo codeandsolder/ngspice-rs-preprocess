@@ -642,6 +642,36 @@ pub struct Lowered {
     pub renamed: Vec<RenamedDevice>,
 }
 
+fn lower_numeric(
+    linked: &LinkedSource,
+    body: &[u8],
+    has_title: bool,
+    target: NumericTarget,
+    declarations: &Declarations,
+    source_statements: Vec<Statement>,
+    budget: &WorkBudget,
+) -> Result<Option<Vec<u8>>> {
+    let mut numeric_edits = Vec::new();
+    for statement in source_statements {
+        budget.charge(Resource::Statements, 1)?;
+        budget.charge(Resource::ScannedBytes, statement.text.len())?;
+        let line = statement.line + usize::from(has_title);
+        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
+            continue;
+        }
+        let origin = linked
+            .origin(line)
+            .context("missing QSPICE source location")?;
+        external_module::reject_unqualified(&statement, origin, budget)?;
+        if target == NumericTarget::Prepared && builtin_device::is_transformer(&statement.text) {
+            continue; // the typed transformer recipe owns its numeric grammar
+        }
+        builtin_device::reject_unqualified(&statement, origin, budget)?;
+        numeric::rewrite(&statement, origin, declarations, &mut numeric_edits)?;
+    }
+    apply_budgeted_edits(body, numeric_edits, budget)
+}
+
 /// Apply the source-specific pass to a linked graph. Inserted model rows retain their
 /// originating physical line, so subsequent native passes retain provenance.
 /// # Errors
@@ -673,25 +703,15 @@ pub fn lower_linked(
                 |origin| reject(origin, Feature::Binding, &format!("{:#}", failure.error)),
             )
     })?;
-    let mut numeric_edits = Vec::new();
-    for statement in source_statements {
-        budget.charge(Resource::Statements, 1)?;
-        budget.charge(Resource::ScannedBytes, statement.text.len())?;
-        let line = statement.line + usize::from(title_len != 0);
-        if linked.dialect_at(line) != Some(SourceDialect::Qspice) {
-            continue;
-        }
-        let origin = linked
-            .origin(line)
-            .context("missing QSPICE source location")?;
-        external_module::reject_unqualified(&statement, origin, budget)?;
-        if target == NumericTarget::Prepared && builtin_device::is_transformer(&statement.text) {
-            continue; // the typed transformer recipe owns its numeric grammar
-        }
-        builtin_device::reject_unqualified(&statement, origin, budget)?;
-        numeric::rewrite(&statement, origin, &declarations, &mut numeric_edits)?;
-    }
-    let lowered = apply_budgeted_edits(body, numeric_edits, budget)?;
+    let lowered = lower_numeric(
+        linked,
+        body,
+        title_len != 0,
+        target,
+        &declarations,
+        source_statements,
+        budget,
+    )?;
     let body = lowered.as_deref().unwrap_or(body);
     let mut edits = Vec::new();
     let mut waveforms = Vec::new();
