@@ -128,7 +128,7 @@ pub struct BoundTransformerWinding<'a> {
 
 impl<'a> IdealTransformerRecipe<'a> {
     /// Original source identity and provenance.
-    #[must_use]
+    #[must_use = "source identity and provenance are needed to bind this recipe"]
     pub const fn declaration(&self) -> &'a BuiltinDeclaration {
         self.declaration
     }
