@@ -1,5 +1,6 @@
 //! Shared source analysis artifact and bounded numerical coordinate binding.
 //! Source translation and native solver execution are independent clients.
+pub mod graph;
 pub mod measurement;
 mod pspice;
 pub mod sweep;
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use sweep::{BoundAxis, SweepAxis, SweepExecution};
 
 /// Analysis semantics (not the syntax of individual model expressions).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisDialect {
     /// Native ngspice analysis semantics.
@@ -92,6 +93,8 @@ pub enum Disposition {
     Unsupported,
     /// Non-electrical UI or diagnostic metadata.
     Metadata,
+    /// A qualified graph operation with no applicable analysis in this deck.
+    Inactive,
 }
 
 /// Analysis type independent of dialect-specific arguments.
@@ -174,6 +177,16 @@ pub enum Directive {
     Observation {
         /// Source coordinates/expressions, before consumer binding.
         arguments: Vec<String>,
+    },
+    /// Source graph expression and ordered curve properties.
+    Graph {
+        /// Unbound graph intent.
+        intent: graph::GraphIntent,
+    },
+    /// Source post-analysis script or linked fixed-probe measurement.
+    PostProcess {
+        /// Typed command and original operands.
+        intent: graph::PostProcessIntent,
     },
     /// Initialization or temperature directive.
     Circuit,
@@ -265,6 +278,7 @@ impl AnalysisPlan {
     /// # Errors
     /// Unsupported request or option, with its origin.
     pub fn validate_supported(&self) -> Result<()> {
+        graph::validate(self)?;
         for entry in &self.entries {
             ensure!(
                 entry.disposition != Disposition::Unsupported,

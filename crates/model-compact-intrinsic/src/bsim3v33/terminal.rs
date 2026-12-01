@@ -354,7 +354,7 @@ mod tests {
     const GMIN: f64 = 1e-12;
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
-    fn sample(germ: Series, time: f64) -> f64 {
+    fn sample(germ: &Series, time: f64) -> f64 {
         (0..=germ.order())
             .rev()
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
@@ -368,8 +368,11 @@ mod tests {
 
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
-        let tolerance =
-            relative * actual.abs().max(expected.abs()) + 128. * f64::EPSILON * scale + 1e-21;
+        let tolerance = f64::mul_add(
+            128. * f64::EPSILON,
+            scale,
+            relative * actual.abs().max(expected.abs()),
+        ) + 1e-21;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"
@@ -412,8 +415,11 @@ mod tests {
 
     #[track_caller]
     fn charge_close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
-        let tolerance =
-            relative * actual.abs().max(expected.abs()) + 256. * f64::EPSILON * scale + 1e-31;
+        let tolerance = f64::mul_add(
+            256. * f64::EPSILON,
+            scale,
+            relative * actual.abs().max(expected.abs()),
+        ) + 1e-31;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"
@@ -501,24 +507,7 @@ mod tests {
                                 vec![]
                             }),
                         )?;
-                        let mut setup = ModelSetup::new(
-                            ModelDefaults::prepare(
-                                &source,
-                                polarity,
-                                300.15,
-                                SelectedVersion::select(None)?,
-                            )?,
-                            350.,
-                        )?;
-                        let instance = setup.prepare_instance(&bind_instance([
-                            ("l", Real(0.7e-6)),
-                            ("w", Real(3e-6)),
-                            ("m", Real(3.)),
-                            ("ad", Real(1e-12)),
-                            ("as", Real(2e-12)),
-                            ("pd", Real(3e-6)),
-                            ("ps", Real(4e-6)),
-                        ])?)?;
+                        let instance = witness_instance(&source, polarity)?;
                         for (drain, gate, body) in [
                             (-1.6, 1.7, -1.8),
                             (-0.02, 0.3, -0.2),
@@ -553,145 +542,14 @@ mod tests {
                                 let context = format!(
                                     "CAPMOD={capmod} XPART={xpart} {polarity:?} modified={modified} v={voltage:?} rates={rates:?}"
                                 );
-                                for (n, degree) in (1_u32..).take(ORDER).enumerate() {
-                                    let terminal_scale = p
-                                        .capacitance
-                                        .iter()
-                                        .flat_map(|row| row.iter().zip(v))
-                                        .map(|(derivative, input)| {
-                                            (1_u32..=degree)
-                                                .rev()
-                                                .enumerate()
-                                                .map(|(k, factor)| {
-                                                    (derivative.coefficient(k)
-                                                        * f64::from(factor)
-                                                        * input.coefficient(n - k + 1))
-                                                    .abs()
-                                                })
-                                                .sum::<f64>()
-                                        })
-                                        .sum::<f64>();
-                                    for row in 0..4 {
-                                        let mut expected = 0.;
-                                        let mut scale = terminal_scale;
-                                        for (derivative, input) in p.capacitance[row].iter().zip(v)
-                                        {
-                                            for (k, factor) in (1_u32..=degree).rev().enumerate() {
-                                                let term = derivative.coefficient(k)
-                                                    * f64::from(factor)
-                                                    * input.coefficient(n - k + 1);
-                                                expected += term;
-                                                scale += term.abs();
-                                            }
-                                        }
-                                        charge_close(
-                                            f64::from(degree) * p.charge[row].coefficient(n + 1),
-                                            expected,
-                                            scale,
-                                            2e-9,
-                                            &format!(
-                                                "charge chain {context} row={row} order={degree}"
-                                            ),
-                                        );
-                                    }
-                                }
-                                for n in 0..=ORDER {
-                                    let rows = p.charge.map(|q| q.coefficient(n));
-                                    charge_close(
-                                        rows.iter().sum(),
-                                        0.,
-                                        rows.iter().map(|q| q.abs()).sum(),
-                                        0.,
-                                        &format!("charge conservation {context} order={n}"),
-                                    );
-                                    for i in 0..4 {
-                                        let row = p.capacitance[i].map(|x| x.coefficient(n));
-                                        let column =
-                                            p.capacitance.each_ref().map(|r| r[i].coefficient(n));
-                                        for values in [row, column] {
-                                            charge_close(
-                                                values.iter().sum(),
-                                                0.,
-                                                values.iter().map(|x| x.abs()).sum(),
-                                                0.,
-                                                &format!(
-                                                    "capacitance conservation {context} order={n} i={i} values={values:?}"
-                                                ),
-                                            );
-                                        }
-                                    }
-                                }
+                                verify_charge_chain(&p, &v, &context);
                                 let time = local_sample_time(&p, &trace);
                                 shortened_samples += usize::from(time < 0.001);
                                 minimum_sample = minimum_sample.min(time);
                                 assert!(time > 0. && time.is_finite(), "{context}");
-                                let volt = v.map(|x| sample(x, time));
-                                let scalar = instance
-                                    .terminal_point(volt, GMIN)?
-                                    .storage
-                                    .ok_or("missing scalar charge")?;
-                                for row in 0..4 {
-                                    charge_close(
-                                        sample(p.charge[row], time),
-                                        scalar.charge[row],
-                                        scalar.charge[row].abs(),
-                                        2e-10,
-                                        &format!("charge sample {context} row={row}"),
-                                    );
-                                }
-                                for column in 0..4 {
-                                    let mut plus = volt;
-                                    let mut minus = volt;
-                                    let h = 1e-6;
-                                    plus[column] += h;
-                                    minus[column] -= h;
-                                    let mut plus_trace = GuardTrace::default();
-                                    let mut minus_trace = GuardTrace::default();
-                                    physical_storage(&instance, plus, &mut plus_trace)?;
-                                    physical_storage(&instance, minus, &mut minus_trace)?;
-                                    let signature = |trace: &GuardTrace| {
-                                        trace
-                                            .records()
-                                            .iter()
-                                            .map(|g| (g.site, g.selected))
-                                            .collect::<Vec<_>>()
-                                    };
-                                    if signature(&plus_trace) != signature(&trace)
-                                        || signature(&minus_trace) != signature(&trace)
-                                    {
-                                        continue;
-                                    }
-                                    let plus = instance
-                                        .terminal_point(plus, GMIN)?
-                                        .storage
-                                        .ok_or("missing scalar charge")?;
-                                    let minus = instance
-                                        .terminal_point(minus, GMIN)?
-                                        .storage
-                                        .ok_or("missing scalar charge")?;
-                                    for row in 0..4 {
-                                        let expected =
-                                            (plus.charge[row] - minus.charge[row]) / (2. * h);
-                                        // The conserved source charge is formed by subtraction
-                                        // of all other terminal charges. Their rounding
-                                        // contributes to the finite-difference error.
-                                        let scale = plus
-                                            .charge
-                                            .into_iter()
-                                            .chain(minus.charge)
-                                            .map(f64::abs)
-                                            .sum::<f64>()
-                                            / (2. * h);
-                                        charge_close(
-                                            sample(p.capacitance[row][column], time),
-                                            expected,
-                                            scale,
-                                            3e-5,
-                                            &format!("independent C {context} [{row},{column}]"),
-                                        );
-                                        checked_partials += 1;
-                                    }
-                                }
+                                checked_partials += verify_charge_samples(
+                                    &instance, &p, &v, &trace, time, &context,
+                                )?;
                             }
                         }
                     }
@@ -705,68 +563,69 @@ mod tests {
         Ok(())
     }
 
+    const DC_WITNESS_PARAMETERS: &[&[(&str, f64)]] = &[
+        &[],
+        &[
+            ("rdsw", 200.),
+            ("prwg", 0.8),
+            ("prwb", 0.3),
+            ("dwg", 1e-8),
+            ("dwb", 2e-8),
+            ("a1", 0.1),
+            ("a2", 0.8),
+            ("alpha0", 1e-8),
+            ("alpha1", 0.01),
+            ("beta0", 0.1),
+            ("pdiblcb", 0.8),
+            ("pvag", -4.),
+            ("pscbe1", 1e6),
+            ("pscbe2", 1e-4),
+            ("eta0", 0.1),
+            ("etab", 0.01),
+            ("cdscd", 0.001),
+            ("ngate", 1e20),
+        ],
+        &[
+            ("rdsw", 150.),
+            ("prwg", -1.),
+            ("a1", -0.1),
+            ("a2", 0.8),
+            ("alpha0", 2e-8),
+            ("beta0", 0.05),
+            ("pdiblcb", -0.2),
+            ("pvag", 0.3),
+            ("pscbe1", 1e7),
+            ("pscbe2", 1e-4),
+            ("eta0", 0.02),
+            ("etab", 0.01),
+            ("cdscd", 0.001),
+        ],
+        &[
+            ("delta", 0.),
+            ("rdsw", 0.),
+            ("a1", 0.),
+            ("a2", 1.),
+            ("alpha0", 1e-8),
+            ("beta0", 0.1),
+        ],
+        &[
+            ("delta", 0.),
+            ("rdsw", 150.),
+            ("a1", 0.05),
+            ("a2", 0.9),
+            ("alpha0", 1e-8),
+            ("beta0", 0.1),
+            ("eta0", 0.03),
+            ("cdscd", 0.001),
+        ],
+    ];
+
     #[test]
     fn physical_dc_terminal_series_follow_native_current_and_independent_local_derivatives()
     -> TestResult {
-        let parameters: &[&[(&str, f64)]] = &[
-            &[],
-            &[
-                ("rdsw", 200.),
-                ("prwg", 0.8),
-                ("prwb", 0.3),
-                ("dwg", 1e-8),
-                ("dwb", 2e-8),
-                ("a1", 0.1),
-                ("a2", 0.8),
-                ("alpha0", 1e-8),
-                ("alpha1", 0.01),
-                ("beta0", 0.1),
-                ("pdiblcb", 0.8),
-                ("pvag", -4.),
-                ("pscbe1", 1e6),
-                ("pscbe2", 1e-4),
-                ("eta0", 0.1),
-                ("etab", 0.01),
-                ("cdscd", 0.001),
-                ("ngate", 1e20),
-            ],
-            &[
-                ("rdsw", 150.),
-                ("prwg", -1.),
-                ("a1", -0.1),
-                ("a2", 0.8),
-                ("alpha0", 2e-8),
-                ("beta0", 0.05),
-                ("pdiblcb", -0.2),
-                ("pvag", 0.3),
-                ("pscbe1", 1e7),
-                ("pscbe2", 1e-4),
-                ("eta0", 0.02),
-                ("etab", 0.01),
-                ("cdscd", 0.001),
-            ],
-            &[
-                ("delta", 0.),
-                ("rdsw", 0.),
-                ("a1", 0.),
-                ("a2", 1.),
-                ("alpha0", 1e-8),
-                ("beta0", 0.1),
-            ],
-            &[
-                ("delta", 0.),
-                ("rdsw", 150.),
-                ("a1", 0.05),
-                ("a2", 0.9),
-                ("alpha0", 1e-8),
-                ("beta0", 0.1),
-                ("eta0", 0.03),
-                ("cdscd", 0.001),
-            ],
-        ];
         let mut coverage = [[false; 2]; 7];
         let mut checked_partials = 0;
-        for (case, params) in parameters.iter().enumerate() {
+        for (case, params) in DC_WITNESS_PARAMETERS.iter().enumerate() {
             for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
                 let sign = if polarity == MosPolarity::Nmos {
                     1.
@@ -782,24 +641,7 @@ mod tests {
                             .map(|&(n, v)| (n, Real(v)))
                             .chain([("mobmod", Integer(mobmod))]),
                     )?;
-                    let mut setup = ModelSetup::new(
-                        ModelDefaults::prepare(
-                            &source,
-                            polarity,
-                            300.15,
-                            SelectedVersion::select(None)?,
-                        )?,
-                        350.,
-                    )?;
-                    let instance = setup.prepare_instance(&bind_instance([
-                        ("l", Real(0.7e-6)),
-                        ("w", Real(3e-6)),
-                        ("m", Real(3.)),
-                        ("ad", Real(1e-12)),
-                        ("as", Real(2e-12)),
-                        ("pd", Real(3e-6)),
-                        ("ps", Real(4e-6)),
-                    ])?)?;
+                    let instance = witness_instance(&source, polarity)?;
                     for (drain, gate, body) in [
                         (-1.6, 1.7, -1.8),
                         (-0.02, 0.3, -0.2),
@@ -842,115 +684,9 @@ mod tests {
                                         [usize::from(guard.selected)] = true;
                                 }
                             }
-                            for (n, degree) in (1_u32..).take(ORDER).enumerate() {
-                                for row in 0..4 {
-                                    let mut expected = 0.;
-                                    let mut scale = 0.;
-                                    for (derivative, input) in p.conductance[row].iter().zip(v) {
-                                        for (k, factor) in (1_u32..=degree).rev().enumerate() {
-                                            let term = derivative.coefficient(k)
-                                                * f64::from(factor)
-                                                * input.coefficient(n - k + 1);
-                                            expected += term;
-                                            scale += term.abs();
-                                        }
-                                    }
-                                    close(
-                                        f64::from(degree) * p.current[row].coefficient(n + 1),
-                                        expected,
-                                        scale,
-                                        2e-9,
-                                        &format!("chain {context} row={row} order={degree}"),
-                                    );
-                                }
-                            }
-                            for n in 0..=ORDER {
-                                let rows = p.current.map(|i| i.coefficient(n));
-                                close(
-                                    rows.iter().sum(),
-                                    0.,
-                                    rows.iter().map(|x| x.abs()).sum(),
-                                    0.,
-                                    &format!("KCL {context} order={n}"),
-                                );
-                                for i in 0..4 {
-                                    let row = p.conductance[i].map(|x| x.coefficient(n));
-                                    let column =
-                                        p.conductance.each_ref().map(|r| r[i].coefficient(n));
-                                    for values in [row, column] {
-                                        close(
-                                            values.iter().sum(),
-                                            0.,
-                                            values.iter().map(|x| x.abs()).sum(),
-                                            0.,
-                                            &format!("Jacobian conservation {context} order={n}"),
-                                        );
-                                    }
-                                }
-                            }
-                            let time = 0.001;
-                            let volt = v.map(|x| sample(x, time));
-                            let scalar = scalar_current(&instance, volt)?;
-                            for row in 0..4 {
-                                close(
-                                    sample(p.current[row], time),
-                                    scalar.current[row],
-                                    scalar.current[row].abs(),
-                                    2e-10,
-                                    &format!("current sample {context} row={row}"),
-                                );
-                            }
-                            // Away from branch boundaries, finite differences of
-                            // independently evaluated scalar residuals verify
-                            // each local physical partial (not the C stamp).
-                            for column in 0..4 {
-                                let mut plus = volt;
-                                let mut minus = volt;
-                                let h = 1e-6;
-                                plus[column] += h;
-                                minus[column] -= h;
-                                let mut plus_trace = GuardTrace::default();
-                                let mut minus_trace = GuardTrace::default();
-                                instance.evaluate_dc::<f64, true>(
-                                    terminal_bias(plus, sign),
-                                    GMIN,
-                                    &mut GuardRecorder::new(&mut plus_trace),
-                                )?;
-                                instance.evaluate_dc::<f64, true>(
-                                    terminal_bias(minus, sign),
-                                    GMIN,
-                                    &mut GuardRecorder::new(&mut minus_trace),
-                                )?;
-                                let signature = |trace: &GuardTrace| {
-                                    trace
-                                        .records()
-                                        .iter()
-                                        .map(|guard| (guard.site, guard.selected))
-                                        .collect::<Vec<_>>()
-                                };
-                                if signature(&plus_trace) != signature(&trace)
-                                    || signature(&minus_trace) != signature(&trace)
-                                {
-                                    continue;
-                                }
-                                let plus = scalar_current(&instance, plus)?;
-                                let minus = scalar_current(&instance, minus)?;
-                                for row in 0..4 {
-                                    let expected =
-                                        (plus.current[row] - minus.current[row]) / (2. * h);
-                                    let scale = (plus.current[row].abs()
-                                        + minus.current[row].abs())
-                                        / (2. * h);
-                                    close(
-                                        sample(p.conductance[row][column], time),
-                                        expected,
-                                        scale,
-                                        3e-5,
-                                        &format!("independent G {context} [{row},{column}]"),
-                                    );
-                                    checked_partials += 1;
-                                }
-                            }
+                            verify_current_chain(&p, &v, &context);
+                            checked_partials +=
+                                verify_current_samples(&instance, &p, &v, &trace, &context)?;
                         }
                     }
                 }
@@ -970,5 +706,288 @@ mod tests {
             );
         }
         Ok(())
+    }
+    fn witness_instance(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+    ) -> std::result::Result<PreparedInstance, Box<dyn std::error::Error>> {
+        let mut setup = ModelSetup::new(
+            ModelDefaults::prepare(source, polarity, 300.15, SelectedVersion::select(None)?)?,
+            350.,
+        )?;
+        Ok(setup.prepare_instance(&bind_instance([
+            ("l", Real(0.7e-6)),
+            ("w", Real(3e-6)),
+            ("m", Real(3.)),
+            ("ad", Real(1e-12)),
+            ("as", Real(2e-12)),
+            ("pd", Real(3e-6)),
+            ("ps", Real(4e-6)),
+        ])?)?)
+    }
+
+    fn verify_charge_chain(p: &TerminalStorage<Series>, v: &[Series; 4], context: &str) {
+        for (n, degree) in (1_u32..).take(ORDER).enumerate() {
+            let terminal_scale = p
+                .capacitance
+                .iter()
+                .flat_map(|row| row.iter().zip(v))
+                .map(|(derivative, input)| {
+                    (1_u32..=degree)
+                        .rev()
+                        .enumerate()
+                        .map(|(k, factor)| {
+                            (derivative.coefficient(k)
+                                * f64::from(factor)
+                                * input.coefficient(n - k + 1))
+                            .abs()
+                        })
+                        .sum::<f64>()
+                })
+                .sum::<f64>();
+            for row in 0..4 {
+                let mut expected = 0.;
+                let mut scale = terminal_scale;
+                for (derivative, input) in p.capacitance[row].iter().zip(v) {
+                    for (k, factor) in (1_u32..=degree).rev().enumerate() {
+                        let term = derivative.coefficient(k)
+                            * f64::from(factor)
+                            * input.coefficient(n - k + 1);
+                        expected += term;
+                        scale += term.abs();
+                    }
+                }
+                charge_close(
+                    f64::from(degree) * p.charge[row].coefficient(n + 1),
+                    expected,
+                    scale,
+                    2e-9,
+                    &format!("charge chain {context} row={row} order={degree}"),
+                );
+            }
+        }
+        for n in 0..=ORDER {
+            let rows = p.charge.map(|q| q.coefficient(n));
+            charge_close(
+                rows.iter().sum(),
+                0.,
+                rows.iter().map(|q| q.abs()).sum(),
+                0.,
+                &format!("charge conservation {context} order={n}"),
+            );
+            for i in 0..4 {
+                let row = p.capacitance[i].map(|x| x.coefficient(n));
+                let column = p.capacitance.each_ref().map(|r| r[i].coefficient(n));
+                for values in [row, column] {
+                    charge_close(
+                        values.iter().sum(),
+                        0.,
+                        values.iter().map(|x| x.abs()).sum(),
+                        0.,
+                        &format!(
+                            "capacitance conservation {context} order={n} i={i} values={values:?}"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn verify_current_chain(p: &TerminalPoint<Series>, v: &[Series; 4], context: &str) {
+        for (n, degree) in (1_u32..).take(ORDER).enumerate() {
+            for row in 0..4 {
+                let mut expected = 0.;
+                let mut scale = 0.;
+                for (derivative, input) in p.conductance[row].iter().zip(v) {
+                    for (k, factor) in (1_u32..=degree).rev().enumerate() {
+                        let term = derivative.coefficient(k)
+                            * f64::from(factor)
+                            * input.coefficient(n - k + 1);
+                        expected += term;
+                        scale += term.abs();
+                    }
+                }
+                close(
+                    f64::from(degree) * p.current[row].coefficient(n + 1),
+                    expected,
+                    scale,
+                    2e-9,
+                    &format!("chain {context} row={row} order={degree}"),
+                );
+            }
+        }
+        for n in 0..=ORDER {
+            let rows = p.current.map(|i| i.coefficient(n));
+            close(
+                rows.iter().sum(),
+                0.,
+                rows.iter().map(|x| x.abs()).sum(),
+                0.,
+                &format!("KCL {context} order={n}"),
+            );
+            for i in 0..4 {
+                let row = p.conductance[i].map(|x| x.coefficient(n));
+                let column = p.conductance.each_ref().map(|r| r[i].coefficient(n));
+                for values in [row, column] {
+                    close(
+                        values.iter().sum(),
+                        0.,
+                        values.iter().map(|x| x.abs()).sum(),
+                        0.,
+                        &format!("Jacobian conservation {context} order={n}"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn verify_charge_samples(
+        instance: &PreparedInstance,
+        p: &TerminalStorage<Series>,
+        v: &[Series; 4],
+        trace: &GuardTrace,
+        time: f64,
+        context: &str,
+    ) -> std::result::Result<usize, Box<dyn std::error::Error>> {
+        let mut checked_partials = 0;
+        let volt = v.each_ref().map(|x| sample(x, time));
+        let scalar = instance
+            .terminal_point(volt, GMIN)?
+            .storage
+            .ok_or("missing scalar charge")?;
+        for row in 0..4 {
+            charge_close(
+                sample(&p.charge[row], time),
+                scalar.charge[row],
+                scalar.charge[row].abs(),
+                2e-10,
+                &format!("charge sample {context} row={row}"),
+            );
+        }
+        for column in 0..4 {
+            let mut plus = volt;
+            let mut minus = volt;
+            let h = 1e-6;
+            plus[column] += h;
+            minus[column] -= h;
+            let mut plus_trace = GuardTrace::default();
+            let mut minus_trace = GuardTrace::default();
+            physical_storage(instance, plus, &mut plus_trace)?;
+            physical_storage(instance, minus, &mut minus_trace)?;
+            let signature = |trace: &GuardTrace| {
+                trace
+                    .records()
+                    .iter()
+                    .map(|g| (g.site, g.selected))
+                    .collect::<Vec<_>>()
+            };
+            if signature(&plus_trace) != signature(trace)
+                || signature(&minus_trace) != signature(trace)
+            {
+                continue;
+            }
+            let plus = instance
+                .terminal_point(plus, GMIN)?
+                .storage
+                .ok_or("missing scalar charge")?;
+            let minus = instance
+                .terminal_point(minus, GMIN)?
+                .storage
+                .ok_or("missing scalar charge")?;
+            for row in 0..4 {
+                let expected = (plus.charge[row] - minus.charge[row]) / (2. * h);
+                // The conserved source charge is formed by subtraction
+                // of all other terminal charges. Their rounding
+                // contributes to the finite-difference error.
+                let scale = plus
+                    .charge
+                    .into_iter()
+                    .chain(minus.charge)
+                    .map(f64::abs)
+                    .sum::<f64>()
+                    / (2. * h);
+                charge_close(
+                    sample(&p.capacitance[row][column], time),
+                    expected,
+                    scale,
+                    3e-5,
+                    &format!("independent C {context} [{row},{column}]"),
+                );
+                checked_partials += 1;
+            }
+        }
+        Ok(checked_partials)
+    }
+
+    fn verify_current_samples(
+        instance: &PreparedInstance,
+        p: &TerminalPoint<Series>,
+        v: &[Series; 4],
+        trace: &GuardTrace,
+        context: &str,
+    ) -> std::result::Result<usize, Box<dyn std::error::Error>> {
+        let sign = f64::from(instance.setup().polarity);
+        let mut checked_partials = 0;
+        let time = 0.001;
+        let volt = v.each_ref().map(|x| sample(x, time));
+        let scalar = scalar_current(instance, volt)?;
+        for row in 0..4 {
+            close(
+                sample(&p.current[row], time),
+                scalar.current[row],
+                scalar.current[row].abs(),
+                2e-10,
+                &format!("current sample {context} row={row}"),
+            );
+        }
+        // Away from branch boundaries, finite differences of
+        // independently evaluated scalar residuals verify
+        // each local physical partial (not the C stamp).
+        for column in 0..4 {
+            let mut plus = volt;
+            let mut minus = volt;
+            let h = 1e-6;
+            plus[column] += h;
+            minus[column] -= h;
+            let mut plus_trace = GuardTrace::default();
+            let mut minus_trace = GuardTrace::default();
+            instance.evaluate_dc::<f64, true>(
+                terminal_bias(plus, sign),
+                GMIN,
+                &mut GuardRecorder::new(&mut plus_trace),
+            )?;
+            instance.evaluate_dc::<f64, true>(
+                terminal_bias(minus, sign),
+                GMIN,
+                &mut GuardRecorder::new(&mut minus_trace),
+            )?;
+            let signature = |trace: &GuardTrace| {
+                trace
+                    .records()
+                    .iter()
+                    .map(|guard| (guard.site, guard.selected))
+                    .collect::<Vec<_>>()
+            };
+            if signature(&plus_trace) != signature(trace)
+                || signature(&minus_trace) != signature(trace)
+            {
+                continue;
+            }
+            let plus = scalar_current(instance, plus)?;
+            let minus = scalar_current(instance, minus)?;
+            for row in 0..4 {
+                let expected = (plus.current[row] - minus.current[row]) / (2. * h);
+                let scale = (plus.current[row].abs() + minus.current[row].abs()) / (2. * h);
+                close(
+                    sample(&p.conductance[row][column], time),
+                    expected,
+                    scale,
+                    3e-5,
+                    &format!("independent G {context} [{row},{column}]"),
+                );
+                checked_partials += 1;
+            }
+        }
+        Ok(checked_partials)
     }
 }

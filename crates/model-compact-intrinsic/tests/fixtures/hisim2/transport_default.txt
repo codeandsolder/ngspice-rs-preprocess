@@ -1,0 +1,18 @@
+temperature 300.15
+--
+transport:clmmod 1
+transport:lgatesm 5.0000000000000004e-06
+transport:dVthsm 0
+transport:wsti 0
+transport:ddlt 8.3333333333333339
+transport:vg2const 0.80000000000000004
+transport:xvbs 0.5
+transport:xgate 3e-10
+transport:xsub1 60
+transport:xsub2 25.100000000000001
+transport:cfrng 4.6325396569766194e-16
+transport:cqyb0 0
+transport:ptl0 0
+transport:pt40 0
+transport:gdl0 0
+transport:sc3 0

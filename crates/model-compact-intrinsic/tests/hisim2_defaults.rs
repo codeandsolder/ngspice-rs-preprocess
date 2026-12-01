@@ -1,4 +1,4 @@
-//! HiSIM2 source-card setup tests and independent native reference comparisons.
+//! `HiSIM2` source-card setup tests and independent native reference comparisons.
 
 use model_compact_intrinsic::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterType,
@@ -14,12 +14,11 @@ fn prepare(inputs: &[(&str, ParameterValue)]) -> Result<PreparedHiSim2Model, Mod
     prepare_hisim2_model(&source)
 }
 
-fn param<'a>(model: &'a PreparedHiSim2Model, name: &str) -> &'a ParameterValue {
+fn param<'a>(model: &'a PreparedHiSim2Model, name: &str) -> Option<&'a ParameterValue> {
     let slot = ModelVariant::HiSim2
-        .parameter(ParameterScope::Model, name)
-        .unwrap()
+        .parameter(ParameterScope::Model, name)?
         .slot;
-    model.parameters().get_slot(slot).unwrap()
+    model.parameters().get_slot(slot)
 }
 
 #[test]
@@ -35,8 +34,11 @@ fn all_numeric_model_slots_prepared() -> Result<(), ModelError> {
         }
     }
     assert_eq!(model.polarity(), MosPolarity::Nmos);
-    assert_eq!(param(&model, "version"), &ParameterValue::Integer(280));
-    assert_eq!(param(&model, "tnom"), &ParameterValue::Real(27.0));
+    assert_eq!(
+        param(&model, "version"),
+        Some(&ParameterValue::Integer(280))
+    );
+    assert_eq!(param(&model, "tnom"), Some(&ParameterValue::Real(27.0)));
     Ok(())
 }
 
@@ -60,15 +62,22 @@ fn physical_modes_and_explicit_values() -> Result<(), ModelError> {
         ("sc2", 0.25),
         ("tnom", 42.0),
     ] {
-        assert_eq!(param(&model, name), &ParameterValue::Real(value), "{name}");
+        assert_eq!(
+            param(&model, name),
+            Some(&ParameterValue::Real(value)),
+            "{name}"
+        );
     }
-    assert_eq!(param(&model, "noise"), &ParameterValue::Integer(1));
+    assert_eq!(param(&model, "noise"), Some(&ParameterValue::Integer(1)));
     let sc2 = ModelVariant::HiSim2
         .parameter(ParameterScope::Model, "sc2")
         .unwrap()
         .slot;
     let default_model = prepare(&[("sc2", ParameterValue::Real(0.25))])?;
-    assert_eq!(param(&default_model, "sc2"), &ParameterValue::Real(0.0));
+    assert_eq!(
+        param(&default_model, "sc2"),
+        Some(&ParameterValue::Real(0.0))
+    );
     assert!(default_model.explicitly_given(sc2));
     let depletion = prepare(&[
         ("codep", ParameterValue::Integer(1)),
@@ -77,11 +86,23 @@ fn physical_modes_and_explicit_values() -> Result<(), ModelError> {
         ("nsubc", ParameterValue::Real(8e16)),
         ("ndepm", ParameterValue::Real(1e14)),
     ])?;
-    assert_eq!(param(&depletion, "corsrd"), &ParameterValue::Integer(-1));
-    assert_eq!(param(&depletion, "corecip"), &ParameterValue::Integer(0));
-    assert_eq!(param(&depletion, "vfbc"), &ParameterValue::Real(0.2));
-    assert_eq!(param(&depletion, "nsubc"), &ParameterValue::Real(8e16));
-    assert_eq!(param(&depletion, "ndepm"), &ParameterValue::Real(5e15));
+    assert_eq!(
+        param(&depletion, "corsrd"),
+        Some(&ParameterValue::Integer(-1))
+    );
+    assert_eq!(
+        param(&depletion, "corecip"),
+        Some(&ParameterValue::Integer(0))
+    );
+    assert_eq!(param(&depletion, "vfbc"), Some(&ParameterValue::Real(0.2)));
+    assert_eq!(
+        param(&depletion, "nsubc"),
+        Some(&ParameterValue::Real(8e16))
+    );
+    assert_eq!(
+        param(&depletion, "ndepm"),
+        Some(&ParameterValue::Real(5e15))
+    );
     assert_eq!(
         prepare(&[("version", ParameterValue::Integer(270))]),
         Err(ModelError::UnknownHiSim2Version(270))
@@ -97,6 +118,7 @@ fn physical_modes_and_explicit_values() -> Result<(), ModelError> {
 mod native {
     use super::*;
     use std::{
+        fmt::Write as _,
         io::Write,
         process::{Command, Stdio},
     };
@@ -107,7 +129,6 @@ mod native {
         inputs: &[(&str, ParameterValue)],
     ) -> Result<(), Box<dyn std::error::Error>> {
         let model = prepare(inputs)?;
-        use std::fmt::Write as _;
         let mut circuit = format!(
             "* wrapper\n* HiSIM2 2.8.0 native setup\n.model x {card} level=68\nVd d 0 {gate}\nVg g 0 {gate}\nM1 d g 0 0 x l=10u w=50u\n.control\nset numdgt=16\nop\n"
         );
@@ -125,7 +146,11 @@ mod native {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        child.stdin.take().unwrap().write_all(circuit.as_bytes())?;
+        child
+            .stdin
+            .take()
+            .ok_or("missing piped ngspice stdin")?
+            .write_all(circuit.as_bytes())?;
         let output = child.wait_with_output()?;
         let stdout = String::from_utf8(output.stdout)?;
         assert!(
@@ -149,11 +174,11 @@ mod native {
             let reference = value.parse::<f64>()?;
             let spec = ModelVariant::HiSim2
                 .parameter(ParameterScope::Model, name)
-                .unwrap();
+                .ok_or_else(|| format!("unknown native scalar: {name}"))?;
             let actual = match model.parameters().get_slot(spec.slot) {
                 Some(ParameterValue::Real(value)) => *value,
                 Some(ParameterValue::Integer(value)) => f64::from(*value),
-                _ => panic!("missing native scalar: {name}"),
+                _ => return Err(format!("missing native scalar: {name}").into()),
             };
             assert!(
                 (actual - reference).abs() <= 1e-14 * reference.abs().max(1e-99),

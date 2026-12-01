@@ -731,7 +731,7 @@ mod tests {
     use super::*;
     use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
 
-    fn sample(germ: Series, time: f64) -> f64 {
+    fn sample(germ: &Series, time: f64) -> f64 {
         (0..=germ.order())
             .rev()
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
@@ -826,28 +826,27 @@ mod tests {
                 assert!(trace.records().iter().any(|guard| guard.site == 81));
                 // The exact time derivative is the contraction of the three
                 // local partials with their independent coordinate rates.
-                for n in 0..8 {
+                for (n, degree) in (1_u32..=8).enumerate() {
                     let mut expected = 0.;
                     for (derivative, input) in result.gradient.iter().zip(germs) {
-                        for k in 0..=n {
-                            expected += derivative.coefficient(k)
-                                * (n - k + 1) as f64
-                                * input.coefficient(n - k + 1);
+                        for (k, factor) in (1_u32..=degree).rev().enumerate() {
+                            expected = (derivative.coefficient(k) * f64::from(factor))
+                                .mul_add(input.coefficient(n - k + 1), expected);
                         }
                     }
                     close(
-                        (n + 1) as f64 * result.overdrive.coefficient(n + 1),
+                        f64::from(degree) * result.overdrive.coefficient(n + 1),
                         expected,
                     );
                 }
                 for time in [0., 0.001, 0.002] {
                     let point = model.cv_preamble(
-                        &cv_inputs(germs.map(|germ| sample(germ, time))),
+                        &cv_inputs(germs.map(|germ| sample(&germ, time))),
                         &mut GuardRecorder::disabled(),
                     );
-                    close(sample(result.overdrive, time), point.overdrive);
+                    close(sample(&result.overdrive, time), point.overdrive);
                     for (actual, expected) in result.gradient.iter().zip(point.gradient) {
-                        close(sample(*actual, time), expected);
+                        close(sample(actual, time), expected);
                     }
                 }
             }
@@ -884,20 +883,22 @@ mod tests {
                         };
                         assert_eq!(guard.selected, bias < 0. || (bias == 0. && rate < 0.));
                     }
-                    for n in 0..64 {
-                        let expected = (0..=n)
-                            .map(|k| {
-                                cap.coefficient(k) * (n - k + 1) as f64 * v.coefficient(n - k + 1)
+                    for (n, degree) in (1_u32..=64).enumerate() {
+                        let expected = (1_u32..=degree)
+                            .rev()
+                            .enumerate()
+                            .map(|(k, factor)| {
+                                cap.coefficient(k) * f64::from(factor) * v.coefficient(n - k + 1)
                             })
                             .sum::<f64>();
-                        close((n + 1) as f64 * charge.coefficient(n + 1), expected);
+                        close(f64::from(degree) * charge.coefficient(n + 1), expected);
                     }
                     let time = if bias.abs() < 1e-6 && bias != 0. {
                         1e-8
                     } else {
                         1e-3
                     };
-                    let voltage = sample(v, time);
+                    let voltage = sample(&v, time);
                     let (c, q) = if capmod == 1 {
                         abrupt_overlap(
                             voltage,
@@ -910,8 +911,8 @@ mod tests {
                     } else {
                         overlap_cv(voltage, 1e-12, 3e-12, 0.6)
                     };
-                    close(sample(cap, time), c);
-                    close(sample(charge, time), q);
+                    close(sample(&cap, time), c);
+                    close(sample(&charge, time), q);
                 }
             }
         }
