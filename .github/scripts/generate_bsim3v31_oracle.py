@@ -1,7 +1,7 @@
 """Generate BSIM3 v3.1 model/size witnesses using the native C47 references.
 
 Usage: uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py
-       /path/to/ngspice /path/to/bsim3v31-oracle
+       /path/to/ngspice /path/to/bsim3v31-oracle /path/to/bsim3v31-stable-oracle
 
 The standalone oracle is compiled from the unmodified ngspice b3v1
 setup, parameter, check and temperature functions; see the fixture README.
@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -430,8 +431,150 @@ def native_channel(oracle: str, directory: Path) -> None:
     (DEST / "channel.txt").write_text("".join(lines))
 
 
+def native_charge(oracle: str, stable_oracle: str, directory: Path) -> None:
+    lines: list[str] = []
+    output_names = [
+        "cv_qgate",
+        "cv_qbulk",
+        "cv_qdrn",
+        "cv_qg",
+        "cv_qd",
+        "cv_qb",
+        "cv_cgdo",
+        "cv_cgso",
+        "cv_cggb",
+        "cv_cgdb",
+        "cv_cgsb",
+        "cv_cdgb",
+        "cv_cddb",
+        "cv_cdsb",
+        "cv_cbgb",
+        "cv_cbdb",
+        "cv_cbsb",
+    ]
+
+    def observe(
+        kelvin: float, inputs: str, bias: Sequence[float], binary: str = oracle
+    ) -> list[float]:
+        result = subprocess.run(
+            [binary, str(kelvin), *map(str, bias)],
+            input=inputs,
+            cwd=directory,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=True,
+        )
+        found = dict(
+            re.findall(r"^((?:cv_\w+|j_capbd))\t(\S+)$", result.stdout, re.MULTILINE)
+        )
+        names = [*output_names, "cv_vdsat", "j_capbd"]
+        assert set(found) == set(names), (bias, result.stdout)
+        return [float(found[name]) for name in names]
+
+    for capmod in range(3):
+        for xpart in [0.0, 0.5, 1.0, -1.0]:
+            for polarity, kelvin in [("nmos", 300.15), ("pmos", 345.15)]:
+                label = f"{polarity}-cap{capmod}-x{xpart}"
+                model = (
+                    f"{polarity}=1 capmod={capmod} xpart={xpart} "
+                    "tox=8e-9 k1=.5 k2=-.02 ngate=5e19 dvt0=2 dvt1=.4 "
+                    "cgso=1e-10 cgdo=2e-10 cgbo=1e-10 cgsl=3e-10 cgdl=4e-10 "
+                    "ckappa=.6 dlc=2e-8 dwc=3e-8 clc=1e-7 cle=.6"
+                )
+                instance = "l=7e-7 w=2e-6 ad=2e-12 as=3e-12 pd=5e-6 ps=6e-6"
+                inputs = "".join(
+                    f"{scope} {field.replace('=', ' ')}\n"
+                    for scope, fields in [("m", model), ("i", instance)]
+                    for field in fields.split()
+                )
+                lines.extend([f"case {label} {kelvin}\n", inputs])
+                for vg in [-1.5, -0.2, 0.8, 2.5]:
+                    for vd in [-1.2, -0.04, 0.0, 0.04, 1.2]:
+                        for vb in [-0.8, 0.13]:
+                            bias = (vd, vg, vb)
+                            values = observe(kelvin, inputs, bias)
+                            # Independent local derivatives of native terminal charge, not
+                            # the historical Newton capacitance approximations.
+                            derivatives = []
+                            step = 1e-5
+                            for column in range(3):
+                                local_step = step
+                                if (
+                                    column == 0
+                                    and not vd
+                                    and capmod == 1
+                                    and xpart >= 0.0
+                                ):
+                                    # Do not cross the hard CAPMOD=1 saturation
+                                    # boundary. At very small overdrive the
+                                    # perturbation cannot resolve the charge
+                                    # difference in double precision; compare
+                                    # the native analytic drain column instead.
+                                    local_step = min(step, values[17] / 8.0)
+                                    if local_step < 1e-8:
+                                        stable = observe(
+                                            kelvin, inputs, bias, stable_oracle
+                                        )
+                                        cgdo = stable[6]
+                                        capbd = stable[18]
+                                        derivatives.extend(
+                                            [
+                                                stable[9] - cgdo,
+                                                stable[12] + cgdo + capbd,
+                                                stable[15] - capbd,
+                                            ]
+                                        )
+                                        continue
+                                plus = list(bias)
+                                plus[column] += local_step
+                                high = observe(kelvin, inputs, plus)
+                                if column == 0 and not vd:
+                                    # Native mode selection is right-sided at
+                                    # zero VDS. Its dynamic flatband makes the
+                                    # mode boundary a genuine sided surface.
+                                    plus[column] += local_step
+                                    higher = observe(kelvin, inputs, plus)
+                                    derivatives.extend(
+                                        (-3 * a + 4 * b - c) / (2 * local_step)
+                                        for a, b, c in zip(
+                                            values[3:6],
+                                            high[3:6],
+                                            higher[3:6],
+                                            strict=True,
+                                        )
+                                    )
+                                else:
+                                    minus = list(bias)
+                                    minus[column] -= local_step
+                                    low = observe(kelvin, inputs, minus)
+                                    derivatives.extend(
+                                        (a - b) / (2 * local_step)
+                                        for a, b in zip(
+                                            high[3:6], low[3:6], strict=True
+                                        )
+                                    )
+                            lines.append(
+                                "sample "
+                                + " ".join(
+                                    map(
+                                        str,
+                                        [
+                                            *bias,
+                                            *values[:17],
+                                            *derivatives,
+                                            *values[17:],
+                                        ],
+                                    )
+                                )
+                                + "\n"
+                            )
+                lines.append("end\n")
+    (DEST / "charge.txt").write_text("".join(lines))
+
+
 if __name__ == "__main__":
-    ngspice, oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
+    ngspice, oracle, stable_oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
     DEST.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bsim3v31-oracle-") as directory:
         native_model(ngspice, Path(directory))
@@ -440,3 +583,4 @@ if __name__ == "__main__":
         native_fatal(oracle, Path(directory))
         native_junctions(oracle, Path(directory))
         native_channel(oracle, Path(directory))
+        native_charge(oracle, stable_oracle, Path(directory))

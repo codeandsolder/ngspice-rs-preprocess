@@ -10,7 +10,7 @@ use crate::bsim3_common::terminal::branch;
 pub(super) use crate::bsim3_common::terminal::oriented_gradient;
 pub use crate::bsim3_common::terminal::{TerminalPoint, TerminalStorage};
 
-pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
+pub(crate) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
     Bias {
         vds: (drain - source).scale(sign),
         vgs: (gate - source).scale(sign),
@@ -20,7 +20,7 @@ pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-pub(super) fn assemble_current<S: Scalar>(
+pub(crate) fn assemble_current<S: Scalar>(
     d: &DcEvaluation<S>,
     sign: f64,
     m: f64,
@@ -166,7 +166,7 @@ impl PreparedInstance {
     }
 }
 
-fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
+pub(crate) fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     if result
         .current
         .iter()
@@ -187,7 +187,7 @@ fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     Ok(())
 }
 
-fn terminal_storage<S: Scalar>(
+pub(crate) fn terminal_storage<S: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,
@@ -212,7 +212,7 @@ fn terminal_storage<S: Scalar>(
 }
 
 /// Mode-oriented intrinsic derivatives, retaining independent mobile partials.
-pub(super) fn intrinsic_capacitance<S: Scalar>(
+pub(crate) fn intrinsic_capacitance<S: Scalar>(
     c: &ChargeEvaluation<S>,
     m: f64,
     [high, low]: [usize; 2],
@@ -234,7 +234,7 @@ pub(super) fn intrinsic_capacitance<S: Scalar>(
 }
 
 /// Storage of the instantaneous overlap and junction branches alone.
-pub(super) fn extrinsic_storage<S: Scalar>(
+pub(crate) fn extrinsic_storage<S: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,

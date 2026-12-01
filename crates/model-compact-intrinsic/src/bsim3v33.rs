@@ -8,7 +8,7 @@
 //! Copyright 2004 Regents of the University of California. BSIM3v3.3.0:
 //! Min-Chie Jeng, Mansun Chan, Weidong Liu, Xuemei Xi. See package LICENSE.
 
-mod charges;
+pub(crate) mod charges;
 pub(crate) mod dc;
 pub(crate) mod defaults;
 mod defaults_data;
@@ -17,7 +17,7 @@ mod nqs;
 pub(crate) mod setup;
 mod size_data;
 mod temperature;
-mod terminal;
+pub(crate) mod terminal;
 pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};

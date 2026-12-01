@@ -111,6 +111,8 @@ pub struct InstanceGeometry {
     pub width: f64,
     /// Multiplicity of the physical device.
     pub multiplier: f64,
+    /// Effective occurrence NQS selector (instance overrides model).
+    pub nqs_mod: i32,
     /// Drain and source area in m², respectively.
     pub areas: [f64; 2],
     /// Drain and source perimeter in metres, respectively.
@@ -125,7 +127,7 @@ pub struct InstanceGeometry {
 pub struct SizePreparation {
     /// Drawn geometry, including the native HDIF fallback.
     pub instance: InstanceGeometry,
-    adjusted: crate::bsim3v33::setup::AdjustedSize,
+    pub(crate) adjusted: crate::bsim3v33::setup::AdjustedSize,
 }
 
 impl SizePreparation {
@@ -210,10 +212,22 @@ impl ModelDefaults {
         } else {
             (0., 0.)
         };
+        let nqs_spec = ModelVariant::Bsim3V1
+            .parameter(ParameterScope::Instance, "nqsmod")
+            .ok_or(ModelError::WrongModelScope)?;
+        let nqs_mod = match source.get_slot(nqs_spec.slot) {
+            Some(ParameterValue::Integer(value)) => *value,
+            None => self
+                .values
+                .integer("nqsmod")
+                .ok_or(ModelError::WrongModelScope)?,
+            _ => return Err(ModelError::WrongModelScope.into()),
+        };
         let instance = InstanceGeometry {
             length,
             width,
             multiplier,
+            nqs_mod,
             areas: [real("ad", area)?, real("as", area)?],
             perimeters: [real("pd", perimeter)?, real("ps", perimeter)?],
             squares: [real("nrd", 1.)?, real("nrs", 1.)?],
@@ -250,7 +264,7 @@ use crate::bsim3v33::{
     },
 };
 
-pub use crate::bsim3v33::{Bias, DcEvaluation};
+pub use crate::bsim3v33::{Bias, ChargeEvaluation, DcEvaluation};
 use std::sync::Arc;
 
 /// Accepted model-level temperature and overlap state. The original model card
@@ -267,9 +281,9 @@ pub struct ModelSetup {
 /// Fully checked size-dependent physical inputs, before bias evaluation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedInstance {
-    model: Arc<ModelDefaults>,
+    pub(crate) model: Arc<ModelDefaults>,
     temperature: Arc<TemperatureModel>,
-    size: SizePreparation,
+    pub(crate) size: SizePreparation,
     electrostatics: Electrostatics,
     /// Corrected drain and source perimeters, independently per occurrence.
     pub perimeters: [f64; 2],
@@ -432,6 +446,35 @@ impl PreparedInstance {
         bias: Bias<S>,
         guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
     ) -> Result<DcEvaluation<S>> {
+        self.dc_and_junctions::<S, PHYSICAL>(bias, guards)
+            .map(|(dc, _)| dc)
+    }
+
+    /// Evaluate conserved intrinsic, overlap and junction charge with physical
+    /// derivatives. No solver regularization or multiplicity is applied.
+    /// # Errors
+    /// Invalid bias, unsupported selector, or nonrepresentable physical law.
+    pub fn evaluate_charges(&self, bias: Bias) -> Result<ChargeEvaluation> {
+        self.evaluate_charge_law(
+            bias,
+            &mut model_kernel_api::taylor::GuardRecorder::disabled(),
+        )
+    }
+
+    pub(crate) fn evaluate_charge_law<S: model_kernel_api::taylor::arithmetic::Scalar>(
+        &self,
+        bias: Bias<S>,
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<ChargeEvaluation<S>> {
+        let (dc, points) = self.dc_and_junctions::<S, true>(bias, guards)?;
+        crate::bsim3v33::charges::evaluate_v31(self, &dc, bias, points, guards)
+    }
+
+    fn dc_and_junctions<S: model_kernel_api::taylor::arithmetic::Scalar, const PHYSICAL: bool>(
+        &self,
+        bias: Bias<S>,
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
         if ![bias.vbs, bias.vgs, bias.vds].into_iter().all(S::is_finite) {
             return Err(Error::Domain("nonfinite BSIM3 v3.1 bias".into()));
         }
@@ -442,13 +485,73 @@ impl PreparedInstance {
             junctions[0].evaluate_law(bias.vbs - bias.vds, 160, guards)?,
             junctions[1].evaluate_law(bias.vbs, 164, guards)?,
         ];
-        DcModel::v31(
+        let dc = DcModel::v31(
             &self.model,
             &self.temperature,
             &self.size.adjusted,
             &self.electrostatics,
         )
-        .evaluate_law::<S, PHYSICAL>(bias, 0., points, guards)
+        .evaluate_law::<S, PHYSICAL>(bias, 0., points, guards)?;
+        Ok((dc, points))
+    }
+
+    /// Complete physical quasi-static terminal current and charge, in D/G/S/B
+    /// order, including device polarity and parallel multiplicity.
+    /// Series-resistance branches remain external.
+    /// # Errors
+    /// Nonfinite input/output, unqualified selector, or NQS requiring its
+    /// independent charge-deficit coordinate.
+    pub fn terminal_point(&self, voltage: [f64; 4]) -> Result<crate::bsim3v33::TerminalPoint> {
+        self.terminal_law(
+            voltage,
+            &mut model_kernel_api::taylor::GuardRecorder::disabled(),
+        )
+    }
+
+    /// Exact physical, one-sided normalized-time terminal Taylor germ.
+    /// # Errors
+    /// Nonrepresentable constitutive law or transient NQS.
+    pub fn terminal_taylor(
+        &self,
+        voltage: &[model_kernel_api::taylor::arithmetic::Series; 4],
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<crate::bsim3v33::TerminalPoint<model_kernel_api::taylor::arithmetic::Series>> {
+        self.terminal_law(*voltage, guards)
+    }
+
+    fn terminal_law<S: model_kernel_api::taylor::arithmetic::Scalar>(
+        &self,
+        voltage: [S; 4],
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<crate::bsim3v33::TerminalPoint<S>> {
+        use crate::bsim3v33::terminal::{
+            assemble_current, terminal_bias, terminal_storage, validate_terminal,
+        };
+        if self.size.instance.nqs_mod != 0 {
+            return Err(Error::Domain(
+                "BSIM3 v3.1 NQS requires a deficit coordinate".into(),
+            ));
+        }
+        let sign = if self.model.polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let m = self.size.instance.multiplier;
+        let bias = terminal_bias(voltage, sign);
+        let (dc, points) = self.dc_and_junctions::<S, true>(bias, guards)?;
+        let charge = crate::bsim3v33::charges::evaluate_v31(self, &dc, bias, points, guards)?;
+        let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
+        let mut result = assemble_current(&dc, sign, m, 1.);
+        result.storage = Some(terminal_storage(
+            &charge,
+            bias.vgs - bias.vbs,
+            sign,
+            m,
+            orientation,
+        ));
+        validate_terminal(&result)?;
+        Ok(result)
     }
 
     /// Checked size and temperature-adjusted coefficients.
@@ -529,10 +632,10 @@ mod tests {
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
     }
 
-    fn check_chain(
+    fn check_chain<const N: usize>(
         current: Series,
-        partials: [Series; 3],
-        coordinates: [Series; 3],
+        partials: [Series; N],
+        coordinates: [Series; N],
         context: &str,
     ) {
         for (n, degree) in (1_u32..).take(12).enumerate() {
@@ -665,6 +768,173 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn full_order_terminal_charge_conservation_and_chain()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use ParameterValue::{Integer, Real};
+        for capmod in 0..=2 {
+            for xpart in [0., 0.5, 1., -1.] {
+                for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+                    let source = BoundParameters::bind(
+                        ModelVariant::Bsim3V1,
+                        ParameterScope::Model,
+                        [
+                            ("capmod", Integer(capmod)),
+                            ("xpart", Real(xpart)),
+                            ("tox", Real(8e-9)),
+                            ("k1", Real(0.5)),
+                            ("k2", Real(-0.02)),
+                            ("ngate", Real(5e19)),
+                            ("cgso", Real(1e-10)),
+                            ("cgdo", Real(2e-10)),
+                            ("cgbo", Real(1e-10)),
+                            ("cgsl", Real(3e-10)),
+                            ("cgdl", Real(4e-10)),
+                            ("ckappa", Real(0.6)),
+                            ("dlc", Real(2e-8)),
+                            ("dwc", Real(3e-8)),
+                        ],
+                    )?;
+                    let defaults = ModelDefaults::prepare(&source, polarity, 300.15, "3.1")?;
+                    let mut setup = ModelSetup::new(defaults, 345.15)?;
+                    let occurrence = BoundParameters::bind(
+                        ModelVariant::Bsim3V1,
+                        ParameterScope::Instance,
+                        [
+                            ("l", Real(0.7e-6)),
+                            ("w", Real(2e-6)),
+                            ("m", Real(3.)),
+                            ("ad", Real(2e-12)),
+                            ("as", Real(3e-12)),
+                            ("pd", Real(5e-6)),
+                            ("ps", Real(6e-6)),
+                        ],
+                    )?;
+                    let instance = setup.prepare_instance(&occurrence)?;
+                    let sign = if polarity == MosPolarity::Nmos {
+                        1.
+                    } else {
+                        -1.
+                    };
+                    for (drain, gate, body) in [
+                        (-1.2, -0.5, -0.8),
+                        (-0.04, 0.8, 0.13),
+                        (0., 1.5, -0.8),
+                        (0., 2.5, 0.13),
+                        (0.04, -0.2, -0.8),
+                        (1.2, 0.8, -0.8),
+                        (1.2, 2.5, 0.13),
+                    ] {
+                        for rate in [-0.04, 0.04] {
+                            let voltage = [
+                                germ(sign * drain + 0.2, sign * rate)?,
+                                germ(sign * gate + 0.2, sign * 0.08)?,
+                                germ(0.2, 0.)?,
+                                germ(sign * body + 0.2, -sign * 0.03)?,
+                            ];
+                            let mut trace = GuardTrace::default();
+                            let terminal = instance
+                                .terminal_taylor(&voltage, &mut GuardRecorder::new(&mut trace))?;
+                            let storage = terminal.storage.ok_or("missing Taylor storage")?;
+                            let context = format!(
+                                "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body} rate={rate}"
+                            );
+                            for row in 0..4 {
+                                check_chain(
+                                    storage.charge[row],
+                                    storage.capacitance[row],
+                                    voltage,
+                                    &format!("charge row={row} {context}"),
+                                );
+                            }
+                            for n in 0..=12 {
+                                let charges = storage.charge.map(|q| q.coefficient(n));
+                                let tolerance = 128.
+                                    * f64::EPSILON
+                                    * charges.iter().map(|q| q.abs()).sum::<f64>();
+                                assert!(
+                                    charges.iter().sum::<f64>().abs() <= tolerance,
+                                    "{context}: KCL degree={n}"
+                                );
+                                for row in 0..4 {
+                                    for entries in [
+                                        storage.capacitance[row].map(|c| c.coefficient(n)),
+                                        storage
+                                            .capacitance
+                                            .each_ref()
+                                            .map(|r| r[row].coefficient(n)),
+                                    ] {
+                                        let tolerance = 128.
+                                            * f64::EPSILON
+                                            * entries.iter().map(|v| v.abs()).sum::<f64>();
+                                        assert!(
+                                            entries.iter().sum::<f64>().abs() <= tolerance,
+                                            "{context}: capacitance KCL degree={n} row={row}"
+                                        );
+                                    }
+                                }
+                            }
+                            let mut time = 0.001;
+                            let (point, time) = loop {
+                                let mut point_trace = GuardTrace::default();
+                                let point = instance.terminal_law(
+                                    voltage.map(|v| sample(v, time)),
+                                    &mut GuardRecorder::new(&mut point_trace),
+                                )?;
+                                if trace
+                                    .records()
+                                    .iter()
+                                    .map(|g| (g.site, g.selected))
+                                    .eq(point_trace.records().iter().map(|g| (g.site, g.selected)))
+                                {
+                                    break (point.storage.ok_or("missing scalar storage")?, time);
+                                }
+                                time *= 0.5;
+                                assert!(
+                                    time > 1e-13,
+                                    "{context}: no representable same-branch sample"
+                                );
+                            };
+                            let charge_scale = point.charge.iter().map(|q| q.abs()).sum::<f64>();
+                            for (actual, expected) in storage.charge.into_iter().zip(point.charge) {
+                                let actual = sample(actual, time);
+                                let tolerance = 2e-8_f64.mul_add(
+                                    actual.abs().max(expected.abs()),
+                                    128. * f64::EPSILON * charge_scale,
+                                );
+                                assert!(
+                                    (actual - expected).abs() <= tolerance,
+                                    "{context}: sampled charge {actual:.17e} != {expected:.17e}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Every instance selector is independently bound, not taken from the model alone.
+        let source = BoundParameters::bind(
+            ModelVariant::Bsim3V1,
+            ParameterScope::Model,
+            [("nqsmod", Integer(1))],
+        )?;
+        let defaults = ModelDefaults::prepare(&source, MosPolarity::Nmos, 300.15, "3.1")?;
+        let mut setup = ModelSetup::new(defaults, 300.15)?;
+        let qs = setup.prepare_instance(&BoundParameters::bind(
+            ModelVariant::Bsim3V1,
+            ParameterScope::Instance,
+            [("nqsmod", Integer(0))],
+        )?)?;
+        let nqs = setup.prepare_instance(&BoundParameters::bind(
+            ModelVariant::Bsim3V1,
+            ParameterScope::Instance,
+            [],
+        )?)?;
+        assert!(qs.terminal_point([0.1, 1., 0., 0.]).is_ok());
+        assert!(nqs.terminal_point([0.1, 1., 0., 0.]).is_err());
         Ok(())
     }
 }

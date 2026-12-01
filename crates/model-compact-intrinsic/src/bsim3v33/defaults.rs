@@ -52,6 +52,13 @@ macro_rules! define_model_values {
                 }
             }
 
+            pub(crate) fn integer(&self, canonical: &str) -> Option<i32> {
+                match canonical {
+                    $($integer_name => Some(self.$integer.value),)*
+                    _ => None,
+                }
+            }
+
             pub(crate) fn given(&self, canonical: &str) -> bool {
                 match canonical {
                     $($real_name => self.$real.given,)*

@@ -118,3 +118,25 @@ C load immediately before native stamping. This avoids subtraction
 cancellation when recovering small channel currents from junction-
 contaminated drain asks. The observation callback does not change any
 constitutive equation.
+
+## Quasi-static intrinsic and terminal storage
+
+CAPMOD 0, 1 and 2 use the shared earlier BSIM3 charge partition and
+overlap primitives. Unlike the later revisions, CAPMOD 1/2 derives
+flatband from the instantaneous threshold, surface potential and
+unscaled K1. The C-V overdrive follows the native strict exponential
+interior, including reuse of the DC deep-subthreshold exponent if
+selected; outside it, the DC effective overdrive is retained.
+Stable softplus arithmetic preserves small cutoff charge. The
+variable-flatband sign and charge-region transitions have explicit
+physical guards. XPART below zero disables intrinsic storage, not
+the physical overlap and junction branches.
+
+The physical terminal evaluator shares the normal/reverse D/G/S/B
+orientation, current and storage assembly with the later BSIM3 core.
+Polarity and multiplicity are applied once, series resistances remain
+separate. Physical local capacitance is obtained from the conserved
+charge law, not historical Newton approximations. The occurrence's
+typed NQSMOD setter overrides the model selector; quasi-static
+terminal evaluation rejects an active NQS coordinate until the
+corresponding driven charge-deficit law is available.

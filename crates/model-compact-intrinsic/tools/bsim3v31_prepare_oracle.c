@@ -106,6 +106,16 @@ void bsim3v31_capture_channel(double ids, double isub) {
     captured_isub = isub;
 }
 
+static double captured_qgate, captured_qbulk, captured_qdrn;
+void bsim3v31_capture_charge(double gate, double bulk, double drain) {
+    captured_qgate = gate;
+    captured_qbulk = bulk;
+    captured_qdrn = drain;
+}
+
+static double captured_cv_sat;
+void bsim3v31_capture_cv_sat(double saturation) { captured_cv_sat = saturation; }
+
 static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt, char **argv) {
     double state[BSIM3v1numStates] = {0};
     ckt->CKTstate0 = state;
@@ -127,6 +137,17 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
     OUT("dc_gbbs", device->BSIM3v1gbbs);
     OUT("dc_von", device->BSIM3v1von); OUT("dc_vdsat", device->BSIM3v1vdsat);
     OUT("dc_ueff", device->BSIM3v1ueff); OUT("dc_qinv", device->BSIM3v1qinv);
+    OUT("cv_vdsat", captured_cv_sat);
+    OUT("cv_qgate", captured_qgate); OUT("cv_qbulk", captured_qbulk);
+    OUT("cv_qdrn", captured_qdrn);
+    OUT("cv_qg", state[device->BSIM3v1qg]); OUT("cv_qd", state[device->BSIM3v1qd]);
+    OUT("cv_qb", state[device->BSIM3v1qb]);
+    OUT("cv_cgdo", device->BSIM3v1cgdo); OUT("cv_cgso", device->BSIM3v1cgso);
+    OUT("cv_cggb", device->BSIM3v1cggb); OUT("cv_cgdb", device->BSIM3v1cgdb);
+    OUT("cv_cgsb", device->BSIM3v1cgsb); OUT("cv_cdgb", device->BSIM3v1cdgb);
+    OUT("cv_cddb", device->BSIM3v1cddb); OUT("cv_cdsb", device->BSIM3v1cdsb);
+    OUT("cv_cbgb", device->BSIM3v1cbgb); OUT("cv_cbdb", device->BSIM3v1cbdb);
+    OUT("cv_cbsb", device->BSIM3v1cbsb);
     OUT("j_vbd", vbs - vds); OUT("j_vbs", vbs);
     OUT("j_ibd", device->BSIM3v1cbd); OUT("j_ibs", device->BSIM3v1cbs);
     OUT("j_gbd", device->BSIM3v1gbd); OUT("j_gbs", device->BSIM3v1gbs);

@@ -29,8 +29,18 @@ gcc -O2 -ffunction-sections -fdata-sections \
   /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
   /path/to/b3v1ld-observed.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
+# Separate stable cutoff diagnostic, not the native baseline.
+uv run --no-project python .github/scripts/instrument_bsim3v31_reference.py \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1ld.c /path/to/b3v1ld-stable.c --stable-cv
+gcc -O2 -ffunction-sections -fdata-sections \
+  -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
+  -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
+  crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  /path/to/b3v1ld-stable.c \
+  -Wl,--gc-sections -lm -o /path/to/bsim3v31-stable-oracle
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
-  /path/to/ngspice /path/to/bsim3v31-oracle
+  /path/to/ngspice /path/to/bsim3v31-oracle /path/to/bsim3v31-stable-oracle
 ```
 
 `checked-sizes.txt` contains the six size cases plus four additional
@@ -55,3 +65,23 @@ Isub, gbgs, gbds, gbbs, threshold, saturation voltage, mobility and the
 DC inversion charge. The observation-only instrumentation captures Ids
 and Isub before stamping to avoid cancellation through junction current
 or the linearized substrate intercept. No constitutive source is altered.
+
+
+`charge.txt` contains 960 points on 24 cards (both polarities, CAPMOD 0–2,
+all three XPART partitions and negative XPART). Each row contains normalized
+VDS/VGS/VBS, three native intrinsic charges, three native terminal state
+charges, two overlap capacitances, nine native intrinsic Newton capacitance
+entries, nine physical terminal partials in voltage-column order (each
+column qg/qd/qb), native VdsatCV and drain-junction capacitance.
+
+The nine physical partials are obtained by perturbing the native terminal
+state charges, with central differences away from mode selection and a
+second-order right-sided difference at VDS=0. For CAPMOD=1 at VDS=0,
+the perturbation is bounded by one eighth of the observed VdsatCV;
+when that would be below 1e-8 V, the local charge difference cannot
+reliably resolve the small linear region. Only those drain columns use
+the separate stable C-V reference's analytic drain capacitance.
+That reference changes the algebraically equivalent C-V
+`log(1+ExpVgst)` to `log1p(ExpVgst)`, preserving the nonzero
+cutoff overdrive that the original C logarithm can round to zero.
+All raw native charge and Newton matrix observations remain unmodified.

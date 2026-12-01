@@ -587,3 +587,89 @@ fn native_channel_current_and_newton_witnesses() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn native_charge_storage_and_independent_partials() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::{Bias, ModelSetup};
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for case in include_str!("fixtures/bsim3v31/charge.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let (header, samples) = case
+            .strip_suffix("end\n")
+            .ok_or("missing charge case end")?
+            .split_once("sample ")
+            .ok_or("missing charge samples")?;
+        let case = SizeCase::parse(header)?;
+        let cox = case.model.oxide_capacitance;
+        let sign = if case.model.polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let mut setup = ModelSetup::new(case.model, case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        let [_, _, length, width] = prepared.size().effective_dimensions();
+        let scale = cox * length * width;
+        for row in samples.lines() {
+            let values = row
+                .trim_start_matches("sample ")
+                .split_ascii_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [vds, vgs, vbs, expected @ ..] =
+                <[f64; 31]>::try_from(values).map_err(|_| "invalid charge sample length")?;
+            let c = prepared.evaluate_charges(Bias { vds, vgs, vbs })?;
+            let mode = if vds < 0. { -1 } else { 1 };
+            let total = c.with_overlap(mode, vgs - vbs);
+            let actual = [
+                c.qgate, c.qbulk, c.qdrn, total.qg, total.qd, total.qb, c.cgdo, c.cgso,
+            ];
+            for ((actual, expected), name) in actual
+                .into_iter()
+                .zip(expected[..8].iter().copied())
+                .zip(["qgate", "qbulk", "qdrn", "qg", "qd", "qb", "cgdo", "cgso"])
+            {
+                let tolerance = 2e-8_f64.mul_add(
+                    actual.abs().max(expected.abs()),
+                    128. * f64::EPSILON * scale,
+                );
+                if !actual.is_finite() || (actual - expected).abs() > tolerance {
+                    failures.push(format!(
+                        "{}/{name} ({vds},{vgs},{vbs}) {actual:.17e} vs {expected:.17e}",
+                        case.label
+                    ));
+                }
+                count += 1;
+            }
+            let terminal = prepared.terminal_point([sign * vds, sign * vgs, 0., sign * vbs])?;
+            let storage = terminal.storage.ok_or("missing physical storage")?;
+            for col in 0..3 {
+                for (r, name) in ["qg", "qd", "qb"].into_iter().enumerate() {
+                    let actual = storage.capacitance[[1, 0, 3][r]][[0, 1, 3][col]];
+                    let expected = expected[17 + col * 3 + r];
+                    let tolerance =
+                        2e-6_f64.mul_add(actual.abs().max(expected.abs()), 2e-7 * scale);
+                    if !actual.is_finite() || (actual - expected).abs() > tolerance {
+                        failures.push(format!(
+                            "{}/d{name}/d{} ({vds},{vgs},{vbs}) {actual:.17e} vs {expected:.17e}",
+                            case.label,
+                            ["vd", "vg", "vb"][col]
+                        ));
+                    }
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 960 * 17);
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
+}
