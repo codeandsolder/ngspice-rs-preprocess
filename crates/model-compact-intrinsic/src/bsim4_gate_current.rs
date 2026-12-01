@@ -1,6 +1,6 @@
 //! Exact-release gate tunneling: channel partitions, overlap edges and bulk.
 
-use crate::bsim4_native_channel::PreparedBsim4Pair;
+use crate::bsim4_native_channel::{Bsim4DependentLaw, PreparedBsim4Pair};
 use crate::bsim4_numeric::{EXP_LIMIT, MIN_LOG_ARGUMENT, bounded_exp, positive};
 use crate::{
     Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision,
@@ -96,22 +96,16 @@ impl Bsim4InstanceDefaults<'_> {
     }
 }
 
-impl PreparedBsim4GateCurrent {
-    /// Evaluate gate tunneling using the shared point/Taylor physical law.
-    ///
-    /// # Errors
-    /// Nonrepresentable bias, saturation or gate-current germ.
-    pub fn evaluate<S: Scalar>(
+impl Bsim4DependentLaw<PreparedBsim4Saturation> for GateLaw {
+    type Point<S: Scalar> = Bsim4GateCurrentPoint<S>;
+
+    fn evaluate_law<S: Scalar>(
         &self,
         voltages: Bsim4Bias<S>,
+        point: Bsim4SaturationPoint<S>,
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<Bsim4GateCurrentPoint<S>> {
-        self.evaluate_with(
-            voltages,
-            guards,
-            PreparedBsim4Saturation::evaluate,
-            GateLaw::evaluate,
-        )
+    ) -> Result<Self::Point<S>> {
+        self.evaluate(voltages, point, guards)
     }
 }
 

@@ -136,6 +136,37 @@ fn local(
     })
 }
 
+/// A prepared physical stage providing the germ needed by a downstream law.
+pub trait Bsim4Prerequisite {
+    type Point<S: Scalar>;
+
+    /// Evaluate this stage for the supplied normalized terminal coordinates.
+    ///
+    /// # Errors
+    /// The physical stage cannot represent the requested germ.
+    fn evaluate_stage<S: Scalar>(
+        &self,
+        voltages: Bsim4Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Self::Point<S>>;
+}
+
+/// A constitutive law evaluated using the germ of its prerequisite stage.
+pub trait Bsim4DependentLaw<P: Bsim4Prerequisite> {
+    type Point<S: Scalar>;
+
+    /// Evaluate the downstream physical law without recomputing its stage.
+    ///
+    /// # Errors
+    /// The constitutive law cannot represent the requested germ.
+    fn evaluate_law<S: Scalar>(
+        &self,
+        voltages: Bsim4Bias<S>,
+        point: P::Point<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Self::Point<S>>;
+}
+
 /// A constitutive law with its already-prepared prerequisite stage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreparedBsim4Pair<P, L> {
@@ -143,16 +174,18 @@ pub struct PreparedBsim4Pair<P, L> {
     law: L,
 }
 
-impl<P, L: Copy> PreparedBsim4Pair<P, L> {
-    pub(super) fn evaluate_with<S: Scalar, Point, Output>(
+impl<P: Bsim4Prerequisite, L: Bsim4DependentLaw<P>> PreparedBsim4Pair<P, L> {
+    /// Evaluate the common physical germ, then the dependent law.
+    ///
+    /// # Errors
+    /// Nonrepresentable bias, prerequisite stage or dependent law germ.
+    pub fn evaluate<S: Scalar>(
         &self,
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,
-        stage: impl FnOnce(&P, Bsim4Bias<S>, &mut GuardRecorder<'_>) -> Result<Point>,
-        law: impl FnOnce(L, Bsim4Bias<S>, Point, &mut GuardRecorder<'_>) -> Result<Output>,
-    ) -> Result<Output> {
-        let point = stage(&self.stage, voltages, guards)?;
-        law(self.law, voltages, point, guards)
+    ) -> Result<L::Point<S>> {
+        let point = self.stage.evaluate_stage(voltages, guards)?;
+        self.law.evaluate_law(voltages, point, guards)
     }
 }
 

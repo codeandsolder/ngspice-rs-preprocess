@@ -1,6 +1,7 @@
 //! Saturation voltage, effective drain bias and velocity overshoot for
 //! the three exact native BSIM4 releases.
 
+use crate::bsim4_native_channel::Bsim4Prerequisite;
 use crate::{
     Bsim4Bias, Bsim4ChannelTransportPoint, Bsim4InstanceDefaults, Bsim4ModelDefaults,
     Bsim4NativeChannel, Bsim4Revision, ModelError, PreparedBsim4ChannelTransport,
@@ -270,5 +271,17 @@ impl Overshoot {
                 field
             },
         )
+    }
+}
+
+impl Bsim4Prerequisite for PreparedBsim4Saturation {
+    type Point<S: Scalar> = Bsim4SaturationPoint<S>;
+
+    fn evaluate_stage<S: Scalar>(
+        &self,
+        voltages: Bsim4Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Self::Point<S>> {
+        self.evaluate(voltages, guards)
     }
 }

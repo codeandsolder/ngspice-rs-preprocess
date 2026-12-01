@@ -4,7 +4,7 @@
 //! 4.5.0 shares the drain-side parameters, 4.6.4 has separate source
 //! parameters, and 4.7.0 adds the exponential body-bias model.
 
-use crate::bsim4_native_channel::PreparedBsim4Pair;
+use crate::bsim4_native_channel::{Bsim4DependentLaw, PreparedBsim4Pair};
 use crate::{
     Bsim4Bias, Bsim4BiasPoint, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel,
     Bsim4Revision, ModelError, PreparedBsim4Bias,
@@ -60,23 +60,16 @@ impl Bsim4InstanceDefaults<'_> {
     }
 }
 
-impl PreparedBsim4Gidl {
-    /// Evaluate original-terminal leakage with the shared scalar or Taylor
-    /// bias law.
-    ///
-    /// # Errors
-    /// Nonrepresentable bias or edge leakage germ.
-    pub fn evaluate<S: Scalar>(
+impl Bsim4DependentLaw<PreparedBsim4Bias> for Edges {
+    type Point<S: Scalar> = Bsim4GidlPoint<S>;
+
+    fn evaluate_law<S: Scalar>(
         &self,
         voltages: Bsim4Bias<S>,
+        point: Bsim4BiasPoint<S>,
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<Bsim4GidlPoint<S>> {
-        self.evaluate_with(
-            voltages,
-            guards,
-            PreparedBsim4Bias::evaluate,
-            Edges::evaluate,
-        )
+    ) -> Result<Self::Point<S>> {
+        self.evaluate(voltages, point, guards)
     }
 }
 

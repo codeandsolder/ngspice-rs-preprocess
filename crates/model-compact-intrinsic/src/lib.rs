@@ -93,7 +93,8 @@ pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Sem
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
 pub use bsim4_native_body::{Bsim4NativeBodyBranch, Bsim4NativeBodyNetwork};
 pub use bsim4_native_channel::{
-    Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
+    Bsim4DependentLaw, Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
+    Bsim4Prerequisite, PreparedBsim4Pair,
 };
 pub use bsim4_native_device::{
     Bsim4NativeBias, Bsim4NativeBody, Bsim4NativeComponents, Bsim4NativeGate,

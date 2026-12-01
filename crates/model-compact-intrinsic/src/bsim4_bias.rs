@@ -5,6 +5,7 @@
 //! neither caller-side limiting nor terminal current scaling belongs in
 //! this constitutive stage.
 
+use crate::bsim4_native_channel::Bsim4Prerequisite;
 use crate::bsim4_numeric::{EXP_LIMIT, EXP_MAX, EXP_MIN, MIN_LOG_ARGUMENT, finite, positive};
 use crate::{
     Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision, ModelError,
@@ -654,5 +655,17 @@ impl Inversion {
             / (n * exponential)
                 .scale(self.depletion_ratio)
                 .offset(self.smoothing)
+    }
+}
+
+impl Bsim4Prerequisite for PreparedBsim4Bias {
+    type Point<S: Scalar> = Bsim4BiasPoint<S>;
+
+    fn evaluate_stage<S: Scalar>(
+        &self,
+        voltages: Bsim4Bias<S>,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Self::Point<S>> {
+        self.evaluate(voltages, guards)
     }
 }
