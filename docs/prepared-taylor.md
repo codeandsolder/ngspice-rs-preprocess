@@ -47,6 +47,49 @@ space and reuses it on subsequent evaluations. Failed output must be discarded. 
 finite; electrical conservation and common-mode invariance are checked at
 every degree. Known-zero charge must remain zero.
 
+## Shared local coefficient arithmetic
+
+`model_kernel_api::taylor::coefficients` is the storage-neutral arithmetic
+boundary for normalized germs. An input slice contains its constant and
+retained polynomial coefficients (length 1–65); missing higher terms are
+zero. An output slice independently selects the truncation order. The
+recurrences evaluate only the contributing operand overlap; they neither
+allocate coefficient storage nor copy shorter operands into 65-element
+buffers. Producers use fixed-capacity `Series`, while a caller may use a
+short heap allocation or reusable storage. Fixed series and borrowed
+slices use the same coefficient kernels.
+
+The shared operations include convolution, coefficientwise fused
+multiply-add, formal division, chain-rule integration, scaled exponential,
+square root, hyperbolic tangent and right-hand germ comparison. The
+constant coefficient uses ordinary scalar multiplication/FMA, including
+signed zero; comparison treats both signs of zero equally. Domain errors
+are returned for singular or nonfinite denominators, nonregular zero
+square roots and nonfinite tangent primals. Participating arithmetic
+terms follow IEEE propagation; coefficients outside the explicitly
+retained polynomial output are not evaluated. Nonfinite computed results
+remain invalid at the existing physical evaluation boundary.
+
+The tangent recurrence uses the separately evaluated constant
+`sech²(x0)`, not `1 - tanh(x0)²` after rounding. Higher derivatives
+therefore remain representable at saturated values, including the first
+subnormal tail. The caller supplies exactly one fewer slope-workspace
+coefficient than output coefficients. No singularity regularization,
+bias epsilon, or relaxation of the physical output tolerances is used.
+
+The coefficient tests cover every order 0–64, unequal lengths, explicit
+truncation, exact dyadic polynomial products, quotient reconstruction,
+analytic exponential and tangent-addition identities, square-root
+reconstruction, shape/domain errors, signed zero, nonfinite output, and
+bit-for-bit agreement between fixed and borrowed storage.
+
+For a reproducible optimized microbenchmark run
+`cargo run --release -p model-kernel-api --example benchmark_taylor -- 5000000`.
+It reports per-operation timings for orders 0, 1, 3, 7, 15, 32 and 64,
+including scalar-factor multiplication, with allocation and setup outside
+the timed loops. Compare against the same fixed-series workload on the
+pre-refactor revision; avoid drawing conclusions from a single noisy run.
+
 ## Executed physical constitutive surfaces
 
 Each successful Taylor evaluation returns the executed, physically active
