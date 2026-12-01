@@ -311,7 +311,7 @@ mod tests {
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance =
-            relative * actual.abs().max(expected.abs()) + 128. * f64::EPSILON * scale + 1e-21;
+            f64::mul_add((128. * f64::EPSILON), scale, relative * actual.abs().max(expected.abs())) + 1e-21;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"
@@ -355,7 +355,7 @@ mod tests {
     #[track_caller]
     fn charge_close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance =
-            relative * actual.abs().max(expected.abs()) + 256. * f64::EPSILON * scale + 1e-31;
+            f64::mul_add((256. * f64::EPSILON), scale, relative * actual.abs().max(expected.abs())) + 1e-31;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}; tolerance {tolerance:.3e}"

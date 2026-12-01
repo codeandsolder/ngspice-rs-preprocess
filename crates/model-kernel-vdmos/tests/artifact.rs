@@ -547,7 +547,7 @@ fn verify_taylor_chain_rule(
                 })?;
                 let rounding_floor = 256. * f64::EPSILON * row_scale;
                 if (actual - sum).abs()
-                    > rounding_floor + 1e-8 * (norm + actual.abs().max(sum.abs()))
+                    > 1e-8f64.mul_add(norm + actual.abs().max(sum.abs()), rounding_floor)
                 {
                     return Err(format!("{quantity} degree={} row={row} actual={actual:e} chain={sum:e} norm={norm:e}", k+1).into());
                 }
@@ -760,7 +760,7 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
             // Differentiate the temperature-adjusted depletion potential.
             let bandgap_slope = -7.02e-4 * T * (T + 2216.) / (T + 1108.).powi(2);
             let expected_clamp = 0.5
-                * (5. / T - 3. * KQ
+                * (3.0f64.mul_add(-KQ, 5. / T)
                     + (bandgap_slope - (1.16 - 7.02e-4 * T * T / (T + 1108.)) / T)
                         * KQ
                         * 1.602_176_634e-19

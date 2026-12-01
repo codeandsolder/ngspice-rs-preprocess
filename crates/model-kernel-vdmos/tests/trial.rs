@@ -108,7 +108,7 @@ fn extreme_trials_are_limited_coherently_across_all_series_aliases()
                     for (coordinate, row) in small.iter_mut().zip(&compiled.descriptor().equations)
                     {
                         if row.name == "gate" || row.name == "gate_prime" {
-                            *coordinate += 0.001 * polarity.sign();
+                            *coordinate = 0.001f64.mul_add(polarity.sign(), *coordinate);
                         }
                         if row.kind == EquationKind::Thermal {
                             *coordinate += 0.01;

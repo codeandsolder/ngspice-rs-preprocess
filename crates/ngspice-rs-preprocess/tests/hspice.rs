@@ -1584,7 +1584,7 @@ M1 mos_node gate 0 0 mmodel L=1u W=2u
     assert_eq!(actual.len(), expected.len());
     for (&a, &e) in actual[0][1..].iter().zip(&expected[0][1..]) {
         ensure!(
-            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
             "{a:e} != {e:e}\n{native}"
         );
     }
@@ -1785,9 +1785,9 @@ fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> 
             let omega = std::f64::consts::TAU * frequency * tau;
             let expected = gain / omega.mul_add(omega, 1.);
             assert!((re - expected).abs() < 1e-8, "{row:?}");
-            assert!((im + expected * omega).abs() < 1e-8, "{row:?}");
-            assert!((gre + 3. * re).abs() < 1e-8, "{row:?}");
-            assert!((gim + 3. * im).abs() < 1e-8, "{row:?}");
+            assert!(expected.mul_add(omega, im).abs() < 1e-8, "{row:?}");
+            assert!(3.0f64.mul_add(re, gre).abs() < 1e-8, "{row:?}");
+            assert!(3.0f64.mul_add(im, gim).abs() < 1e-8, "{row:?}");
         }
     }
     let transient = values(directory.path(), "tran.dat")?;
@@ -1804,7 +1804,7 @@ fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> 
                 let fraction = -(-ramp / tau).exp_m1() * tau / ramp;
                 let expected = gain * (fraction.mul_add(-(-(time - ramp) / tau).exp(), 1.));
                 assert!((voltage - expected).abs() < 2e-4, "{row:?}");
-                assert!((current + 3. * voltage).abs() < 1e-6, "{row:?}");
+                assert!(3.0f64.mul_add(voltage, current).abs() < 1e-6, "{row:?}");
             }
         }
     }
@@ -1954,7 +1954,7 @@ M2 pm g 0 0 pmos L=1u W=2u
             assert_eq!(row.len(), reference.len());
             for (&a, e) in row.iter().zip(reference) {
                 ensure!(
-                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                     "{file}: {a:e} != {e:e}\n{native}"
                 );
             }
@@ -2126,7 +2126,7 @@ X2 r2 c2 l2 0 cell factor=3
             ];
             for (&actual, expected) in row[index..index + 6].iter().zip(expected) {
                 ensure!(
-                    (actual - expected).abs() <= 1e-12 + expected.abs() * 1e-8,
+                    (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-8, 1e-12),
                     "{row:?}\n{native}"
                 );
             }
@@ -2765,7 +2765,7 @@ fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() 
             .zip(expected.into_iter().chain([13.]))
         {
             ensure!(
-                (actual - expected).abs() <= 1e-10 + expected.abs() * 1e-9,
+                (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-9, 1e-10),
                 "{name}: {actual} != {expected}\n{text}"
             );
         }
@@ -2982,7 +2982,7 @@ fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Resu
         assert_eq!(observed[0].len(), expected.len() + 1);
         for (&actual, expected) in observed[0][1..].iter().zip(expected) {
             ensure!(
-                (actual - expected).abs() <= 1e-13 + expected.abs() * 1e-3,
+                (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-3, 1e-13),
                 "{temperature} C: {actual} != {expected}\n{text}"
             );
         }
@@ -3098,7 +3098,7 @@ D2 pd 0 pdiode AREA=2
                     assert_eq!(row.len(), reference.len());
                     for (&a, e) in row.iter().zip(reference) {
                         ensure!(
-                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                             "{format:?} {file}: {a:e} != {e:e}\n{native}"
                         );
                     }
@@ -3236,7 +3236,7 @@ Mb d2 gb 0 bb mb L=2u W=3u
             assert_eq!(row.len(), reference.len());
             for (&a, e) in row.iter().zip(reference) {
                 ensure!(
-                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                     "{file}: {a:e} != {e:e}\n{actual}"
                 );
             }
@@ -3341,7 +3341,7 @@ M2 d2 gb 0 0 ma L=2u W=3u
                     assert_eq!(row.len(), reference.len());
                     for (&a, e) in row.iter().zip(reference) {
                         ensure!(
-                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                             "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
                         );
                     }
@@ -3517,9 +3517,9 @@ M3 d3 g3 0 0 p3 M=3
             assert_eq!(row.len(), reference.len(), "{file}");
             for (&a, e) in row.iter().zip(reference) {
                 let tolerance = if file == "tran.dat" {
-                    2e-8 + e.abs() * 2e-3
+                    f64::mul_add(e.abs(), 2e-3, 2e-8)
                 } else {
-                    1e-11 + e.abs() * 1e-7
+                    f64::mul_add(e.abs(), 1e-7, 1e-11)
                 };
                 ensure!(
                     (a - e).abs() <= tolerance,

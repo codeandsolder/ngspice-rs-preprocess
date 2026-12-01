@@ -947,11 +947,11 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
         let a_time = time + 1e-6;
         let b_time = (time - 1e-6).max(0.);
         let a = (2. * (-1e5 * a_time).exp()).mul_add(
-            (std::f64::consts::TAU * 1e6 * a_time + 30_f64.to_radians()).sin(),
+            (std::f64::consts::TAU * 1e6).mul_add(a_time, 30_f64.to_radians()).sin(),
             1.,
         );
         let b = (2. * (1e5 * b_time).exp()).mul_add(
-            (-std::f64::consts::TAU * 1e6 * b_time + 30_f64.to_radians()).sin(),
+            (-std::f64::consts::TAU * 1e6).mul_add(b_time, 30_f64.to_radians()).sin(),
             1.,
         );
         for (&actual, expected) in row[1..].iter().zip([a, b, 3.]) {
@@ -1497,7 +1497,7 @@ fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sect
         let Forcing::StructuredPwl(program) = bound.forcing else {
             anyhow::bail!("missing bound repeat program");
         };
-        near(program.value_at(count.trunc() * 2. + 1., true)?, gain * 9.)?;
+        near(program.value_at(f64::mul_add(count.trunc(), 2., 1.), true)?, gain * 9.)?;
         near(program.value_at(1., true)?, gain * 3.)?;
     }
     for source in [

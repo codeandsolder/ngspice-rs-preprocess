@@ -822,9 +822,7 @@ mod tests {
                     let mut expected = 0.;
                     for (derivative, input) in result.gradient.iter().zip(germs) {
                         for k in 0..=n {
-                            expected += derivative.coefficient(k)
-                                * (n - k + 1) as f64
-                                * input.coefficient(n - k + 1);
+                            expected = (derivative.coefficient(k) * (n - k + 1) as f64).mul_add(input.coefficient(n - k + 1), expected);
                         }
                     }
                     close(

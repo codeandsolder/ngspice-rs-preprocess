@@ -19,7 +19,7 @@ fn table<const N: usize>(path: &Path) -> Result<Vec<[f64; N]>> {
 
 fn close(actual: f64, expected: f64, relative: f64, absolute: f64) {
     assert!(
-        (actual - expected).abs() <= relative * expected.abs() + absolute,
+        (actual - expected).abs() <= relative.mul_add(expected.abs(), absolute),
         "{actual} != {expected}"
     );
 }
