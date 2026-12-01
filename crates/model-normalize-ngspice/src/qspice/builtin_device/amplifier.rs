@@ -230,18 +230,19 @@ pub struct AmplifierInputLimit {
 
 /// Input capacitance topology recovered from terminal admittance measurements.
 ///
-/// Without a positive bandwidth the capacitances attach directly to the
-/// selected input terminals. Otherwise each selected input drives an ideal
-/// unity-gain buffer followed by a one-ohm series resistor; the capacitance
-/// network attaches to the two internal nodes instead. Each internal node
-/// also has the bandwidth capacitance to the negative supply.
+/// With a positive bandwidth each selected input drives an ideal unity-gain
+/// buffer followed by a one-ohm series resistor; the capacitance network
+/// attaches to the two internal nodes instead. Each internal node also has
+/// the bandwidth capacitance to the negative supply. Without this independent
+/// pole, the capacitances attach to the phase-filter output when present
+/// (see the op-amp settings), or directly to the selected input terminals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmplifierInputNetwork {
     /// Capacitance from each input node to each supply.
     pub rail_capacitance: f64,
     /// Capacitance between the two input nodes.
     pub differential_capacitance: f64,
-    /// Additional internal pole capacitance to VSS, or direct input topology.
+    /// Additional internal FT pole capacitance to VSS, if specified.
     pub buffer_pole_capacitance: Option<f64>,
 }
 
@@ -304,7 +305,10 @@ pub struct RrOpAmpSettings {
     pub miller_capacitance: f64,
     /// Time constant of the additional phase compensation network.
     /// Its transfer is (1+x)/(1+6x+17.5x²+31.25x³), x=s*time.
-    /// None selects the unmodified input stage.
+    /// Its output impedance is (1+6x+12.5x²)/(1+6x+17.5x²+31.25x³)
+    /// ohms. When FT is absent, the input capacitance network loads this
+    /// impedance directly; with FT present, an independent buffered RC
+    /// stage follows the phase filter. None selects the unmodified stage.
     pub phase_time: Option<f64>,
     /// Input capacitance topology, including independently specified FT.
     pub input_network: AmplifierInputNetwork,
