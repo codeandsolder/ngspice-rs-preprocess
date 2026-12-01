@@ -720,7 +720,7 @@ impl<'a, 'd> Binder<'a, 'd> {
                 };
                 range
             }
-            // Generated PSpice continuous switch code models end with a
+            // Generated PSpice switch code models end with a
             // model name, while their typed control ports contain nodes.
             b'A' if language == SourceDialect::Pspice => {
                 spans.last().context("missing switch model")?.clone()
@@ -757,7 +757,10 @@ impl<'a, 'd> Binder<'a, 'd> {
             let matches = if kind == b'A' {
                 matches!(
                     selected.device,
-                    Device::PspiceContinuousVoltageSwitch | Device::PspiceContinuousCurrentSwitch
+                    Device::PspiceContinuousVoltageSwitch
+                        | Device::PspiceContinuousCurrentSwitch
+                        | Device::PspiceThresholdVoltageSwitch
+                        | Device::PspiceThresholdCurrentSwitch
                 )
             } else {
                 selected.letter == char::from(kind)

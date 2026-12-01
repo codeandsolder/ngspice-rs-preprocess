@@ -10,7 +10,7 @@ use super::{
     digital_timing::{TimingModel, TimingPath},
     optional_ports::OptionalPorts,
     scope::{Scopes, charge_card, charge_scope},
-    switch_source::DelayedSwitchDeclaration,
+    switch_source::ThresholdSwitchDeclaration,
 };
 use crate::{
     SourceDialects, lexical,
@@ -379,8 +379,8 @@ impl Capture<'_> {
 pub struct SourceDeclarations {
     /// Digital primitive declarations with lexical model layers.
     pub digital: Vec<DigitalDeclaration>,
-    /// Short-transition switch declarations with nonzero or symbolic delay.
-    pub delayed_switches: Vec<DelayedSwitchDeclaration>,
+    /// Short-transition switch declarations, including zero delay.
+    pub threshold_switches: Vec<ThresholdSwitchDeclaration>,
     /// Node-valued optional subcircuit signatures used by library devices.
     pub optional_ports: Vec<Located<OptionalPorts>>,
 }
@@ -477,13 +477,13 @@ pub(super) fn capture(
         {
             let text = std::str::from_utf8(&statement.text)?;
             if let Some(declaration) =
-                capture.delayed_switch(text, statement.line, statement.last_line)?
+                capture.threshold_switch(text, statement.line, statement.last_line)?
             {
                 ensure!(
                     conditional_depth == 0,
-                    "conditional PSpice delayed switch requires topology binding"
+                    "conditional PSpice threshold switch requires topology binding"
                 );
-                declarations.delayed_switches.push(declaration);
+                declarations.threshold_switches.push(declaration);
             }
         }
     }
@@ -673,9 +673,12 @@ mod tests {
         let dialects = SourceDialects::Uniform(SourceDialect::Pspice);
         let scopes = Scopes::collect(&statements, &origins, dialects, &budget)?;
         let declarations = capture(&statements, &scopes, &origins, dialects)?;
-        let [voltage, current] = declarations.delayed_switches.as_slice() else {
-            anyhow::bail!("expected exactly two delayed switches")
+        let [voltage, current, immediate] = declarations.threshold_switches.as_slice() else {
+            anyhow::bail!("expected exactly three threshold switches")
         };
+        assert!(voltage.requires_delayed_kernel());
+        assert!(current.requires_delayed_kernel());
+        assert!(!immediate.requires_delayed_kernel());
         assert_eq!(voltage.location.scope, ["cell"]);
         assert_eq!(voltage.terminals, ["p", "n"]);
         assert_eq!(

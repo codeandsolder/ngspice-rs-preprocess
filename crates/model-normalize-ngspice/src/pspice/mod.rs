@@ -68,6 +68,7 @@ struct Functions {
     global_nodes: BTreeMap<String, (String, usize)>,
     identifiers: crate::IdentifierAllocator,
     passives: passive::PassiveModels,
+    switches: switch_source::SwitchModels,
     temperature: Option<usize>,
     uses_gmin: Option<usize>,
     temperature_name: String,
@@ -95,6 +96,7 @@ impl Functions {
         }
         let ground = String::from_utf8(identifiers.fresh(b"__ps_gnd")?)?;
         let passives = passive::PassiveModels::collect(&scopes, &mut identifiers)?;
+        let switches = switch_source::SwitchModels::collect(&scopes, &mut identifiers)?;
         let temperature_name = String::from_utf8(identifiers.fresh(b"ps_temperature")?)?;
         let thermal_voltage_name = String::from_utf8(identifiers.fresh(b"ps_thermal_voltage")?)?;
         let gmin_name = String::from_utf8(identifiers.fresh(b"ps_gmin")?)?;
@@ -108,6 +110,7 @@ impl Functions {
             global_nodes: BTreeMap::new(),
             identifiers,
             passives,
+            switches,
             temperature: None,
             uses_gmin: None,
             temperature_name,
@@ -410,28 +413,36 @@ impl SwitchLaw {
     fn lower_model(self, card: &mut ModelCard, control_conductance: f64) -> Result<()> {
         match self {
             Self::ThresholdVoltage | Self::ThresholdCurrent => {
-                let (native, threshold, hysteresis) = if matches!(self, Self::ThresholdVoltage) {
-                    ("SW", "vt", "vh")
-                } else {
-                    ("CSW", "it", "ih")
-                };
-                native.clone_into(&mut card.family);
+                // Short-transition behavior is not the native SW/CSW law:
+                // its rising boundary is inclusive. Preserve candidate TD
+                // and explicitly require zero until its cancellation policy
+                // is qualified. A nonzero value is rejected by native binding.
+                "preprocess_timed_switch".clone_into(&mut card.family);
+                if matches!(self, Self::ThresholdCurrent) {
+                    rename_parameter(card, "it", "vt");
+                    rename_parameter(card, "ih", "vh");
+                }
+                let delay = parameter(card, "td").unwrap_or_else(|| "0".to_owned());
                 card.parameters
                     .retain(|field| !field.name.eq_ignore_ascii_case("td"));
-                for (name, value) in [
-                    (threshold, "0"),
-                    (hysteresis, "0"),
-                    ("ron", "1"),
-                    ("roff", "1e12"),
-                ] {
+                for (name, value) in [("vt", "0"), ("vh", "0"), ("ron", "1"), ("roff", "1e12")] {
                     default_parameter(card, name, value)?;
+                }
+                for (name, value) in [
+                    ("instantaneous", "1"),
+                    ("inclusive_rise", "1"),
+                    ("delay_policy", "0"),
+                    ("td_on", delay.as_str()),
+                    ("td_off", delay.as_str()),
+                ] {
+                    set_parameter(card, name, value)?;
                 }
             }
             Self::ContinuousVoltage | Self::ContinuousCurrent => {
-                let (on, off) = if matches!(self, Self::ContinuousVoltage) {
-                    ("von", "voff")
+                let (on, off, default_on) = if matches!(self, Self::ContinuousVoltage) {
+                    ("von", "voff", "1")
                 } else {
-                    ("ion", "ioff")
+                    ("ion", "ioff", "1m")
                 };
                 // PSpice specifies cubic log-resistance interpolation for
                 // both voltage and current control. Native aswitch is linear
@@ -446,7 +457,7 @@ impl SwitchLaw {
                     rename_parameter(card, from, to);
                 }
                 for (name, value) in [
-                    ("cntl_on", "1"),
+                    ("cntl_on", default_on),
                     ("cntl_off", "0"),
                     ("r_on", "1"),
                     ("r_off", "1e6"),
@@ -464,14 +475,29 @@ impl SwitchLaw {
         Ok(())
     }
 
-    fn lower_instance(
-        self,
-        fields: &[&str],
-        functions: &mut Functions,
-    ) -> Result<Option<SwitchEmission>> {
+    fn lower_instance(self, fields: &[&str], functions: &mut Functions) -> Result<SwitchEmission> {
         let mut prefix = String::new();
         let (model_index, input) = match self {
-            Self::ThresholdVoltage | Self::ThresholdCurrent => return Ok(None),
+            Self::ThresholdVoltage => {
+                ensure!(
+                    fields.len() == 6 && fields[0].starts_with(['s', 'S']),
+                    "invalid PSpice threshold voltage switch instance"
+                );
+                let shunt = functions.allocate(&format!("G__ps_{}", fields[0]))?;
+                writeln!(
+                    prefix,
+                    "{shunt} {} {} {} {} {:e}",
+                    fields[3], fields[4], fields[3], fields[4], functions.options.gmin
+                )?;
+                (5, format!("%vd({} {})", fields[3], fields[4]))
+            }
+            Self::ThresholdCurrent => {
+                ensure!(
+                    fields.len() == 5 && fields[0].starts_with(['w', 'W']),
+                    "invalid PSpice threshold current switch instance"
+                );
+                (4, format!("%vnam({})", fields[3]))
+            }
             Self::ContinuousVoltage => {
                 ensure!(
                     fields.len() == 6 && fields[0].starts_with(['s', 'S']),
@@ -499,10 +525,10 @@ impl SwitchLaw {
             "{name} {input} %gd({} {}) {}",
             fields[1], fields[2], fields[model_index]
         )?;
-        Ok(Some(SwitchEmission {
+        Ok(SwitchEmission {
             text: prefix,
             linked: name,
-        }))
+        })
     }
 }
 
@@ -520,7 +546,7 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
         b'w' => 4,
         _ => return Ok(text.to_owned()),
     };
-    let (positions, _) = crate::model_card::positional_prefix(text);
+    let (positions, tail) = crate::model_card::positional_prefix(text);
     let fields: Vec<_> = positions.iter().map(|(word, _)| *word).collect();
     let Some(name) = fields.get(index) else {
         return Ok(text.to_owned());
@@ -534,38 +560,14 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
     if !functions.scopes.is_pspice_model(model_line) {
         return Ok(text.to_owned());
     }
-    let model = functions.scopes.model(model_line)?;
-    let Some(law) = SwitchLaw::from_static_model(&model)? else {
+    let Some(law) = functions.switches.law(model_line) else {
         return Ok(text.to_owned());
     };
-    if matches!(law, SwitchLaw::ThresholdVoltage) {
-        let [declared, _, _, positive, negative, _, ..] = fields.as_slice() else {
-            bail!("invalid threshold voltage switch instance");
-        };
-        // Native SW has no control-port loading. Add the documented
-        // numerical shunt as a noiseless linear conductance; leave the
-        // original switch identity and state flags intact.
-        let shunt = functions.allocate(&format!("G__ps_{declared}"))?;
-        return Ok(format!(
-            "{shunt} {positive} {negative} {positive} {negative} {:e}\n{text}",
-            functions.options.gmin
-        ));
-    }
-    // Do not drop source instance assignments while changing its designator.
-    if matches!(
-        law,
-        SwitchLaw::ContinuousCurrent | SwitchLaw::ContinuousVoltage
-    ) {
-        ensure!(
-            lexical::tokens(text.as_bytes())?
-                .iter()
-                .all(|span| &text[span.clone()] != "="),
-            "continuous PSpice switch instance assignments are unsupported"
-        );
-    }
-    let Some(rewritten) = law.lower_instance(&fields, functions)? else {
-        return Ok(text.to_owned());
-    };
+    ensure!(
+        tail.trim().is_empty(),
+        "unsupported PSpice switch instance assignment"
+    );
+    let rewritten = law.lower_instance(&fields, functions)?;
     scope::charge_scope(
         functions.scopes.path(functions.scope),
         functions.scopes.budget(),
@@ -584,7 +586,11 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
 }
 
 fn model(line: usize, functions: &mut Functions) -> Result<String> {
-    let mut card = functions.scopes.model(line)?;
+    let switch = functions.switches.law(line);
+    let mut card = match functions.switches.card(line, functions.scopes.budget())? {
+        Some(card) => card,
+        None => functions.scopes.model(line)?,
+    };
     if let Some(timing) = digital_timing::TimingModel::from_card(&card)? {
         if functions.transfers.is_some() {
             return Ok(format!("* deferred PSpice timing model {}", timing.name));
@@ -660,7 +666,7 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
         set_parameter(&mut card, "level", "1")?;
         set_parameter(&mut card, "subs", "-1")?;
     }
-    if let Some(switch) = SwitchLaw::from_static_model(&card)? {
+    if let Some(switch) = switch {
         switch.lower_model(&mut card, functions.options.gmin)?;
         selected = Some((switch.physical_kind(), 0));
     }
@@ -672,6 +678,10 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
         functions.record_model(line, kind, source_level)?;
     }
     let mut output = String::new();
+    for alias in functions.switches.take_aliases(line) {
+        let value = functions.expression(temperature::expression(&alias.expression), false)?;
+        writeln!(output, ".param {}={{{value}}}", alias.name)?;
+    }
     if let Some((name, value)) = multiplier {
         let value = functions.expression(temperature::expression(&value), false)?;
         writeln!(output, ".param {name}={{{value}}}")?;
@@ -906,13 +916,6 @@ fn require_supported_declarations(
     declarations: &digital_source::SourceDeclarations,
     defer_transfers: bool,
 ) -> Result<()> {
-    if let Some(declaration) = declarations.delayed_switches.first() {
-        bail!(
-            "PSpice nonzero threshold-switch delay requires a timed switch kernel: {} at {:?}",
-            declaration.name,
-            declaration.location
-        );
-    }
     if !defer_transfers && let Some(declaration) = declarations.digital.first() {
         bail!(
             "PSpice digital primitive {} at {:?} requires occurrence-bound native digital execution",

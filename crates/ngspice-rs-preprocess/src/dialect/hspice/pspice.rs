@@ -46,6 +46,14 @@ pub(super) fn project(
         return Ok(input);
     }
     let projected = pspice::project_rows(&input.bytes, RootKind::Deck, &dialects, budget)?;
+    ensure!(
+        input.state.model_target == crate::ModelTarget::PreparedSolverV1
+            || projected
+                .pspice_models
+                .values()
+                .all(|model| !model.kind.requires_prepared_solver()),
+        "PSpice short-transition switches require the prepared solver target"
+    );
     project_identities(
         projected.renamed,
         &input.origins,

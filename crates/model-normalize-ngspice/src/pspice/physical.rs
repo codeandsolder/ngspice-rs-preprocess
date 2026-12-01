@@ -41,6 +41,15 @@ impl PhysicalKind {
         }
     }
 
+    /// Whether the selected physical law is available only in the prepared solver.
+    #[must_use = "the target must support the selected physical law"]
+    pub const fn requires_prepared_solver(self) -> bool {
+        matches!(
+            self,
+            Self::ThresholdVoltageSwitch | Self::ThresholdCurrentSwitch
+        )
+    }
+
     /// Whether the physical model uses a nominal temperature coordinate.
     #[must_use = "nominal temperature belongs to the selected physical law"]
     pub const fn has_nominal_temperature(self) -> bool {
