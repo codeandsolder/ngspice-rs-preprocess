@@ -5,7 +5,8 @@ use model_compact_intrinsic::Jet;
 use model_kernel_api::{
     Error, Point, Result,
     ac::AcPoint,
-    residual::Incidence,
+    derivative::SmallSlots,
+    residual::{Incidence, Layout},
     taylor::{TaylorPoint, arithmetic::Scalar},
 };
 
@@ -56,8 +57,34 @@ impl Frequency {
     }
 }
 
+const MAX_WIDTH: usize = 12;
+type Slots = SmallSlots<MAX_WIDTH>;
+
+#[derive(Debug)]
+pub(super) struct DerivativeSlots {
+    current: Slots,
+    charge: Slots,
+    ac: Slots,
+}
+
+impl DerivativeSlots {
+    pub(super) fn bind(layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            current: Slots::bind(layout.conductance())?,
+            charge: Slots::bind(layout.capacitance())?,
+            ac: Slots::bind(
+                layout
+                    .admittance()
+                    .ok_or(Error::Schema("BSIM4 AC pattern"))?,
+            )?,
+        })
+    }
+}
+
 pub(super) struct Stamp<'a> {
     width: usize,
+    current_slots: &'a Slots,
+    charge_slots: &'a Slots,
     order: usize,
     factor: f64,
     multiplier: f64,
@@ -72,10 +99,15 @@ pub(super) struct Stamp<'a> {
 }
 
 impl<'a> Stamp<'a> {
-    pub(super) fn scalar(out: &'a mut Point<'_>, width: usize, sign: f64, multiplier: f64) -> Self {
+    pub(super) fn scalar(
+        out: &'a mut Point<'_>,
+        slots: &'a DerivativeSlots,
+        sign: f64,
+        multiplier: f64,
+    ) -> Self {
         out.residual.electrical();
         Self::new(
-            width,
+            slots,
             0,
             sign,
             multiplier,
@@ -89,13 +121,13 @@ impl<'a> Stamp<'a> {
 
     pub(super) fn taylor(
         out: &'a mut TaylorPoint<'_>,
-        width: usize,
+        slots: &'a DerivativeSlots,
         order: usize,
         sign: f64,
         multiplier: f64,
     ) -> Self {
         Self::new(
-            width,
+            slots,
             order,
             sign,
             multiplier,
@@ -107,11 +139,18 @@ impl<'a> Stamp<'a> {
         )
     }
 
-    pub(super) fn ac(out: &'a mut AcPoint<'_>, width: usize, omega: f64, multiplier: f64) -> Self {
+    pub(super) fn ac(
+        out: &'a mut AcPoint<'_>,
+        slots: &'a DerivativeSlots,
+        omega: f64,
+        multiplier: f64,
+    ) -> Self {
         out.real.fill(0.);
         out.imaginary.fill(0.);
         Self {
-            width,
+            width: slots.ac.width(),
+            current_slots: &slots.ac,
+            charge_slots: &slots.ac,
             order: 0,
             factor: multiplier,
             multiplier,
@@ -140,8 +179,9 @@ impl<'a> Stamp<'a> {
         }
     }
 
-    pub(super) const fn tie_ac_deficit(&mut self, row: usize) {
-        self.conductance[row * self.width + row] = self.multiplier;
+    pub(super) fn tie_ac_deficit(&mut self, row: usize) -> Result<()> {
+        self.conductance[self.current_slots.index(row, row)?] = self.multiplier;
+        Ok(())
     }
 
     #[expect(
@@ -149,7 +189,7 @@ impl<'a> Stamp<'a> {
         reason = "borrow all four caller-owned coefficient arrays without allocation"
     )]
     fn new(
-        width: usize,
+        slots: &'a DerivativeSlots,
         order: usize,
         sign: f64,
         multiplier: f64,
@@ -164,7 +204,9 @@ impl<'a> Stamp<'a> {
         conductance.fill(0.);
         capacitance.fill(0.);
         Self {
-            width,
+            width: slots.current.width(),
+            current_slots: &slots.current,
+            charge_slots: &slots.charge,
             order,
             factor: sign * multiplier,
             multiplier,
@@ -235,15 +277,51 @@ impl<'a> Stamp<'a> {
         Ok(())
     }
 
+    fn add(
+        slots: &Slots,
+        matrix: &mut [f64],
+        degree: usize,
+        row: usize,
+        column: usize,
+        value: f64,
+    ) -> Result<()> {
+        if let Some(slot) = slots.slot(row, column) {
+            matrix[degree * slots.slots() + slot] += value;
+        } else if value != 0. {
+            return Err(Error::Schema("undeclared BSIM4 physical derivative"));
+        }
+        Ok(())
+    }
+
+    fn scatter(
+        slots: &Slots,
+        matrix: &mut [f64],
+        degree: usize,
+        incidence: Incidence,
+        axis: Axis,
+        value: f64,
+    ) -> Result<()> {
+        for (row, sign) in Self::rows(incidence) {
+            if let Some(row) = row {
+                let contribution = sign * value;
+                Self::add(slots, matrix, degree, row, axis.0, contribution)?;
+                if let Some(column) = axis.1 {
+                    Self::add(slots, matrix, degree, row, column, -contribution)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn partial<S: Scalar>(
         &mut self,
         kind: Kind,
         incidence: Incidence,
         axis: Axis,
         derivative: S,
-    ) {
+    ) -> Result<()> {
         if matches!(incidence, Incidence::Branch { positive, negative } if positive == negative) {
-            return;
+            return Ok(());
         }
         if let Some(frequency) = self.frequency {
             let weight = if kind == Kind::Current {
@@ -252,43 +330,35 @@ impl<'a> Stamp<'a> {
                 frequency.charge
             };
             let physical = derivative.value() * self.multiplier;
-            for (matrix, weight) in [
-                (&mut self.conductance, weight[0]),
-                (&mut self.capacitance, weight[1]),
-            ] {
-                for (row, sign) in Self::rows(incidence) {
-                    if let Some(row) = row {
-                        let offset = row * self.width;
-                        let contribution = sign * physical * weight;
-                        matrix[offset + axis.0] += contribution;
-                        if let Some(column) = axis.1 {
-                            matrix[offset + column] -= contribution;
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        let matrix = if kind == Kind::Current {
-            &mut self.conductance
+            Self::scatter(
+                self.current_slots,
+                self.conductance,
+                0,
+                incidence,
+                axis,
+                physical * weight[0],
+            )?;
+            Self::scatter(
+                self.charge_slots,
+                self.capacitance,
+                0,
+                incidence,
+                axis,
+                physical * weight[1],
+            )?;
         } else {
-            &mut self.capacitance
-        };
-        let series = derivative.into_series();
-        let square = self.width * self.width;
-        for degree in 0..=self.order {
-            let physical = series.coefficient(degree) * self.multiplier;
-            for (row, sign) in Self::rows(incidence) {
-                if let Some(row) = row {
-                    let offset = degree * square + row * self.width;
-                    let contribution = sign * physical;
-                    matrix[offset + axis.0] += contribution;
-                    if let Some(column) = axis.1 {
-                        matrix[offset + column] -= contribution;
-                    }
-                }
+            let (slots, matrix) = if kind == Kind::Current {
+                (self.current_slots, &mut self.conductance)
+            } else {
+                (self.charge_slots, &mut self.capacitance)
+            };
+            let series = derivative.into_series();
+            for degree in 0..=self.order {
+                let physical = series.coefficient(degree) * self.multiplier;
+                Self::scatter(slots, matrix, degree, incidence, axis, physical)?;
             }
         }
+        Ok(())
     }
 
     pub(super) fn jet<S: Scalar, const N: usize>(
@@ -300,7 +370,7 @@ impl<'a> Stamp<'a> {
     ) -> Result<()> {
         self.value(kind, incidence, jet.value)?;
         for (axis, derivative) in axes.into_iter().zip(jet.gradient) {
-            self.partial(kind, incidence, axis, derivative);
+            self.partial(kind, incidence, axis, derivative)?;
         }
         Ok(())
     }
@@ -315,7 +385,7 @@ impl<'a> Stamp<'a> {
     ) -> Result<()> {
         let incidence = Incidence::branch(a, b);
         self.value(kind, incidence, value)?;
-        self.partial(kind, incidence, (a, Some(b)), slope);
+        self.partial(kind, incidence, (a, Some(b)), slope)?;
         Ok(())
     }
 }

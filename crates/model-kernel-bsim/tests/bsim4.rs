@@ -11,6 +11,7 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{
     Artifact, PointBuffer, Prepared, TemperatureContext,
+    derivative::Pattern,
     taylor::{TaylorBuffer, TaylorInput},
 };
 use model_kernel_bsim::bsim4::{Bsim4Group, Bsim4Kernel, Compiled};
@@ -138,6 +139,18 @@ impl Case {
     }
 }
 
+// Dense expansion is test-only: compare every physical coordinate, including
+// the declared structural zeros, with independently differentiated values.
+fn dense(pattern: &Pattern, packed: &[f64]) -> Vec<f64> {
+    assert_eq!(packed.len(), pattern.slots());
+    let width = pattern.width();
+    let mut result = vec![0.; width * width];
+    for ((row, column), &value) in pattern.coordinates().zip(packed) {
+        result[row * width + column] = value;
+    }
+    result
+}
+
 struct Sample {
     f: Vec<f64>,
     q: Vec<f64>,
@@ -152,11 +165,12 @@ fn sample(
     let mut buffer = PointBuffer::new(artifact.descriptor())?;
     let out = &mut buffer.point();
     artifact.evaluate(prepared, coordinates, out)?;
+    let residual = &artifact.descriptor().residual;
     Ok(Sample {
         f: out.current.to_vec(),
         q: out.charge.to_vec(),
-        g: out.conductance.to_vec(),
-        c: out.capacitance.to_vec(),
+        g: dense(residual.conductance(), out.conductance),
+        c: dense(residual.capacitance(), out.capacitance),
     })
 }
 
@@ -202,7 +216,7 @@ fn check(case: Case) -> TestResult {
     let mut coefficients = x.clone();
     coefficients.extend(&direction);
     coefficients.resize(3 * n, 0.);
-    let mut buffer = TaylorBuffer::new(n, 2)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), 2)?;
     let out = &mut buffer.point();
     artifact
         .evaluate_taylor(
@@ -230,10 +244,13 @@ fn check(case: Case) -> TestResult {
         close("F chain", out.current[n + row], df, 1e-9, 1e-20);
         close("Q chain", out.charge[n + row], dq, 1e-9, 1e-25);
     }
-    for (a, b) in out.conductance[..n * n].iter().zip(&point.g) {
+    let residual = &artifact.descriptor().residual;
+    let g = residual.conductance();
+    let c = residual.capacitance();
+    for (a, b) in dense(g, &out.conductance[..g.slots()]).iter().zip(&point.g) {
         close("G0", *a, *b, 1e-10, 1e-18);
     }
-    for (a, b) in out.capacitance[..n * n].iter().zip(&point.c) {
+    for (a, b) in dense(c, &out.capacitance[..c.slots()]).iter().zip(&point.c) {
         close("C0", *a, *b, 1e-10, 1e-28);
     }
     let values = artifact
@@ -284,9 +301,13 @@ fn complex_point(
     x: &[f64],
     omega: f64,
 ) -> TestResult<[Vec<f64>; 2]> {
-    let n = x.len();
-    let mut real = vec![0.; n * n];
-    let mut imaginary = vec![0.; n * n];
+    let pattern = artifact
+        .descriptor()
+        .residual
+        .admittance()
+        .ok_or("AC pattern")?;
+    let mut real = vec![0.; pattern.slots()];
+    let mut imaginary = vec![0.; pattern.slots()];
     artifact.evaluate_ac(
         prepared,
         x,
@@ -296,7 +317,7 @@ fn complex_point(
             imaginary: &mut imaginary,
         },
     )?;
-    Ok([real, imaginary])
+    Ok([dense(pattern, &real), dense(pattern, &imaginary)])
 }
 
 #[test]
@@ -370,6 +391,68 @@ fn ac_transient_state_is_isolated_and_qs_admittance_is_exact() -> TestResult {
                             1e-20,
                         );
                     }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn derivative_support_follows_physical_topology_and_analysis() -> TestResult {
+    for gate in 0..=3 {
+        for body in 0..=2 {
+            for nqs in [false, true] {
+                for series in 0..=1 {
+                    let case = Case {
+                        revision: Bsim4Revision::V470,
+                        sign: 1.,
+                        gate,
+                        body,
+                        series,
+                        nqs,
+                        ac_nqs: nqs,
+                        thermal: 0,
+                        reverse: false,
+                    };
+                    let (artifact, prepared) = case.compile()?;
+                    let layout = artifact.metadata(&prepared)?.layout;
+                    let residual = &artifact.descriptor().residual;
+                    let g = residual.conductance();
+                    let c = residual.capacitance();
+                    let y = residual.admittance().ok_or("AC pattern")?;
+                    let width = layout.width;
+                    for pattern in [g, c, y] {
+                        assert_eq!(pattern.width(), width);
+                    }
+                    if series == 1 {
+                        // The external resistor nodes carry no storage.
+                        assert!(
+                            c.coordinates()
+                                .all(|(r, z)| ![0, 2].contains(&r) && ![0, 2].contains(&z))
+                        );
+                    }
+                    if body != 0 {
+                        // The external bulk has only local body resistor
+                        // branches, never gate or intrinsic storage controls.
+                        assert!(g.slot(3, layout.intrinsic[1]).is_none());
+                        assert!(c.coordinates().all(|(r, z)| r != 3 && z != 3));
+                    }
+                    if let Some(row) = layout.deficit {
+                        assert!(g.slot(row, row).is_some());
+                        assert!(c.slot(row, row).is_some());
+                        assert!(y.slot(row, row).is_some());
+                        assert!(
+                            y.coordinates()
+                                .all(|(r, z)| (r != row && z != row) || (r == row && z == row))
+                        );
+                    }
+                    if width > 4 {
+                        assert!(g.slots() + c.slots() < 2 * width * width);
+                    }
+                    let x = case.coordinates(&artifact);
+                    sample(&artifact, &prepared, &x)?;
+                    complex_point(&artifact, &prepared, &x, 1e9)?;
                 }
             }
         }
@@ -790,7 +873,7 @@ fn full_order_taylor_local_coordinate_tiles() -> TestResult {
             let mut coefficients = x.clone();
             coefficients.extend(&direction);
             coefficients.resize(width * (order + 1), 0.);
-            let mut buffer = TaylorBuffer::new(width, order)?;
+            let mut buffer = TaylorBuffer::new(artifact.descriptor(), order)?;
             let out = &mut buffer.point();
             artifact
                 .evaluate_taylor(
