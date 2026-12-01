@@ -12,6 +12,13 @@ i nrd 0
 i nrs 1
 i corbnet 0
 i dtemp -5
+m tnom 15
+m js0 2e-5
+m js0sw 2e-11
+i ad 4e-12
+i as 6e-12
+i pd 8e-6
+i ps 11e-6
 --
 gate_length_m 9.9999999999999995e-07
 gate_width_per_finger_m 2.5000000000000002e-06
@@ -64,8 +71,8 @@ bin:nsubcsti2 0
 bin:nsubcsti3 1
 bin:cgso 0
 bin:cgdo 0
-bin:js0 4.9999999999999998e-07
-bin:js0sw 0
+bin:js0 2.0000000000000002e-05
+bin:js0sw 1.9999999999999999e-11
 bin:nj 1
 bin:cisbk 0
 bin:clm1 0.69999999999999996
@@ -106,3 +113,23 @@ gbpb 0
 gbps 0
 gbsb 0
 gbpd 0
+nominal_kelvin 288.14999999999998
+thermal_voltage_v 0.024571623346842743
+nominal_thermal_voltage_v 0.024830135954384488
+nominal_bandgap_ev 1.1441914202500001
+bandgap_ev 1.1446341602500001
+sqrt_bandgap 1.0698757686058695
+gate_tunneling_sqrt 1.0696688367200384
+gate_tunneling_power 1.2239059054838661
+intrinsic_carrier_density_m3 7962119171570482
+saturation_velocity_m_s 56675.401102313583
+drain_saturation_a 1.4215009627068688e-16
+source_saturation_a 2.0137930305013977e-16
+drain_secondary_saturation_a 1.4515688977119547e-16
+source_secondary_saturation_a 2.0563892717586023e-16
+drain_forward_knee_v 0.71380899051239677
+source_forward_knee_v 0.70525052961165668
+drain_forward_knee_exp 4133458638759.0625
+source_forward_knee_exp 2917735509712.5762
+junction_inverse_thermal_voltage 40.697351814506469
+junction_temperature_factor 1
