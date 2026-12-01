@@ -102,13 +102,19 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     let q_round =
                         16. * f64::EPSILON * (pos.charge[row].abs() + neg.charge[row].abs()) / step;
                     close(
-                        center.conductance[row * width + column],
+                        descriptor
+                            .residual
+                            .conductance()
+                            .value(center.conductance, row, column)?,
                         numeric_f,
                         f_round + 1e-9,
                         2e-5,
                     );
                     close(
-                        center.capacitance[row * width + column],
+                        descriptor
+                            .residual
+                            .capacitance()
+                            .value(center.capacitance, row, column)?,
                         numeric_q,
                         q_round + 1e-16,
                         2e-5,
@@ -488,13 +494,13 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         (
                             &*series_point.conductance,
                             &*scalar_point.conductance,
-                            width * width,
+                            compiled.descriptor().residual.conductance().slots(),
                             1e-11,
                         ),
                         (
                             &*series_point.capacitance,
                             &*scalar_point.capacitance,
-                            width * width,
+                            compiled.descriptor().residual.capacitance().slots(),
                             1e-21,
                         ),
                     ] {
@@ -503,7 +509,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         }
                     }
                 }
-                verify_taylor_chain_rule(width, ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
+                verify_taylor_chain_rule(compiled.descriptor(), ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
             }
         }
     }
@@ -511,15 +517,27 @@ fn physical_taylor_reconstructs_electrothermal_laws()
 }
 
 fn verify_taylor_chain_rule(
-    width: usize,
+    descriptor: &model_kernel_api::Descriptor,
     order: usize,
     coefficients: &[f64],
     series_point: &model_kernel_api::taylor::TaylorPoint<'_>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    for (quantity, values, jac) in [
-        ("F", &*series_point.current, &*series_point.conductance),
-        ("Q", &*series_point.charge, &*series_point.capacitance),
+    let width = descriptor.equations.len();
+    for (quantity, values, jac, pattern) in [
+        (
+            "F",
+            &*series_point.current,
+            &*series_point.conductance,
+            descriptor.residual.conductance(),
+        ),
+        (
+            "Q",
+            &*series_point.charge,
+            &*series_point.capacitance,
+            descriptor.residual.capacitance(),
+        ),
     ] {
+        let slots = pattern.slots();
         for k in 0..order {
             let degree = f64::from(u32::try_from(k + 1)?);
             for row in 0..width {
@@ -528,7 +546,7 @@ fn verify_taylor_chain_rule(
                 for j in 0..=k {
                     let weight = f64::from(u32::try_from(k + 1 - j)?);
                     for col in 0..width {
-                        let term = jac[j * width * width + row * width + col]
+                        let term = pattern.value(&jac[j * slots..(j + 1) * slots], row, col)?
                             * coefficients[(k + 1 - j) * width + col]
                             * weight;
                         sum += term;
@@ -598,7 +616,14 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
             let expected =
                 scale * gate.a.powi(5) * if direction > 0. { 2. / 15. } else { -1. / 5. };
             // Gate-row, drain-column entry equals minus Cgd.
-            close(p.capacitance[5 * 9 + 3], -expected, 1e-22, 1e-12);
+            let pattern = a.descriptor().residual.capacitance();
+            let slots = pattern.slots();
+            close(
+                pattern.value(&p.capacitance[5 * slots..6 * slots], 1, 0)?,
+                -expected,
+                1e-22,
+                1e-12,
+            );
             close(
                 p.charge[6 * 3 + 1],
                 sign * expected * direction / 6.,
@@ -871,6 +896,104 @@ fn sub_ulp_thermal_coordinates_preserve_heat_and_storage()
         close(scalar.charge[j], x[j] * m.thermal.cthj * 2., 0., 1e-14);
         assert_eq!(scalar.current, vector.current);
         assert_eq!(scalar.charge, vector.charge);
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_support_covers_every_series_alias_and_dynamic_topology()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
+    for polarity in [Polarity::N, Polarity::P] {
+        for thermal in [false, true] {
+            for recovery in [false, true] {
+                for series in 0_u8..16 {
+                    for quasi in [false, true] {
+                        if quasi && series & 1 == 0 {
+                            continue;
+                        }
+                        let mut parameters = model(polarity);
+                        if series & 1 == 0 {
+                            parameters.series.rd = 0.;
+                        }
+                        if series & 2 == 0 {
+                            parameters.series.rg = 0.;
+                        }
+                        if series & 4 == 0 {
+                            parameters.series.rs = 0.;
+                        }
+                        if series & 8 == 0 {
+                            parameters.series.rb = 0.;
+                        }
+                        if !quasi {
+                            parameters.series.quasi_saturation = None;
+                        }
+                        if !recovery {
+                            parameters.diode.vp = 0.;
+                        }
+                        parameters.series.trg1 = 0.001;
+                        parameters.series.trs1 = 0.002;
+                        parameters.diode.trb1 = 0.003;
+                        let compiled =
+                            artifact(Arc::new(parameters.prepare()?), thermal, [11; 16])?;
+                        let prepared = compiled.prepare(&[2.], Temp::uniform(310.))?;
+                        let descriptor = compiled.descriptor();
+                        let g = descriptor.residual.conductance();
+                        let c = descriptor.residual.capacitance();
+                        let width = descriptor.equations.len();
+                        assert!(g.slots() <= width * width);
+                        assert!(c.slots() <= width * width);
+                        let mut scalar = PointBuffer::new(descriptor)?;
+                        let mut taylor = TaylorBuffer::new(descriptor, 2)?;
+                        let sign = polarity.sign();
+                        for drain in [2., -0.5] {
+                            let mut germ = vec![0.; width * 3];
+                            for (i, eq) in descriptor.equations.iter().enumerate() {
+                                let (value, slope) = match eq.name.as_str() {
+                                    "drain" => (drain * sign, 0.025 * sign),
+                                    "gate" => (5.1 * sign, 0.03 * sign),
+                                    "source" => (0., -0.01),
+                                    "drain_prime" => ((drain - 0.1) * sign, 0.017 * sign),
+                                    "gate_prime" => (5. * sign, 0.025 * sign),
+                                    "source_prime" => (0.1 * sign, 0.003),
+                                    "body_prime" => (0.02 * sign, 0.007),
+                                    "junction" => (30., 0.7),
+                                    "case" => (10., 0.3),
+                                    "recovery" => (1e-8, 2e-10),
+                                    name => {
+                                        return Err(format!("unexpected coordinate {name}").into());
+                                    }
+                                };
+                                germ[i] = value;
+                                germ[width + i] = slope;
+                            }
+                            compiled.evaluate(&prepared, &germ[..width], &mut scalar.point())?;
+                            compiled.evaluate_taylor(
+                                &prepared,
+                                TaylorInput {
+                                    order: 2,
+                                    coefficients: &germ,
+                                },
+                                &mut taylor.point(),
+                            )?;
+                            let point = scalar.point();
+                            let coeff = taylor.point();
+                            for (actual, expected) in [
+                                (&coeff.current[..width], &*point.current),
+                                (&coeff.charge[..width], &*point.charge),
+                                (&coeff.conductance[..g.slots()], &*point.conductance),
+                                (&coeff.capacitance[..c.slots()], &*point.capacitance),
+                            ] {
+                                for (&lhs, &rhs) in actual.iter().zip(expected) {
+                                    close(lhs, rhs, 1e-24, 1e-12);
+                                }
+                            }
+                            verify_taylor_chain_rule(descriptor, 2, &germ, &coeff)?;
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
