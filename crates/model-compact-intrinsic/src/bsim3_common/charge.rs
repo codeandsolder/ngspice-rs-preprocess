@@ -1,19 +1,22 @@
 //! Shared Berkeley bulk BSIM3 charge partition and overlap equations.
 use crate::differential::Jet;
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 use std::cmp::Ordering;
 
 const DELTA_1: f64 = 0.02;
 const DELTA_4: f64 = 0.02;
 
 /// Rationalized square-root depletion potential, retaining small increments.
-pub fn depletion<S: Scalar>(arg: Jet<S>, k1: f64) -> Jet<S> {
-    let half = 0.5 * k1;
-    let root = (arg + half * half).sqrt();
-    if half >= 0. {
-        arg / (root + half) * k1
+pub fn depletion<S: Scalar + Lift<P>, P: Scalar>(arg: Jet<S>, k1: P) -> Jet<S> {
+    let half = k1.scale(0.5);
+    let root = (arg + Jet::constant_value(S::lift(half * half))).sqrt();
+    if half.compare(0.) != Some(Ordering::Less) {
+        arg / (root + Jet::constant_value(S::lift(half))) * Jet::constant_value(S::lift(k1))
     } else {
-        (root - half) * k1
+        (root - Jet::constant_value(S::lift(half))) * Jet::constant_value(S::lift(k1))
     }
 }
 
@@ -75,26 +78,32 @@ pub fn saturated<S: Scalar>(overdrive: Jet<S>, saturation: Jet<S>, xpart: f64) -
     [gate, bulk, source, overdrive * (-2. / 3.)]
 }
 
-pub fn abrupt_overlap<S: Scalar>(
+pub fn abrupt_overlap<S: Scalar + Lift<P>, P: Scalar>(
     v: S,
-    base: f64,
-    extra: f64,
-    kappa: f64,
+    base: P,
+    extra: P,
+    kappa: P,
     site: u16,
     guards: &mut GuardRecorder<'_>,
 ) -> (S, S) {
-    if guards.select(site, GuardPredicate::Less, v, S::constant(0.), extra != 0.) {
-        let root = (S::constant(1.) - v.scale(4.) / S::constant(kappa)).sqrt();
+    if guards.select(
+        site,
+        GuardPredicate::Less,
+        v,
+        S::constant(0.),
+        !extra.is_zero(),
+    ) {
+        let root = (S::constant(1.) - v.scale(4.) / S::lift(kappa)).sqrt();
         (
-            S::constant(base) + S::constant(extra) / root,
-            (S::constant(base) + S::constant(2. * extra) / root.offset(1.)) * v,
+            S::lift(base) + S::lift(extra) / root,
+            (S::lift(base) + S::lift(extra.scale(2.)) / root.offset(1.)) * v,
         )
     } else {
-        (S::constant(base + extra), v.scale(base + extra))
+        (S::lift(base + extra), v.scale_by(base + extra))
     }
 }
 
-pub fn overlap_cv<S: Scalar>(v: S, base: f64, extra: f64, kappa: f64) -> (S, S) {
+pub fn overlap_cv<S: Scalar + Lift<P>, P: Scalar>(v: S, base: P, extra: P, kappa: P) -> (S, S) {
     let offset = v.offset(DELTA_1);
     let root = offset.mul_add(offset, S::constant(4.0 * DELTA_1)).sqrt();
     let negative_half = if offset.compare(0.) == Some(Ordering::Greater) {
@@ -102,14 +111,14 @@ pub fn overlap_cv<S: Scalar>(v: S, base: f64, extra: f64, kappa: f64) -> (S, S) 
     } else {
         (offset - root).scale(0.5)
     };
-    let ratio = negative_half.scale(-4.) / S::constant(kappa);
+    let ratio = negative_half.scale(-4.) / S::lift(kappa);
     let secondary = ratio.offset(1.).sqrt();
     let secondary_offset = ratio / secondary.offset(1.);
     let correction = secondary_offset / secondary * (-negative_half / root);
-    let capacitance = S::constant(extra).mul_add(-correction, S::constant(base + extra));
-    let charge = S::constant(extra).mul_add(
+    let capacitance = S::lift(extra).mul_add(-correction, S::lift(base + extra));
+    let charge = S::lift(extra).mul_add(
         -negative_half * (secondary_offset / secondary.offset(1.)),
-        v.scale(base + extra),
+        v.scale_by(base + extra),
     );
     (capacitance, charge)
 }

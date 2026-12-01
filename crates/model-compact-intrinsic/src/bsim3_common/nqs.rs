@@ -1,6 +1,6 @@
 //! Shared conservative BSIM3 charge relaxation and exact AC elimination.
 use super::terminal::{TerminalPoint, TerminalStorage};
-use model_kernel_api::taylor::arithmetic::Scalar;
+use model_kernel_api::taylor::arithmetic::{Lift, Scalar};
 
 /// Charge (C) per unit of the signed internal deficit coordinate. This
 /// explicit numerical coordinate scale is not a terminal voltage or charge.
@@ -33,17 +33,17 @@ pub struct Relaxation<S = f64> {
     pub partition_gradient: [[S; 4]; 4],
 }
 
-pub fn augmented<S: Scalar>(
+pub fn augmented<S: Scalar + Lift<P>, P: Scalar>(
     terminal: &TerminalPoint<S>,
     extrinsic: &TerminalStorage<S>,
     r: Relaxation<S>,
     deficit: S,
-    m: f64,
+    m: P,
 ) -> NqsPoint<S> {
     let z = deficit.scale(NQS_STATE_SCALE);
-    let relaxation_current = (r.rate * z).scale(m);
-    let derivative = r.rate.scale(m * NQS_STATE_SCALE);
-    let relaxation_gradient = r.rate_gradient.map(|v| (z * v).scale(m));
+    let relaxation_current = (r.rate * z).scale_by(m);
+    let derivative = r.rate.scale_by(m.scale(NQS_STATE_SCALE));
+    let relaxation_gradient = r.rate_gradient.map(|v| (z * v).scale_by(m));
     let mut result = NqsPoint {
         current: [S::constant(0.); 5],
         charge: [S::constant(0.); 5],
@@ -63,11 +63,11 @@ pub fn augmented<S: Scalar>(
         }
     }
     result.current[4] = relaxation_current;
-    result.charge[4] = (z - r.equilibrium).scale(m);
+    result.charge[4] = (z - r.equilibrium).scale_by(m);
     result.conductance[4][..4].copy_from_slice(&relaxation_gradient);
     result.conductance[4][4] = derivative;
-    result.capacitance[4][..4].copy_from_slice(&r.equilibrium_gradient.map(|v| v.scale(-m)));
-    result.capacitance[4][4] = S::constant(m * NQS_STATE_SCALE);
+    result.capacitance[4][..4].copy_from_slice(&r.equilibrium_gradient.map(|v| v.scale_by(-m)));
+    result.capacitance[4][4] = S::lift(m.scale(NQS_STATE_SCALE));
     result
 }
 

@@ -15,22 +15,25 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result,
+    ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result, SensitivityKernel,
     ac::{AcKernel, AcPoint},
     noise::Sink,
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
         GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
-        arithmetic::{Scalar, Series},
+        arithmetic::{Scalar, Series, Tangent},
     },
     trial::TrialCapabilities,
 };
 
 use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
 mod observations;
+mod sensitivity;
+pub use model_compact_intrinsic::bsim3v33::ParameterDirection;
 pub use observations::{
     Bsim3Observations, DeficitObservation, IntrinsicTerminals, OccurrenceGeometry, OperatingAsk,
 };
+pub use sensitivity::Bsim3Sensitivity;
 
 /// Physical occurrence inputs and native setup history. Direct inputs
 /// have already resolved geometry; native v3.2 has an explicit setup pass.
@@ -91,6 +94,7 @@ pub struct Bsim3V33Kernel {
 /// Temperature- and candidate-specific physical data.
 #[derive(Debug)]
 pub struct Bsim3V33Prepared {
+    source: BoundParameters,
     physical: PreparedInstance,
     ambient: f64,
     gmin: f64,
@@ -350,6 +354,7 @@ fn compile(
         trial: TrialCapabilities::ENGINE,
     };
     let ambient = reference.temperature_k();
+    let source = template.source().clone();
     let compiled = Artifact::new_seeded(
         descriptor,
         Bsim3V33Kernel {
@@ -362,6 +367,7 @@ fn compile(
             dynamic,
         },
         Bsim3V33Prepared {
+            source,
             physical: reference,
             ambient,
             gmin,
@@ -434,9 +440,10 @@ impl Kernel for Bsim3V33Kernel {
             .context
             .candidate_at_temperature(ambient_kelvin)
             .map_err(|error| physical_error(&error))?;
+        let source = self.candidate(values)?;
         let physical = self
             .template
-            .with_candidate(self.candidate(values)?)?
+            .with_candidate(source.clone())?
             .prepare(&mut context, self.junctions.as_deref())
             .map_err(|error| physical_error(&error))?;
         if physical.charge_mode() != self.charge_mode {
@@ -451,6 +458,7 @@ impl Kernel for Bsim3V33Kernel {
         }
         let temperature = physical.temperature_k();
         Ok(Bsim3V33Prepared {
+            source,
             physical,
             ambient: temperature,
             gmin,
