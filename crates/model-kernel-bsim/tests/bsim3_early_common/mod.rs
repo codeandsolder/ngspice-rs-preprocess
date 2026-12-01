@@ -1,8 +1,10 @@
 //! Shared artifact-level witnesses for the early BSIM3 releases.
 use model_kernel_api::{
-    Artifact, PointBuffer, Prepared, TemperatureContext,
+    Artifact, Point, PointBuffer, Prepared, TemperatureContext,
     ac::AcPoint,
+    batch::{BatchOutput, LaneUpdate, PreparedTile},
     noise::{Sink, Source},
+    residual::AbsoluteTolerance,
     taylor::{MAX_ORDER, TaylorBuffer, TaylorInput},
 };
 use model_kernel_bsim::bsim3_early::{EarlyKernel, EarlyModel};
@@ -61,6 +63,91 @@ pub fn check_temperature_context<M: EarlyModel>(
         ambient_rise: 331.15,
     };
     assert!(artifact.prepare(values, invalid).is_err());
+    check_batch_candidates(artifact, values, coordinates, relative, absolute)
+}
+
+#[derive(Debug, PartialEq)]
+struct BitPoint {
+    fields: [Vec<u64>; 5],
+    tolerances: Vec<AbsoluteTolerance>,
+}
+
+impl BitPoint {
+    fn new(point: &Point<'_>) -> Self {
+        Self {
+            fields: [
+                &*point.current,
+                &*point.charge,
+                &*point.conductance,
+                &*point.capacitance,
+                &*point.residual.values,
+            ]
+            .map(|values| values.iter().map(|value| value.to_bits()).collect()),
+            tolerances: point.residual.tolerances.to_vec(),
+        }
+    }
+}
+
+/// Qualify both preparation representations against the same immutable
+/// artifact, including physical contributions and transactional lane updates.
+fn check_batch_candidates<M: EarlyModel>(
+    artifact: &std::sync::Arc<Artifact<EarlyKernel<M>>>,
+    values: &[f64],
+    coordinates: &[f64],
+    relative: TemperatureContext,
+    absolute: TemperatureContext,
+) -> TestResult {
+    let descriptor = artifact.descriptor();
+    let mut tile = PreparedTile::new(artifact, &[(values, relative), (values, absolute)])?;
+    let x = [coordinates, coordinates].concat();
+    let mut out = BatchOutput::new(descriptor, 2)?;
+    tile.evaluate(&x, &mut out)?;
+    let before = BitPoint::new(&out.point(0)?);
+    assert_eq!(BitPoint::new(&out.point(1)?), before);
+    let mut changed = values.to_vec();
+    let length = descriptor
+        .parameters
+        .iter()
+        .position(|p| p.name == "l")
+        .ok_or("length parameter")?;
+    changed[length] *= 1.1;
+    let temperature = TemperatureContext {
+        reference_kelvin: relative.reference_kelvin,
+        ambient_rise: relative.ambient_rise + 20.,
+    };
+    let mut invalid = changed.clone();
+    invalid[length] = -1.;
+    let updates = [
+        LaneUpdate {
+            lane: 0,
+            values: &changed,
+            temperature,
+        },
+        LaneUpdate {
+            lane: 1,
+            values: &invalid,
+            temperature,
+        },
+    ];
+    assert!(tile.stage_replacements(artifact, &updates).is_err());
+    tile.evaluate(&x, &mut out)?;
+    for lane in 0..2 {
+        assert_eq!(BitPoint::new(&out.point(lane)?), before);
+    }
+    drop(tile.stage_replacements(artifact, &updates[..1])?);
+    tile.evaluate(&x, &mut out)?;
+    for lane in 0..2 {
+        assert_eq!(BitPoint::new(&out.point(lane)?), before);
+    }
+    tile.stage_replacements(artifact, &updates[..1])?.commit();
+    tile.evaluate(&x, &mut out)?;
+    let candidate = artifact.prepare(&changed, temperature)?;
+    let mut scalar = PointBuffer::new(descriptor)?;
+    artifact.evaluate(&candidate, coordinates, &mut scalar.point())?;
+    let after = BitPoint::new(&scalar.point());
+    assert_ne!(after, before);
+    assert_eq!(BitPoint::new(&out.point(0)?), after);
+    assert_eq!(BitPoint::new(&out.point(1)?), before);
     Ok(())
 }
 
