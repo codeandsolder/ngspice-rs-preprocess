@@ -104,6 +104,12 @@ substrate-current coefficients, fringing capacitance, lateral-field charge,
 parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
 independent setup fixtures contribute another 80 numerical comparisons.
 
+Bias-dependent preparation now includes the original reverse-body
+extrapolation region, smooth forward body confinement (with analytic first
+and second derivatives), and the native zero-drain-voltage symmetry addition.
+Four cards and 44 bias points observe those intermediate values directly in
+the original evaluator. No accepted/trial state is mutated by these laws.
+
 Nonlinear channel transport and complete terminal artifact assembly remain
 separate work.
 
