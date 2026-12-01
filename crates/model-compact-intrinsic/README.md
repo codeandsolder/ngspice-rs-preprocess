@@ -9,7 +9,7 @@ Rust MIT license. See the package [`LICENSE`](LICENSE) and the repository's
 ## Exact scope
 
 The crate binds **source-defined model and instance parameters** and implements family-specific physical subkernels. BSIM1 and BSIM2 provide nonlinear intrinsic currents, conservative terminal charges, and analytic Jacobians; their complete generalized residual/charge/noise assembly is in [model-kernel-bsim](../model-kernel-bsim/). Other families have their own explicitly documented implementation boundaries. Source-derived
-**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** are implemented.
+**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** and **SOI3 model preparation and electrothermal physical artifacts** are implemented.
 HiSIM-HV1/HV2 additionally have source-derived **instance defaults, binning,
 metallurgical channel geometry and leading temperature-dependent bandgap,
 thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws. BSIM3 v3.2.x and v3.3 have shared, release-selected physical preparation and constitutive laws; the v3.2 qualification covers all four physical revisions, including their distinct setup and temperature histories. A recognized source schema is not itself a capability declaration; downstream must use the actual prepared kernel's advertised capabilities rather than substitute generic MOS laws.
@@ -56,6 +56,79 @@ The terminal arrays preserve the upstream positions rather than collapsing to fo
 MOS terminals. HiSIM-HV adds substrate and temperature; BSIMSOI/BSIM3SOI have
 additional backgate, body, thermal and charge terminals with a reserved blank
 fifth position; SOI3 has separate front/back gates and a thermal terminal.
+
+## SOI3 (STAG v2.7) nominal-model preparation
+
+`prepare_soi3_model` implements level-60 model setup and nominal electrostatic
+preprocessing from ngspice 47 `soi3set.c` and `soi3temp.c` (reference revision
+`fa6c2a236507fd440c671de237cad4f49a4e6b68`). The upstream DERA copyright and
+distribution terms are reproduced in the package LICENSE.
+
+The immutable model retains original given bits separately from the numerical
+defaults. Front and back oxide, film and interface capacitance densities,
+nominal mobility/transconductance, substrate-derived potential and body
+coefficients, gate work functions, and conventional/extracted-threshold
+precedence follow the STAG equations. The channel-length modulation selection
+distinguishes an explicitly supplied zero LAMBDA from an omitted LAMBDA.
+Model TNOM is represented in Kelvin. Missing CHID/CHID1 remain unbound until
+occurrence temperature is known; neither is an invented nominal default.
+
+Bind occurrence assignments with `bind_soi3_instance` to expand IC vectors
+in source order (VDS/VGFS/VGBS/VBS). `prepare_soi3_instance` resolves the
+source's distinct setup and temperature phases, including electrical prime
+node allocation versus resistance precedence, raw setup-area-dependent RT/CT,
+the active thermal ladder prefix, geometry/default dimensions, LD correction,
+ambient temperature, mobility, saturation current, limiting voltage and
+temperature-dependent depletion coefficients. Thermal and electrical
+coefficients are per device, before M scaling. Singular thermal geometry and
+nonfinite physical coefficients are rejected rather than entering the solver.
+
+`prepare_soi3_junction_batch` prepares occurrences in native model traversal
+order and resolves the shared CHID/CHID1 defaults from the last occurrence,
+while preserving explicit activation values. The physical junction law includes
+both diode components, width-density precedence, DVT-dependent thermal voltage,
+parasitic bipolar transfer and transit-time storage, and continuous depletion
+charge with its forward continuation. Currents, charges and their voltage and
+temperature derivatives are polarity-normalized and per device; the assembly
+layer owns terminal signs and multiplicity. The physical exponential derivative
+is zero beyond the source's overflow ceiling, unlike the native Newton stamp.
+The diode includes the supplied gmin once; the native external DC stamp
+contains another gmin term, which is not part of the constitutive law.
+
+`prepare_soi3_channel` implements polarity-normalized intrinsic front-channel
+transport, source/drain orientation, DIBL, mobility degradation, velocity
+saturation, both channel-length modulation laws, impact ionization and
+channel-associated heat (including series loss). Its four-coordinate physical
+Jacobian is evaluated with the shared forward-differentiation primitive.
+Cancellation-resistant surface-potential differences retain small
+subthreshold currents and derivatives. Occurrence setup also resolves both
+gate overlap capacitances, respecting explicit-zero overrides and the
+source's area-given conditions for the back gate. Intrinsic charges use
+the same physical surface solution and derivatives: gradual-channel
+partition, saturated-region charge sharing, and accumulation are conserved
+across front gate, drain, source and body. STAG's partially depleted
+intrinsic back-gate charge is zero; the back-gate overlap is separate.
+
+`soi3_artifacts` binds a model's complete ordered occurrence batch into
+native F/Q kernels, with independent electrical current and thermal-power
+contributions for physical residual scaling, conserved charge and Jacobians,
+series-resistance prime nodes and the source's zero-to-five-stage thermal
+ladder. Thermal coordinates are absolute kelvin in the artifact; the original
+source thermal potential is relative to circuit ambient. The disabled ladder
+uses a hidden heat-flow constraint, not a conductance approximation. Noise
+includes independent drain/source resistance, channel and all three source
+flicker selectors. Scalar and homogeneous batch evaluation share the physical
+contract. Independent ngspice 47 comparisons cover DC currents, intrinsic
+charges, thermal topology, complete six-terminal AC admittance, transient
+terminal charge/energy integrals and noise; finite differences verify full
+F/Q Jacobians. Generic solver registration and additional source qualification
+remain separate; the obsolete upstream status is unchanged.
+
+On Linux with ngspice 47 installed, the independent model preparation oracle is:
+
+```sh
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction --test soi3_channel --test soi3_device -- --include-ignored --nocapture
+```
 
 ## BSIMSOI 4.x source-derived model preparation
 
@@ -751,7 +824,7 @@ cargo fmt --all -- --check
 
 1. Expand representative *actual PDK* model-card/mode/selector coverage, then
    prioritize HiSIM-HV and BSIMSOI numerical packages against measured usage.
-2. Extend defaults and selector checks to HiSIM2, BSIM3SOI and SOI3;
+2. Extend defaults and selector checks to HiSIM2 and BSIM3SOI; qualify SOI3 artifact integration;
    implement BSIMSOI per-instance preparation, and **temperature-dependent,
    remaining electrothermal and topology/state preparation** for both
    source-backed HiSIM-HV families. Verify real selector/parameter batches
