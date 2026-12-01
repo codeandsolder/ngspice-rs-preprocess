@@ -1590,7 +1590,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         let sine = sine.resolve_waveform(resolve)?;
         near(sine.dc, 8.)?;
         near(sine.startup()?, 5.)?;
-        let repeat = repeat.resolve(resolve)?;
+        let repeat = repeat.resolve_waveform(resolve)?;
         let Forcing::Triggered { waveform, .. } = repeat.forcing else {
             anyhow::bail!("missing repeat trigger");
         };
@@ -1793,7 +1793,7 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
         .iter()
         .find(|wave| wave.source.eq_ignore_ascii_case("irepeat"))
         .context("missing structured current waveform")?;
-    let repeat = repeat.resolve(parse_spice_constant)?;
+    let repeat = repeat.resolve_waveform(parse_spice_constant)?;
     near(repeat.dc, 7.)?;
     let Forcing::StructuredPwl(program) = repeat.forcing else {
         anyhow::bail!("missing repeat law");
@@ -2612,5 +2612,68 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
         b"title\nV1 a 0 TRIGGER V(ctl)> PWL(0 2 1 4) TRIGGER 1\n.end\n",
     )?;
     assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
+    Ok(())
+}
+
+#[test]
+fn constant_voltage_triggers_are_validation_only_and_preserve_bias() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::{PreparedSource, PreparedSourceKind};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("constant-trigger.cir");
+    fs::write(&root, b"title\n.subckt cell p n params: gate=1\nV1 p n 2 TRIGGER 0 TRIGGER {gate}\nV2 q n TRIGGER 1 DC 2 TRIGGER 0 AC 3\nV3 r n DC 2 TRIGGER {gate} AC 3 TRIGGER 1\nV4 s n DC 2 TRIGGER 0 TRIGGER 1 Rser=4\nI1 t n DC 2 TRIGGER missing TRIGGER 1\n.ends cell\nX1 a 0 cell gate=1\nX2 b 0 cell gate=0\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let scope = library
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("cell"))
+        .context("missing cell scope")?;
+    assert_eq!(bundle.independent_sources.len(), 4);
+    for (index, declaration) in bundle.independent_sources.iter().enumerate() {
+        assert_eq!(declaration.source, format!("V{}", index + 1));
+        assert_eq!(declaration.scope, ["cell"]);
+        assert!(declaration.waveform().is_err());
+        let PreparedSourceKind::ValidateVoltageControls(control) = &declaration.kind else {
+            anyhow::bail!("constant voltage has a fabricated forcing law");
+        };
+        assert_eq!(control.expressions().count(), 2);
+        for gate in [0., 1.] {
+            let overrides = [(scope, "gate", gate)];
+            let resolve = |expr: &str| library.evaluate_scalar(scope, expr, &overrides);
+            near(control.bind(resolve)?, [gate, 0., 1., 1.][index])?;
+        }
+        let decoded: PreparedSource = serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
+        assert_eq!(&decoded, declaration);
+        let line = native
+            .lines()
+            .find(|line| line.starts_with(&format!("V{} ", index + 1)))
+            .context("missing original voltage source")?;
+        assert!(!line.to_ascii_lowercase().contains(" trigger "), "{line}");
+        assert!(
+            line.split_ascii_whitespace().any(|field| field == "2"),
+            "{line}"
+        );
+        if matches!(index, 1 | 2) {
+            assert!(line.contains("AC 3"), "{line}");
+        }
+    }
+    let current = native
+        .lines()
+        .find(|line| line.starts_with("I1 "))
+        .context("missing current")?;
+    assert_eq!(
+        current.split_ascii_whitespace().collect::<Vec<_>>(),
+        ["I1", "t", "n", "DC", "2"]
+    );
+    assert!(!native.to_ascii_lowercase().contains("rser="));
+    for malformed in ["2 TRIGGER 0 TRIGGER", "TRIGGER 1 + TRIGGER 0 DC 2"] {
+        fs::write(&root, format!("title\nV1 a 0 {malformed}\n.end\n"))?;
+        assert!(
+            prepared(&root, InputFormat::LtspiceDeck).is_err(),
+            "{malformed}"
+        );
+    }
     Ok(())
 }

@@ -172,7 +172,7 @@ pub(super) struct Parsed {
 
 fn parse(statement: &str, budget: &WorkBudget) -> Result<Option<Parsed>> {
     // Avoid parsing unrelated device/model expressions merely to discover
-    // that they are not named independent-source independent_sources.
+    // that they are not named independent-source independent sources.
     let mut words = statement.split_ascii_whitespace();
     if !words.next().is_some_and(|name| {
         name.as_bytes()
@@ -474,7 +474,7 @@ fn capture_items(
     Ok(changed)
 }
 
-/// Capture source independent_sources after hierarchy linkage.
+/// Capture source independent sources after hierarchy linkage.
 ///
 /// Retain independent
 /// source names and terminals in the native electrical artifact. Static

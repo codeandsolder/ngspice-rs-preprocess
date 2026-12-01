@@ -53,7 +53,7 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
         ),
         (
             "ltspice-deck",
-            "Prepared waveform\nV1 a 0 TRIGGER 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT TRIGGER 1\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
+            "Prepared waveform\nV1 a 0 TRIGGER 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT TRIGGER 1\nV2 c 0 DC 2 TRIGGER 0 TRIGGER 1\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
         ),
         (
             "hspice-deck",
@@ -73,7 +73,7 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
         let bundle = roundtrip(&output)?;
         assert_eq!(bundle.format, InputFormat::parse(format)?);
         if format == "ltspice-deck" {
-            let [waveform] = bundle.independent_sources.as_slice() else {
+            let [waveform, constant] = bundle.independent_sources.as_slice() else {
                 anyhow::bail!("missing clocked waveform");
             };
             let ngspice_rs_preprocess::waveform::WaveformSpec::LtspiceTriggered { control, .. } =
@@ -82,6 +82,14 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
                 anyhow::bail!("missing ordered trigger metadata");
             };
             assert_eq!(control.expressions().count(), 2);
+            let ngspice_rs_preprocess::waveform::PreparedSourceKind::ValidateVoltageControls(
+                control,
+            ) = &constant.kind
+            else {
+                anyhow::bail!("missing constant-source validation metadata");
+            };
+            assert_eq!(control.expressions().count(), 2);
+            assert!(constant.waveform().is_err());
             assert!(bundle.analysis_plan.is_some());
         }
         if format == "hspice-deck" {

@@ -644,7 +644,7 @@ pub struct MappedNormalization {
     pub input_lines: Vec<usize>,
     /// Collision-free generated functions whose bodies use native intrinsics.
     pub native_functions: BTreeSet<String>,
-    /// Occurrence-bound source independent_sources that require typed execution.
+    /// Occurrence-bound source independent sources that require typed execution.
     pub independent_sources: Vec<waveform::PreparedSource>,
 }
 

@@ -628,7 +628,7 @@ fn parse_source(
 ) -> Result<ParsedSource> {
     // A voltage TRIGGER is an ordinary source option and may precede the
     // waveform. Consume it before recognizing shape keywords so EXP/SIN
-    // calls inside an unquoted control are not mistaken for independent_sources.
+    // calls inside an unquoted control are not mistaken for independent sources.
     let mut remaining = fields.get(3..).unwrap_or_default();
     let mut prefix = Vec::new();
     while let Some(field) = remaining.first() {
