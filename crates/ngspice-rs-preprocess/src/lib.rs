@@ -807,6 +807,17 @@ fn validate_bundle(
     budget: &WorkBudget,
 ) -> Result<()> {
     ensure!(!cancellation.is_cancelled(), "source processing cancelled");
+    let mut remaining = options.output_bytes;
+    for artifact in result.artifacts() {
+        budget.charge(Resource::EmittedBytes, artifact.bytes.len())?;
+        remaining = remaining
+            .checked_sub(artifact.bytes.len())
+            .context("combined artifact output byte budget exceeded")?;
+    }
+    validate_electrical_declarations(result, budget)
+}
+
+fn validate_electrical_declarations(result: &PreparedBundle, budget: &WorkBudget) -> Result<()> {
     let artifact_names = result
         .artifacts()
         .map(|artifact| artifact.filename.as_str())
@@ -827,10 +838,22 @@ fn validate_bundle(
             declaration.artifact
         );
     }
+    if let Some(initialization) = &result.initial_conditions {
+        let names = initialization
+            .devices
+            .iter()
+            .map(|device| &device.artifact)
+            .chain(initialization.nodes.iter().map(|node| &node.artifact));
+        for name in names {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            ensure!(
+                artifact_names.contains(name.as_str()),
+                "missing initialization artifact {name}"
+            );
+        }
+    }
     budget.check()?;
-    let mut remaining = options.output_bytes;
     for artifact in result.artifacts() {
-        budget.charge(Resource::EmittedBytes, artifact.bytes.len())?;
         pwl_resistor::validate_artifact(
             &result.pwl_resistors,
             &artifact.filename,
@@ -843,9 +866,9 @@ fn validate_bundle(
             &artifact.bytes,
             budget,
         )?;
-        remaining = remaining
-            .checked_sub(artifact.bytes.len())
-            .context("combined artifact output byte budget exceeded")?;
+        if let Some(initialization) = &result.initial_conditions {
+            initialization.validate_artifact(&artifact.filename, &artifact.bytes, budget)?;
+        }
     }
     Ok(())
 }

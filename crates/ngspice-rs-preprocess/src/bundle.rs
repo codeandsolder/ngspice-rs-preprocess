@@ -4,9 +4,10 @@
 //! typed bundle as in-memory preparation; execution belongs to the consumer.
 
 use crate::{
-    Artifact, CodeModelRuntime, InputFormat, ModelBinding, ModelSweepRecipe, ModelTarget,
-    PowerTarget, PreparedBundle, Provenance, Resource, WorkBudget, analysis_plan::AnalysisPlan,
-    passive_ic::InitialConditions, pwl_resistor::PreparedPwlResistor, waveform::PreparedWaveform,
+    Artifact, CodeModelRuntime, InputFormat, ModelBinding, ModelBindingKind, ModelSweepRecipe,
+    ModelTarget, PowerTarget, PreparedBundle, Provenance, Resource, WorkBudget,
+    analysis_plan::AnalysisPlan, passive_ic::InitialConditions, pwl_resistor::PreparedPwlResistor,
+    waveform::PreparedWaveform,
 };
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{NormalizationPass, conditioning::CurrentScaling};
@@ -126,6 +127,7 @@ impl<'a> Manifest<'a> {
         for artifact in bundle.artifacts() {
             validate_provenance(artifact)?;
         }
+        crate::validate_electrical_declarations(&bundle, budget)?;
         Ok(bundle)
     }
 
@@ -155,6 +157,17 @@ impl<'a> Manifest<'a> {
             ensure!(
                 binding.selection < self.model_selections.len() && !binding.alias.is_empty(),
                 "invalid model binding identity"
+            );
+            ensure!(
+                match binding.kind {
+                    ModelBindingKind::PreparedBsim3 =>
+                        self.bsim3.models.contains_key(&binding.alias),
+                    ModelBindingKind::PreparedBsim4 =>
+                        self.bsim4.models.contains_key(&binding.alias),
+                    ModelBindingKind::Native | ModelBindingKind::ProjectedMos => true,
+                },
+                "missing prepared model binding {}",
+                binding.alias
             );
         }
         if let Some(recipe) = self.model_sweep_recipe.as_ref() {

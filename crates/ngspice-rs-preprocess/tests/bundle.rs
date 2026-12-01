@@ -386,3 +386,72 @@ fn shared_dependency_diamond_and_arbitrary_manifest_order_are_supported() -> Res
     assert_eq!(restored.primary.dependencies, bundle.primary.dependencies);
     Ok(())
 }
+
+#[test]
+fn electrical_metadata_must_bind_to_declared_artifact_and_scope() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (format, source, field, key) in [
+        (
+            "ltspice-deck",
+            "Waveform\nV1 a 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
+            "waveforms",
+            "source",
+        ),
+        (
+            "expanded-deck",
+            "V1 a 0 0\n!R1 a 0 NSEG=2 X0=0 Y0=0 X1=1 Y1=1m X2=2 Y2=3m IC=1\n.end\n",
+            "pwl_resistors",
+            "positive",
+        ),
+    ] {
+        let input = dir.path().join(format!("{format}.cir"));
+        let output = dir.path().join(format);
+        fs::write(&input, source)?;
+        run(format, &input, &output, &[])?;
+        let original = value(&output)?;
+        let mut invalid = original.clone();
+        invalid[field][0]["artifact"] = json!("absent.cir");
+        reject(&output, &invalid, "artifact")?;
+        let mut invalid = original;
+        invalid[field][0][key] = json!("absent");
+        fs::write(manifest_path(&output), serde_json::to_vec(&invalid)?)?;
+        assert!(read(&output).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn initialization_and_mos_metadata_cannot_reference_absent_targets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("initial.cir");
+    let output = dir.path().join("initial");
+    fs::write(
+        &input,
+        "* initial\nV1 a 0 2\nR1 a p 1k\nC1 p 0 1u IC=1\n.INIT V(C1)=2\n.end\n",
+    )?;
+    run("simetrix-deck", &input, &output, &[])?;
+    let original = value(&output)?;
+    let mut invalid = original.clone();
+    invalid["initial_conditions"]["devices"][0]["artifact"] = json!("absent.cir");
+    reject(&output, &invalid, "missing initialization artifact")?;
+    let mut invalid = original;
+    invalid["initial_conditions"]["devices"][0]["device"] = json!("absent");
+    reject(&output, &invalid, "missing emitted initialization target")?;
+
+    let input = dir.path().join("model.cir");
+    let output = dir.path().join("model");
+    fs::write(
+        &input,
+        "* model\n.model n nmos level=53 version=3.3\nM1 d g 0 0 n L=1u W=5u\n.op\n.end\n",
+    )?;
+    run(
+        "hspice-deck",
+        &input,
+        &output,
+        &["--model-target", "prepared-solver-v1"],
+    )?;
+    let mut invalid = value(&output)?;
+    invalid["model_bindings"][0]["alias"] = json!("absent");
+    reject(&output, &invalid, "missing prepared model binding")?;
+    Ok(())
+}
