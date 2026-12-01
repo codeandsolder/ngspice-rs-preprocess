@@ -72,11 +72,11 @@ pub enum AmplifierParameter {
     VoltageNoise,
     /// Input voltage noise corner frequency.
     VoltageNoiseCorner,
-    /// Transconductance bandwidth.
+    /// Input-buffer bandwidth.
     Bandwidth,
     /// Op-amp gain bandwidth.
     GainBandwidth,
-    /// Signed transconductance.
+    /// Signed transconductance (ignored for the rail-to-rail op-amp).
     Transconductance,
     /// Source initial command.
     Initial,
@@ -184,9 +184,6 @@ impl AmplifierParameter {
             _ => anyhow::bail!("unqualified amplifier attribute {name}"),
         };
         let exclusive = match parameter {
-            Self::Transconductance | Self::Bandwidth => {
-                Some(AmplifierKind::MultiplyingTransconductance)
-            }
             Self::OpenLoopGain
             | Self::CapMiller
             | Self::GainBandwidth
@@ -290,6 +287,31 @@ pub struct MultGmSettings {
     pub output_capacitance: [f64; 2],
 }
 
+/// Source-normalized material for the qualified positive-gain RROPAMP
+/// two-stage Miller network. No nonlinear execution or dynamic state is
+/// supplied by this source adapter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RrOpAmpSettings {
+    /// Input-stage transconductance in siemens.
+    pub input_transconductance: f64,
+    /// Input-stage shunt conductance before adding configured leakage.
+    pub input_conductance: f64,
+    /// Output-stage transconductance in siemens.
+    pub output_transconductance: f64,
+    /// Passive output conductance to each rail, before configured leakage.
+    pub passive_shunt: f64,
+    /// Miller capacitance between the two stage nodes.
+    pub miller_capacitance: f64,
+    /// Time constant of the additional phase compensation network.
+    /// Its transfer is (1+x)/(1+6x+17.5x²+31.25x³), x=s*time.
+    /// None selects the unmodified input stage.
+    pub phase_time: Option<f64>,
+    /// Input capacitance topology, including independently specified FT.
+    pub input_network: AmplifierInputNetwork,
+    /// Output capacitances to positive and negative rails, respectively.
+    pub output_capacitance: [f64; 2],
+}
+
 /// One resolved electrical occurrence, still separate from solver state.
 ///
 /// Dynamic, noise and compensation attributes remain explicit even when
@@ -311,6 +333,10 @@ impl Values<'_> {
 
     fn get(&self, key: AmplifierParameter, default: f64) -> f64 {
         self.optional(key).unwrap_or(default)
+    }
+
+    fn positive(&self, key: AmplifierParameter, default: f64) -> f64 {
+        self.optional(key).filter(|v| *v > 0.).unwrap_or(default)
     }
 
     fn nonzero(&self, key: AmplifierParameter, default: f64) -> f64 {
@@ -375,7 +401,107 @@ impl Values<'_> {
     }
 }
 
+/// The source phase adjustment is monotone over the measured range
+/// 0..145 degrees. Solve once at material binding, not at each load.
+fn phase_time(target: f64, bandwidth: f64) -> Result<Option<f64>> {
+    if target <= 0. {
+        return Ok(None);
+    }
+    let target = target.min(145_f64.to_radians());
+    let mut low = 0_f64;
+    let mut high = 0.4_f64;
+    for _ in 0..64 {
+        let d = low.midpoint(high);
+        let square = d * d;
+        let phase =
+            (d * 31.25_f64.mul_add(-square, 6.)).atan2(17.5_f64.mul_add(-square, 1.)) - d.atan();
+        if phase < target {
+            low = d;
+        } else {
+            high = d;
+        }
+    }
+    let time = (low.midpoint(high) / std::f64::consts::TAU) / bandwidth;
+    ensure!(
+        time.is_finite() && time > 0.,
+        "unrepresentable amplifier phase time"
+    );
+    Ok(Some(time))
+}
+
 impl BoundAmplifier<'_> {
+    /// Normalize the measured two-stage RROPAMP material and optional phase
+    /// compensation. The phase target uses the unloaded compensation
+    /// network with its specified resistive load, excluding output
+    /// capacitances and configured numerical leakage.
+    /// # Errors
+    /// Wrong selector, degenerate gain-stage material, invalid capacitance,
+    /// or unrepresentable physical parameters.
+    pub fn rropamp_settings(&self) -> Result<RrOpAmpSettings> {
+        use AmplifierParameter as P;
+        ensure!(
+            self.layout.kind == AmplifierKind::RailToRailOpAmp,
+            "not a rail-to-rail op-amp"
+        );
+        let values = Values(&self.parameters);
+        let avol = values.positive(P::OpenLoopGain, 1e6);
+        let bandwidth = values.positive(P::GainBandwidth, 5e6);
+        let load = values.positive(P::SpecifiedLoad, 2000.);
+        let rout = values.positive(P::OutputResistance, 10_000.);
+        let zx = values.positive(P::ImpedanceAtBandwidth, 100.);
+        let miller_capacitance = values.positive(P::CapMiller, 1e-12);
+        let load_conductance = load.recip() + rout.recip();
+        let output_transconductance = zx.recip() - load_conductance;
+        ensure!(
+            output_transconductance > 0. && output_transconductance.is_finite(),
+            "degenerate RROPAMP output stage"
+        );
+        let angular_capacitance = (bandwidth * miller_capacitance) * std::f64::consts::TAU;
+        let input_transconductance = angular_capacitance / (zx * output_transconductance);
+        let input_conductance =
+            (input_transconductance / avol) * (output_transconductance / load_conductance);
+        let passive_shunt = 0.5 / rout;
+        ensure!(
+            [
+                angular_capacitance,
+                input_transconductance,
+                input_conductance,
+                passive_shunt,
+                load_conductance,
+            ]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.),
+            "unrepresentable RROPAMP stage material"
+        );
+        let phase_time = if let Some(target) = values.optional(P::PhaseMargin) {
+            // The phase of the ideal loaded Miller transfer is the sum
+            // of the RHP zero lag and dominant-pole lag. Use ratios
+            // rather than the products of dimensional conductances.
+            let zero_lag = angular_capacitance.atan2(output_transconductance);
+            let pole_ratio = (angular_capacitance / input_conductance)
+                * (1. + (output_transconductance + input_conductance) / load_conductance);
+            let natural_margin = std::f64::consts::PI - zero_lag - pole_ratio.atan();
+            phase_time(natural_margin - target.to_radians(), bandwidth)?
+        } else {
+            None
+        };
+        Ok(RrOpAmpSettings {
+            input_transconductance,
+            input_conductance,
+            output_transconductance,
+            passive_shunt,
+            miller_capacitance,
+            phase_time,
+            input_network: values.input_network()?,
+            output_capacitance: [
+                values.get(P::CapPositive, 0.).max(0.),
+                values
+                    .get(P::CapNegative, 0.01 * miller_capacitance)
+                    .max(0.),
+            ],
+        })
+    }
+
     /// Normalize measured MULTGMAMP defaults and current-limiter settings.
     /// No implicit electrical admission is performed.
     /// # Errors
@@ -475,6 +601,10 @@ impl AmplifierRecipe<'_> {
             };
             if self.layout.kind == AmplifierKind::MultiplyingTransconductance {
                 bound.multgm_settings()?;
+            } else {
+                // Source inspection retains degenerate stage settings, but
+                // invalid input capacitance has a source-level diagnostic.
+                Values(&bound.parameters).input_network()?;
             }
             Ok(bound)
         };

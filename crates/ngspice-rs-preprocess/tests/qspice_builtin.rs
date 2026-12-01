@@ -1358,3 +1358,164 @@ fn amplifier_input_network_distinguishes_direct_and_buffered_capacitances() -> R
     }
     Ok(())
 }
+
+#[test]
+fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let cases = [
+        ("", 1e6, 5e6, 2000., 10_000., 100., 1e-12, None),
+        (
+            "AVOL=-1 GBW=0 RLOAD=-1 ROUT=0 ZX=-1 CMILLER=0",
+            1e6,
+            5e6,
+            2000.,
+            10_000.,
+            100.,
+            1e-12,
+            None,
+        ),
+        (
+            "AVOL=1000 GBW=100k RLOAD=1k PHI=90",
+            1000.,
+            1e5,
+            1000.,
+            10_000.,
+            100.,
+            1e-12,
+            Some(0.0001858802989),
+        ),
+        (
+            "AVOL=1000 GBW=100k RLOAD=1k PHI=60",
+            1000.,
+            1e5,
+            1000.,
+            10_000.,
+            100.,
+            1e-12,
+            Some(0.1039957538),
+        ),
+        (
+            "AVOL=1000 GBW=100k RLOAD=1k PHI=45",
+            1000.,
+            1e5,
+            1000.,
+            10_000.,
+            100.,
+            1e-12,
+            Some(0.1529059112),
+        ),
+        (
+            "AVOL=1000 GBW=100k RLOAD=1k PHI=-80",
+            1000.,
+            1e5,
+            1000.,
+            10_000.,
+            100.,
+            1e-12,
+            Some(0.3979082263),
+        ),
+        (
+            "AVOL=1000 GBW=100k RLOAD=1k PHI=120",
+            1000.,
+            1e5,
+            1000.,
+            10_000.,
+            100.,
+            1e-12,
+            None,
+        ),
+        (
+            "AVOL=20 GBW=1k RLOAD=10k ROUT=500 ZX=10 CMILLER=1n PHI=60",
+            20.,
+            1e3,
+            10_000.,
+            500.,
+            10.,
+            1e-9,
+            Some(0.113414681),
+        ),
+        (
+            "AVOL=2000 GBW=100k RLOAD=10k ROUT=10k ZX=1k CMILLER=10n PHI=0",
+            2000.,
+            1e5,
+            10_000.,
+            10_000.,
+            1000.,
+            1e-8,
+            Some(0.02541971378),
+        ),
+    ];
+    for (attributes, avol, bandwidth, load, rout, zx, miller, reference_phase) in cases {
+        fs::write(
+            &root,
+            format!("\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP {attributes}\n"),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected amplifier");
+        };
+        let recipe = device.amplifier_recipe(&budget)?;
+        let bound = recipe.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let settings = bound.rropamp_settings()?;
+        near(settings.miller_capacitance, miller);
+        near(settings.passive_shunt, 0.5 / rout);
+        let gl = 1. / load + 1. / rout;
+        let gm2 = 1. / zx - gl;
+        near(settings.output_transconductance, gm2);
+        near(
+            settings.input_transconductance,
+            std::f64::consts::TAU * bandwidth * miller / (zx * gm2),
+        );
+        near(
+            settings.input_conductance,
+            settings.input_transconductance * gm2 / (avol * gl),
+        );
+        near(settings.output_capacitance[0], 0.);
+        near(settings.output_capacitance[1], 0.01 * miller);
+        match (settings.phase_time, reference_phase) {
+            (Some(time), Some(reference)) => {
+                let normalized = time * std::f64::consts::TAU * bandwidth;
+                // The independent source computes the phase scale to
+                // finite precision; the reconstructed transfer differs
+                // by less than 8e-8 over the measured frequency range.
+                assert!((normalized - reference).abs() <= 1e-7 * reference);
+            }
+            (None, None) => {}
+            _ => bail!("unexpected phase topology for {attributes}"),
+        }
+    }
+    fs::write(
+        &root,
+        "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP FT=100k GM=.01 CAPINCM=2n CAPINNM=3n CAPVDD=4p CAPVSS=0\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected amplifier");
+    };
+    let recipe = device.amplifier_recipe(&budget)?;
+    let bound = recipe.resolve(
+        &mut |name: &str| bail!("unexpected parameter {name}"),
+        &budget,
+    )?;
+    let settings = bound.rropamp_settings()?;
+    near(settings.input_network.rail_capacitance, 0.5e-9);
+    near(settings.input_network.differential_capacitance, 2.5e-9);
+    near(
+        settings
+            .input_network
+            .buffer_pole_capacitance
+            .context("missing input pole")?,
+        1. / (std::f64::consts::TAU * 1e5),
+    );
+    near(settings.output_capacitance[0], 4e-12);
+    assert_eq!(settings.output_capacitance[1], 0.);
+    Ok(())
+}

@@ -12,6 +12,7 @@ use crate::{
 pub use amplifier::{
     AmplifierCurrentLimit, AmplifierInputLimit, AmplifierInputNetwork, AmplifierKind,
     AmplifierLayout, AmplifierParameter, AmplifierRecipe, BoundAmplifier, MultGmSettings,
+    RrOpAmpSettings,
 };
 use anyhow::{Context, Result, ensure};
 pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe, R2rLadder};
