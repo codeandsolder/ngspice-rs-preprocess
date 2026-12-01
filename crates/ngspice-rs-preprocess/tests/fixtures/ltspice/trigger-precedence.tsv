@@ -12,3 +12,13 @@ exp	direct	2.72932946682	1
 exp	scoped	2.72932946682	1
 pwl	local-macro	3.00000007294	2
 pwl	global-macro	3.00000007294	2
+pwl	prefix	3.00000007294	2
+pwl	straddled	3.00000007294	2
+repeat	straddled	3.00000007294	2
+sine	straddled	4.41421355987	5
+pulse	straddled	2	3
+exp	straddled	2.72932946682	1
+repeat	prefix	3.00000007294	2
+sine	prefix	4.41421355987	5
+pulse	prefix	2	3
+exp	prefix	2.72932946682	1

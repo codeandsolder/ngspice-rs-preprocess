@@ -153,7 +153,7 @@ entire suffix beginning at TRIGGER, including malformed control expressions
 and later DC/AC options; options preceding TRIGGER remain effective. This
 source-kind distinction was independently measured across all five families
 in LTspice 24.0.12 and is handled before consumer binding. Repeated voltage
-TRIGGER clauses are accepted in lexical order. The last valid clause
+TRIGGER clauses are accepted in lexical order before, after, or on both sides of the waveform declaration. The last valid clause
 controls the clock: native PWL probes with TRIGGER 0 TRIGGER 1 run,
 whereas TRIGGER 1 TRIGGER 0 remain at startup. Malformed or unresolved
 earlier clauses are still errors, just as malformed final clauses are.

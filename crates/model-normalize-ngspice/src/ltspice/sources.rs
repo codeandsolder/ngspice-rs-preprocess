@@ -285,7 +285,7 @@ fn trigger_clauses(
         .iter()
         .position(|field| text[field.clone()].eq_ignore_ascii_case(b"trigger"))
     {
-        let (clause, consumed) = parse_trigger(text, &remaining[index..], budget)?;
+        let (clause, consumed) = parse_trigger(text, &remaining[index..], false, budget)?;
         budget.charge(Resource::GeneratedNodes, 1)?;
         clauses.push(clause);
         remaining = &remaining[index + consumed..];
@@ -296,6 +296,7 @@ fn trigger_clauses(
 fn parse_trigger(
     text: &[u8],
     fields: &[Span],
+    before_waveform: bool,
     budget: &WorkBudget,
 ) -> Result<(TriggerClause, usize)> {
     let mut first = 1;
@@ -316,7 +317,10 @@ fn parse_trigger(
         .iter()
         .enumerate()
         .skip(first + 1)
-        .filter(|(_, field)| source_option(&text[(*field).clone()]))
+        .filter(|(_, field)| {
+            let word = &text[(*field).clone()];
+            source_option(word) || before_waveform && Shape::identify(word).is_some()
+        })
         .map(|(index, field)| (index, field.start))
         .chain(std::iter::once((fields.len(), text.len())))
     {
@@ -604,24 +608,41 @@ fn parse_waveform(
     load_file: &mut impl FnMut(&str, Span) -> Result<Vec<LtspicePoint>>,
     budget: &WorkBudget,
 ) -> Result<Option<ParsedWaveform>> {
-    for field in fields.iter().skip(3) {
-        let Some((shape, length)) = Shape::identify(&text[field.clone()]) else {
+    // A voltage TRIGGER is an ordinary source option and may precede the
+    // waveform. Consume it before recognizing shape keywords so EXP/SIN
+    // calls inside an unquoted control are not mistaken for waveforms.
+    let mut remaining = fields.get(3..).unwrap_or_default();
+    let mut prefix = Vec::new();
+    while let Some(field) = remaining.first() {
+        let word = &text[field.clone()];
+        if word.eq_ignore_ascii_case(b"trigger") {
+            let (clause, consumed) = parse_trigger(text, remaining, true, budget)?;
+            budget.charge(Resource::GeneratedNodes, 1)?;
+            prefix.push(clause);
+            remaining = &remaining[consumed..];
+            continue;
+        }
+        let Some((shape, length)) = Shape::identify(word) else {
+            remaining = &remaining[1..];
             continue;
         };
         let start = field.start;
         let name_end = start + length;
-        return if matches!(shape, Shape::Pwl) {
-            parse_pwl(text, start, name_end, load_file, budget).map(Some)
+        let mut parsed = if matches!(shape, Shape::Pwl) {
+            parse_pwl(text, start, name_end, load_file, budget)?
         } else {
             let (arguments, close) = arguments(text, name_end)?;
-            let triggers = trigger_clauses(text, fields, close + 1, budget)?;
-            Ok(Some(ParsedWaveform {
+            let triggers = trigger_clauses(text, remaining, close + 1, budget)?;
+            ParsedWaveform {
                 spec: shape.positional(text, &arguments)?,
                 span: start..close + 1,
                 ignored: Vec::new(),
                 triggers,
-            }))
+            }
         };
+        prefix.append(&mut parsed.triggers);
+        parsed.triggers = prefix;
+        return Ok(Some(parsed));
     }
     Ok(None)
 }
@@ -686,6 +707,10 @@ pub(super) fn inline_files(
 fn dc_field(text: &[u8], fields: &[Span], wave: &ParsedWaveform) -> Result<Option<Span>> {
     if let Some(field) = fields.get(3)
         && field.end <= wave.span.start
+        && !wave
+            .triggers
+            .iter()
+            .any(|trigger| trigger.span.contains(&field.start))
         && ![b"dc".as_slice(), b"ac", b"distof1", b"distof2"]
             .iter()
             .any(|name| text[field.clone()].eq_ignore_ascii_case(name))

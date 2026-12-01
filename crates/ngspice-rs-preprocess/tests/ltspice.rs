@@ -2506,10 +2506,17 @@ fn repeated_voltage_trigger_native_reference() -> Result<()> {
             "exp" => "EXP(1 3 .1 .2 .6 .2)",
             _ => anyhow::bail!("unknown reference shape {family}"),
         };
-        let (source, scope) = if *mode == "direct" {
+        let (source, scope) = if matches!(*mode, "direct" | "prefix" | "straddled") {
+            let controls = |first, last| match *mode {
+                "prefix" => format!("TRIGGER {first} TRIGGER {last} {shape}"),
+                "straddled" => format!("TRIGGER {first} {shape} TRIGGER {last}"),
+                _ => format!("{shape} TRIGGER {first} TRIGGER {last}"),
+            };
             (
                 format!(
-                    "title\nV1 a 0 {shape} TRIGGER 0 TRIGGER 1\nV2 b 0 {shape} TRIGGER 1 TRIGGER 0\n.end\n"
+                    "title\nV1 a 0 {}\nV2 b 0 {}\n.end\n",
+                    controls(0, 1),
+                    controls(1, 0)
                 ),
                 0,
             )
@@ -2552,5 +2559,44 @@ fn repeated_voltage_trigger_native_reference() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::WaveformSpec;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("prefix-trigger.cir");
+    fs::write(&root, b"title\nV1 a 0 TRIGGER exp(0) PWL(0 2 1 4)\nV2 b 0 TRIGGER sin(1) PWL(0 2 1 4)\nV3 c 0 TRIGGER 1 + sin(1) PWL(0 2 1 4)\nV4 d 0 TRIGGER 0 DC 7 PWL(0 2 1 4) TRIGGER 1 AC 2\nV5 e 0 TRIGGER 0 AC 2 PWL(0 2 1 4) TRIGGER 1\nV6 f 0 TRIGGER 0 PWL(0 2 1 4)\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    let resolve = |expression: &str| library.evaluate_scalar(0, expression, &[]);
+    assert_eq!(bundle.waveforms.len(), 6);
+    for (index, declaration) in bundle.waveforms.iter().enumerate() {
+        let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.spec else {
+            anyhow::bail!("missing prefix trigger");
+        };
+        near(
+            control.bind(resolve)?,
+            [1., 1_f64.sin(), 1. + 1_f64.sin(), 1., 1., 0.][index],
+        )?;
+        let resolved = declaration.resolve(resolve)?;
+        near(resolved.dc, if index == 3 { 7. } else { 2. })?;
+        let line = native
+            .lines()
+            .find(|line| line.starts_with(&format!("V{} ", index + 1)))
+            .context("missing emitted source")?;
+        assert!(!line.to_ascii_lowercase().contains("trigger"), "{line}");
+        if matches!(index, 3 | 4) {
+            assert!(line.contains("AC 2"), "{line}");
+        }
+    }
+    fs::write(
+        &root,
+        b"title\nV1 a 0 TRIGGER V(ctl)> PWL(0 2 1 4) TRIGGER 1\n.end\n",
+    )?;
+    assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }
