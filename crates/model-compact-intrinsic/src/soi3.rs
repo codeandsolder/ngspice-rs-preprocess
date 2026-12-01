@@ -5,7 +5,7 @@
 mod channel;
 pub use channel::{
     PreparedSoi3Channel, Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelPoint,
-    prepare_soi3_channel,
+    Soi3IntrinsicCharge, prepare_soi3_channel,
 };
 mod instance;
 mod junction;

@@ -58,7 +58,7 @@ fn close(name: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
     );
 }
 
-fn field(point: Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDifferential; 7] {
+fn field(point: Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDifferential; 11] {
     [
         point.current,
         point.drain_impact,
@@ -67,6 +67,10 @@ fn field(point: Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDiffer
         point.mobility,
         point.source_surface,
         point.drain_surface,
+        point.charge.front_gate,
+        point.charge.drain,
+        point.charge.source,
+        point.charge.body,
     ]
 }
 
@@ -128,7 +132,7 @@ fn physical_derivatives_and_orientation() -> TestResult {
                         a.gradient[i],
                         (hi.value - lo.value) / (2.0 * h),
                         2e-5,
-                        uncertainty + 1e-18,
+                        uncertainty + if field >= 7 { 1e-25 } else { 1e-18 },
                     );
                 }
             }
@@ -136,6 +140,35 @@ fn physical_derivatives_and_orientation() -> TestResult {
             swapped.swap(1, 2);
             let reverse = channel.evaluate(point(swapped))?;
             let forward = channel.evaluate(point(x))?;
+            let charges = [
+                forward.charge.front_gate,
+                forward.charge.drain,
+                forward.charge.source,
+                forward.charge.body,
+            ];
+            close(
+                "charge conservation",
+                charges.iter().map(|q| q.value).sum(),
+                0.0,
+                0.0,
+                1e-26,
+            );
+            for i in 0..4 {
+                close(
+                    "charge Jacobian conservation",
+                    charges.iter().map(|q| q.gradient[i]).sum(),
+                    0.0,
+                    0.0,
+                    1e-26,
+                );
+            }
+            close(
+                "charge reversal",
+                reverse.charge.drain.value,
+                forward.charge.source.value,
+                1e-13,
+                1e-26,
+            );
             close(
                 "channel reversal",
                 reverse.current.value,
@@ -249,7 +282,7 @@ mod oracle {
     ) -> Result<BTreeMap<String, f64>, Box<dyn std::error::Error>> {
         let polarity = if sign > 0.0 { "nsoi" } else { "psoi" };
         let deck = format!(
-            "* stdin wrapper\nSOI3 channel oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 {card}\nVd d 0 {}\nVs s 0 {}\nVg g 0 {}\nVt t 0 {}\nM1 d g s 0 0 t xsoi l=2u w=10u m=2 rt=100\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\nop\nprint @m1[id] @m1[ibs] @m1[ibd] i(vt) i(vd) i(vs)\nquit\n.endc\n.end\n",
+            "* stdin wrapper\nSOI3 channel oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 {card}\nVd d 0 {}\nVs s 0 {}\nVg g 0 {}\nVt t 0 {}\nM1 d g s 0 0 t xsoi l=2u w=10u m=2 rt=100\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\nop\nprint @m1[id] @m1[ibs] @m1[ibd] i(vt) i(vd) i(vs)\nac lin 1 1k 1k\nprint @m1[qgf] @m1[qd] @m1[qs]\nquit\n.endc\n.end\n",
             sign * x[1],
             sign * x[2],
             sign * x[0],
@@ -296,6 +329,21 @@ mod oracle {
             2e-7,
             1e-15,
         );
+        let overlap = instance.instance().overlap();
+        let front = [x[0] - x[2], x[0] - x[1], x[0]];
+        let back = [-x[2], -x[1], 0.0];
+        let fg: [f64; 3] = std::array::from_fn(|i| overlap.front[i] * front[i]);
+        let bg: [f64; 3] = std::array::from_fn(|i| overlap.back[i] * back[i]);
+        for (key, value) in [
+            (
+                "@m1[qgf]",
+                p.charge.front_gate.value + fg.into_iter().sum::<f64>(),
+            ),
+            ("@m1[qd]", p.charge.drain.value - fg[1] - bg[1]),
+            ("@m1[qs]", p.charge.source.value - fg[0] - bg[0]),
+        ] {
+            close(key, value * 2.0, *native.get(key).ok_or(key)?, 2e-7, 1e-23);
+        }
         let rt = instance.instance().thermal_stages()[0].resistance;
         let heat = p.heat.value - x[3] / rt;
         close(

@@ -53,10 +53,36 @@ pub struct Soi3ChannelPoint {
     pub heat: Soi3ChannelDifferential,
     /// Effective mobility in m²/(V s).
     pub mobility: Soi3ChannelDifferential,
+    /// Intrinsic MOS charge partition, excluding diode, bipolar and overlap charge.
+    pub charge: Soi3IntrinsicCharge,
     /// Surface potential at the physical source.
     pub source_surface: Soi3ChannelDifferential,
     /// Surface potential at the physical drain.
     pub drain_surface: Soi3ChannelDifferential,
+}
+
+/// Intrinsic MOS charge before M scaling and polarity conversion.
+/// Back-gate intrinsic charge is identically zero for STAG's partially
+/// depleted model. Its overlap charge is resolved separately.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soi3IntrinsicCharge {
+    /// Front gate charge.
+    pub front_gate: Soi3ChannelDifferential,
+    /// Drain charge.
+    pub drain: Soi3ChannelDifferential,
+    /// Source charge.
+    pub source: Soi3ChannelDifferential,
+    /// Body charge.
+    pub body: Soi3ChannelDifferential,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChargeLaw {
+    width_oxide: f64,
+    length: f64,
+    gamma: f64,
+    vt: f64,
+    share: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +136,7 @@ pub struct PreparedSoi3Channel {
     mobility: MobilityLaw,
     modulation: ModulationLaw,
     impact: ImpactLaw,
+    charge: ChargeLaw,
     resistance: f64,
 }
 
@@ -207,6 +234,8 @@ struct ElectrostaticPoint {
     psi_i_drain: D,
     psi_st: D,
     alpha: D,
+    delta: D,
+    bf: D,
     vgt: D,
 }
 
@@ -238,10 +267,10 @@ impl ElectrostaticLaw {
         } else {
             root - offset
         };
-        let psi_ss = diff * diff;
+        let weak_inversion_surface = diff * diff;
         let psi_i_source = self.inversion(vg, b.source, b.rise);
         let psi_i_drain = self.inversion(vg, b.drain, b.rise);
-        let psi_st = smooth_surface(psi_i_source, psi_ss, self.vt);
+        let psi_st = smooth_surface(psi_i_source, weak_inversion_surface, self.vt);
         let delta = D::constant(0.5) / (psi_st + 1.0).sqrt();
         let alpha = delta * self.gamma + self.eta;
         let bf = (psi_st + 1e-25).sqrt() - delta * psi_st;
@@ -252,6 +281,8 @@ impl ElectrostaticLaw {
             psi_i_drain,
             psi_st,
             alpha,
+            delta,
+            bf,
             vgt,
         }
     }
@@ -341,8 +372,8 @@ impl ImpactLaw {
         } else {
             softplus(vm, electrostatic.vt) + 1e-25
         };
-        let effective_gate = e.vg
-            - b.source
+        let gate_to_source = e.vg - b.source;
+        let effective_gate = gate_to_source
             - electrostatic.eta * electrostatic.phi
             - electrostatic.gamma * electrostatic.phi.sqrt();
         let x = b.vds() - effective_gate;
@@ -354,6 +385,49 @@ impl ImpactLaw {
             * vm
             * (-lmeff * beta / vm).min(MAX_EXPONENT).exp();
         multiplication * current
+    }
+}
+
+impl ChargeLaw {
+    fn evaluate(
+        self,
+        e: ElectrostaticPoint,
+        t: TransportPoint,
+        length_change: D,
+        reversed: bool,
+    ) -> [D; 4] {
+        let vqd = e.vgt - e.alpha * t.drain;
+        let vqs = e.vgt - e.alpha * t.source;
+        let ratio = if vqs.value <= 0.0 {
+            D::constant(1.0)
+        } else {
+            (vqd / vqs).max(0.0)
+        };
+        let ratio_squared = ratio * ratio;
+        let denominator = ratio + 1.0;
+        let channel_factor = (ratio_squared + ratio + 1.0) / denominator;
+        let drain_factor = (ratio_squared * ratio * 3.0 + ratio_squared * 6.0 + ratio * 4.0 + 2.0)
+            / (denominator * denominator);
+        // soi3cap.c smooths the otherwise hard sign of the inversion charge.
+        let channel_prime = -softplus(vqs * channel_factor * (2.0 / 3.0), 1e-8);
+        let drain_prime = -softplus(vqs * drain_factor * (2.0 / 15.0), 1e-8);
+        let body_prime = -(e.bf + e.delta / e.alpha * (e.vgt + channel_prime)) * self.gamma;
+        let effective = D::constant(self.length) / (length_change / self.length + 1.0);
+        let accumulation = softplus(-e.vg, self.vt) * (self.width_oxide * self.length);
+        let gca = effective * self.width_oxide;
+        let sat = length_change * self.width_oxide;
+        let sat_channel = -vqd;
+        let sat_body = -(e.bf + e.delta * t.drain) * (self.gamma * self.share);
+        let body = gca * body_prime + accumulation + sat * sat_body;
+        let gate =
+            -gca * (channel_prime + body_prime) - accumulation - sat * (sat_channel + sat_body);
+        let drain = gca * drain_prime + sat * sat_channel * 0.5;
+        let source = -(gate + body + drain);
+        if reversed {
+            [gate, source, drain, body]
+        } else {
+            [gate, drain, source, body]
+        }
     }
 }
 
@@ -384,6 +458,7 @@ impl PreparedSoi3Channel {
         let current = t.current * (length_change / self.modulation.length + 1.0);
         let impact = self.impact.evaluate(e, t, b, self.electrostatic, current);
         let heat = (b.vds() + current * self.resistance) * current;
+        let charge = self.charge.evaluate(e, t, length_change, b.reversed);
         let zero = D::constant(0.0);
         let (current, drain_impact, source_impact, source, drain) = if b.reversed {
             (-current, zero, impact, t.drain, t.source)
@@ -400,6 +475,7 @@ impl PreparedSoi3Channel {
             drain,
         ]
         .into_iter()
+        .chain(charge)
         .all(D::finite)
         {
             return Err(ModelError::InvalidPhysicalParameter(
@@ -412,6 +488,12 @@ impl PreparedSoi3Channel {
             source_impact: source_impact.into(),
             heat: heat.into(),
             mobility: t.mobility.into(),
+            charge: Soi3IntrinsicCharge {
+                front_gate: charge[0].into(),
+                drain: charge[1].into(),
+                source: charge[2].into(),
+                body: charge[3].into(),
+            },
             source_surface: source.into(),
             drain_surface: drain.into(),
         })
@@ -499,6 +581,13 @@ pub fn prepare_soi3_channel(
             lm: real(p, "lm")?,
             lm1: real(p, "lm1")?,
             lm2: real(p, "lm2")?,
+        },
+        charge: ChargeLaw {
+            width_oxide: width * model.electrostatics().front_oxide,
+            length,
+            gamma,
+            vt: t.thermal_voltage,
+            share: real(p, "csf")?,
         },
         resistance,
     })
