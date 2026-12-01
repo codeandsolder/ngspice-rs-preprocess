@@ -33,6 +33,7 @@ use crate::{
     bsim3v32::{JunctionPreparation, OccurrenceState},
     mos_junction::NativeBsim3Acm,
 };
+use model_kernel_api::taylor::arithmetic::Scalar;
 use std::sync::Arc;
 
 const EXP_THRESHOLD: f64 = 34.0;
@@ -173,18 +174,18 @@ pub struct InstanceSetup {
 macro_rules! define_binned_parameters {
     ($(($base:ident, $l:ident, $w:ident, $area:ident),)*) => {
         #[derive(Debug, Clone, PartialEq)]
-        pub(super) struct BinnedParameters {
-            $(pub(super) $base: f64,)*
+        pub(super) struct BinnedParameters<S = f64> {
+            $(pub(super) $base: S,)*
         }
 
-        impl BinnedParameters {
-            const fn new(model: &ModelValues, factors: BinningFactors) -> Self {
+        impl<S: Scalar> BinnedParameters<S> {
+            fn new(model: &ModelValues<S>, factors: BinningFactors<S>) -> Self {
                 Self {
                     $($base: factors.apply(model.$base.value, model.$l.value, model.$w.value, model.$area.value),)*
                 }
             }
 
-            fn get(&self, name: &str) -> Option<f64> {
+            fn get(&self, name: &str) -> Option<S> {
                 match name {
                     $(stringify!($base) => Some(self.$base),)*
                     _ => None,
@@ -200,26 +201,26 @@ super::size_data::binned_fields!(define_binned_parameters);
 
 /// Validated geometry before any binning or parameter check.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Geometry {
-    dl: f64,
-    dw: f64,
-    dlc: f64,
-    dwc: f64,
-    leff: f64,
-    weff: f64,
-    leff_cv: f64,
-    weff_cv: f64,
+struct Geometry<S = f64> {
+    dl: S,
+    dw: S,
+    dlc: S,
+    dwc: S,
+    leff: S,
+    weff: S,
+    leff_cv: S,
+    weff_cv: S,
 }
 
-impl Geometry {
-    fn new(model: &ModelDefaults, length: f64, width: f64) -> Result<Self> {
+impl<S: Scalar> Geometry<S> {
+    fn new(model: &ModelDefaults<S>, length: S, width: S) -> Result<Self> {
         // Size-dependent geometry (`b3temp.c`).
         let m_lln = model.values.lln.value;
         let m_lwn = model.values.lwn.value;
         let m_wln = model.values.wln.value;
         let m_wwn = model.values.wwn.value;
-        let t0 = length.powf(m_lln);
-        let t1 = width.powf(m_lwn);
+        let t0 = length.pow(m_lln);
+        let t1 = width.pow(m_lwn);
         let dl = model.values.lint.value
             + model.values.ll.value / t0
             + model.values.lw.value / t1
@@ -228,8 +229,8 @@ impl Geometry {
             + model.values.llc.value / t0
             + model.values.lwc.value / t1
             + model.values.lwlc.value / (t0 * t1);
-        let t2 = length.powf(m_wln);
-        let t3 = width.powf(m_wwn);
+        let t2 = length.pow(m_wln);
+        let t3 = width.pow(m_wwn);
         let dw = model.values.wint.value
             + model.values.wl.value / t2
             + model.values.ww.value / t3
@@ -238,20 +239,20 @@ impl Geometry {
             + model.values.wlc.value / t2
             + model.values.wwc.value / t3
             + model.values.wwlc.value / (t2 * t3);
-        let leff = 2.0f64.mul_add(-dl, length + model.values.xl.value);
-        let weff = 2.0f64.mul_add(-dw, width + model.values.xw.value);
-        let leff_cv = 2.0f64.mul_add(-dlc, length + model.values.xl.value);
-        let weff_cv = 2.0f64.mul_add(-dwc, width + model.values.xw.value);
+        let leff = S::constant(2.).mul_add(-dl, length + model.values.xl.value);
+        let weff = S::constant(2.).mul_add(-dw, width + model.values.xw.value);
+        let leff_cv = S::constant(2.).mul_add(-dlc, length + model.values.xl.value);
+        let weff_cv = S::constant(2.).mul_add(-dwc, width + model.values.xw.value);
         for (name, value, message) in [
             ("Leff", leff, "Effective channel length <= 0"),
             ("Weff", weff, "Effective channel width <= 0"),
             ("LeffCV", leff_cv, "Effective channel length for C-V <= 0"),
             ("WeffCV", weff_cv, "Effective channel width for C-V <= 0"),
         ] {
-            if !(value.is_finite() && value > 0.0) {
+            if !(value.is_finite() && value.value() > 0.0) {
                 return Err(Error::Domain(format!(
                     "BSIM3: {message} ({name} = {})",
-                    c_g(value)
+                    c_g(value.value())
                 )));
             }
         }
@@ -267,18 +268,18 @@ impl Geometry {
         })
     }
 
-    const fn binning_factors(self, bin_unit: i32) -> BinningFactors {
+    fn binning_factors(self, bin_unit: i32) -> BinningFactors<S> {
         BinningFactors::new(self.leff, self.weff, bin_unit)
     }
 }
 
 /// Additional quantities calculated by the temperature pass before checks.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct ThermalParameters {
-    pub(super) abulkcvfactor: f64,
-    pub(super) u0temp: f64,
-    pub(super) vsattemp: f64,
-    pub(super) rds0: f64,
+pub(super) struct ThermalParameters<S = f64> {
+    pub(super) abulkcvfactor: S,
+    pub(super) u0temp: S,
+    pub(super) vsattemp: S,
+    pub(super) rds0: S,
 }
 
 /// Model-bound threshold, charge and depletion values derived only after
@@ -306,32 +307,36 @@ pub(super) struct DerivedParameters {
 
 /// Binning and temperature scaling produce exactly these quantities before
 /// the model-check pass is allowed to change any of them.
-struct AdjustedSize {
-    geometry: Geometry,
-    binned: BinnedParameters,
-    thermal: ThermalParameters,
-    ratio: f64,
+struct AdjustedSize<S = f64> {
+    geometry: Geometry<S>,
+    binned: BinnedParameters<S>,
+    thermal: ThermalParameters<S>,
+    ratio: S,
 }
 
-impl AdjustedSize {
-    fn new(model: &ModelDefaults, temperature: &TemperatureModel, geometry: Geometry) -> Self {
+impl<S: Scalar> AdjustedSize<S> {
+    fn new(
+        model: &ModelDefaults<S>,
+        temperature: &TemperatureModel<S>,
+        geometry: Geometry<S>,
+    ) -> Self {
         let factors = geometry.binning_factors(model.values.binunit.value);
         let mut binned = BinnedParameters::new(&model.values, factors);
-        let abulkcvfactor = 1.0 + (binned.clc / geometry.leff_cv).powf(binned.cle);
+        let abulkcvfactor = (binned.clc / geometry.leff_cv).pow(binned.cle).offset(1.);
         let ratio = temperature.temp / temperature.tnom;
-        let t0 = ratio - 1.0;
+        let t0 = ratio.offset(-1.);
         // C takes the temperature coefficients from the model, not the
         // binned coefficient values.
         binned.ua = model.values.ua1.value.mul_add(t0, binned.ua);
         binned.ub = model.values.ub1.value.mul_add(t0, binned.ub);
         binned.uc = model.values.uc1.value.mul_add(t0, binned.uc);
-        if binned.u0 > 1.0 {
-            binned.u0 /= 1.0e4;
+        if binned.u0.value() > 1.0 {
+            binned.u0 = binned.u0 / S::constant(1.0e4);
         }
-        let u0temp = binned.u0 * ratio.powf(binned.ute);
+        let u0temp = binned.u0 * ratio.pow(binned.ute);
         let vsattemp = binned.at.mul_add(-t0, binned.vsat);
         let rds0 =
-            binned.prt.mul_add(t0, binned.rdsw) / (geometry.weff * METER2MICRON).powf(binned.wr);
+            binned.prt.mul_add(t0, binned.rdsw) / geometry.weff.scale(METER2MICRON).pow(binned.wr);
         Self {
             geometry,
             binned,
