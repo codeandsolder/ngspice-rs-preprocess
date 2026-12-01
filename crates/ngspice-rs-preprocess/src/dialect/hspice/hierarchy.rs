@@ -354,6 +354,7 @@ struct Binder<'a, 'd> {
     optional_ports: &'a BTreeMap<usize, OptionalPorts>,
     digital: &'d BTreeMap<usize, DigitalDeclaration>,
     digital_scopes: Vec<digital::ScopeFrame>,
+    digital_topology: digital::Topology,
     pending_digital: Vec<digital::Pending<'d>>,
     root_ports: Vec<BTreeMap<String, String>>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
@@ -838,6 +839,9 @@ impl<'a, 'd> Binder<'a, 'd> {
             return Ok(alias.clone());
         }
         let alias = self.fresh('n')?;
+        if !self.digital.is_empty() {
+            self.digital_topology.root_alias(&alias, node)?;
+        }
         self.budget.charge(Resource::GeneratedNodes, 1)?;
         self.budget.charge(Resource::EmittedBytes, key.len())?;
         self.root_ports
@@ -871,6 +875,7 @@ impl<'a, 'd> Binder<'a, 'd> {
                     NodeKind::Named if node.name.eq_ignore_ascii_case("gnd") => "0".to_owned(),
                     NodeKind::Named => self.root_node(&node.name)?,
                     NodeKind::Global => node.name.clone(),
+                    _ if !self.digital.is_empty() => node.name.clone(),
                     _ => anyhow::bail!(
                         "PSpice digital optional node {} requires digital occurrence binding",
                         node.name
@@ -936,6 +941,30 @@ impl<'a, 'd> Binder<'a, 'd> {
         } else {
             inherited_multiplier.map(str::to_owned)
         };
+        if !self.digital.is_empty() {
+            self.digital_topology.enter(
+                self.source,
+                &self.source.scopes[scope].ports,
+                &actual_nodes,
+                self.contexts[line].language,
+                self.budget,
+            )?;
+            // Reserved constant / NC spellings are not native analog node
+            // names. Keep the semantic connection in the typed frame.
+            if self.contexts[line].language == SourceDialect::Pspice {
+                for node in &mut actual_nodes {
+                    if matches!(
+                        NodeReference::parse(node)?.kind,
+                        NodeKind::LogicLow
+                            | NodeKind::LogicHigh
+                            | NodeKind::LogicUnknown
+                            | NodeKind::NotConnected
+                    ) {
+                        *node = self.fresh('n')?;
+                    }
+                }
+            }
+        }
         let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
         if !self.digital.is_empty() {
             self.digital_scopes.push((scope, Arc::clone(&visible)));
@@ -967,6 +996,9 @@ impl<'a, 'd> Binder<'a, 'd> {
             }
             let text = self.card(scope, card, &visible, root, multiplier.as_deref())?;
             body.push(self.account(text, card)?);
+        }
+        if !self.digital.is_empty() {
+            self.digital_topology.leave()?;
         }
         let root_ports = self
             .root_ports
@@ -1077,6 +1109,9 @@ impl<'a, 'd> Binder<'a, 'd> {
                 declaration,
                 path,
                 scopes: self.digital_scopes.clone(),
+                pins: self
+                    .digital_topology
+                    .pins(self.source, declaration, self.budget)?,
             });
             return Ok(text.to_owned());
         }
@@ -1337,6 +1372,7 @@ pub(super) fn bind<'a>(
         optional_ports,
         digital,
         digital_scopes: Vec::new(),
+        digital_topology: digital::Topology::default(),
         pending_digital: Vec::new(),
         root_ports: Vec::new(),
         waveforms,
