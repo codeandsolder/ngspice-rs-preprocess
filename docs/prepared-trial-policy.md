@@ -1,4 +1,4 @@
-# Prepared-model trial policy (ABI 4)
+# Prepared-model trial policy (ABI 9)
 
 A prepared artifact declares separate initialization, limiting and convergence
 policies. Each explicitly selects engine or kernel ownership. A declared

@@ -1,5 +1,8 @@
 //! Independent `LTspice` 24.0.12 terminal witnesses. A dense complex reduction
 //! of the ABI Jacobian treats the hidden current states as general unknowns.
+#[path = "support/sparse.rs"]
+mod sparse;
+
 use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Artifact, Binding, EquationKind, PointBuffer, Prepared,
@@ -117,15 +120,13 @@ impl Circuit {
         let p = self.point.point();
         let n = self.coordinates.len();
         let omega = std::f64::consts::TAU * frequency;
+        let layout = &self.artifact.descriptor().residual;
+        let g = sparse::dense(layout.conductance(), p.conductance);
+        let c = sparse::dense(layout.capacitance(), p.capacitance);
         Ok((0..n)
             .map(|row| {
                 (0..n)
-                    .map(|col| {
-                        Complex::new(
-                            p.conductance[row * n + col],
-                            omega * p.capacitance[row * n + col],
-                        )
-                    })
+                    .map(|col| Complex::new(g[row * n + col], omega * c[row * n + col]))
                     .collect()
             })
             .collect())
@@ -141,10 +142,14 @@ impl Circuit {
                 .iter()
                 .map(|&v| Complex::new(-v, 0.))
                 .collect();
+            let g = sparse::dense(
+                self.artifact.descriptor().residual.conductance(),
+                point.conductance,
+            );
             let a = (2..n)
                 .map(|row| {
                     (2..n)
-                        .map(|col| Complex::new(point.conductance[row * n + col], 0.))
+                        .map(|col| Complex::new(g[row * n + col], 0.))
                         .collect()
                 })
                 .collect();
@@ -347,8 +352,9 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
         circuit.bias(0.7)?;
         let origin = circuit.coordinates.clone();
         let p = circuit.point.point();
-        let jacobian = p.conductance.to_vec();
-        let storage = p.capacitance.to_vec();
+        let layout = &circuit.artifact.descriptor().residual;
+        let jacobian = sparse::dense(layout.conductance(), p.conductance);
+        let storage = sparse::dense(layout.capacitance(), p.capacitance);
         let residual = p.current.to_vec();
         let charge = p.charge.to_vec();
         let n = origin.len();
@@ -585,10 +591,13 @@ impl Circuit {
                     point.current[i + 2] + old_f[i],
                 )
             });
-            let a = alpha.mul_add(point.capacitance[10], point.conductance[10]);
-            let b = alpha.mul_add(point.capacitance[11], point.conductance[11]);
-            let c = alpha.mul_add(point.capacitance[14], point.conductance[14]);
-            let d = alpha.mul_add(point.capacitance[15], point.conductance[15]);
+            let layout = &self.artifact.descriptor().residual;
+            let conductance = sparse::dense(layout.conductance(), point.conductance);
+            let capacitance = sparse::dense(layout.capacitance(), point.capacitance);
+            let a = alpha.mul_add(capacitance[10], conductance[10]);
+            let b = alpha.mul_add(capacitance[11], conductance[11]);
+            let c = alpha.mul_add(capacitance[14], conductance[14]);
+            let d = alpha.mul_add(capacitance[15], conductance[15]);
             let det = a.mul_add(d, -b * c);
             let dr = (-residual[0]).mul_add(d, b * residual[1]) / det;
             let dz = c.mul_add(residual[0], -a * residual[1]) / det;

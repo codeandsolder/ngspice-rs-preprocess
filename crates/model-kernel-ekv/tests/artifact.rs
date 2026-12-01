@@ -38,6 +38,8 @@ fn intrinsic_contract() -> Result<()> {
     for polarity in [Polarity::N, Polarity::P] {
         let kernel = artifact(Model::reference_defaults(polarity), GEOMETRY, None, [1; 16])?;
         assert_eq!(kernel.descriptor().charge, Capability::Computed);
+        assert_eq!(kernel.descriptor().residual.conductance().slots(), 12);
+        assert_eq!(kernel.descriptor().residual.capacitance().slots(), 16);
         assert_eq!(kernel.descriptor().noise, Capability::Zero);
         let prepared = kernel.prepare(&SLOTS, Temp::uniform(300.15))?;
         let sign = if polarity == Polarity::N { 1. } else { -1. };

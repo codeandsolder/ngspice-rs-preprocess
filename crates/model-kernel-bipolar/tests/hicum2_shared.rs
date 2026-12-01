@@ -105,15 +105,27 @@ fn every_reduced_topology_reuses_native_physics() -> TestResult {
                 let n = x.len();
                 assert_eq!(point.current, &expected.current[..n]);
                 assert_eq!(point.charge, &expected.charge[..n]);
+                assert_eq!(point.conductance, expected.conductance.values());
+                assert_eq!(point.capacitance, expected.capacitance.values());
                 for row in 0..n {
-                    assert_eq!(
-                        &point.conductance[row * n..(row + 1) * n],
-                        &expected.conductance[row][..n]
-                    );
-                    assert_eq!(
-                        &point.capacitance[row * n..(row + 1) * n],
-                        &expected.capacitance[row][..n]
-                    );
+                    for col in 0..n {
+                        assert_eq!(
+                            artifact.descriptor().residual.conductance().value(
+                                point.conductance,
+                                row,
+                                col
+                            )?,
+                            expected.conductance.value(row, col)?
+                        );
+                        assert_eq!(
+                            artifact.descriptor().residual.capacitance().value(
+                                point.capacitance,
+                                row,
+                                col
+                            )?,
+                            expected.capacitance.value(row, col)?
+                        );
+                    }
                 }
             }
         }
@@ -276,6 +288,46 @@ fn thermal_model(mask: u8, nqs: bool, polarity: Polarity, mode: u8) -> Nominal {
     model
 }
 
+fn compare_thermal_column(
+    descriptor: &model_kernel_api::Descriptor,
+    point: &model_kernel_api::Point<'_>,
+    high_point: &model_kernel_api::Point<'_>,
+    low_point: &model_kernel_api::Point<'_>,
+    thermal: usize,
+    step: f64,
+    context: &str,
+) -> TestResult {
+    for row in 0..point.current.len() {
+        for (name, exact, numeric, floor) in [
+            (
+                "G",
+                descriptor
+                    .residual
+                    .conductance()
+                    .value(point.conductance, row, thermal)?,
+                (high_point.current[row] - low_point.current[row]) / (2. * step),
+                1e-10,
+            ),
+            (
+                "C",
+                descriptor
+                    .residual
+                    .capacitance()
+                    .value(point.capacitance, row, thermal)?,
+                (high_point.charge[row] - low_point.charge[row]) / (2. * step),
+                1e-21,
+            ),
+        ] {
+            let tolerance = 5e-3_f64.mul_add(exact.abs().max(numeric.abs()), floor);
+            assert!(
+                (exact - numeric).abs() <= tolerance,
+                "{context} row={row} {name}={exact:e} numeric={numeric:e} tol={tolerance:e}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResult {
     for polarity in [Polarity::Npn, Polarity::Pnp] {
@@ -339,30 +391,17 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                         let mut low_point = below.point();
                         artifact.evaluate(&instance, &high, &mut high_point)?;
                         artifact.evaluate(&instance, &low, &mut low_point)?;
-                        for row in 0..width {
-                            for (name, exact, numeric, floor) in [
-                                (
-                                    "G",
-                                    point.conductance[row * width + thermal],
-                                    (high_point.current[row] - low_point.current[row])
-                                        / (2. * step),
-                                    1e-10,
-                                ),
-                                (
-                                    "C",
-                                    point.capacitance[row * width + thermal],
-                                    (high_point.charge[row] - low_point.charge[row]) / (2. * step),
-                                    1e-21,
-                                ),
-                            ] {
-                                let tolerance =
-                                    5e-3_f64.mul_add(exact.abs().max(numeric.abs()), floor);
-                                assert!(
-                                    (exact - numeric).abs() <= tolerance,
-                                    "polarity={polarity:?} mask={mask} nqs={nqs} mode={mode} T={kelvin} VBE={vbe} VCE={vce} row={row} {name}={exact:e} numeric={numeric:e} tol={tolerance:e}"
-                                );
-                            }
-                        }
+                        compare_thermal_column(
+                            artifact.descriptor(),
+                            &point,
+                            &high_point,
+                            &low_point,
+                            thermal,
+                            step,
+                            &format!(
+                                "polarity={polarity:?} mask={mask} nqs={nqs} mode={mode} T={kelvin} VBE={vbe} VCE={vce}"
+                            ),
+                        )?;
                         let rise = kelvin - direct.thermal_reference_kelvin();
                         let mut source = x;
                         source[thermal] = rise;
@@ -490,7 +529,18 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                         converged = true;
                         break;
                     }
-                    let slope = inverse_step.mul_add(point.capacitance[24], point.conductance[24]);
+                    let slope = inverse_step.mul_add(
+                        artifact.descriptor().residual.capacitance().value(
+                            point.capacitance,
+                            4,
+                            4,
+                        )?,
+                        artifact.descriptor().residual.conductance().value(
+                            point.conductance,
+                            4,
+                            4,
+                        )?,
+                    );
                     x[4] -= (residual / slope).clamp(-10., 10.);
                 }
                 assert!(converged, "thermal trapezoidal step failed: {line}");

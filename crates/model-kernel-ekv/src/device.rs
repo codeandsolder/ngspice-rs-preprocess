@@ -10,6 +10,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    derivative::{Builder, Patterns, SmallSlots},
     noise::{Injection, Sink, Source},
     residual::{Incidence, Layout as ResidualLayout},
     taylor::TaylorCapability,
@@ -114,6 +115,28 @@ impl Layout {
         )
     }
 
+    fn patterns(self) -> Result<Patterns> {
+        let mut g = Builder::new(self.width)?;
+        let mut c = Builder::new(self.width)?;
+        let [drain, _, source, bulk] = self.inner;
+        // Transport and impact ionization have no static gate current.
+        // Junctions and the shunt are subsets of the same intrinsic support.
+        for row in [drain, source, bulk] {
+            g.row(row, self.inner)?;
+        }
+        for row in self.inner {
+            c.row(row, self.inner)?;
+        }
+        for (outer, inner) in self.inner.into_iter().enumerate() {
+            g.branch(outer, inner, [outer, inner])?;
+        }
+        Ok(Patterns {
+            conductance: g.finish(),
+            capacitance: c.finish(),
+            admittance: None,
+        })
+    }
+
     fn bias(self, values: &[f64]) -> Result<[f64; 4]> {
         if values.len() != self.width || values.iter().any(|v| !v.is_finite()) {
             return Err(Error::Shape("EKV device coordinates"));
@@ -126,6 +149,8 @@ impl Layout {
 pub struct DeviceKernel {
     device: Device,
     layout: Layout,
+    conductance: SmallSlots<8>,
+    capacitance: SmallSlots<8>,
 }
 
 #[derive(Debug)]
@@ -171,20 +196,12 @@ impl Device {
             return Err(Error::Domain("invalid EKV device parameters".into()));
         }
         let (layout, equations) = Layout::new(self.resistance);
-        let kernel = DeviceKernel {
-            device: self,
-            layout,
-        };
         let values = [
             geometry.length,
             geometry.width,
             geometry.parallel,
             geometry.series,
         ];
-        kernel.prepare(
-            &values,
-            model_kernel_api::TemperatureContext::uniform(self.channel.nominal_temperature),
-        )?;
         let parameters = ["length", "width", "parallel", "series"]
             .into_iter()
             .zip(values)
@@ -208,7 +225,18 @@ impl Device {
             }
         }
         terms.push(Incidence::branch(drain, source));
-        let residual = ResidualLayout::new(&equations, terms)?;
+        let residual = ResidualLayout::new(&equations, terms, layout.patterns()?)?;
+        let kernel = DeviceKernel {
+            device: self,
+            layout,
+            conductance: SmallSlots::bind(residual.conductance())?,
+            capacitance: SmallSlots::bind(residual.capacitance())?,
+        };
+        kernel.prepare(
+            &values,
+            model_kernel_api::TemperatureContext::uniform(self.channel.nominal_temperature),
+        )?;
+
         Artifact::new(
             Descriptor {
                 abi: ABI_VERSION,
@@ -240,18 +268,19 @@ impl Device {
 fn stamp(
     values: &mut [f64],
     matrix: &mut [f64],
-    width: usize,
+    slots: &SmallSlots<8>,
     ends: [usize; 2],
     value: f64,
     slope: f64,
-) {
+) -> Result<()> {
     let [p, n] = ends;
     values[p] += value;
     values[n] -= value;
-    matrix[p * width + p] += slope;
-    matrix[p * width + n] -= slope;
-    matrix[n * width + p] -= slope;
-    matrix[n * width + n] += slope;
+    matrix[slots.index(p, p)?] += slope;
+    matrix[slots.index(p, n)?] -= slope;
+    matrix[slots.index(n, p)?] -= slope;
+    matrix[slots.index(n, n)?] += slope;
+    Ok(())
 }
 
 fn noise_branch(sink: &mut dyn Sink, name: &str, ends: [usize; 2], density: f64) -> Result<()> {
@@ -348,8 +377,8 @@ impl Kernel for DeviceKernel {
         let voltage = layout.bias(coordinates)?;
         if out.current.len() != width
             || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
+            || out.conductance.len() != self.conductance.slots()
+            || out.capacitance.len() != self.capacitance.slots()
         {
             return Err(Error::Shape("EKV device output"));
         }
@@ -368,8 +397,12 @@ impl Kernel for DeviceKernel {
             out.current[row] = linear.point.current[r];
             out.charge[row] = linear.point.charge[r];
             for (c, col) in layout.inner.into_iter().enumerate() {
-                out.conductance[row * width + col] = linear.conductance[r][c];
-                out.capacitance[row * width + col] = linear.capacitance[r][c];
+                if let Some(slot) = self.conductance.slot(row, col) {
+                    out.conductance[slot] = linear.conductance[r][c];
+                } else if linear.conductance[r][c] != 0. {
+                    return Err(Error::Schema("undeclared EKV derivative"));
+                }
+                out.capacitance[self.capacitance.index(row, col)?] = linear.capacitance[r][c];
             }
         }
         let [drain, gate, source, bulk] = layout.inner;
@@ -382,30 +415,30 @@ impl Kernel for DeviceKernel {
             stamp(
                 out.current,
                 out.conductance,
-                width,
+                &self.conductance,
                 [bulk, terminal],
                 sign * eval.current,
                 eval.conductance,
-            );
+            )?;
             stamp(
                 out.charge,
                 out.capacitance,
-                width,
+                &self.capacitance,
                 [bulk, terminal],
                 sign * eval.charge,
                 eval.capacitance,
-            );
+            )?;
         }
         for (i, terminal) in [drain, source, bulk].into_iter().enumerate() {
             let capacitance = instance.overlap[i];
             stamp(
                 out.charge,
                 out.capacitance,
-                width,
+                &self.capacitance,
                 [gate, terminal],
                 capacitance * (coordinates[gate] - coordinates[terminal]),
                 capacitance,
-            );
+            )?;
         }
         for (i, inner) in layout.inner.into_iter().enumerate() {
             if i != inner {
@@ -416,11 +449,11 @@ impl Kernel for DeviceKernel {
                 stamp(
                     out.current,
                     out.conductance,
-                    width,
+                    &self.conductance,
                     [i, inner],
                     current,
                     conductance,
-                );
+                )?;
             }
         }
         let shunt = instance.shunt * (coordinates[drain] - coordinates[source]);
@@ -428,11 +461,11 @@ impl Kernel for DeviceKernel {
         stamp(
             out.current,
             out.conductance,
-            width,
+            &self.conductance,
             [drain, source],
             shunt,
             instance.shunt,
-        );
+        )?;
         Ok(())
     }
 

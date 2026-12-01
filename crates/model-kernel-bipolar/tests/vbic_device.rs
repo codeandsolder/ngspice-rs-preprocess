@@ -114,9 +114,9 @@ fn initial(layout: Layout, sign: f64, bias: [f64; 4]) -> Vec<f64> {
 fn check_jacobian(prepared: &Prepared, coordinates: &[f64], context: &str) -> TestResult {
     let layout = prepared.layout();
     let width = layout.count();
-    let mut buf = prepared.layout().point_buffer()?;
-    let mut above = prepared.layout().point_buffer()?;
-    let mut below = prepared.layout().point_buffer()?;
+    let mut buf = prepared.point_buffer()?;
+    let mut above = prepared.point_buffer()?;
+    let mut below = prepared.point_buffer()?;
     let mut expected = buf.point();
     let _ = prepared.evaluate(coordinates, &mut expected)?;
     let electrical =
@@ -153,13 +153,21 @@ fn check_jacobian(prepared: &Prepared, coordinates: &[f64], context: &str) -> Te
                 for (quantity, exact, numeric, absolute) in [
                     (
                         "G",
-                        expected.conductance[row * width + col],
+                        prepared.residual_layout().conductance().value(
+                            expected.conductance,
+                            row,
+                            col,
+                        )?,
                         4.0_f64.mul_add(numeric_i, -coarse_i[row]) / 3.0,
                         1e-8,
                     ),
                     (
                         "C",
-                        expected.capacitance[row * width + col],
+                        prepared.residual_layout().capacitance().value(
+                            expected.capacitance,
+                            row,
+                            col,
+                        )?,
                         4.0_f64.mul_add(numeric_q, -coarse_q[row]) / 3.0,
                         1e-18,
                     ),
@@ -267,7 +275,6 @@ fn solve_local(
     mut x: Vec<f64>,
     fix_thermal: bool,
 ) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
-    let n = x.len();
     let hidden = hidden_rows(p, fix_thermal);
     let norm = |currents: &[f64]| {
         hidden
@@ -275,7 +282,7 @@ fn solve_local(
             .map(|&row| currents[row].abs())
             .fold(0.0_f64, f64::max)
     };
-    let mut buf = p.layout().point_buffer()?;
+    let mut buf = p.point_buffer()?;
     for _ in 0..100 {
         let mut point = buf.point();
         let _ = p.evaluate(&x, &mut point)?;
@@ -288,12 +295,16 @@ fn solve_local(
             .map(|&r| {
                 let mut row: Vec<_> = hidden
                     .iter()
-                    .map(|&c| point.conductance[r * n + c])
-                    .collect();
+                    .map(|&c| {
+                        p.residual_layout()
+                            .conductance()
+                            .value(point.conductance, r, c)
+                    })
+                    .collect::<Result<_, model_kernel_api::Error>>()?;
                 row.push(-point.current[r]);
-                row
+                Ok(row)
             })
-            .collect();
+            .collect::<Result<_, model_kernel_api::Error>>()?;
         let delta = solve_linear(matrix)?;
         let mut fraction = 1.;
         let mut accepted = false;
@@ -330,7 +341,7 @@ fn native_ngspice_operating_point() -> TestResult {
         Temp::uniform(Temperature::new(300.15)?.kelvin()),
     )?;
     let x = solve(&p, initial(p.layout(), 1., [1.2, 0.78, 0., -0.1]))?;
-    let mut buffer = p.layout().point_buffer()?;
+    let mut buffer = p.point_buffer()?;
     let mut point = buffer.point();
     let op = p.evaluate(&x, &mut point)?;
     // ngspice-47 independently solved synthetic card with native .options
@@ -362,38 +373,42 @@ fn ac_currents(
     frequency: f64,
     drive: usize,
 ) -> Result<Vec<[f64; 2]>, Box<dyn std::error::Error>> {
-    let width = x.len();
     let rows = hidden_rows(p, true);
     let hidden = rows.len();
-    let mut buffer = p.layout().point_buffer()?;
+    let mut buffer = p.point_buffer()?;
     let mut point = buffer.point();
     let _ = p.evaluate(x, &mut point)?;
     let omega = std::f64::consts::TAU * frequency;
-    let admittance = |row: usize, col: usize| {
-        [
-            point.conductance[row * width + col],
-            omega * point.capacitance[row * width + col],
-        ]
+    let admittance = |row: usize, col: usize| -> Result<[f64; 2], model_kernel_api::Error> {
+        Ok([
+            p.residual_layout()
+                .conductance()
+                .value(point.conductance, row, col)?,
+            omega
+                * p.residual_layout()
+                    .capacitance()
+                    .value(point.capacitance, row, col)?,
+        ])
     };
     let mut matrix = vec![vec![0.; 2 * hidden + 1]; 2 * hidden];
     for (row, &row_slot) in rows.iter().enumerate() {
         for (col, &col_slot) in rows.iter().enumerate() {
-            let [real, imag] = admittance(row_slot, col_slot);
+            let [real, imag] = admittance(row_slot, col_slot)?;
             matrix[row][col] = real;
             matrix[row][col + hidden] = -imag;
             matrix[row + hidden][col] = imag;
             matrix[row + hidden][col + hidden] = real;
         }
-        let [real, imag] = admittance(row_slot, drive);
+        let [real, imag] = admittance(row_slot, drive)?;
         matrix[row][2 * hidden] = -real;
         matrix[row + hidden][2 * hidden] = -imag;
     }
     let solution = solve_linear(matrix)?;
     let mut result = Vec::new();
     for row in (0..4).chain(p.layout().thermal_row()) {
-        let mut value = admittance(row, drive);
+        let mut value = admittance(row, drive)?;
         for (col, &slot) in rows.iter().enumerate() {
-            let [real, imag] = admittance(row, slot);
+            let [real, imag] = admittance(row, slot)?;
             value[0] = real.mul_add(
                 solution[col],
                 (-imag).mul_add(solution[col + hidden], value[0]),
@@ -458,7 +473,7 @@ fn ihp_sg13g2_resolved_card_matches_independent_dc_and_ac() -> TestResult {
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
         )?;
-        let mut buffer = p.layout().point_buffer()?;
+        let mut buffer = p.point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP: {line}");
@@ -530,7 +545,7 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = *rise;
         let x = solve_local(&p, x, true)?;
-        let mut buffer = p.layout().point_buffer()?;
+        let mut buffer = p.point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP electrothermal: {line}");
@@ -623,7 +638,7 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
                 binding::Instance::new(values[0], values[1], None, values[2])?,
                 temp,
             )?;
-            let mut expected = direct.layout().point_buffer()?;
+            let mut expected = direct.point_buffer()?;
             let mut actual = PointBuffer::new(artifact.descriptor())?;
             let mut expected = expected.point();
             let mut actual = actual.point();
@@ -703,7 +718,7 @@ fn ihp_sg13g2_excess_phase_matches_native_ac() -> TestResult {
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
         )?;
-        let mut buffer = p.layout().point_buffer()?;
+        let mut buffer = p.point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         for (actual, expected) in point.current.iter().zip([ic, ib, ie, is]) {
@@ -767,7 +782,7 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = 0.;
         let x = solve(&p, x)?;
-        let mut buffer = p.layout().point_buffer()?;
+        let mut buffer = p.point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP free thermal equilibrium: {line}");

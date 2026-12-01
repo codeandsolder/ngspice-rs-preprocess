@@ -1,3 +1,6 @@
+#[path = "support/derivatives.rs"]
+mod derivatives;
+
 use model_compact_intrinsic::{
     MosPolarity,
     ParameterValue::{Integer, Real, RealVector, Text},
@@ -88,8 +91,14 @@ fn sample(
     Ok(Sample {
         f: out.current.to_vec(),
         q: out.charge.to_vec(),
-        df: out.conductance.to_vec(),
-        dq: out.capacitance.to_vec(),
+        df: derivatives::dense(
+            artifact.descriptor().residual.conductance(),
+            out.conductance,
+        ),
+        dq: derivatives::dense(
+            artifact.descriptor().residual.capacitance(),
+            out.capacitance,
+        ),
     })
 }
 #[derive(Default)]
@@ -115,7 +124,7 @@ fn check_derivatives(
         .collect();
     germ.extend(&slope);
     germ.resize(width * (MAX_ORDER + 1), 0.);
-    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
     let out = &mut buffer.point();
     artifact
         .evaluate_taylor(
@@ -143,6 +152,16 @@ fn check_derivatives(
         close(out.current[width + row], df, 1e-10, 1e-19);
         close(out.charge[width + row], dq, 1e-10, 1e-26);
     }
+    let g = derivatives::coefficients(
+        artifact.descriptor().residual.conductance(),
+        out.conductance,
+        MAX_ORDER,
+    );
+    let c = derivatives::coefficients(
+        artifact.descriptor().residual.capacitance(),
+        out.capacitance,
+        MAX_ORDER,
+    );
     for t in [-0.5_f64, 0.5] {
         let shifted: Vec<_> = coordinates
             .iter()
@@ -153,8 +172,8 @@ fn check_derivatives(
         for (series, scalar, stride, absolute) in [
             (&*out.current, &expected.f, width, 1e-20),
             (&*out.charge, &expected.q, width, 1e-26),
-            (&*out.conductance, &expected.df, width * width, 1e-16),
-            (&*out.capacitance, &expected.dq, width * width, 1e-24),
+            (&*g, &expected.df, width * width, 1e-16),
+            (&*c, &expected.dq, width * width, 1e-24),
         ] {
             for (slot, &value) in scalar.iter().enumerate() {
                 let evaluated = (0..=MAX_ORDER).rev().fold(0., |acc: f64, degree| {
@@ -164,6 +183,14 @@ fn check_derivatives(
             }
         }
     }
+    check_equilibrium_ac(artifact, prepared, coordinates)
+}
+
+fn check_equilibrium_ac(
+    artifact: &Artifact<Bsim3V0Kernel>,
+    prepared: &Prepared<Bsim3V0Kernel>,
+    coordinates: &[f64],
+) -> TestResult {
     let equilibrium = artifact.metadata(prepared)?.deficit_row.map_or_else(
         || coordinates.to_vec(),
         |row| {
@@ -174,7 +201,12 @@ fn check_derivatives(
     );
     let equilibrium_point = sample(artifact, prepared, &equilibrium)?;
     let omega = 1e9;
-    let mut real = vec![0.; width * width];
+    let ac = artifact
+        .descriptor()
+        .residual
+        .admittance()
+        .ok_or("AC pattern")?;
+    let mut real = vec![0.; ac.slots()];
     let mut imaginary = real.clone();
     artifact.evaluate_ac(
         prepared,
@@ -185,7 +217,11 @@ fn check_derivatives(
             imaginary: &mut imaginary,
         },
     )?;
-    for (index, (r, i)) in real.into_iter().zip(imaginary).enumerate() {
+    for (index, (r, i)) in derivatives::dense(ac, &real)
+        .into_iter()
+        .zip(derivatives::dense(ac, &imaginary))
+        .enumerate()
+    {
         close(r, equilibrium_point.df[index], 1e-13, 1e-24);
         close(i, omega * equilibrium_point.dq[index], 1e-13, 1e-24);
     }
@@ -356,7 +392,12 @@ fn native_ac_terminal_admittance() -> TestResult {
             voltage.push(0.);
         }
         let n = voltage.len();
-        let mut r = vec![0.; n * n];
+        let ac = artifact
+            .descriptor()
+            .residual
+            .admittance()
+            .ok_or("AC pattern")?;
+        let mut r = vec![0.; ac.slots()];
         let mut i = r.clone();
         artifact.evaluate_ac(
             &prepared,
@@ -367,6 +408,8 @@ fn native_ac_terminal_admittance() -> TestResult {
                 imaginary: &mut i,
             },
         )?;
+        let r = derivatives::dense(ac, &r);
+        let i = derivatives::dense(ac, &i);
         let col = (0..4)
             .find(|&col| {
                 f64::from(u32::try_from(col).unwrap_or_default()).to_bits() == row[9].to_bits()

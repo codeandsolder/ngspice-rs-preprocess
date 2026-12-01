@@ -139,13 +139,21 @@ fn independent_device_matrices() -> std::result::Result<(), Box<dyn std::error::
                     point.current[r]
                 );
                 let expected = val(18 + 2 * r)?;
-                let actual = point.conductance[r * 8 + column];
+                let actual = artifact.descriptor().residual.conductance().value(
+                    point.conductance,
+                    r,
+                    column,
+                )?;
                 assert!(
                     (actual - expected).abs() <= expected.abs().mul_add(4e-6, 2e-12),
                     "G {r} {column}: {actual:.12e} != {expected:.12e}, {line}"
                 );
                 let expected = val(19 + 2 * r)?;
-                let actual = point.capacitance[r * 8 + column];
+                let actual = artifact.descriptor().residual.capacitance().value(
+                    point.capacitance,
+                    r,
+                    column,
+                )?;
                 assert!(
                     (actual - expected).abs() <= expected.abs().mul_add(4e-6, 2e-24),
                     "C {r} {column}: {actual:.12e} != {expected:.12e}, {line}"
@@ -185,6 +193,11 @@ fn structural_nodes_and_noise() -> Result<()> {
         let desc = artifact.descriptor();
         let width = 4 + mask.count_ones() as usize;
         assert_eq!(desc.equations.len(), width);
+        assert_eq!(
+            desc.residual.conductance().slots(),
+            12 + 3 * mask.count_ones() as usize + usize::from(mask & 2 != 0)
+        );
+        assert_eq!(desc.residual.capacitance().slots(), 16);
         assert!(
             desc.equations[..4]
                 .iter()

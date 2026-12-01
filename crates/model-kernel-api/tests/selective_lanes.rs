@@ -106,7 +106,7 @@ fn artifact(counts: &Arc<Counts>) -> Result<Arc<Artifact<CountingKernel>>> {
             binding: Binding::Terminal,
         })
         .collect();
-    let residual = Layout::new(&equations, vec![Incidence::branch(0, 1)])?;
+    let residual = Layout::dense(&equations, vec![Incidence::branch(0, 1)], false)?;
     Artifact::new(
         Descriptor {
             family: "witness".into(),

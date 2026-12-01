@@ -74,6 +74,14 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
                 1e-12,
             )?;
         }
+        let g_pattern = compiled.descriptor().residual.conductance();
+        let c_pattern = compiled.descriptor().residual.capacitance();
+        assert_eq!(g_pattern.slots(), if resistance == 0. { 4 } else { 7 });
+        assert_eq!(c_pattern.slots(), 4);
+        if resistance != 0. {
+            assert_eq!(g_pattern.slot(0, 1), None);
+            assert_eq!(c_pattern.slot(0, 0), None);
+        }
         let jacobian = point.conductance.to_vec();
         let storage = point.capacitance.to_vec();
         let step = 1e-6;
@@ -90,13 +98,13 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
             for row in 0..width {
                 close(
                     (upper_i[row] - lower.current[row]) / (2. * step),
-                    jacobian[row * width + col],
+                    g_pattern.value(&jacobian, row, col)?,
                     1e-10,
                     1e-7,
                 )?;
                 close(
                     (upper_q[row] - lower.charge[row]) / (2. * step),
-                    storage[row * width + col],
+                    c_pattern.value(&storage, row, col)?,
                     1e-17,
                     1e-7,
                 )?;
@@ -282,7 +290,7 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                     coefficients[anode] = bias;
                     coefficients[width + anode] = slope;
                     coefficients[2 * width + anode] = 0.001;
-                    let mut series_buffer = TaylorBuffer::new(width, ORDER)?;
+                    let mut series_buffer = TaylorBuffer::new(compiled.descriptor(), ORDER)?;
                     compiled.evaluate_taylor(
                         &prepared,
                         TaylorInput {
@@ -310,13 +318,13 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                             (
                                 &*series_point.conductance,
                                 &*scalar_point.conductance,
-                                width * width,
+                                compiled.descriptor().residual.conductance().slots(),
                                 1e-13,
                             ),
                             (
                                 &*series_point.capacitance,
                                 &*scalar_point.capacitance,
-                                width * width,
+                                compiled.descriptor().residual.capacitance().slots(),
                                 1e-21,
                             ),
                         ] {
@@ -357,7 +365,7 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
         order: MAX_ORDER,
         coefficients: &x,
     };
-    let mut buffer = TaylorBuffer::new(2, MAX_ORDER)?;
+    let mut buffer = TaylorBuffer::new(a.descriptor(), MAX_ORDER)?;
     for (lane, area) in [(0, 1.), (1, 2.)] {
         tile.evaluate_lane_taylor(lane, input, &mut buffer.point())?;
         let p = buffer.point();
@@ -403,7 +411,7 @@ fn exact_diode_join_and_full_order_exponential() -> Result<()> {
     ])?;
     let a = artifact(model, Instance::default(), [10; 16])?;
     let prepared = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
-    let mut buffer = TaylorBuffer::new(2, 4)?;
+    let mut buffer = TaylorBuffer::new(a.descriptor(), 4)?;
     for slope in [-0.1, 0.1] {
         let coefficients = [0., 0., slope, 0., 0., 0., 0., 0., 0., 0.];
         a.evaluate_taylor(
@@ -447,7 +455,7 @@ fn scaled_exponential_series_avoids_unscaled_overflow() -> Result<()> {
     let mut x = vec![0.; 2 * (MAX_ORDER + 1)];
     x[0] = 700. * vt;
     x[2] = 100. * vt;
-    let mut output = TaylorBuffer::new(2, MAX_ORDER)?;
+    let mut output = TaylorBuffer::new(a.descriptor(), MAX_ORDER)?;
     a.evaluate_taylor(
         &p,
         TaylorInput {
@@ -492,7 +500,7 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
         let tile = PreparedTile::new(&a, &[(&[1., 1., 0., 0.], Temp::uniform(300.15))])?;
         let width = a.descriptor().equations.len();
         let anode = if width == 3 { 2 } else { 0 };
-        let mut buffer = TaylorBuffer::new(width, 3)?;
+        let mut buffer = TaylorBuffer::new(a.descriptor(), 3)?;
         for (bias, site) in [(0., 0), (0.4, 1)] {
             for slope in [-0.03, 0., 0.03] {
                 let mut x = vec![0.; width * 4];
@@ -539,7 +547,7 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
     let model = compile_simetrix([("IS", 1e-12), ("CJO", 20e-12), ("M", 0.)])?;
     let a = artifact(model, Instance::default(), [14; 16])?;
     let p = a.prepare(&[1., 1., 0., 0.], Temp::uniform(300.15))?;
-    let mut buffer = TaylorBuffer::new(2, 1)?;
+    let mut buffer = TaylorBuffer::new(a.descriptor(), 1)?;
     a.evaluate_taylor(
         &p,
         TaylorInput {
