@@ -1,4 +1,4 @@
-//! Shared immutable occurrence storage for the HiSIM family.
+//! Shared immutable occurrence storage for the `HiSIM` family.
 //!
 //! The physical model retains its own geometry, material and topology
 //! types. Only the canonical parameter block, original-card presence and

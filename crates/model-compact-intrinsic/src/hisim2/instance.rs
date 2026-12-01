@@ -45,7 +45,7 @@ pub struct HiSim2Resistance {
     pub body_conductance_s: Option<[f64; 5]>,
 }
 
-/// Family-specific HiSIM2 occurrence material.
+/// Family-specific `HiSIM2` occurrence material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiSim2OccurrenceMaterial {
     resistance: HiSim2Resistance,
@@ -53,7 +53,7 @@ pub struct HiSim2OccurrenceMaterial {
     initial_conditions: [Option<f64>; 3],
 }
 
-/// Resolved HiSIM2 occurrence before nonlinear electrostatics.
+/// Resolved `HiSIM2` occurrence before nonlinear electrostatics.
 pub type PreparedHiSim2Instance = PreparedHiSimOccurrence<HiSim2Geometry, HiSim2OccurrenceMaterial>;
 
 impl PreparedHiSim2Instance {
