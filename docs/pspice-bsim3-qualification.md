@@ -35,7 +35,7 @@ SIMetrix model table, including in mixed-language graphs.
 Run the independent diagnostic using the installed ngspice 47 binary:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/pspice_bsim3_selector_probe.py
+uv run --no-project python .github/scripts/pspice_bsim3_selector_probe.py
 ```
 
 It evaluates 5 native reference selectors and 26 compatibility-mode
@@ -75,7 +75,7 @@ not equivalence to the proprietary PSpice engine.
 Generate small vendor-compatible decks without ngspice control commands:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/generate_pspice_bsim3_witnesses.py /external/research/directory
+uv run --no-project python .github/scripts/generate_pspice_bsim3_witnesses.py /external/research/directory
 ```
 
 The generated manifest contains 56 minimal selector admission cases
@@ -91,7 +91,7 @@ The checked-in fixture `crates/model-normalize-ngspice/tests/fixtures/pspice-bsi
 contains the printed numerical tables and diagnostic outcomes from the
 independently authored decks run with Cadence PSpice Lite 17.2.0
 (March 2016), NUMDGT=8. It contains 92 cases: 68 successful simulations,
-24 license-restricted cases, 2,008 numeric rows before exact table
+24 license-restricted cases, 1,816 complete numerical sample rows before exact table
 deduplication and 22 unique table sets. Current signs are those of the
 terminal voltage sources.
 
@@ -109,10 +109,20 @@ Capture the results after running the generated decks in distinct
 directories named by deck stem, with the simulator output as probe.out:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/capture_pspice_bsim3_witnesses.py /external/research/directory/manifest.json /external/runs /external/fixture.json
+uv run --no-project python .github/scripts/capture_pspice_bsim3_witnesses.py /external/research/directory/manifest.json /external/runs /external/fixture.json --capture lite-17.2
 ```
 
-The parser preserves the printed numeric strings, temperature, table
-column identity, warnings and errors. It requires the expected row count
-and completed simulation marker for successful cases and rejects partial
-numerical results accompanied by errors.
+The parser reconstructs complete paginated columns on their exact printed
+sample grids, preserves numeric strings and temperature, and requires
+the executed deck and echoed circuit to match the authored source. It
+binds each run to the deck, output and runner SHA-256 and rejects incomplete,
+duplicate or reordered samples and partial output with errors.
+The checked-in fixture is independently regenerated from raw reports
+by both Python and Rust acquisition tooling, with identical data.
+The CI regression regenerates the 308 authored decks, verifies every
+stored case and table hash, complete finite numerical grids and all
+older-selector equality groups. Run it without any vendor executable:
+
+\`\`\`sh
+uv run --no-project python -B .github/scripts/test_pspice_bsim3_capture.py
+\`\`\`
