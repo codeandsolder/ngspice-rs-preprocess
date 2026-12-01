@@ -12,6 +12,11 @@ pub use channel::{
 };
 mod channel_charge;
 pub use channel_charge::{HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint};
+mod channel_solution;
+pub use channel_solution::{
+    HiSim2ChannelInput, HiSim2ChannelSolution, HiSim2EnhancementChannel,
+    HiSim2IntrinsicChannelPoint, HiSim2Orientation, HiSim2SeriesMode,
+};
 mod conduction;
 pub use conduction::{HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint};
 mod coupled;

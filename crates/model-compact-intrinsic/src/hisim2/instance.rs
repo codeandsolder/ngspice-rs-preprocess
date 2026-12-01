@@ -2,7 +2,7 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    PreparedHiSim2Model,
+    HiSim2EnhancementChannel, HiSim2SeriesMode, PreparedHiSim2Model,
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
     channel_charge::{HiSim2ChannelCharge, prepare_charge},
@@ -42,6 +42,8 @@ pub struct HiSim2Geometry {
 /// Original source passive-network parameters, including explicit topology.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2Resistance {
+    /// Native series-resistance treatment.
+    pub mode: HiSim2SeriesMode,
     /// Drain and source prime-node allocation, respectively.
     pub series_prime: [bool; 2],
     /// Drain and source external series conductance in siemens.
@@ -202,6 +204,19 @@ impl PreparedHiSim2Instance {
     #[must_use = "the edge current is added before intrinsic series resistance is solved"]
     pub const fn sti(&self) -> Option<HiSim2Sti> {
         self.sti
+    }
+
+    /// Complete enhancement channel and intrinsic series-resistance solver.
+    #[must_use = "depletion-mode occurrences require a distinct channel law"]
+    pub fn enhancement_channel(&self) -> Option<HiSim2EnhancementChannel> {
+        Some(HiSim2EnhancementChannel {
+            bias: self.bias,
+            electrostatics: self.enhancement()?,
+            charge: self.charge?,
+            conduction: self.conduction?,
+            sti: self.sti,
+            resistance: self.resistance,
+        })
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -487,6 +502,12 @@ fn resistance(
         return Err(ModelError::InvalidPhysicalParameter("resistance network"));
     }
     Ok(HiSim2Resistance {
+        mode: match mode {
+            1 => HiSim2SeriesMode::Implicit,
+            2 => HiSim2SeriesMode::DrainCorrection,
+            mode if mode < 0 => HiSim2SeriesMode::External,
+            _ => HiSim2SeriesMode::Ignored,
+        },
         series_prime,
         series_conductance_s,
         series_resistance_ohm,
@@ -495,6 +516,34 @@ fn resistance(
         gate_conductance_s,
         body_conductance_s,
     })
+}
+
+fn occurrence_initial_conditions(source: &BoundParameters) -> Result<[Option<f64>; 3], ModelError> {
+    let mut initial_conditions = [None; 3];
+    if let Some(ParameterValue::RealVector(values)) = source.get_slot(instance_slot("ic")?) {
+        if !(1..=3).contains(&values.len()) {
+            return Err(ModelError::InvalidInitialConditions(values.len()));
+        }
+        for (target, &value) in initial_conditions.iter_mut().zip(values) {
+            *target = Some(value);
+        }
+    }
+    Ok(initial_conditions)
+}
+
+fn occurrence_temperature(
+    source: &BoundParameters,
+    parameters: &BoundParameters,
+    circuit_temperature_kelvin: f64,
+) -> Result<f64, ModelError> {
+    positive(
+        if source.get_slot(instance_slot("temp")?).is_some() {
+            occurrence_real(parameters, "temp")? + 273.15
+        } else {
+            circuit_temperature_kelvin
+        } + occurrence_real(parameters, "dtemp")?,
+        "instance temperature",
+    )
 }
 
 /// Resolve occurrence defaults, size binning, geometry, temperature and passive topology.
@@ -514,23 +563,9 @@ pub fn prepare_hisim2_instance(
     }
     positive(circuit_temperature_kelvin, "circuit temperature")?;
     let parameters = defaults(model.parameters(), source)?;
-    let mut initial_conditions = [None; 3];
-    if let Some(ParameterValue::RealVector(values)) = source.get_slot(instance_slot("ic")?) {
-        if !(1..=3).contains(&values.len()) {
-            return Err(ModelError::InvalidInitialConditions(values.len()));
-        }
-        for (target, &value) in initial_conditions.iter_mut().zip(values) {
-            *target = Some(value);
-        }
-    }
-    let temperature_kelvin = positive(
-        if source.get_slot(instance_slot("temp")?).is_some() {
-            occurrence_real(&parameters, "temp")? + 273.15
-        } else {
-            circuit_temperature_kelvin
-        } + occurrence_real(&parameters, "dtemp")?,
-        "instance temperature",
-    )?;
+    let initial_conditions = occurrence_initial_conditions(source)?;
+    let temperature_kelvin =
+        occurrence_temperature(source, &parameters, circuit_temperature_kelvin)?;
     let geometry = geometry(model.parameters(), &parameters)?;
     let binned = binning(model.parameters(), geometry)?;
     let resistance = resistance(model.parameters(), &parameters, geometry)?;

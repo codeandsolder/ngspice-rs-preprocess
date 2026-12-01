@@ -1662,3 +1662,203 @@ fn coupled_sti_derivatives() -> TestResult {
     println!("{count} independent coupled STI derivatives; maximum scaled error {max_error:e}");
     Ok(())
 }
+
+#[test]
+fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation, HiSim2SeriesMode};
+    let mut max_error = 0_f64;
+    let mut comparisons = 0;
+    for (mode, rd, rs, sti) in [
+        (0, 100., 300., false),
+        (-1, 100., 300., false),
+        (1, 100., 300., false),
+        (1, 0., 300., true),
+        (1, 100., 0., true),
+        (2, 100., 300., false),
+        (2, 100., 300., true),
+        (1, 1e8, 0., false),
+        (1, 1e6, 3e6, true),
+    ] {
+        let fixture = format!(
+            "temperature 315.15\nm corsrd {mode}\nm corecip 1\nm rsh 1\ni nrd {rd}\ni nrs {rs}\ni l 4e-7\ni w 2e-6\nm coisti {}\nm wsti 1e-8\nm scsti1 .1\nm scsti2 .05\n--\n",
+            i32::from(sti)
+        );
+        let (instance, _) = prepare_fixture(&fixture)?;
+        let law = instance.enhancement_channel().unwrap();
+        for orientation in [HiSim2Orientation::Normal, HiSim2Orientation::Reverse] {
+            let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
+                law.evaluate(HiSim2ChannelInput {
+                    body: instance.bias().confine_body(bias[0])?,
+                    drain_v: bias[1],
+                    gate_v: bias[2],
+                    orientation,
+                })
+            };
+            let series = instance.resistance();
+            let source = if orientation == HiSim2Orientation::Normal {
+                rs
+            } else {
+                rd
+            };
+            let resistance: [f64; 3] = if series.mode == HiSim2SeriesMode::Implicit {
+                [source, rd + rs, source]
+            } else {
+                [0.; 3]
+            };
+            for bias in [
+                [-0.3, 0.07, -0.6],
+                [-0.3, 0.2, 0.1],
+                [-0.3, 0.5, 1.7],
+                [0., 0.4, 1.],
+                [0., 1.5, 2.5],
+                [0., 0.001, 2.],
+                [0., 0.1, -3.],
+            ] {
+                let point = evaluate(bias)?;
+                for (i, (field, r)) in point.internal_bias.iter().zip(resistance).enumerate() {
+                    let residual = r.mul_add(point.current.value, field.value - bias[i]);
+                    let scale = bias[i]
+                        .abs()
+                        .max(field.value.abs())
+                        .max((r * point.current.value).abs())
+                        .max(1e-300);
+                    assert!(
+                        residual.abs() <= 5e-12 * scale,
+                        "series residual {mode}:{orientation:?} RD={rd} RS={rs} {bias:?} {i}: {residual:e}"
+                    );
+                }
+                let fields = |point: model_compact_intrinsic::HiSim2ChannelSolution| {
+                    [
+                        point.current,
+                        point.internal_bias[0],
+                        point.internal_bias[1],
+                        point.internal_bias[2],
+                        point.external_differential(point.intrinsic.electrostatics.source),
+                    ]
+                };
+                let actual = fields(point);
+                for i in 0..3 {
+                    let step = 1e-6 * bias[i].abs().max(0.01);
+                    let mut plus = bias;
+                    let mut minus = bias;
+                    plus[i] += step;
+                    minus[i] -= step;
+                    let hi = fields(evaluate(plus)?);
+                    let lo = fields(evaluate(minus)?);
+                    for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                        let slope = (hi.value - lo.value) / (2. * step);
+                        let scale = field.gradient[i]
+                            .abs()
+                            .max(field.value.abs() / bias[i].abs().max(0.01))
+                            .max(1e-280);
+                        let error = (slope - field.gradient[i]).abs() / scale;
+                        max_error = max_error.max(error);
+                        assert!(
+                            error <= 5e-5,
+                            "series derivative {mode}:{orientation:?} RD={rd} RS={rs} {bias:?} {j}:{i}: {slope:.17e} != {:.17e}; scaled error {error:e}",
+                            field.gradient[i]
+                        );
+                        comparisons += 1;
+                    }
+                }
+            }
+            let zero = evaluate([0., 0., 1.5])?;
+            let tiny = evaluate([0., 1e-9, 1.5])?;
+            assert_eq!(zero.current.value, 0.);
+            let slope = tiny.current.value / 1e-9;
+            assert!(
+                (slope - zero.current.gradient[1]).abs()
+                    <= 2e-6 * slope.abs().max(zero.current.gradient[1].abs()),
+                "zero drain conductance {mode} {orientation:?}: {slope:e} != {:e}",
+                zero.current.gradient[1]
+            );
+        }
+    }
+    println!(
+        "{comparisons} series-resistance derivative checks; maximum scaled error {max_error:e}"
+    );
+    Ok(())
+}
+
+#[test]
+fn native_enhancement_series_solution() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation};
+    let mut max_error = [0_f64; 4];
+    let mut comparisons = 0;
+    for fixture in [
+        include_str!("fixtures/hisim2/series_ignored.txt"),
+        include_str!("fixtures/hisim2/series_external.txt"),
+        include_str!("fixtures/hisim2/series_implicit.txt"),
+        include_str!("fixtures/hisim2/series_source.txt"),
+        include_str!("fixtures/hisim2/series_drain.txt"),
+        include_str!("fixtures/hisim2/series_correction.txt"),
+        include_str!("fixtures/hisim2/series_correction_sti.txt"),
+        include_str!("fixtures/hisim2/series_quantum_pmos.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.enhancement_channel().unwrap();
+        let mut rows = 0;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 23);
+            let orientation = if v[1] == 1. {
+                HiSim2Orientation::Normal
+            } else {
+                HiSim2Orientation::Reverse
+            };
+            let point = law
+                .evaluate(HiSim2ChannelInput {
+                    body: instance.bias().confine_body(v[5])?,
+                    drain_v: v[6],
+                    gate_v: v[7],
+                    orientation,
+                })
+                .unwrap_or_else(|e| panic!("{e}: {line}"));
+            let actual = [
+                point.internal_bias[0].value,
+                point.internal_bias[1].value,
+                point.internal_bias[2].value,
+                point.current.value,
+            ];
+            // CORSRD=2 performs a single post-evaluation Newton update
+            // without re-evaluating the channel. The actual current-law
+            // coordinates are the confined external biases in this mode.
+            let expected = if v[0] == 2. {
+                [v[8], v[9], v[10], v[14]]
+            } else {
+                [v[11], v[12], v[13], v[14]]
+            };
+            // Bound by the native 5e-13 V surface/series iteration tolerance
+            // and its 1e-15 A early-exit current tolerance, plus the observed
+            // residual of its actual internal resistance equations.
+            let residual = if v[0] == 1. {
+                (v[18] * v[14] + v[11] - v[8])
+                    .abs()
+                    .max(((v[18] + v[19]) * v[14] + v[12] - v[9]).abs())
+                    .max((v[18] * v[14] + v[13] - v[10]).abs())
+            } else {
+                0.
+            };
+            for (i, (value, expected)) in actual.into_iter().zip(expected).enumerate() {
+                let error = (value - expected).abs();
+                max_error[i] = max_error[i].max(error);
+                let scale = value.abs().max(expected.abs());
+                let floor = if i == 3 { 2e-15 } else { 1e-12 + residual };
+                assert!(
+                    error <= 1e-10 * scale + floor,
+                    "native series field {i}: {value:.17e} != {expected:.17e}: {line}"
+                );
+                comparisons += 1;
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 54);
+    }
+    println!(
+        "{comparisons} native enhancement series values; maximum absolute errors {max_error:?}"
+    );
+    Ok(())
+}

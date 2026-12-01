@@ -157,8 +157,21 @@ and avoid cancellation of a tiny inversion charge. Eight model cards and
 independent 100-digit re-evaluation of the source laws, as well as native
 double observations; 272 independent partial derivatives qualify the Jacobian.
 
-Depletion-mode surface potentials, channel-length modulation, mobility,
-parasitics and complete terminal artifact assembly remain separate work.
+The enhancement-mode conduction law includes channel-length modulation,
+Coulomb/phonon/roughness mobility, velocity saturation, PTL/GDL current
+and optional STI edge conduction. A factored surface-potential difference
+solve retains weak-inversion current without subtracting rounded absolute
+roots. STI charge uses the exact rationalized difference of smoothed roots.
+The composed channel solves CORSRD=1 as one bounded implicit current
+equation, selecting the current or internal drain-voltage coordinate to
+avoid cancellation at either end of the bracket. Its internal-bias
+Jacobian is reusable by terminal-current and charge laws. CORSRD=2 applies
+physical RD attenuation before STI and preserves the continuous zero-drain
+conductance; external prime-node modes remain explicit circuit topology.
+
+Depletion-mode surface potentials, final terminal assembly (substrate,
+gate/leakage/overlap, dynamic charge and noise), and complete artifact
+integration remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 

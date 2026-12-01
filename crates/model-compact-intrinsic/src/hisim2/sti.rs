@@ -3,18 +3,13 @@
 
 use super::{
     HiSim2BiasDifferential, HiSim2ChannelPreparation, HiSim2SymmetryAddition, HiSim2Temperature,
-    channel::SILICON_PERMITTIVITY,
-    channel_charge::eighth_root_plus_one,
-    electrostatic::{smooth_upper, smooth_zero},
-    instance::positive,
-    integer, real,
-    temperature::binned,
+    channel::SILICON_PERMITTIVITY, channel_charge::eighth_root_plus_one,
+    electrostatic::smooth_zero, instance::positive, integer, real, temperature::binned,
+    threshold::reference_body_potential,
 };
 use crate::{BoundParameters, ModelError, differential::Jet};
 
 type D = Jet<f64, 3>;
-const BODY_BOUND: f64 = 0.95;
-const BODY_SMOOTHING: f64 = 1e-3;
 const SURFACE_GATE_SMOOTHING: f64 = 5e-3;
 const SURFACE_JOIN_SMOOTHING: f64 = 2e-3;
 const CHARGE_SMOOTHING: f64 = 1e-2;
@@ -108,43 +103,10 @@ fn edge_inversion(base: D, increment: D) -> D {
 }
 
 impl HiSim2Sti {
-    /// Evaluate the optional edge current in the conducting source regions.
-    ///
-    /// The caller omits this law in accumulation, matching the native
-    /// evaluator's early return. Series-resistance correction of the main
-    /// channel precedes addition of this current.
-    ///
-    /// # Errors
-    /// Nonfinite input/output, singular edge-potential approximation or
-    /// nonpositive oxide capacitance/channel length.
-    pub fn evaluate(self, input: &HiSim2StiInput) -> Result<HiSim2StiPoint, ModelError> {
-        let [body, drain, gate] = std::array::from_fn(|i| D::coordinate(input.bias[i], i));
-        let shift = D {
-            value: input.symmetry.voltage,
-            gradient: [input.symmetry.body_slope, input.symmetry.drain_slope, 0.],
-        };
-        let shifted_body = body + shift;
-        let shifted_drain = drain + shift * 2.;
-        let shifted_gate = gate + shift;
-        let inverse = super::conduction::jet(input.inverse_oxide_capacitance);
-        let mobility = super::conduction::jet(input.mobility);
-        let length = super::conduction::jet(input.channel_length);
-        if ![body, drain, gate, shift, inverse, mobility, length]
-            .into_iter()
-            .all(D::finite)
-            || drain.value < 0.
-            || inverse.value <= 0.
-            || length.value <= 0.
-            || mobility.value < 0.
-        {
-            return Err(ModelError::InvalidPhysicalParameter("STI input"));
-        }
+    fn surface(self, shifted_bias: [D; 3], drain: D, inverse: D) -> [D; 5] {
+        let [shifted_body, shifted_drain, shifted_gate] = shifted_bias;
         let beta = self.thermal_voltage.recip();
-        let body_potential = -smooth_upper(
-            shifted_body,
-            BODY_BOUND * self.reference_bulk,
-            BODY_SMOOTHING,
-        ) + self.reference_bulk;
+        let body_potential = reference_body_potential(shifted_body, self.reference_bulk);
         let reduction = inverse
             * self.short_scale
             * body_potential.sqrt()
@@ -187,6 +149,54 @@ impl HiSim2Sti {
                 difference,
                 inversion_surface * (4. * SURFACE_JOIN_SMOOTHING),
             );
+        [
+            reduction,
+            effective_gate,
+            depletion_surface,
+            inversion_surface,
+            surface,
+        ]
+    }
+
+    /// Evaluate the optional edge current in the conducting source regions.
+    ///
+    /// The caller omits this law in accumulation, matching the native
+    /// evaluator's early return. Series-resistance correction of the main
+    /// channel precedes addition of this current.
+    ///
+    /// # Errors
+    /// Nonfinite input/output, singular edge-potential approximation or
+    /// nonpositive oxide capacitance/channel length.
+    pub fn evaluate(self, input: &HiSim2StiInput) -> Result<HiSim2StiPoint, ModelError> {
+        let [body, drain, gate] = std::array::from_fn(|i| D::coordinate(input.bias[i], i));
+        let shift = D {
+            value: input.symmetry.voltage,
+            gradient: [input.symmetry.body_slope, input.symmetry.drain_slope, 0.],
+        };
+        let shifted_body = body + shift;
+        let shifted_drain = drain + shift * 2.;
+        let shifted_gate = gate + shift;
+        let inverse = super::electrostatic::jet(input.inverse_oxide_capacitance);
+        let mobility = super::electrostatic::jet(input.mobility);
+        let length = super::electrostatic::jet(input.channel_length);
+        if ![body, drain, gate, shift, inverse, mobility, length]
+            .into_iter()
+            .all(D::finite)
+            || drain.value < 0.
+            || inverse.value <= 0.
+            || length.value <= 0.
+            || mobility.value < 0.
+        {
+            return Err(ModelError::InvalidPhysicalParameter("STI input"));
+        }
+        let [
+            reduction,
+            effective_gate,
+            depletion_surface,
+            inversion_surface,
+            surface,
+        ] = self.surface([shifted_body, shifted_drain, shifted_gate], drain, inverse);
+        let beta = self.thermal_voltage.recip();
         let carrier = (surface * beta + self.log_carrier_ratio).exp();
         let inversion_charge =
             edge_inversion((surface - shifted_body) * beta - 1., carrier) * self.charge_coefficient;

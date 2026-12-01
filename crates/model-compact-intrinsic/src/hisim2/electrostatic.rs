@@ -31,6 +31,13 @@ impl From<Jet> for HiSim2BiasDifferential {
     }
 }
 
+pub(super) const fn jet(field: HiSim2BiasDifferential) -> Jet {
+    Jet {
+        value: field.value,
+        gradient: field.gradient,
+    }
+}
+
 /// Bias-dependent oxide and surface-potential coefficients.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2GatePoint {

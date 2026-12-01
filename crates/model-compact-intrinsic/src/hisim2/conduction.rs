@@ -7,7 +7,7 @@ use super::{
     HiSim2SymmetryAddition, HiSim2Temperature,
     bias::symmetry_polynomial,
     channel::SILICON_PERMITTIVITY,
-    electrostatic::smooth_zero,
+    electrostatic::{jet, smooth_zero},
     instance::positive,
     real,
     temperature::{ELECTRON_CHARGE, binned},
@@ -56,13 +56,6 @@ pub struct HiSim2ConductionInput {
     pub symmetry_weight: HiSim2BiasDifferential,
     /// Source electrostatic region.
     pub zone: HiSim2SurfaceZone,
-}
-
-pub(super) const fn jet(field: HiSim2BiasDifferential) -> D {
-    D {
-        value: field.value,
-        gradient: field.gradient,
-    }
 }
 
 impl HiSim2ConductionInput {
