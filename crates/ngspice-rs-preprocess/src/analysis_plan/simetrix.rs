@@ -423,7 +423,10 @@ mod tests {
         ] {
             let args = super::super::arguments(text)?;
             assert!(inline_sweeps(AnalysisKind::DcSweep, &args)?.is_none());
-            assert!(!dc_axes(&args)?.is_empty());
+            assert_ne!(
+                dc_axes(&args)?,
+                [] as [model_analysis_plan::sweep::SweepAxis; 0]
+            );
         }
         let args = super::super::arguments(".dc PARAM sweep STP 0 2 1 SWEEP TEMP LIST 20 40")?;
         let sweeps = inline_sweeps(AnalysisKind::DcSweep, &args)?.context("missing sweep")?;

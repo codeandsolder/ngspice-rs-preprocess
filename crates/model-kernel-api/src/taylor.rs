@@ -3,6 +3,7 @@
 use crate::{Artifact, Capability, EquationOutput, Error, Kernel, Prepared, Result, allocate};
 
 pub mod arithmetic;
+pub mod coefficients;
 mod guards;
 pub use guards::{Guard, GuardPredicate, GuardRecorder, GuardTrace};
 
