@@ -963,23 +963,11 @@ mod taylor_tests {
             let junction = PreparedMosJunction::BerkeleyBsim3(
                 PreparedBsim3Junction::from_coefficients(law, depletion, 2.)?,
             );
-            for bias in [-1.5, -0.02, 0., 0.2, knee - 0.01, knee, knee + 0.01, 1.2] {
-                for rate in [-0.04, 0.04] {
-                    let trace = witness(
-                        bias,
-                        rate,
-                        0.005,
-                        |v, g| junction.evaluate_law(v, 160, g),
-                        |v| junction.evaluate(v),
-                    )?;
-                    let [forward, stored] = trace.records() else {
-                        return Err("expected one knee and one depletion site".into());
-                    };
-                    assert_eq!((forward.site, stored.site), (160, 162));
-                    assert_eq!(forward.selected, bias < knee || (bias == knee && rate < 0.));
-                    assert_eq!(stored.selected, bias < 0. || (bias == 0. && rate < 0.));
-                }
-            }
+            check_berkeley_knee_germs(
+                &junction,
+                knee,
+                &[-1.5, -0.02, 0., 0.2, knee - 0.01, knee, knee + 0.01, 1.2],
+            )?;
         }
         // Tiny saturation, exponential beyond binary64's unweighted range.
         let law = Bsim3BerkeleyJunction::new(1e-300, 0.04, 0., 1e-300)?;
@@ -997,6 +985,47 @@ mod taylor_tests {
             trace.records().iter().map(|g| g.site).collect::<Vec<_>>(),
             [162]
         );
+        Ok(())
+    }
+
+    fn check_berkeley_knee_germs(
+        junction: &PreparedMosJunction,
+        knee: f64,
+        biases: &[f64],
+    ) -> TestResult {
+        for &bias in biases {
+            for rate in [-0.04, 0.04] {
+                let trace = witness(
+                    bias,
+                    rate,
+                    0.005,
+                    |v, g| junction.evaluate_law(v, 160, g),
+                    |v| junction.evaluate(v),
+                )?;
+                let [forward, stored] = trace.records() else {
+                    return Err("expected one knee and one depletion site".into());
+                };
+                assert_eq!((forward.site, stored.site), (160, 162));
+                assert_eq!(forward.selected, bias < knee || (bias == knee && rate < 0.));
+                assert_eq!(stored.selected, bias < 0. || (bias == 0. && rate < 0.));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn berkeley_fixed_voltage_knee_full_order_and_sided_germs() -> TestResult {
+        let depletion = [MosDepletionComponent::new(1e-12, 0.8, 0.5)?; 3];
+        let knee = 0.5;
+        let law = Bsim3BerkeleyJunction::with_voltage_knee(2e-12, 0.03, knee)?;
+        let junction = PreparedMosJunction::BerkeleyBsim3(
+            PreparedBsim3Junction::from_coefficients(law, depletion, 0.)?,
+        );
+        check_berkeley_knee_germs(
+            &junction,
+            knee,
+            &[-1.5, 0., 0.2, knee - 0.01, knee, knee + 0.01, 1.2],
+        )?;
         Ok(())
     }
 

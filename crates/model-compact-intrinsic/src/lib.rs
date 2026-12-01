@@ -4,9 +4,10 @@
 //! constitutive routines. Binding alone is not proof of complete device support.
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
-/// Exact v3.2/v3.3 physical release used by the shared prepared kernel.
+/// Exact BSIM3 physical release used by the prepared constitutive kernels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Bsim3Revision {
+    V31,
     V32(bsim3v32::Revision),
     V33,
 }
@@ -17,6 +18,7 @@ impl Bsim3Revision {
     #[must_use = "physical revision is part of the artifact identity"]
     pub const fn artifact_family(self) -> &'static str {
         match self {
+            Self::V31 => "bsim3v31",
             Self::V32(bsim3v32::Revision::V320) => "bsim3v320",
             Self::V32(bsim3v32::Revision::V322) => "bsim3v322",
             Self::V32(bsim3v32::Revision::V323) => "bsim3v323",
@@ -29,6 +31,7 @@ impl Bsim3Revision {
     #[must_use = "the schema is required for native parameter binding"]
     pub const fn variant(self) -> ModelVariant {
         match self {
+            Self::V31 => ModelVariant::Bsim3V1,
             Self::V32(_) => ModelVariant::Bsim3V32,
             Self::V33 => ModelVariant::Bsim3V33,
         }
@@ -38,6 +41,7 @@ impl Bsim3Revision {
 mod bsim3_common;
 pub mod bsim3_noise;
 pub mod bsim3v0;
+pub mod bsim3v31;
 pub mod bsim3v32;
 pub mod bsim3v33;
 mod bsim4_occurrence;

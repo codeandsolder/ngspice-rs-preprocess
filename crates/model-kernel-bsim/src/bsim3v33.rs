@@ -27,7 +27,11 @@ use model_kernel_api::{
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
+use super::{
+    Layout, SeriesNodes, branch,
+    noise::emit,
+    taylor::{TaylorArrays, TaylorFields, stamp_taylor_output},
+};
 
 /// Physical occurrence inputs and native setup history. Direct inputs
 /// have already resolved geometry; native v3.2 has an explicit setup pass.
@@ -533,7 +537,14 @@ impl Kernel for Bsim3V33Kernel {
             series_branch(0, self.layout.drain, setup.drain_conductance)?,
             series_branch(2, self.layout.source, setup.source_conductance)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &series);
+        stamp_taylor_output(
+            &mut TaylorArrays::from(out),
+            rows,
+            width,
+            input.order,
+            &TaylorFields::from(&physical),
+            &series,
+        );
         Ok(())
     }
 
