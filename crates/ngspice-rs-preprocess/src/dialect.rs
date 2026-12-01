@@ -83,6 +83,7 @@ fn bundle(
         device_identities: Vec::new(),
         root_program_id: None,
         scope_bindings: Vec::new(),
+        device_bindings: Vec::new(),
         model_selections: Vec::new(),
         model_bindings: Vec::new(),
         model_sweep_recipe: None,
@@ -979,11 +980,12 @@ fn linked(
     for identity in &mut device_identities {
         if let Some(metadata) = &mut identity.simetrix
             && metadata.program_id.is_none()
+            && let Some(program_id) = &linked.root_program_id
         {
             session
                 .budget()
-                .charge(super::Resource::EmittedBytes, linked.root_program_id.len())?;
-            metadata.program_id = Some(linked.root_program_id.clone());
+                .charge(super::Resource::EmittedBytes, program_id.len())?;
+            metadata.program_id = Some(program_id.clone());
         }
     }
     extend_include_origins(
@@ -1010,6 +1012,13 @@ fn linked(
         .collect::<BTreeSet<_>>();
     let (mut translated_root, mut translated_libraries) =
         translate_simplis_linked_netlist(&linked, session.budget())?;
+    let device_bindings = super::retention_binding::bind(
+        &linked,
+        &mut translated_root,
+        &mut translated_libraries,
+        &device_identities,
+        session.budget(),
+    )?;
     let mut pwl_resistors = std::mem::take(&mut translated_root.pwl_resistors);
     for library in &mut translated_libraries {
         pwl_resistors.append(&mut library.pwl_resistors);
@@ -1057,8 +1066,9 @@ fn linked(
     let mut bundle = bundle(root, request.format, primary, companions);
     bundle.device_identities = device_identities;
     if request.format == InputFormat::SimetrixDeck {
-        bundle.root_program_id = Some(linked.root_program_id);
+        bundle.root_program_id = linked.root_program_id;
         bundle.scope_bindings = linked.scope_bindings;
+        bundle.device_bindings = device_bindings;
     }
     bundle.model_selections = model_selections;
     bundle.analysis_plan = Some(plan);

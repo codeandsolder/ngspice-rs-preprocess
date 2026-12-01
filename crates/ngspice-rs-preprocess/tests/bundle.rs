@@ -504,6 +504,26 @@ fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()>
         );
     }
     assert_eq!(bundle.scope_bindings.len(), 2);
+    assert_eq!(bundle.device_bindings.len(), 5);
+    for name in ["stage", "internal", "part"] {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|id| id.displayed == name)
+            .context("missing source identity")?;
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing electrical binding")?;
+        assert_eq!(
+            binding.cards,
+            [bundle.device_identities[declaration].linked.as_str()]
+        );
+    }
+    let mut invalid_card = bundle.clone();
+    invalid_card.device_bindings[0].cards[0] = "absent_electrical_card".into();
+    assert!(validate(&invalid_card).is_err());
     let program = bundle
         .root_program_id
         .as_deref()
@@ -547,5 +567,91 @@ fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()>
         .context("missing metadata")?
         .pin_names = Some(vec!["Input".into(), "INPUT".into()]);
     assert!(validate(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_device_binding_preserves_generated_current_sense_group() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("sense.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        b"* Source current observation\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\nF1 sink 0 R1 2\nR3 sink 0 1k\n.keep R1#p F1#p\n.op\n.end\n",
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    let binding = |name| -> Result<_> {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|identity| identity.declared == name)
+            .context("missing source declaration")?;
+        bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing emitted group")
+    };
+    assert_eq!(binding("R1")?.cards, ["V__R1_CONTROL_SENSE", "R1"]);
+    assert_eq!(binding("F1")?.cards, ["B__F1"]);
+    assert_eq!(binding("R2")?.cards, ["R2"]);
+    assert_eq!(binding("R1")?.scope, None);
+    assert_eq!(binding("R1")?.artifact, bundle.primary.filename);
+    let mut forged = bundle.clone();
+    let source = binding("R1")?;
+    let target = binding("R2")?;
+    let index = forged
+        .device_bindings
+        .iter()
+        .position(|binding| binding == target)
+        .context("missing copied binding")?;
+    forged.device_bindings[index]
+        .cards
+        .push(source.cards[0].clone());
+    assert!(validate(&forged).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_device_binding_distinguishes_nested_specializations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("nested.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        b"* Repeated nested specialization\nV1 a 0 10\nX1 a x outer params: r=2k\nX2 a y outer params: r=3k\nR1 x 0 1k\nR2 y 0 1k\n.subckt outer p n\n*#hierarchy\n.subckt inner p n\nR1 p n {r}\n.ends\nX1 p n inner\n.ends\n.op\n.end\n",
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    let declaration = bundle
+        .device_identities
+        .iter()
+        .position(|identity| identity.declared == "R1" && identity.scope == ["outer", "inner"])
+        .context("missing nested declaration")?;
+    let metadata = bundle.device_identities[declaration]
+        .simetrix
+        .as_ref()
+        .context("missing nested metadata")?;
+    assert!(metadata.owner_id.is_some());
+    let scopes = bundle
+        .device_bindings
+        .iter()
+        .filter(|binding| binding.declaration == declaration)
+        .map(|binding| binding.scope.as_deref().context("missing specialization"))
+        .collect::<Result<std::collections::BTreeSet<_>>>()?;
+    assert_eq!(scopes.len(), 2);
+    for scope in scopes {
+        let specialization = bundle
+            .scope_bindings
+            .iter()
+            .find(|binding| binding.emitted == scope)
+            .context("missing specialization identity")?;
+        assert_eq!(
+            Some(specialization.definition_id.as_str()),
+            metadata.definition_id.as_deref()
+        );
+        assert_eq!(specialization.owner_id, metadata.owner_id);
+    }
     Ok(())
 }

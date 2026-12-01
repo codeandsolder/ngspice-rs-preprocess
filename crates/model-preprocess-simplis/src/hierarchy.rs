@@ -3519,7 +3519,7 @@ pub struct LinkedGeneratedLibrary {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LinkedPreprocessedNetlist {
-    pub root_program_id: String,
+    pub root_program_id: Option<String>,
     pub scope_bindings: Vec<LinkedScopeBinding>,
     pub root_bytes: Vec<u8>,
     pub included_sources: BTreeSet<IncludedSource>,
@@ -4588,7 +4588,8 @@ pub fn preprocess_netlist_linked_at(
         .count();
     external.budget.check()?;
     Ok(LinkedPreprocessedNetlist {
-        root_program_id: root_source_id,
+        root_program_id: (external.simulator == Some(LibrarySimulator::Simetrix))
+            .then_some(root_source_id),
         scope_bindings,
         root_bytes: root_output.into_bytes(),
         included_sources: explicit_sources,
