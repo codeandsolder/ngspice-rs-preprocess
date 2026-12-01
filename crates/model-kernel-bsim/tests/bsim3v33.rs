@@ -3024,7 +3024,7 @@ fn check_typed_ask_row(
     if metadata.deficit_row.is_some() {
         coordinates.push(0.);
     }
-    let mut buffer = PointBuffer::new(coordinates.len())?;
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
     let mut out = buffer.point();
     let observed = artifact.evaluate_observed(&candidate, &coordinates, &mut out)?;
     assert_eq!(
@@ -3166,7 +3166,7 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
                             }
                             None => ParameterDirection::Temperature,
                         };
-                        let mut buffer = PointBuffer::new(voltage.len())?;
+                        let mut buffer = PointBuffer::new(a.descriptor())?;
                         let mut out = buffer.point();
                         let result = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)
                             .map_err(|error| format!("{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name}: {error}"))?;
@@ -3297,7 +3297,7 @@ fn parameter_asks_and_currents_match_ngspice_perturbations() -> TestResult {
             ),
             _ => return Err("unknown scope".into()),
         };
-        let mut buffer = PointBuffer::new(4)?;
+        let mut buffer = PointBuffer::new(a.descriptor())?;
         let mut out = buffer.point();
         let sensitivity = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)?;
         let observed = &sensitivity.observations;
@@ -3392,7 +3392,7 @@ fn parameter_germs_at_zero_follow_the_positive_source_direction() -> TestResult 
                     .slot;
                 for d in [-0.8_f64, 0.8] {
                     let voltage = [d, 1.8, 0., d.min(0.) - 0.35, d - 0.01, 0.01].map(|v| sign * v);
-                    let mut buf = PointBuffer::new(voltage.len())?;
+                    let mut buf = PointBuffer::new(a.descriptor())?;
                     let mut out = buf.point();
                     a.evaluate_parameter(&p, ParameterDirection::Model(slot), &voltage, &mut out)?;
                     let zero = sample(&a, &p, &voltage)?;
@@ -3445,7 +3445,7 @@ fn discontinuous_parameter_enable_switches_are_not_derivatives() -> TestResult {
             .ok_or("boundary slot")?
             .slot;
         let voltage = [1.5, 1.8, 0., -0.35, 1.49, 0.01];
-        let mut buf = PointBuffer::new(voltage.len())?;
+        let mut buf = PointBuffer::new(a.descriptor())?;
         let mut out = buf.point();
         let result = a.evaluate_parameter(&p, ParameterDirection::Model(slot), &voltage, &mut out);
         assert!(

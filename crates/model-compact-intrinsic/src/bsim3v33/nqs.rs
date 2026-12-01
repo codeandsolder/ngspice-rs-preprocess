@@ -125,6 +125,33 @@ const fn orientation(point: &Point) -> [usize; 2] {
 }
 
 impl<P: Scalar, J> PreparedInstance<P, J> {
+    fn nqs_components<S: Scalar + Lift<P>>(
+        &self,
+        dc: &DcEvaluation<S>,
+        relaxation: &Relaxation<S>,
+        deficit: S,
+    ) -> [S; 8] {
+        let [
+            transport,
+            drain_substrate,
+            source_substrate,
+            drain_junction,
+            source_junction,
+        ] = self.static_terminal_components(dc);
+        let current =
+            (relaxation.rate * deficit.scale(NQS_STATE_SCALE)).scale_by(self.setup().multiplier);
+        [
+            transport,
+            drain_substrate,
+            source_substrate,
+            drain_junction,
+            source_junction,
+            current,
+            relaxation.partition[0] * current,
+            relaxation.partition[2] * current,
+        ]
+    }
+
     fn nqs_from_sample<S: Scalar + Lift<P>>(
         &self,
         bias: Bias<S>,
@@ -203,7 +230,6 @@ impl PreparedInstance {
         let (bias, point) = self.dynamic_sample(voltage, gmin)?;
         let charge = charge_of(&point)?;
         let mut components = [0.; 8];
-        components[..5].copy_from_slice(&self.static_terminal_components(&point.dc));
         let result = self.nqs_from_sample(
             bias,
             &point.dc,
@@ -211,13 +237,7 @@ impl PreparedInstance {
             deficit,
             &mut GuardRecorder::disabled(),
             |relaxation| {
-                let current =
-                    (relaxation.rate * self.setup().multiplier) * (deficit * NQS_STATE_SCALE);
-                components[5..].copy_from_slice(&[
-                    current,
-                    relaxation.partition[0] * current,
-                    relaxation.partition[2] * current,
-                ]);
+                components = self.nqs_components(&point.dc, relaxation, deficit);
             },
         )?;
         Ok((result, point, components))
@@ -381,7 +401,7 @@ impl ParameterInstance {
         deficit: f64,
         gmin: f64,
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<(NqsPoint<Tangent>, Point<Tangent>)> {
+    ) -> Result<(NqsPoint<Tangent>, Point<Tangent>, [Tangent; 8])> {
         self.charge_mode().require_dynamic()?;
         if self.setup().nqs_mod != 1 || !deficit.is_finite() {
             return Err(Error::Domain(
@@ -397,8 +417,12 @@ impl ParameterInstance {
             .charge
             .as_ref()
             .ok_or_else(|| Error::Domain("missing NQS charge sample".into()))?;
+        let deficit = Tangent::constant(deficit);
+        let mut components = [Tangent::constant(0.); 8];
         let result =
-            self.nqs_from_sample(bias, &point.dc, charge, Tangent::constant(deficit), guards, |_| {})?;
-        Ok((result, point))
+            self.nqs_from_sample(bias, &point.dc, charge, deficit, guards, |relaxation| {
+                components = self.nqs_components(&point.dc, relaxation, deficit);
+            })?;
+        Ok((result, point, components))
     }
 }

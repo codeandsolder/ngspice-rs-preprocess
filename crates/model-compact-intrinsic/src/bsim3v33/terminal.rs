@@ -68,24 +68,37 @@ pub(super) fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
     result
 }
 
-impl PreparedInstance {
+impl<P: Scalar, J> PreparedInstance<P, J> {
     /// The five static branch currents from the already evaluated native
     /// DC sample: D->S transport, D->B and S->B substrate, B->D and B->S
     /// junctions. No physics is reevaluated and no Taylor storage is added.
     #[must_use = "these components provide the physical residual incidence"]
-    pub fn static_terminal_components(&self, dc: &DcEvaluation) -> [f64; 5] {
-        let scale = f64::from(self.setup().polarity) * self.setup().multiplier;
-        let transport = dc.ids * scale;
-        let substrate = dc.isub * scale;
+    pub fn static_terminal_components<S: Scalar + Lift<P>>(&self, dc: &DcEvaluation<S>) -> [S; 5] {
+        let scale = self
+            .setup()
+            .multiplier
+            .scale(f64::from(self.setup().polarity));
+        let transport = dc.ids.scale_by(scale);
+        let substrate = dc.isub.scale_by(scale);
         [
             if dc.mode >= 0 { transport } else { -transport },
-            if dc.mode >= 0 { substrate } else { 0. },
-            if dc.mode < 0 { substrate } else { 0. },
-            dc.cbd * scale,
-            dc.cbs * scale,
+            if dc.mode >= 0 {
+                substrate
+            } else {
+                S::constant(0.)
+            },
+            if dc.mode < 0 {
+                substrate
+            } else {
+                S::constant(0.)
+            },
+            dc.cbd.scale_by(scale),
+            dc.cbs.scale_by(scale),
         ]
     }
+}
 
+impl PreparedInstance {
     /// Assemble the complete intrinsic terminal residual and charge.
     ///
     /// Coordinates are physical volts, not polarity-normalized. Series

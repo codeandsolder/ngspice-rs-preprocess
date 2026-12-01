@@ -595,7 +595,7 @@ impl<K: SensitivityKernel> Artifact<K> {
         out: &mut Point<'_>,
     ) -> Result<K::Sensitivity> {
         self.check(instance)?;
-        self.evaluate_with(coordinates, out, |out| {
+        self.evaluate_with(instance.reference_kelvin, coordinates, out, |out| {
             self.kernel
                 .evaluate_parameter(&instance.data, direction, coordinates, out)
         })

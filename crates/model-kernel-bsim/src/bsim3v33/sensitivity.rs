@@ -44,10 +44,12 @@ impl SensitivityKernel for Bsim3V33Kernel {
         let voltage = rows.map(|row| coordinates[row]);
         let width = coordinates.len();
         let mut guards = GuardRecorder::disabled();
+        out.residual.electrical();
         let (current, charge, deficit, native) = if let Some(row) = self.deficit_row() {
-            let (point, native) = physical
+            let (point, native, components) = physical
                 .nqs_parameter(voltage, coordinates[row], prepared.gmin, &mut guards)
                 .map_err(|error| physical_error(&error))?;
+            write_components(out, components)?;
             let [d, g, s, b] = rows;
             scatter_parameter(
                 out,
@@ -76,6 +78,7 @@ impl SensitivityKernel for Bsim3V33Kernel {
                     &mut guards,
                 )
                 .map_err(|error| physical_error(&error))?;
+            write_components(out, physical.static_terminal_components(&native.dc))?;
             scatter_parameter(
                 out,
                 width,
@@ -91,7 +94,7 @@ impl SensitivityKernel for Bsim3V33Kernel {
             setup.multiplier * setup.source_conductance,
         ];
         let external_current =
-            self.scatter_external_parameter(out, rows, current, conductances, coordinates);
+            self.scatter_external_parameter(out, rows, current, conductances, coordinates)?;
         Ok(Bsim3Sensitivity {
             observations: Bsim3Observations {
                 native,
@@ -120,7 +123,8 @@ impl Bsim3V33Kernel {
         current: [Tangent; 4],
         conductances: [Tangent; 2],
         coordinates: &[f64],
-    ) -> [Tangent; 4] {
+    ) -> Result<[Tangent; 4]> {
+        let mut term = if self.deficit_row().is_some() { 8 } else { 5 };
         let mut external_current = std::array::from_fn(|row| {
             rows.iter()
                 .position(|&i| i == row)
@@ -132,6 +136,8 @@ impl Bsim3V33Kernel {
         ] {
             if external != inner {
                 let value = conductance.scale(coordinates[external] - coordinates[inner]);
+                out.residual.set(term, value.coefficient(1))?;
+                term += 1;
                 branch(
                     out.current,
                     out.conductance,
@@ -143,7 +149,7 @@ impl Bsim3V33Kernel {
                 external_current[external] = external_current[external] + value;
             }
         }
-        external_current
+        Ok(external_current)
     }
 }
 
@@ -167,6 +173,15 @@ const fn geometry(
         source_conductance: conductances[1],
         reported_length: setup.length,
     }
+}
+
+fn write_components<const N: usize>(out: &mut Point<'_>, components: [Tangent; N]) -> Result<()> {
+    out.residual
+        .values
+        .get_mut(..N)
+        .ok_or(Error::Shape("BSIM3 sensitivity components"))?
+        .copy_from_slice(&components.map(|value| value.coefficient(1)));
+    Ok(())
 }
 
 fn scatter_parameter<const N: usize>(
