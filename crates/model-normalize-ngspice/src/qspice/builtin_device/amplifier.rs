@@ -231,6 +231,23 @@ pub struct AmplifierInputLimit {
     pub knee: f64,
 }
 
+/// Input capacitance topology recovered from terminal admittance measurements.
+///
+/// Without a positive bandwidth the capacitances attach directly to the
+/// selected input terminals. Otherwise each selected input drives an ideal
+/// unity-gain buffer followed by a one-ohm series resistor; the capacitance
+/// network attaches to the two internal nodes instead. Each internal node
+/// also has the bandwidth capacitance to the negative supply.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmplifierInputNetwork {
+    /// Capacitance from each input node to each supply.
+    pub rail_capacitance: f64,
+    /// Capacitance between the two input nodes.
+    pub differential_capacitance: f64,
+    /// Additional internal pole capacitance to VSS, or direct input topology.
+    pub buffer_pole_capacitance: Option<f64>,
+}
+
 /// Numeric source contract for MULTGMAMP, not an electrical model.
 ///
 /// The shared material law operates on the signed command after rail-relative
@@ -267,6 +284,10 @@ pub struct MultGmSettings {
     pub threshold: Option<f64>,
     /// Minimum operating supply span.
     pub minimum_supply: f64,
+    /// Input capacitance and optional internally buffered bandwidth network.
+    pub input_network: AmplifierInputNetwork,
+    /// Output capacitances to positive and negative rails, respectively.
+    pub output_capacitance: [f64; 2],
 }
 
 /// One resolved electrical occurrence, still separate from solver state.
@@ -304,6 +325,33 @@ impl Values<'_> {
         self.optional(offset).map(|offset| AmplifierInputLimit {
             offset,
             knee: self.nonzero(knee, 0.1).abs(),
+        })
+    }
+
+    fn input_network(&self) -> Result<AmplifierInputNetwork> {
+        use AmplifierParameter as P;
+        let common = self.get(P::CapInputCommon, 0.);
+        let normal = self.get(P::CapInputDifferential, 0.);
+        ensure!(
+            common >= 0. && normal >= 0.,
+            "negative amplifier input capacitance"
+        );
+        let rail_capacitance = common * 0.25;
+        ensure!(
+            normal >= rail_capacitance,
+            "CAPINNM must be at least CAPINCM/4"
+        );
+        let bandwidth = self.get(P::Bandwidth, 0.);
+        let buffer_pole_capacitance =
+            (bandwidth > 0.).then(|| bandwidth.recip() / std::f64::consts::TAU);
+        ensure!(
+            buffer_pole_capacitance.is_none_or(|value| value.is_finite() && value > 0.),
+            "unrepresentable amplifier bandwidth capacitance"
+        );
+        Ok(AmplifierInputNetwork {
+            rail_capacitance,
+            differential_capacitance: normal - rail_capacitance,
+            buffer_pole_capacitance,
         })
     }
 
@@ -387,6 +435,11 @@ impl BoundAmplifier<'_> {
             passive_shunt,
             threshold: values.optional(P::Threshold),
             minimum_supply: values.get(P::Undervoltage, 0.).max(0.),
+            input_network: values.input_network()?,
+            output_capacitance: [
+                values.get(P::CapPositive, 0.).max(0.),
+                values.get(P::CapNegative, 0.).max(0.),
+            ],
         })
     }
 }

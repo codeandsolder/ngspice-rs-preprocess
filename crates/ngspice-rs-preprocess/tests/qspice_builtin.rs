@@ -1251,3 +1251,110 @@ fn amplifier_explicit_zero_limits_distinguish_disabled_and_unlimited_branches() 
     }
     Ok(())
 }
+
+#[test]
+fn amplifier_input_network_distinguishes_direct_and_buffered_capacitances() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    for (attributes, buffered, rail, differential, output) in [
+        ("", false, 0., 0., [0., 0.]),
+        (
+            "CAPINCM=2n CAPINNM=3n FT=0",
+            false,
+            0.5e-9,
+            2.5e-9,
+            [0., 0.],
+        ),
+        (
+            "CAPINCM=2n CAPINNM=3n FT=-100k",
+            false,
+            0.5e-9,
+            2.5e-9,
+            [0., 0.],
+        ),
+        ("CAPINCM=2n CAPINNM=.5n FT=100k", true, 0.5e-9, 0., [0., 0.]),
+        (
+            "CAPINCM=2u CAPINNM=3u FT=100k CAPVDD=4n CAPVSS=5n",
+            true,
+            0.5e-6,
+            2.5e-6,
+            [4e-9, 5e-9],
+        ),
+        (
+            "CAPINNM=3n FT=100k CAPVDD=-4n CAPVSS=-5n",
+            true,
+            0.,
+            3e-9,
+            [0., 0.],
+        ),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ MULTGMAMP GM=.01 {attributes}\n"
+            ),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected amplifier");
+        };
+        let recipe = device.amplifier_recipe(&budget)?;
+        let bound = recipe.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let settings = bound.multgm_settings()?;
+        near(settings.input_network.rail_capacitance, rail);
+        near(
+            settings.input_network.differential_capacitance,
+            differential,
+        );
+        assert_eq!(
+            settings.input_network.buffer_pole_capacitance.is_some(),
+            buffered
+        );
+        if let Some(cap) = settings.input_network.buffer_pole_capacitance {
+            near(cap, 1. / (std::f64::consts::TAU * 100_000.));
+        }
+        for (actual, expected) in settings.output_capacitance.into_iter().zip(output) {
+            near(actual, expected);
+        }
+    }
+    for attributes in [
+        "CAPINCM=2n",
+        "CAPINCM=2n CAPINNM=.49n",
+        "CAPINCM=-2n CAPINNM=3n",
+        "CAPINNM=-3n",
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ MULTGMAMP GM=.01 {attributes}\n"
+            ),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected amplifier");
+        };
+        let recipe = device.amplifier_recipe(&budget)?;
+        let error = recipe
+            .resolve(
+                &mut |name: &str| bail!("unexpected parameter {name}"),
+                &budget,
+            )
+            .err()
+            .context("invalid input capacitance accepted")?;
+        assert_eq!(
+            error
+                .downcast_ref::<Unsupported>()
+                .context("missing physical diagnostic")?
+                .feature,
+            Feature::ModelLaw
+        );
+    }
+    Ok(())
+}

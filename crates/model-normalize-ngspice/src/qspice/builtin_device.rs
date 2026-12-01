@@ -10,8 +10,8 @@ use crate::{
     linked_source::{LinkedSource, RootKind, SourceOrigin},
 };
 pub use amplifier::{
-    AmplifierCurrentLimit, AmplifierInputLimit, AmplifierKind, AmplifierLayout, AmplifierParameter,
-    AmplifierRecipe, BoundAmplifier, MultGmSettings,
+    AmplifierCurrentLimit, AmplifierInputLimit, AmplifierInputNetwork, AmplifierKind,
+    AmplifierLayout, AmplifierParameter, AmplifierRecipe, BoundAmplifier, MultGmSettings,
 };
 use anyhow::{Context, Result, ensure};
 pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe, R2rLadder};
