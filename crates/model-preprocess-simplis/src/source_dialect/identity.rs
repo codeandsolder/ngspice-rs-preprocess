@@ -55,9 +55,18 @@ pub struct SimetrixIdentity {
     pub program_id: Option<String>,
     /// For each enclosing definition, whether it is a schematic hierarchy.
     pub schematic_scopes: Vec<bool>,
-    /// Explicit positional terminal names, if supplied on a subcircuit call.
-    /// Absent names must be resolved from the actual bound terminal arity.
-    pub pin_names: Option<Vec<String>>,
+    /// Ordered terminal namespace of a source subcircuit occurrence.
+    pub subcircuit_pins: Option<SubcircuitPins>,
+}
+
+/// Source subcircuit terminals, independent of external node aliasing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubcircuitPins {
+    /// Explicit names in source port order.
+    Named { names: Vec<String> },
+    /// Default one-based decimal port names.
+    Ordinal { count: usize },
 }
 
 /// Source-level name mapping before subsequent primitive lowering and
@@ -90,7 +99,7 @@ impl DeviceIdentity {
                 "invalid lexical definition identity for {}",
                 self.declared
             );
-            if let Some(pins) = &metadata.pin_names {
+            if let Some(pins) = &metadata.subcircuit_pins {
                 ensure!(
                     self.declared
                         .as_bytes()
@@ -98,7 +107,9 @@ impl DeviceIdentity {
                         .is_some_and(|kind| kind.eq_ignore_ascii_case(&b'X')),
                     "pin names require a subcircuit call"
                 );
-                validate_pin_names(pins.iter().map(String::as_str))?;
+                if let SubcircuitPins::Named { names } = pins {
+                    validate_pin_names(names.iter().map(String::as_str))?;
+                }
             }
         }
         Ok(())
@@ -121,11 +132,17 @@ impl DeviceIdentity {
             {
                 budget.charge(resource, id.len())?;
             }
-            if let Some(names) = &metadata.pin_names {
-                budget.charge(Resource::GeneratedNodes, names.len())?;
-                for name in names {
-                    budget.charge(resource, name.len())?;
+            match &metadata.subcircuit_pins {
+                Some(SubcircuitPins::Named { names }) => {
+                    budget.charge(Resource::GeneratedNodes, names.len())?;
+                    for name in names {
+                        budget.charge(resource, name.len())?;
+                    }
                 }
+                Some(SubcircuitPins::Ordinal { count }) => {
+                    budget.charge(Resource::GeneratedNodes, *count)?;
+                }
+                None => {}
             }
         }
         Ok(())
@@ -290,7 +307,7 @@ fn validate_pin_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
-fn explicit_pin_names(text: &str, budget: &WorkBudget) -> Result<Option<Vec<String>>> {
+fn subcircuit_pins(text: &str, budget: &WorkBudget) -> Result<Option<SubcircuitPins>> {
     if !text
         .trim_start()
         .as_bytes()
@@ -303,7 +320,12 @@ fn explicit_pin_names(text: &str, budget: &WorkBudget) -> Result<Option<Vec<Stri
         .split_whitespace()
         .collect::<Vec<_>>();
     let Some(range) = pin_name_range(&tokens) else {
-        return Ok(None);
+        return crate::hierarchy::subcircuit_port_count(text)?
+            .map(|count| {
+                budget.charge(Resource::GeneratedNodes, count)?;
+                Ok(SubcircuitPins::Ordinal { count })
+            })
+            .transpose();
     };
     ensure!(
         !tokens[range.end..]
@@ -317,7 +339,9 @@ fn explicit_pin_names(text: &str, budget: &WorkBudget) -> Result<Option<Vec<Stri
     for name in names {
         budget.charge(Resource::EmittedBytes, name.len())?;
     }
-    Ok(Some(names.iter().map(|name| (*name).to_owned()).collect()))
+    Ok(Some(SubcircuitPins::Named {
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+    }))
 }
 
 fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> {
@@ -395,7 +419,7 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                             owner_id: None,
                             program_id: None,
                             schematic_scopes: Vec::new(),
-                            pin_names: explicit_pin_names(&line.text, budget)?,
+                            subcircuit_pins: subcircuit_pins(&line.text, budget)?,
                         })
                     } else {
                         None
