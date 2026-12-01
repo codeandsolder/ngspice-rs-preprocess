@@ -11,6 +11,10 @@ use super::{
 };
 use crate::EvaluationError;
 
+mod support;
+use support::Support;
+pub use support::{MAX_CAPACITANCE, MAX_CONDUCTANCE, Matrix};
+
 pub const MAX_UNKNOWN: usize = Node::COUNT + 3 + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +23,7 @@ pub struct Layout {
     count: usize,
     nqs_start: usize,
     thermal_slot: Option<usize>,
+    support: Support,
 }
 
 impl Layout {
@@ -36,11 +41,23 @@ impl Layout {
         } else {
             after_nqs
         };
+        let mut mapping = [0; Node::COUNT];
+        let mut index = 0;
+        while index < Node::COUNT {
+            mapping[index] = topology.index(Node::ALL[index]) as usize;
+            index += 1;
+        }
+        let nqs = if topology.nqs_state_count() == 3 {
+            Some(nqs_start)
+        } else {
+            None
+        };
         Self {
             topology,
             count,
             nqs_start,
             thermal_slot,
+            support: Support::new(mapping, nqs, thermal_slot, count),
         }
     }
 
@@ -79,6 +96,19 @@ impl Layout {
         self.topology
     }
 
+    pub(super) fn patterns(
+        self,
+    ) -> model_kernel_api::Result<model_kernel_api::derivative::Patterns> {
+        self.support.patterns()
+    }
+
+    pub(super) const fn derivative_slots(self) -> (usize, usize) {
+        (
+            self.support.conductance.len(),
+            self.support.capacitance.len(),
+        )
+    }
+
     /// Reduce all source branches with the same signs as their Verilog-A
     /// incidences. The physical solver owns the global node mapping.
     ///
@@ -114,8 +144,10 @@ impl Layout {
         }
         if let Some(row) = self.thermal_slot {
             out.add_source(row, source.thermal.current, source.thermal.charge, 1.0)?;
-            out.conductance[row][row] += source.thermal.d_rise_at_fixed_electrical;
-            out.capacitance[row][row] += source.thermal.heat_capacitance;
+            out.conductance
+                .add(row, row, source.thermal.d_rise_at_fixed_electrical)?;
+            out.capacitance
+                .add(row, row, source.thermal.heat_capacitance)?;
         }
         if !out.is_finite() {
             return Err(EvaluationError::NonFiniteResult);
@@ -131,8 +163,8 @@ pub struct Partials {
     pub layout: Layout,
     pub current: [f64; MAX_UNKNOWN],
     pub charge: [f64; MAX_UNKNOWN],
-    pub conductance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
-    pub capacitance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
+    pub conductance: Matrix<MAX_CONDUCTANCE>,
+    pub capacitance: Matrix<MAX_CAPACITANCE>,
     pub d_current_d_tf: [f64; MAX_UNKNOWN],
     pub d_charge_d_tf: [f64; MAX_UNKNOWN],
 }
@@ -143,8 +175,8 @@ impl Partials {
             layout,
             current: [0.0; MAX_UNKNOWN],
             charge: [0.0; MAX_UNKNOWN],
-            conductance: [[0.0; MAX_UNKNOWN]; MAX_UNKNOWN],
-            capacitance: [[0.0; MAX_UNKNOWN]; MAX_UNKNOWN],
+            conductance: Matrix::new(layout.support.conductance),
+            capacitance: Matrix::new(layout.support.capacitance),
             d_current_d_tf: [0.0; MAX_UNKNOWN],
             d_charge_d_tf: [0.0; MAX_UNKNOWN],
         }
@@ -172,28 +204,35 @@ impl Partials {
         sign: f64,
         dc: bool,
     ) -> Result<(), EvaluationError> {
-        let matrix = if dc {
-            &mut self.conductance
-        } else {
-            &mut self.capacitance
-        };
-        for node in Node::ALL {
-            let col = self.layout.node(node);
-            matrix[row][col] = sign.mul_add(gradient.nodes[node.index()], matrix[row][col]);
-        }
-        let states = [
-            gradient.states.current_first,
-            gradient.states.current_second,
-            gradient.states.stored_charge,
-        ];
-        for (position, value) in states.into_iter().enumerate() {
-            if let Some(col) = self.layout.nqs_slot(position) {
-                matrix[row][col] = sign.mul_add(value, matrix[row][col]);
-            } else if value != 0.0 {
-                return Err(EvaluationError::InvalidPhysicalDomain);
+        fn stamp<const N: usize>(
+            matrix: &mut Matrix<N>,
+            layout: Layout,
+            row: usize,
+            gradient: stamps::Gradient,
+            sign: f64,
+        ) -> Result<(), EvaluationError> {
+            for node in Node::ALL {
+                matrix.accumulate(row, layout.node(node), sign, gradient.nodes[node.index()])?;
             }
+            let states = [
+                gradient.states.current_first,
+                gradient.states.current_second,
+                gradient.states.stored_charge,
+            ];
+            for (position, value) in states.into_iter().enumerate() {
+                if let Some(col) = layout.nqs_slot(position) {
+                    matrix.accumulate(row, col, sign, value)?;
+                } else if value != 0.0 {
+                    return Err(EvaluationError::InvalidPhysicalDomain);
+                }
+            }
+            Ok(())
         }
-        Ok(())
+        if dc {
+            stamp(&mut self.conductance, self.layout, row, gradient, sign)
+        } else {
+            stamp(&mut self.capacitance, self.layout, row, gradient, sign)
+        }
     }
 
     fn is_finite(&self) -> bool {
@@ -206,11 +245,12 @@ impl Partials {
         ]
         .iter()
         .all(|x| x[..n].iter().all(|v| v.is_finite()))
-            && [&self.conductance, &self.capacitance].iter().all(|matrix| {
-                matrix[..n]
-                    .iter()
-                    .all(|row| row[..n].iter().all(|v| v.is_finite()))
-            })
+            && self
+                .conductance
+                .values()
+                .iter()
+                .chain(self.capacitance.values())
+                .all(|v| v.is_finite())
     }
 
     /// Complete with the exact HICCR forward-transit-time derivative
@@ -283,10 +323,18 @@ impl Partials {
             for node in Node::ALL {
                 let col = self.layout.node(node);
                 for row in 0..n {
-                    self.conductance[row][col] = self.d_current_d_tf[row]
-                        .mul_add(gradient[node.index()], self.conductance[row][col]);
-                    self.capacitance[row][col] = self.d_charge_d_tf[row]
-                        .mul_add(gradient[node.index()], self.capacitance[row][col]);
+                    self.conductance.accumulate(
+                        row,
+                        col,
+                        self.d_current_d_tf[row],
+                        gradient[node.index()],
+                    )?;
+                    self.capacitance.accumulate(
+                        row,
+                        col,
+                        self.d_charge_d_tf[row],
+                        gradient[node.index()],
+                    )?;
                 }
             }
         }
@@ -300,12 +348,19 @@ impl Partials {
                     return Err(EvaluationError::NonFiniteBias);
                 }
                 for row in 0..col {
-                    self.conductance[row][col] +=
-                        self.d_current_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.current[row]);
-                    self.capacitance[row][col] +=
-                        self.d_charge_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.charge[row]);
+                    self.conductance.add(
+                        row,
+                        col,
+                        self.d_current_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.current[row]),
+                    )?;
+                    self.capacitance.add(
+                        row,
+                        col,
+                        self.d_charge_d_tf[row].mul_add(thermal.d_tf_d_rise, thermal.charge[row]),
+                    )?;
                 }
-                self.conductance[col][col] += thermal.d_thermal_current_d_rise_from_power;
+                self.conductance
+                    .add(col, col, thermal.d_thermal_current_d_rise_from_power)?;
             } else {
                 return Err(EvaluationError::InvalidPhysicalDomain);
             }
@@ -345,6 +400,6 @@ pub struct Complete {
     pub layout: Layout,
     pub current: [f64; MAX_UNKNOWN],
     pub charge: [f64; MAX_UNKNOWN],
-    pub conductance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
-    pub capacitance: [[f64; MAX_UNKNOWN]; MAX_UNKNOWN],
+    pub conductance: Matrix<MAX_CONDUCTANCE>,
+    pub capacitance: Matrix<MAX_CAPACITANCE>,
 }

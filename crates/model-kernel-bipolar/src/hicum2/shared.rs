@@ -134,7 +134,7 @@ fn residual_layout(layout: Layout, equations: &[Equation]) -> Result<ResidualLay
     if let Some(row) = layout.thermal_slot() {
         terms.extend([Incidence::Owned { row }; 13]);
     }
-    ResidualLayout::dense(equations, terms, false)
+    ResidualLayout::new(equations, terms, layout.patterns()?)
 }
 
 fn residual_components(layout: Layout, frame: &Frame, out: &mut Point<'_>) -> Result<()> {
@@ -378,10 +378,11 @@ impl Kernel for HicumKernel {
         out: &mut Point<'_>,
     ) -> Result<()> {
         let n = self.layout.count();
+        let (g, c) = self.layout.derivative_slots();
         if out.current.len() != n
             || out.charge.len() != n
-            || out.conductance.len() != n * n
-            || out.capacitance.len() != n * n
+            || out.conductance.len() != g
+            || out.capacitance.len() != c
         {
             return Err(Error::Shape("HICUM point"));
         }
@@ -389,15 +390,10 @@ impl Kernel for HicumKernel {
         residual_components(self.layout, &frame, out)?;
         out.current.copy_from_slice(&frame.local.current[..n]);
         out.charge.copy_from_slice(&frame.local.charge[..n]);
-        for (row, (conductance, capacitance)) in out
-            .conductance
-            .chunks_exact_mut(n)
-            .zip(out.capacitance.chunks_exact_mut(n))
-            .enumerate()
-        {
-            conductance.copy_from_slice(&frame.local.conductance[row][..n]);
-            capacitance.copy_from_slice(&frame.local.capacitance[row][..n]);
-        }
+        out.conductance
+            .copy_from_slice(frame.local.conductance.values());
+        out.capacitance
+            .copy_from_slice(frame.local.capacitance.values());
         Ok(())
     }
 
