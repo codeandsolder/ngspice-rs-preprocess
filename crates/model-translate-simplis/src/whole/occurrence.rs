@@ -1,7 +1,8 @@
 //! Preserve source device identity through one-to-many electrical lowering.
-//! This is an emission inventory, not a terminal-current formula: a consumer
-//! must bind each selected port using the actual elaborated topology.
+//! The terminal projection is supplied by the actual electrical emitter;
+//! the consumer binds those lexical ordinals in the elaborated topology.
 
+use crate::TerminalCurrents;
 use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{expanded_line_origins, linked_source::RootKind, source_statements};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -18,6 +19,8 @@ pub struct DeviceEmission {
     pub source: String,
     /// Native declaration names in emission order, not inferred aliases.
     pub cards: Vec<String>,
+    /// Oriented source-port projection, independent of external node aliasing.
+    pub terminal_currents: TerminalCurrents,
 }
 
 struct Pending {
@@ -35,6 +38,7 @@ impl Capture {
         statement: &str,
         scope: &[String],
         bytes: Range<usize>,
+        terminal_currents: TerminalCurrents,
         budget: &WorkBudget,
     ) -> Result<()> {
         let mut fields = statement.split_whitespace();
@@ -55,6 +59,7 @@ impl Capture {
                 scope: scope.first().cloned(),
                 source: source.to_owned(),
                 cards: Vec::new(),
+                terminal_currents,
             },
             bytes,
         });
@@ -128,13 +133,59 @@ impl Capture {
                 }
             }
         }
-        Ok(self
-            .0
+        self.0
             .into_iter()
-            .map(|pending| pending.emission)
-            .filter(|group| !group.cards.is_empty())
-            .collect())
+            .map(|pending| {
+                let emission = pending.emission;
+                ensure!(
+                    !emission.cards.is_empty(),
+                    "missing electrical group for {}",
+                    emission.source
+                );
+                emission
+                    .terminal_currents
+                    .validate(&emission.cards, budget)?;
+                Ok(emission)
+            })
+            .collect()
     }
+}
+
+/// Native pass-through keeps lexical terminal order, except the dynamic
+/// controlled transfer network which preserves the output branch but replaces
+/// voltage-sense input terminals with zero-current implementation ports.
+pub(super) fn native_currents(
+    statement: &str,
+    budget: &WorkBudget,
+) -> Result<Option<TerminalCurrents>> {
+    use model_normalize_ngspice::controlled_transfer::{Control, parse_with_budget};
+    let mut fields = statement.split_whitespace();
+    let Some(card) = fields.next() else {
+        return Ok(None);
+    };
+    if !is_device(card) || fields.next().is_none() {
+        return Ok(None);
+    }
+    if card.starts_with(['K', 'k']) {
+        return Ok(Some(TerminalCurrents::NoPorts));
+    }
+    if card.starts_with(['E', 'e', 'G', 'g'])
+        && ["freq", "table", "laplace"].iter().any(|keyword| {
+            statement
+                .as_bytes()
+                .windows(keyword.len())
+                .any(|word| word.eq_ignore_ascii_case(keyword.as_bytes()))
+        })
+        && let Some(transfer) = parse_with_budget(statement, budget)?
+    {
+        let count = match transfer.control {
+            Control::Differential { .. } => 2,
+            Control::Node(_) => 1,
+            Control::Expression(_) => 0,
+        };
+        return Ok(Some(TerminalCurrents::with_ideal_controls(card, count)));
+    }
+    Ok(Some(TerminalCurrents::direct(card)))
 }
 
 fn is_device(name: &str) -> bool {
@@ -159,11 +210,18 @@ mod tests {
             "{banner}{a}.subckt hidden p n\nRinside p n 1k\n.ends hidden\nXreal out 0 hidden\n.end\n"
         );
         let mut capture = Capture::default();
-        capture.record("Rsource in out 1k", &[], 0..a.len(), &budget)?;
+        capture.record(
+            "Rsource in out 1k",
+            &[],
+            0..a.len(),
+            TerminalCurrents::pair_ends("Vsen", "Rnative"),
+            &budget,
+        )?;
         capture.record(
             "Esource out 0 in 0 1",
             &[],
             a.len()..a.len() + b.len(),
+            TerminalCurrents::direct("Xreal"),
             &budget,
         )?;
         let result = capture.finish(

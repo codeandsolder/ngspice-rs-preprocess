@@ -2,8 +2,8 @@
 
 use super::{Item, capture_artifact_items, source_kind};
 use crate::{
-    Translation, TranslationKind, normalized_statement, statement_tokens, validate_name,
-    validate_node,
+    TerminalCurrents, Translation, TranslationKind, normalized_statement, statement_tokens,
+    validate_name, validate_node,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::waveform::{
@@ -397,6 +397,7 @@ pub(super) fn translate(
     Ok(Some(Translation {
         bytes: parsed.write_reference(&resolved)?.into_bytes(),
         kind: parsed.kind,
+        terminal_currents: TerminalCurrents::pair(parsed.name),
     }))
 }
 

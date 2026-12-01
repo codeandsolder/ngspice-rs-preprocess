@@ -13,6 +13,8 @@ pub mod syntax;
 use syntax::{normalized_statement, parse_numeric, statement_tokens, validate_node};
 mod digital_output;
 use digital_output::{OutputDrive, OutputPins, OutputSignal, OutputStage, emit_logic_voltage};
+mod terminal_currents;
+pub use terminal_currents::{NativeTerminal, PortCurrent, TerminalCurrents};
 mod whole;
 pub use whole::{
     DeviceEmission, Level17Mos, PspiceMosSeriesResistance, SplitDeckTranslation,
@@ -140,6 +142,8 @@ pub struct Translation {
     pub bytes: Vec<u8>,
     /// Semantic primitive that was translated.
     pub kind: TranslationKind,
+    /// Exact electrical source-port current projection.
+    pub terminal_currents: TerminalCurrents,
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -312,9 +316,16 @@ fn translate_pwl_resistor(
             TranslationKind::Ipwlr
         }
     };
+    let terminal_currents = match binding {
+        NativeBinding::CurrentLaw { source } => TerminalCurrents::pair(source.clone()),
+        NativeBinding::VoltageLaw { sensor, source, .. } => {
+            TerminalCurrents::pair_ends(sensor.clone(), source.clone())
+        }
+    };
     Ok(Translation {
         bytes: output.into_bytes(),
         kind,
+        terminal_currents,
     })
 }
 
@@ -456,6 +467,7 @@ pub fn translate_charge_capacitor(
             return Ok(Translation {
                 bytes: output.into_bytes(),
                 kind: TranslationKind::ChargeCapacitor,
+                terminal_currents: TerminalCurrents::pair(voltage_source),
             });
         }
     }
@@ -466,6 +478,7 @@ pub fn translate_charge_capacitor(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::ChargeCapacitor,
+        terminal_currents: TerminalCurrents::pair(format!("C{name}")),
     })
 }
 
@@ -521,6 +534,7 @@ pub fn translate_flux_inductor(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::FluxInductor,
+        terminal_currents: TerminalCurrents::pair(format!("B__{stem}_PWLL_I")),
     })
 }
 
@@ -670,21 +684,16 @@ fn emit_digital_buffer(spec: &DigitalBufferSpec) -> Result<Translation> {
     let state = format!("__{}_STATE", spec.stem);
     let hyst_model = format!("__{}_HYST_M", spec.stem);
     let mut output = String::new();
-    write!(
-        output,
-        "R__{}_RINP {} {} ",
-        spec.stem, spec.input_p, spec.rtn
-    )?;
+    let mut input_cards = vec![format!("R__{}_RINP", spec.stem)];
+    write!(output, "{} {} {} ", input_cards[0], spec.input_p, spec.rtn)?;
     write_number(&mut output, spec.rin)?;
     output.push('\n');
     if spec.kind == DigitalBufferKind::Comparator {
-        write!(
-            output,
-            "R__{}_RINN {} {} ",
-            spec.stem, spec.input_n, spec.rtn
-        )?;
+        let card = format!("R__{}_RINN", spec.stem);
+        write!(output, "{card} {} {} ", spec.input_n, spec.rtn)?;
         write_number(&mut output, spec.rin)?;
         output.push('\n');
+        input_cards.push(card);
     }
     let raw_diff = if spec.initial.is_some() {
         format!("__{}_DIFF_RAW", spec.stem)
@@ -717,7 +726,7 @@ fn emit_digital_buffer(spec: &DigitalBufferSpec) -> Result<Translation> {
     output.push_str(" hyst=");
     write_number(&mut output, spec.hystwd / 2.0)?;
     output.push_str(" out_lower_limit=0 out_upper_limit=1 input_domain=0 fraction=false)\n");
-    OutputStage {
+    let output_cards = OutputStage {
         stem: &spec.stem,
         rtn: &spec.rtn,
         pins: OutputPins {
@@ -738,6 +747,7 @@ fn emit_digital_buffer(spec: &DigitalBufferSpec) -> Result<Translation> {
     .emit(&mut output)?;
     Ok(Translation {
         bytes: output.into_bytes(),
+        terminal_currents: terminal_currents::logic_ports(output_cards, input_cards, true),
         kind: match spec.kind {
             DigitalBufferKind::Comparator => TranslationKind::Comparator,
             DigitalBufferKind::Buffer => TranslationKind::Buffer,
@@ -926,13 +936,16 @@ fn emit_logic_input_loads(
     rtn: &str,
     inputs: &[String],
     resistance: f64,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut cards = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.iter().enumerate() {
-        write!(output, "R__{stem}_RIN_I{} {input} {rtn} ", index + 1)?;
+        let card = format!("R__{stem}_RIN_I{}", index + 1);
+        write!(output, "{card} {input} {rtn} ")?;
         write_number(output, resistance)?;
         output.push('\n');
+        cards.push(card);
     }
-    Ok(())
+    Ok(cards)
 }
 
 fn emit_logic_event(
@@ -987,7 +1000,7 @@ fn emit_logic_gate(spec: &LogicGateSpec) -> Result<Translation> {
     let receivers = (0..spec.inputs.len())
         .map(|index| spec.mode.receiver(spec.kind, index, spec.inputs.len()))
         .collect::<Vec<_>>();
-    emit_logic_input_loads(
+    let input_cards = emit_logic_input_loads(
         &mut output,
         &spec.stem,
         &spec.rtn,
@@ -1008,7 +1021,7 @@ fn emit_logic_gate(spec: &LogicGateSpec) -> Result<Translation> {
             initial: false,
         },
     )?;
-    OutputStage {
+    let output_cards = OutputStage {
         stem: &spec.stem,
         rtn: &spec.rtn,
         pins: OutputPins {
@@ -1022,6 +1035,11 @@ fn emit_logic_gate(spec: &LogicGateSpec) -> Result<Translation> {
     .emit(&mut output)?;
     Ok(Translation {
         bytes: output.into_bytes(),
+        terminal_currents: terminal_currents::logic_ports(
+            output_cards,
+            input_cards,
+            matches!(spec.mode, LogicGateMode::Digital1 { .. }),
+        ),
         kind: if spec.kind.conjunction() {
             TranslationKind::AndGate
         } else {
