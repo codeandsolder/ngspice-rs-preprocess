@@ -58,7 +58,7 @@ fn close(name: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
     );
 }
 
-fn field(point: Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDifferential; 11] {
+const fn field(point: &Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDifferential; 11] {
     [
         point.current,
         point.drain_impact,
@@ -74,13 +74,71 @@ fn field(point: Soi3ChannelPoint) -> [model_compact_intrinsic::Soi3ChannelDiffer
     ]
 }
 
-fn point(x: [f64; 4]) -> Soi3ChannelBias {
+const fn point(x: [f64; 4]) -> Soi3ChannelBias {
     Soi3ChannelBias {
         front_gate: x[0],
         drain: x[1],
         source: x[2],
         temperature_rise: x[3],
     }
+}
+
+fn verify_orientation(channel: &PreparedSoi3Channel, x: [f64; 4]) -> TestResult {
+    let mut swapped = x;
+    swapped.swap(1, 2);
+    let reverse = channel.evaluate(point(swapped))?;
+    let forward = channel.evaluate(point(x))?;
+    let charges = [
+        forward.charge.front_gate,
+        forward.charge.drain,
+        forward.charge.source,
+        forward.charge.body,
+    ];
+    close(
+        "charge conservation",
+        charges.iter().map(|q| q.value).sum(),
+        0.0,
+        0.0,
+        1e-26,
+    );
+    for i in 0..4 {
+        close(
+            "charge Jacobian conservation",
+            charges.iter().map(|q| q.gradient[i]).sum(),
+            0.0,
+            0.0,
+            1e-26,
+        );
+    }
+    close(
+        "charge reversal",
+        reverse.charge.drain.value,
+        forward.charge.source.value,
+        1e-13,
+        1e-26,
+    );
+    close(
+        "channel reversal",
+        reverse.current.value,
+        -forward.current.value,
+        1e-13,
+        0.0,
+    );
+    close(
+        "heat reversal",
+        reverse.heat.value,
+        forward.heat.value,
+        1e-13,
+        0.0,
+    );
+    close(
+        "impact reversal",
+        reverse.drain_impact.value,
+        forward.source_impact.value,
+        1e-13,
+        0.0,
+    );
+    Ok(())
 }
 
 #[test]
@@ -116,14 +174,14 @@ fn physical_derivatives_and_orientation() -> TestResult {
             [2.5, 2.0, 0.0, 40.0],
             [1.5, -0.1, 0.2, 15.0],
         ] {
-            let actual = field(channel.evaluate(point(x))?);
+            let actual = field(&channel.evaluate(point(x))?);
             for (i, h) in [1e-5, 1e-5, 1e-5, 1e-3].into_iter().enumerate() {
                 let mut hi = x;
                 let mut lo = x;
                 hi[i] += h;
                 lo[i] -= h;
-                let hi = field(channel.evaluate(point(hi))?);
-                let lo = field(channel.evaluate(point(lo))?);
+                let hi = field(&channel.evaluate(point(hi))?);
+                let lo = field(&channel.evaluate(point(lo))?);
                 for (field, ((a, hi), lo)) in actual.into_iter().zip(hi).zip(lo).enumerate() {
                     let uncertainty =
                         64.0 * f64::EPSILON * (hi.value.abs() + lo.value.abs()) / (2.0 * h);
@@ -136,60 +194,7 @@ fn physical_derivatives_and_orientation() -> TestResult {
                     );
                 }
             }
-            let mut swapped = x;
-            swapped.swap(1, 2);
-            let reverse = channel.evaluate(point(swapped))?;
-            let forward = channel.evaluate(point(x))?;
-            let charges = [
-                forward.charge.front_gate,
-                forward.charge.drain,
-                forward.charge.source,
-                forward.charge.body,
-            ];
-            close(
-                "charge conservation",
-                charges.iter().map(|q| q.value).sum(),
-                0.0,
-                0.0,
-                1e-26,
-            );
-            for i in 0..4 {
-                close(
-                    "charge Jacobian conservation",
-                    charges.iter().map(|q| q.gradient[i]).sum(),
-                    0.0,
-                    0.0,
-                    1e-26,
-                );
-            }
-            close(
-                "charge reversal",
-                reverse.charge.drain.value,
-                forward.charge.source.value,
-                1e-13,
-                1e-26,
-            );
-            close(
-                "channel reversal",
-                reverse.current.value,
-                -forward.current.value,
-                1e-13,
-                0.0,
-            );
-            close(
-                "heat reversal",
-                reverse.heat.value,
-                forward.heat.value,
-                1e-13,
-                0.0,
-            );
-            close(
-                "impact reversal",
-                reverse.drain_impact.value,
-                forward.source_impact.value,
-                1e-13,
-                0.0,
-            );
+            verify_orientation(&channel, x)?;
         }
     }
     Ok(())
@@ -310,7 +315,7 @@ mod oracle {
     }
 
     fn verify(
-        channel: PreparedSoi3Channel,
+        channel: &PreparedSoi3Channel,
         instance: &PreparedSoi3JunctionInstance,
         card: &str,
         x: [f64; 4],
@@ -354,10 +359,11 @@ mod oracle {
             1e-12,
         );
         // External terminal currents include the native extra DC gmin RHS term.
-        let drain_current = id - GMIN * -x[1];
-        let source_current =
-            -p.current.value - source.diode.value + p.source_impact.value + drain.bipolar.value
-                - GMIN * -x[2];
+        let drain_current = GMIN.mul_add(x[1], id);
+        let source_current = GMIN.mul_add(
+            x[2],
+            -p.current.value - source.diode.value + p.source_impact.value + drain.bipolar.value,
+        );
         close(
             "drain terminal",
             -sign * 2.0 * drain_current,
@@ -484,7 +490,7 @@ mod oracle {
                     [2.5, 2.0, 0.0, 40.0],
                     [1.5, -0.1, 0.2, 15.0],
                 ] {
-                    verify(channel, &instance, card, x, sign)?;
+                    verify(&channel, &instance, card, x, sign)?;
                 }
             }
         }
