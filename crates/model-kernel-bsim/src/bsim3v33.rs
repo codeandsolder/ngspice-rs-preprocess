@@ -534,13 +534,6 @@ impl Kernel for Bsim3V33Kernel {
             };
             model_compact_intrinsic::bsim3v33::NqsPoint {
                 current: pad(terminal.current),
-                static_components: std::array::from_fn(|i| {
-                    terminal
-                        .static_components
-                        .get(i)
-                        .copied()
-                        .unwrap_or_default()
-                }),
                 charge: pad(storage.charge),
                 conductance: pad_matrix(terminal.conductance),
                 capacitance: pad_matrix(storage.capacitance),
@@ -670,7 +663,7 @@ impl ObservedKernel for Bsim3V33Kernel {
         out.conductance.fill(0.);
         out.residual.electrical();
         let observation = if let Some(deficit) = self.deficit_row() {
-            let (point, observation) = prepared
+            let (point, observation, components) = prepared
                 .physical
                 .nqs_point_observed(voltage, coordinates[deficit], prepared.gmin)
                 .map_err(|error| physical_error(&error))?;
@@ -678,7 +671,7 @@ impl ObservedKernel for Bsim3V33Kernel {
                 .values
                 .get_mut(..8)
                 .ok_or(Error::Shape("BSIM3 NQS components"))?
-                .copy_from_slice(&point.static_components);
+                .copy_from_slice(&components);
             out.residual.tolerances[deficit] = AbsoluteTolerance::KCL;
             out.charge.fill(0.);
             out.capacitance.fill(0.);
@@ -716,7 +709,11 @@ impl ObservedKernel for Bsim3V33Kernel {
                 .values
                 .get_mut(..5)
                 .ok_or(Error::Shape("BSIM3 components"))?
-                .copy_from_slice(&point.static_components);
+                .copy_from_slice(
+                    &prepared
+                        .physical
+                        .static_terminal_components(&observation.dc),
+                );
             scatter(
                 out.current,
                 out.conductance,

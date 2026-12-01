@@ -16,6 +16,7 @@ use super::{
     instance::Options,
     nodal::Layout,
     noise::{FlickerLocation, Output, ShotCovariance},
+    stamps::PhysicalBranch,
     topology::{Branch, Node},
 };
 use crate::Temperature;
@@ -118,7 +119,10 @@ fn residual_layout(layout: Layout, equations: &[Equation]) -> Result<ResidualLay
     for branch in Branch::ALL {
         let (p, n) = layout.topology().ends(branch);
         if p != n {
-            terms.push(Incidence::branch(usize::from(p), usize::from(n)));
+            terms.extend(std::iter::repeat_n(
+                Incidence::branch(usize::from(p), usize::from(n)),
+                PhysicalBranch::component_count(branch),
+            ));
         }
     }
     for i in 0..3 {
@@ -127,7 +131,7 @@ fn residual_layout(layout: Layout, equations: &[Equation]) -> Result<ResidualLay
         }
     }
     if let Some(row) = layout.thermal_slot() {
-        terms.extend([Incidence::Owned { row }; 12]);
+        terms.extend([Incidence::Owned { row }; 13]);
     }
     ResidualLayout::new(equations, terms)
 }
@@ -138,9 +142,10 @@ fn residual_components(layout: Layout, frame: &Frame, out: &mut Point<'_>) -> Re
     for branch in Branch::ALL {
         let (p, n) = layout.topology().ends(branch);
         if p != n {
-            out.residual
-                .set(term, frame.source.branch(branch).current.value)?;
-            term += 1;
+            for &value in frame.source.branch(branch).components(branch) {
+                out.residual.set(term, value)?;
+                term += 1;
+            }
         }
     }
     for i in 0..3 {
@@ -169,7 +174,8 @@ fn residual_components(layout: Layout, frame: &Frame, out: &mut Point<'_>) -> Re
         let p = heat.electrical;
         for value in [
             heat.cooling_watts,
-            -p.transport.watts,
+            -p.transport.d_current * frame.operating.transfer.forward_current.value,
+            p.transport.d_current * frame.operating.transfer.reverse_current.value,
             -p.avalanche.watts,
             -p.intrinsic_emitter.watts,
             -p.intrinsic_collector.watts,

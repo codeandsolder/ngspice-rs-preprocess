@@ -30,8 +30,32 @@ pub struct Quantity {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PhysicalBranch {
+    /// Individual constitutive currents, before cancellation on this branch.
+    static_components: [f64; 4],
+
     pub current: Quantity,
     pub charge: Quantity,
+}
+
+impl PhysicalBranch {
+    #[must_use = "the count determines the immutable contribution slots"]
+    pub const fn component_count(branch: Branch) -> usize {
+        match branch {
+            Branch::IntrinsicEmitter => 4,
+            Branch::PeripheralEmitter => 3,
+            Branch::ExternalEmitterIsolation
+            | Branch::PeripheralEmitterIsolation
+            | Branch::ExternalCollectorJunction
+            | Branch::PeripheralSubstrateJunction => 0,
+            _ => 1,
+        }
+    }
+
+    /// The physical current components in fixed source-branch order.
+    #[must_use = "the components supply the uncancelled branch current scale"]
+    pub fn components(&self, branch: Branch) -> &[f64] {
+        &self.static_components[..Self::component_count(branch)]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -71,7 +95,11 @@ impl Output {
     }
 
     const fn set(&mut self, branch: Branch, current: Quantity, charge: Quantity) {
-        self.branches[branch.index()] = PhysicalBranch { current, charge };
+        self.branches[branch.index()] = PhysicalBranch {
+            current,
+            charge,
+            static_components: [current.value, 0., 0., 0.],
+        };
     }
 
     fn is_finite(&self) -> bool {
@@ -87,13 +115,14 @@ impl Output {
                 .iter()
                 .all(|v| v.is_finite())
         };
-        self.branches
+        self.branches.iter().all(|b| {
+            finite(b.current)
+                && finite(b.charge)
+                && b.static_components.iter().all(|v| v.is_finite())
+        }) && self
+            .auxiliary
             .iter()
-            .all(|b| finite(b.current) && finite(b.charge))
-            && self
-                .auxiliary
-                .iter()
-                .all(|a| finite(a.current) && finite(a.charge))
+            .all(|a| finite(a.current) && finite(a.charge))
             && finite(self.thermal.current)
             && finite(self.thermal.charge)
             && self.thermal.d_rise_at_fixed_electrical.is_finite()
@@ -225,6 +254,22 @@ impl Output {
                 Node::Ei,
             ),
         );
+        let (intrinsic_tunnel, peripheral_tunnel) = match tunneling_location {
+            tunneling::Location::Intrinsic => (tunnel_current.value, 0.),
+            tunneling::Location::Peripheral => (0., tunnel_current.value),
+        };
+        self.branches[Branch::IntrinsicEmitter.index()].static_components = [
+            polarity_sign * diodes.ibei.amperes,
+            polarity_sign * diodes.irei.amperes,
+            polarity_sign * transfer.barrier_base_current.value,
+            intrinsic_tunnel,
+        ];
+        self.branches[Branch::PeripheralEmitter.index()].static_components = [
+            polarity_sign * diodes.ibep.amperes,
+            polarity_sign * diodes.irep.amperes,
+            peripheral_tunnel,
+            0.,
+        ];
     }
 
     fn fill_collector(&mut self, op: &device::Output, polarity_sign: f64) {

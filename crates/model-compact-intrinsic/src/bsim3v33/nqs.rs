@@ -24,9 +24,6 @@ pub const NQS_STATE_SCALE: f64 = 1e-9;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NqsPoint<S = f64> {
     pub current: [S; 5],
-    /// Five intrinsic currents, owned deficit relaxation, D->G and S->G
-    /// partitioned relaxation currents, before nodal cancellation.
-    pub static_components: [S; 8],
     pub charge: [S; 5],
     pub conductance: [[S; 5]; 5],
     pub capacitance: [[S; 5]; 5],
@@ -175,10 +172,12 @@ impl PreparedInstance {
     /// NQS disabled, unqualified charge selector, or nonfinite equations.
     pub fn nqs_point(&self, voltage: [f64; 4], deficit: f64, gmin: f64) -> Result<NqsPoint> {
         self.nqs_point_observed(voltage, deficit, gmin)
-            .map(|(point, _)| point)
+            .map(|(point, _, _)| point)
     }
 
-    /// Assemble the augmented point and its original constitutive sample.
+    /// Assemble the augmented point, its original constitutive sample, and
+    /// the static contributions (five branch currents, owned relaxation,
+    /// drain-to-gate and source-to-gate relaxation currents).
     /// Intrinsic equilibrium charge observations are not terminal storage.
     /// # Errors
     /// NQS disabled or invalid physical equations.
@@ -187,7 +186,7 @@ impl PreparedInstance {
         voltage: [f64; 4],
         deficit: f64,
         gmin: f64,
-    ) -> Result<(NqsPoint, Point)> {
+    ) -> Result<(NqsPoint, Point, [f64; 8])> {
         if self.setup().nqs_mod != 1 || !deficit.is_finite() {
             return Err(Error::Domain(
                 "BSIM3 NQS requires enabled transient state and finite deficit".into(),
@@ -195,14 +194,25 @@ impl PreparedInstance {
         }
         let (bias, point) = self.dynamic_sample(voltage, gmin)?;
         let charge = charge_of(&point)?;
+        let mut components = [0.; 8];
+        components[..5].copy_from_slice(&self.static_terminal_components(&point.dc));
         let result = self.nqs_from_sample(
             bias,
             &point.dc,
             charge,
             deficit,
             &mut GuardRecorder::disabled(),
+            |relaxation| {
+                let current =
+                    (relaxation.rate * self.setup().multiplier) * (deficit * NQS_STATE_SCALE);
+                components[5..].copy_from_slice(&[
+                    current,
+                    relaxation.partition[0] * current,
+                    relaxation.partition[2] * current,
+                ]);
+            },
         )?;
-        Ok((result, point))
+        Ok((result, point, components))
     }
 
     /// Exact one-sided augmented physical germ, including the independent deficit coordinate.
@@ -229,7 +239,7 @@ impl PreparedInstance {
             setup: &self.setup,
         }
         .evaluate_law::<Series, true>(&dc, bias, junctions, guards)?;
-        self.nqs_from_sample(bias, &dc, &charge, *deficit, guards)
+        self.nqs_from_sample(bias, &dc, &charge, *deficit, guards, |_| {})
     }
 
     fn nqs_from_sample<S: Scalar>(
@@ -239,6 +249,7 @@ impl PreparedInstance {
         charge: &ChargeEvaluation<S>,
         deficit: S,
         guards: &mut GuardRecorder<'_>,
+        observe: impl FnOnce(&Relaxation<S>),
     ) -> Result<NqsPoint<S>> {
         let sign = f64::from(self.setup().polarity);
         let m = self.setup().multiplier;
@@ -246,6 +257,7 @@ impl PreparedInstance {
         let extrinsic = extrinsic_storage(charge, bias.vgs - bias.vbs, sign, m);
         let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
         let relaxation = Relaxation::new(self, charge, orientation, guards)?;
+        observe(&relaxation);
         let result = augmented(&terminal, &extrinsic, relaxation, deficit, m);
         if !result
             .current
@@ -355,16 +367,6 @@ fn augmented<S: Scalar>(
     let relaxation_gradient = r.rate_gradient.map(|v| z.scale(m) * v);
     let mut result = NqsPoint {
         current: [S::constant(0.); 5],
-        static_components: [
-            terminal.static_components[0],
-            terminal.static_components[1],
-            terminal.static_components[2],
-            terminal.static_components[3],
-            terminal.static_components[4],
-            relaxation_current,
-            r.partition[0] * relaxation_current,
-            r.partition[2] * relaxation_current,
-        ],
         charge: [S::constant(0.); 5],
         conductance: [[S::constant(0.); 5]; 5],
         capacitance: [[S::constant(0.); 5]; 5],

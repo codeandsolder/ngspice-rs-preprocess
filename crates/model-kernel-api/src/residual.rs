@@ -25,24 +25,21 @@ impl Incidence {
 
     /// Bind an individual physical contribution. Coincident endpoints
     /// vanish before either residual accumulation or magnitude measurement.
-    /// A missing binding represents a fixed reference row.
+    /// An existing local row bound to None represents a fixed reference.
+    /// A missing local row is an error. The lookup permits allocation-free
+    /// binding through the consumer's existing node map.
     ///
     /// # Errors
     /// Invalid local row index or nonfinite evaluated value.
     pub fn bind<T: Copy + Eq>(
         self,
-        bindings: &[Option<T>],
+        binding: impl Fn(usize) -> Option<Option<T>>,
         value: f64,
     ) -> Result<[Option<(T, f64)>; 2]> {
         if !value.is_finite() {
             return Err(Error::Domain("nonfinite physical contribution".into()));
         }
-        let bound = |row| {
-            bindings
-                .get(row)
-                .copied()
-                .ok_or(Error::Shape("physical contribution binding"))
-        };
+        let bound = |row| binding(row).ok_or(Error::Shape("physical contribution binding"));
         match self {
             Self::Branch { positive, negative } => {
                 let p = bound(positive)?;
@@ -314,15 +311,15 @@ mod tests {
         let values = [1., 1.];
         layout.validate_point(&[1., 0., -1.], &values, &[AbsoluteTolerance::KCL; 3])?;
         assert_eq!(
-            layout.terms()[0].bind(&[Some(0), Some(1), None], values[0])?,
+            layout.terms()[0].bind(|row| [Some(0), Some(1), None].get(row).copied(), values[0])?,
             [Some((0, 1.)), Some((1, -1.))]
         );
         assert_eq!(
-            layout.terms()[1].bind(&[Some(0), Some(1), None], values[1])?,
+            layout.terms()[1].bind(|row| [Some(0), Some(1), None].get(row).copied(), values[1])?,
             [Some((1, 1.)), None]
         );
         assert_eq!(
-            layout.terms()[0].bind(&[Some(0), Some(0), None], values[0])?,
+            layout.terms()[0].bind(|row| [Some(0), Some(0), None].get(row).copied(), values[0])?,
             [None, None]
         );
         assert!(
