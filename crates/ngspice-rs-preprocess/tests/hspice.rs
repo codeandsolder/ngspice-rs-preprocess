@@ -2407,11 +2407,12 @@ Rw2 w2 0 1k
     physical.sort_by(|left, right| left.0.total_cmp(&right.0));
     assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
     let mut resolved = Vec::new();
-    for waveform in &bundle.waveforms {
+    for waveform in &bundle.independent_sources {
         assert_eq!(waveform.scope.len(), 1);
         assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
         assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
-        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        let value =
+            waveform.resolve_waveform(|expression| library.evaluate_scalar(0, expression, &[]))?;
         resolved.push((value.startup()?, value.dc));
     }
     resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
@@ -3699,7 +3700,7 @@ fn mixed_file_waveforms_are_admitted_once_and_replayed_without_files() -> Result
     assert_eq!(visit.path, data.canonicalize()?);
     assert_eq!(visit.reference.path, waveform.canonicalize()?);
     assert_eq!(visit.reference.line, 3);
-    assert_eq!(nominal.waveforms.len(), 2);
+    assert_eq!(nominal.independent_sources.len(), 2);
     let recipe = nominal
         .model_sweep_recipe
         .as_ref()
@@ -3707,7 +3708,7 @@ fn mixed_file_waveforms_are_admitted_once_and_replayed_without_files() -> Result
     let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
     fs::write(&waveform, format!("{prefix}(0 1 +1u 3 +0 9 +1u 2){suffix}"))?;
     let inline = compile(&root, InputFormat::LtspiceDeck)?;
-    assert_eq!(inline.waveforms, nominal.waveforms);
+    assert_eq!(inline.independent_sources, nominal.independent_sources);
     assert_eq!(inline.primary.bytes, nominal.primary.bytes);
     fs::remove_file(&data)?;
     fs::remove_file(&waveform)?;
@@ -3721,7 +3722,7 @@ fn mixed_file_waveforms_are_admitted_once_and_replayed_without_files() -> Result
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert_eq!(replay.waveforms, nominal.waveforms);
+    assert_eq!(replay.independent_sources, nominal.independent_sources);
     let Provenance::Native {
         source_graph: Some(replayed),
         ..
@@ -3773,8 +3774,8 @@ fn catalog_file_waveform_uses_receiving_simulation_root_and_remapped_scope() -> 
         &cancellation,
     )?;
     assert_eq!(direct.primary.bytes, cached.primary.bytes);
-    assert_eq!(direct.waveforms, cached.waveforms);
-    assert_eq!(cached.waveforms.len(), 2);
+    assert_eq!(direct.independent_sources, cached.independent_sources);
+    assert_eq!(cached.independent_sources.len(), 2);
     let Provenance::Native {
         source_graph: Some(graph),
         ..

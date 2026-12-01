@@ -17,7 +17,7 @@ use model_normalize_ngspice::{
         parse_parameter_fields,
     },
     statement_token_spans,
-    waveform::PreparedWaveform,
+    waveform::PreparedSource,
 };
 use model_preprocess_simplis::{
     LibrarySourceGraph, lower_spice_expression, parse_standalone_library,
@@ -873,7 +873,7 @@ struct LoweredExpansion {
     /// Keys index the emitted logical source rows before occurrence binding.
     selections: SelectedModels,
     transfers: BTreeMap<usize, ControlledTransfer>,
-    waveforms: BTreeMap<usize, PreparedWaveform>,
+    independent_sources: BTreeMap<usize, PreparedSource>,
     native_functions: BTreeSet<String>,
     device_identities: Vec<DeviceIdentity>,
     passes: Vec<NormalizationPass>,
@@ -1091,7 +1091,7 @@ fn lower_expansion(
             contexts: Vec::new(),
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
-            waveforms: BTreeMap::new(),
+            independent_sources: BTreeMap::new(),
             native_functions: BTreeSet::new(),
             device_identities: Vec::new(),
             passes: Vec::new(),
@@ -1492,7 +1492,7 @@ fn prepare_expansion(
         mut bytes,
         mut origins,
         mut dialects,
-        waveforms,
+        independent_sources,
         bsim3,
         bsim4,
         model_bindings,
@@ -1540,7 +1540,7 @@ fn prepare_expansion(
     bundle.model_selections = selections.into_values().collect();
     bundle.model_bindings = model_bindings;
     bundle.device_identities = device_identities;
-    bundle.waveforms.extend(waveforms);
+    bundle.independent_sources.extend(independent_sources);
     passes.append(&mut bundle.normalization);
     bundle.normalization = passes;
     bundle.bsim3 = bsim3;

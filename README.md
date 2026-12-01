@@ -783,11 +783,13 @@ Initial Conditions".
 
 ### Prepared independent-source waveforms
 
-Manifest v17 carries `PreparedBundle::waveforms`, keyed by emitted artifact,
-lexical subcircuit scope and independent source identity. Bind each declaration
-in its actual occurrence's parameter environment using `PreparedWaveform::resolve`.
-The result includes the time-zero DC value, the time-domain forcing, and the
-periodic-operating-point idle flag. Native positional sources are unchanged.
+Manifest v21 carries `PreparedBundle::independent_sources`, keyed by emitted artifact,
+lexical subcircuit scope and independent source identity. Bind a time-dependent
+source in its actual occurrence's parameter environment using
+`PreparedSource::resolve_waveform`. The result includes the time-zero DC value,
+time-domain forcing and periodic-operating-point idle flag. Constant-voltage
+TRIGGER metadata instead requires ordered validation without a waveform clock.
+Native positional sources are unchanged.
 
 Named PUL (rectangular or trapezoidal), PWLS PUL, SAW, SIN and PWL share this
 contract. Periodic linear forcing stores one sorted cycle of unique knots with

@@ -644,8 +644,8 @@ pub struct MappedNormalization {
     pub input_lines: Vec<usize>,
     /// Collision-free generated functions whose bodies use native intrinsics.
     pub native_functions: BTreeSet<String>,
-    /// Occurrence-bound source waveforms that require typed execution.
-    pub waveforms: Vec<waveform::PreparedWaveform>,
+    /// Occurrence-bound source independent sources that require typed execution.
+    pub independent_sources: Vec<waveform::PreparedSource>,
 }
 
 /// Dialect selection by original input line. A uniform source and a linked
@@ -836,10 +836,10 @@ pub fn normalize_linked(
         );
     }
     let mut passes = Vec::new();
-    let mut waveforms = Vec::new();
+    let mut independent_sources = Vec::new();
     let qspice = if dialects.includes(SourceDialect::Qspice) {
         let lowered = qspice::lower_linked(linked, kind, budget)?;
-        waveforms = lowered.waveforms;
+        independent_sources = lowered.independent_sources;
         if lowered.bytes.is_some() {
             passes.push(NormalizationPass::QspiceSource);
         }
@@ -876,7 +876,7 @@ pub fn normalize_linked(
     )?;
     passes.append(&mut mapped.model.passes);
     mapped.model.passes = passes;
-    mapped.waveforms.extend(waveforms);
+    mapped.independent_sources.extend(independent_sources);
     let mut result =
         if dialects.includes(SourceDialect::Pspice) || dialects.includes(SourceDialect::Tina) {
             pspice::lower_mapped(mapped, kind, dialects, budget)?
@@ -964,7 +964,7 @@ fn normalize_selected(
         model,
         input_lines,
         native_functions: BTreeSet::new(),
-        waveforms: Vec::new(),
+        independent_sources: Vec::new(),
     };
     if dialects.includes(SourceDialect::Ltspice) {
         ltspice::normalize(mapped, kind, dialects, resources, target, budget)

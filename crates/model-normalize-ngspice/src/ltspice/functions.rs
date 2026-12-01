@@ -83,6 +83,7 @@ fn specialized_names(
     body: &[u8],
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
+    static_only: &BTreeSet<Vec<u8>>,
     budget: &WorkBudget,
 ) -> Result<(Names, BTreeSet<Vec<u8>>)> {
     budget.charge(Resource::ScannedBytes, body.len())?;
@@ -101,6 +102,9 @@ fn specialized_names(
             "function name conflicts with a prepared LTspice phase operation"
         );
         declared.insert(identifier.clone());
+        if static_only.contains(&identifier) {
+            continue;
+        }
         let Some(start) = expression_start(text, first(text))? else {
             continue;
         };
@@ -372,9 +376,10 @@ pub(super) fn specialize(
     origins: &[usize],
     dialects: crate::SourceDialects<'_>,
     target: super::NumericTarget,
+    static_only: &BTreeSet<Vec<u8>>,
     budget: &WorkBudget,
 ) -> Result<Option<Specialization>> {
-    let (names, declared) = specialized_names(input, body, origins, dialects, budget)?;
+    let (names, declared) = specialized_names(input, body, origins, dialects, static_only, budget)?;
     let projection = PhaseProjection {
         aliases: &names,
         declared: &declared,
@@ -408,6 +413,14 @@ pub(super) fn specialize(
                 "source macro uses a reserved prepared LTspice phase operation"
             );
             let span = name(text)?;
+            if static_only.contains(&text[span.clone()].to_ascii_uppercase()) {
+                for call in expression_calls(text, start) {
+                    if let Some(alias) = names.get(&text[call.clone()].to_ascii_uppercase()) {
+                        lexical::replace_span(&statement, call, alias, &mut edits);
+                    }
+                }
+                continue;
+            }
             if let Some(alias) = names.get(&text[span.clone()].to_ascii_uppercase()) {
                 let mut clone = clone_definition(text, span, alias, start, &names, budget)?;
                 clone.push(b'\n');

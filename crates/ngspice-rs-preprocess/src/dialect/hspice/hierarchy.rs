@@ -13,7 +13,7 @@ use model_normalize_ngspice::{
     model_card::{parse_assignments, parse_model_card, positional_prefix},
     parameter_scope::{ModelLibrary, SubcircuitIndex},
     statement_token_spans,
-    waveform::{PreparedWaveform, WaveformSpec},
+    waveform::{PreparedSource, PreparedSourceKind, WaveformSpec},
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
@@ -358,8 +358,8 @@ struct Binder<'a> {
     model_bindings: Vec<ModelBinding>,
     instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
-    waveforms: &'a BTreeMap<usize, PreparedWaveform>,
-    bound_waveforms: Vec<PreparedWaveform>,
+    independent_sources: &'a BTreeMap<usize, PreparedSource>,
+    bound_waveforms: Vec<PreparedSource>,
     native_scopes: Vec<String>,
     transfer_emitter: TransferEmitter<'a>,
     definitions: Vec<Definition>,
@@ -1015,20 +1015,32 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_waveform(&mut self, line: usize, names: &Scope) -> Result<()> {
-        let Some(declaration) = self.waveforms.get(&line) else {
+        let Some(declaration) = self.independent_sources.get(&line) else {
             return Ok(());
         };
         let mut waveform = declaration.clone();
-        let WaveformSpec::Ltspice(spec) = &mut waveform.spec else {
-            anyhow::bail!("unqualified occurrence waveform projection");
-        };
-        spec.map_scalars(|value| names.expression(value))?;
-        waveform.dc_override = waveform
-            .dc_override
-            .as_deref()
-            .map(|value| names.expression(value))
-            .transpose()?;
-        waveform.idle_in_pop = names.expression(&waveform.idle_in_pop)?;
+        match &mut waveform.kind {
+            PreparedSourceKind::Waveform(law) => {
+                let spec = match &mut law.spec {
+                    WaveformSpec::Ltspice(spec) => spec,
+                    WaveformSpec::LtspiceTriggered { waveform, control } => {
+                        control.map_expressions(|value| names.expression(value))?;
+                        waveform
+                    }
+                    _ => anyhow::bail!("unqualified occurrence waveform projection"),
+                };
+                spec.map_scalars(|value| names.expression(value))?;
+                law.dc_override = law
+                    .dc_override
+                    .as_deref()
+                    .map(|value| names.expression(value))
+                    .transpose()?;
+                law.idle_in_pop = names.expression(&law.idle_in_pop)?;
+            }
+            PreparedSourceKind::ValidateVoltageControls(control) => {
+                control.map_expressions(|value| names.expression(value))?;
+            }
+        }
         // Specialized definitions are emitted at root, even for nested calls.
         waveform.scope = self.native_scopes.last().cloned().into_iter().collect();
         self.budget.charge(Resource::GeneratedNodes, 1)?;
@@ -1145,7 +1157,7 @@ impl<'a> Binder<'a> {
         });
         Ok(BoundRows {
             rows: result,
-            waveforms: self.bound_waveforms,
+            independent_sources: self.bound_waveforms,
             bsim3,
             bsim4,
             model_bindings: self.model_bindings,
@@ -1196,7 +1208,7 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
 
 struct BoundRows {
     rows: Rows,
-    waveforms: Vec<PreparedWaveform>,
+    independent_sources: Vec<PreparedSource>,
     bsim3: HspiceMosDeck,
     bsim4: HspiceMosDeck,
     model_bindings: Vec<ModelBinding>,
@@ -1206,7 +1218,7 @@ pub(super) struct BoundExpansion {
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
-    pub waveforms: Vec<PreparedWaveform>,
+    pub independent_sources: Vec<PreparedSource>,
     pub bsim3: HspiceMosDeck,
     pub bsim4: HspiceMosDeck,
     pub model_bindings: Vec<ModelBinding>,
@@ -1223,7 +1235,7 @@ pub(super) fn bind(
         contexts,
         selections,
         transfers,
-        waveforms,
+        independent_sources,
         native_functions,
         state,
         ..
@@ -1277,7 +1289,7 @@ pub(super) fn bind(
         model_bindings: Vec::new(),
         instance_path: Vec::new(),
         transfers,
-        waveforms,
+        independent_sources,
         bound_waveforms: Vec::new(),
         native_scopes: Vec::new(),
         transfer_emitter: TransferEmitter::new(bytes, budget),
@@ -1355,7 +1367,7 @@ fn project_bound_rows(
         bytes: output,
         origins: mapped,
         dialects,
-        waveforms: bound.waveforms,
+        independent_sources: bound.independent_sources,
         bsim3: bound.bsim3,
         bsim4: bound.bsim4,
         model_bindings: bound.model_bindings,

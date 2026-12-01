@@ -770,7 +770,7 @@ pub fn project_simetrix_occurrence_rows(
         },
         input_lines,
         native_functions,
-        waveforms: Vec::new(),
+        independent_sources: Vec::new(),
     })
 }
 
