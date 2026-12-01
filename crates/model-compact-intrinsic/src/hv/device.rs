@@ -118,7 +118,7 @@ enum Series {
     Conventional(PreparedHiSimHvExplicitSeries),
     Drift(PreparedHiSimHvDrift),
     /// CORDRIFT allocated primes before binning, but binned NOVER is zero.
-    /// Native CORSRD is reset, drift is disabled, and load uses RES_MIN.
+    /// Native CORSRD is reset, drift is disabled, and load uses `RES_MIN`.
     InactiveDrift,
 }
 
@@ -306,45 +306,53 @@ impl PreparedHiSimHvDevice {
     fn stamp_channel(
         &self,
         stamp: &mut Stamp<'_>,
-        c: &Coordinates,
-        p: &ChannelPoint,
+        coordinates: &Coordinates,
+        point: &ChannelPoint,
     ) -> HiSimHvDrainCurrent {
-        let [g, d, s, b] = c.inner_nodes;
-        let [_, de, se, _] = c.outer_nodes;
-        let impact = c.impact();
-        let channel = c.channel();
-        let mut current = current_jet(p.current);
-        let feedback = p.impact.bulk_feedback_current_a;
+        let [gate, drain, source, body] = coordinates.inner_nodes;
+        let [_, outer_drain, outer_source, _] = coordinates.outer_nodes;
+        let impact = coordinates.impact();
+        let channel = coordinates.channel();
+        let mut current = current_jet(point.current);
+        let feedback = point.impact.bulk_feedback_current_a;
         let hv1 = self.model.variant() == ModelVariant::HiSimHv1;
         if hv1 {
-            let [g, d, b, t, ge, de, be, _] = feedback.gradient;
+            let [ig, id, ib, dt, eg, ed, eb, _] = feedback.gradient;
             current = current
                 + Differential {
                     value: feedback.value,
-                    gradient: [g, d, b, t, ge, de, be],
+                    gradient: [ig, id, ib, dt, eg, ed, eb],
                 };
         } else {
-            stamp.current(de, se, self.polarity * pullback(feedback, &impact));
+            stamp.current(
+                outer_drain,
+                outer_source,
+                self.polarity * pullback(feedback, &impact),
+            );
         }
-        stamp.current(d, s, self.polarity * pullback(current, &channel));
+        stamp.current(drain, source, self.polarity * pullback(current, &channel));
         stamp.current(
-            d,
-            b,
-            self.polarity * pullback(p.impact.channel_current_a, &impact),
+            drain,
+            body,
+            self.polarity * pullback(point.impact.channel_current_a, &impact),
         );
         stamp.current(
-            if hv1 { d } else { de },
-            b,
-            self.polarity * pullback(p.impact.drift_current_a, &impact),
+            if hv1 { drain } else { outer_drain },
+            body,
+            self.polarity * pullback(point.impact.drift_current_a, &impact),
         );
         for (first, second, leakage) in [
-            (g, d, p.leakage.gate_to_drain),
-            (g, s, p.leakage.gate_to_source),
-            (g, b, p.leakage.gate_to_body),
-            (d, b, p.leakage.drain_to_body),
-            (s, b, p.leakage.source_to_body),
+            (gate, drain, point.leakage.gate_to_drain),
+            (gate, source, point.leakage.gate_to_source),
+            (gate, body, point.leakage.gate_to_body),
+            (drain, body, point.leakage.drain_to_body),
+            (source, body, point.leakage.source_to_body),
         ] {
-            stamp.current(first, second, self.polarity * pullback(leakage, &c.inner));
+            stamp.current(
+                first,
+                second,
+                self.polarity * pullback(leakage, &coordinates.inner),
+            );
         }
         drain_current(current)
     }
@@ -352,45 +360,59 @@ impl PreparedHiSimHvDevice {
     fn stamp_charges(
         &self,
         stamp: &mut Stamp<'_>,
-        c: &Coordinates,
-        p: &ChannelPoint,
+        coordinates: &Coordinates,
+        point: &ChannelPoint,
     ) -> Result<(), ModelError> {
-        stamp.charges(c.inner_nodes, p.charges.intrinsic, &c.inner, self.polarity);
-        stamp.charges(c.outer_nodes, p.charges.external, &c.outer, self.polarity);
-        let [g, d, s, _] = c.outer_nodes;
+        stamp.charges(
+            coordinates.inner_nodes,
+            point.charges.intrinsic,
+            &coordinates.inner,
+            self.polarity,
+        );
+        stamp.charges(
+            coordinates.outer_nodes,
+            point.charges.external,
+            &coordinates.outer,
+            self.polarity,
+        );
+        let [gate, drain, source, _] = coordinates.outer_nodes;
         stamp.charge(
-            g,
-            d,
-            self.polarity * pullback(p.charges.gate_drain_prime, &c.outer),
+            gate,
+            drain,
+            self.polarity * pullback(point.charges.gate_drain_prime, &coordinates.outer),
         );
         stamp.charge(
-            g,
-            s,
-            self.polarity * pullback(p.charges.gate_source_prime, &c.outer),
+            gate,
+            source,
+            self.polarity * pullback(point.charges.gate_source_prime, &coordinates.outer),
         );
-        if let Some(nqs) = p.nqs {
-            let q = nqs.evaluate(HiSimHvNqsState {
-                inversion_charge_c: c.qi.value,
-                bulk_charge_c: c.qb.value,
+        if let Some(nqs) = point.nqs {
+            let state = nqs.evaluate(HiSimHvNqsState {
+                inversion_charge_c: coordinates.qi.value,
+                bulk_charge_c: coordinates.qb.value,
             })?;
-            let [g, d, s, b] = c.inner_nodes;
-            let coords = c.nqs();
+            let [gate, drain, source, body] = coordinates.inner_nodes;
+            let coords = coordinates.nqs();
             // Partition the inversion charge between D/S and connect the
             // bulk state directly to gate. This avoids numerical cancellation
             // of a bulk-state perturbation in the source storage row.
             for (node, charge) in [
-                (d, q.drain_charge_c),
-                (s, q.source_charge_c),
-                (b, q.body_charge_c),
+                (drain, state.drain_charge_c),
+                (source, state.source_charge_c),
+                (body, state.body_charge_c),
             ] {
-                stamp.charge(node, g, self.polarity * pullback(charge, &coords));
+                stamp.charge(node, gate, self.polarity * pullback(charge, &coords));
             }
             stamp.row(
                 Node::InversionCharge,
-                pullback(q.inversion_residual_a, &coords),
-                c.qi,
+                pullback(state.inversion_residual_a, &coords),
+                coordinates.qi,
             );
-            stamp.row(Node::BulkCharge, pullback(q.bulk_residual_a, &coords), c.qb);
+            stamp.row(
+                Node::BulkCharge,
+                pullback(state.bulk_residual_a, &coords),
+                coordinates.qb,
+            );
         }
         Ok(())
     }

@@ -31,7 +31,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='hisim-device-') as tmp, Path(sys.argv[1]).open('w') as f:
         f.write('# family polarity temp card reverse normalized_Vgs Vds Vbs; coordinate_count current_count; physical node values, external residuals\n')
         for i, card in enumerate(CARDS):
-            f.write(f'# card {i} {BASE} {card}\n')
+            f.write(f'# card {i} {BASE} {card}'.rstrip()+'\n')
         for family,pol,temp,card in product((1,2),(1,-1),(27.,100.),range(len(CARDS))):
             if family==1 and card>=3:continue
             base=BASE + (' cordrift=0' if family==2 else '')

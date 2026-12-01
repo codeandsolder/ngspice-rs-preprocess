@@ -106,13 +106,18 @@ pub(super) struct Coordinates {
     pub(super) qb: Jet,
 }
 
-fn bias(nodes: [Node; 4], voltage: impl Fn(Node) -> Jet, t: Jet, polarity: f64) -> [Jet; 4] {
-    let [g, d, s, b] = nodes.map(voltage);
+fn bias(
+    nodes: [Node; 4],
+    voltage: impl Fn(Node) -> Jet,
+    temperature: Jet,
+    polarity: f64,
+) -> [Jet; 4] {
+    let [gate, drain, source, body] = nodes.map(voltage);
     [
-        polarity * (g - s),
-        polarity * (d - s),
-        polarity * (b - s),
-        t,
+        polarity * (gate - source),
+        polarity * (drain - source),
+        polarity * (body - source),
+        temperature,
     ]
 }
 const fn oriented(nodes: [Node; 4], reversed: bool) -> [Node; 4] {
@@ -123,57 +128,74 @@ const fn oriented(nodes: [Node; 4], reversed: bool) -> [Node; 4] {
 impl Coordinates {
     pub(super) fn new(
         layout: &Layout,
-        t: HiSimHvTopology,
+        topology: HiSimHvTopology,
         polarity: f64,
         values: &[f64],
     ) -> Result<Self, ModelError> {
-        if values.len() != layout.count || !values.iter().all(|v| v.is_finite()) {
+        if values.len() != layout.count || !values.iter().all(|voltage| voltage.is_finite()) {
             return Err(ModelError::InvalidPhysicalParameter(
                 "HiSIM-HV trial coordinates",
             ));
         }
-        let v = |node| layout.coordinate(node, values);
-        let d = Node::External(0);
-        let g = Node::External(1);
-        let s = Node::External(2);
-        let b = Node::External(3);
-        let temperature = t.temperature.map_or_else(|| Jet::constant(0.), v);
-        let reversed = polarity * (v(t.drain_prime).value - v(t.source_prime).value) < 0.;
+        let voltage = |node| layout.coordinate(node, values);
+        let drain = Node::External(0);
+        let gate = Node::External(1);
+        let source = Node::External(2);
+        let body = Node::External(3);
+        let temperature = topology
+            .temperature
+            .map_or_else(|| Jet::constant(0.), voltage);
+        let reversed = polarity
+            * (voltage(topology.drain_prime).value - voltage(topology.source_prime).value)
+            < 0.;
         let inner_nodes = oriented(
-            [t.gate_prime, t.drain_prime, t.source_prime, t.body_prime],
+            [
+                topology.gate_prime,
+                topology.drain_prime,
+                topology.source_prime,
+                topology.body_prime,
+            ],
             reversed,
         );
-        let outer_nodes = oriented([t.gate_prime, d, s, t.body_prime], reversed);
-        let drop = |first, second| v(first) - v(second);
+        let outer_nodes = oriented(
+            [topology.gate_prime, drain, source, topology.body_prime],
+            reversed,
+        );
+        let drop = |first, second| voltage(first) - voltage(second);
         Ok(Self {
             inner_nodes,
             outer_nodes,
-            inner: bias(inner_nodes, v, temperature, polarity),
-            outer: bias(outer_nodes, v, temperature, polarity),
-            physical_outer: bias([t.gate_prime, d, s, t.body_prime], v, temperature, polarity),
+            inner: bias(inner_nodes, voltage, temperature, polarity),
+            outer: bias(outer_nodes, voltage, temperature, polarity),
+            physical_outer: bias(
+                [topology.gate_prime, drain, source, topology.body_prime],
+                voltage,
+                temperature,
+                polarity,
+            ),
             reversed,
             temperature,
-            drain_drop: polarity * drop(d, t.drain_prime),
-            source_drop: polarity * drop(s, t.source_prime),
-            substrate: t.substrate.map(|node| {
+            drain_drop: polarity * drop(drain, topology.drain_prime),
+            source_drop: polarity * drop(source, topology.source_prime),
+            substrate: topology.substrate.map(|node| {
                 if node == Node::Ground {
                     Jet::constant(0.)
                 } else {
-                    polarity * drop(node, s)
+                    polarity * drop(node, source)
                 }
             }),
             junction: [
-                polarity * drop(t.drain_body, d),
-                polarity * drop(t.source_body, s),
+                polarity * drop(topology.drain_body, drain),
+                polarity * drop(topology.source_body, source),
             ],
-            gate_drop: drop(g, t.gate_prime),
+            gate_drop: drop(gate, topology.gate_prime),
             body_drop: [
-                drop(t.body_prime, b),
-                drop(t.body_prime, t.drain_body),
-                drop(t.body_prime, t.source_body),
+                drop(topology.body_prime, body),
+                drop(topology.body_prime, topology.drain_body),
+                drop(topology.body_prime, topology.source_body),
             ],
-            qi: v(Node::InversionCharge),
-            qb: v(Node::BulkCharge),
+            qi: voltage(Node::InversionCharge),
+            qb: voltage(Node::BulkCharge),
         })
     }
 
