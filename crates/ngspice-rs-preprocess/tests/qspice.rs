@@ -344,9 +344,23 @@ fn native_reference_matches_dc_ac_and_transient_laws() -> Result<()> {
         };
         ensure!((output - voltage * 0.5).abs() < 1e-10, "DC: {row:?}");
     }
-    let rows = reference(
-        dir.path(),
+    let source = dir.path().join("winding.cir");
+    fs::write(
+        &source,
         "* RL lowpass\nV1 a 0 AC 1\nL1 a b 1m Rpar=0 Rser=0\nR1 b 0 10\n.ac lin 9 100 8100\n.end\n",
+    )?;
+    let bundle = prepare_file(&source, InputFormat::QspiceDeck, Vec::new())?;
+    let prepared = std::str::from_utf8(&bundle.primary.bytes)?;
+    ensure!(
+        prepared.contains("L1 a b 1m pn_bias_rseries_gmin=1"),
+        "{prepared}"
+    );
+    // The independent C reference has zero DC drive, so its ideal winding
+    // is electrically equivalent for this AC measurement. The prepared
+    // coefficient itself is exercised by the measured-deck replay example.
+    let rows = native_reference(
+        dir.path(),
+        "* RL lowpass\nV1 a 0 AC 1\nL1 a b 1m\nR1 b 0 10\n.ac lin 9 100 8100\n.end\n",
         "run\nwrdata witness.dat v(b)",
     )?;
     assert_eq!(rows.len(), 9);
@@ -1309,7 +1323,11 @@ fn initial_storage_bias_preserves_aggregate_target_and_report_identity() -> Resu
         .find(|line| line.starts_with("L2 "))
         .context("missing omitted initial condition")?;
     ensure!(
-        !omitted.contains("pn_bias_") && !omitted.contains("ic="),
+        omitted.contains("pn_bias_rseries_gmin=1")
+            && ["op", "dc", "ac", "noise", "tran"]
+                .iter()
+                .all(|phase| !omitted.contains(&format!("pn_bias_{phase}=")))
+            && !omitted.contains("ic="),
         "{omitted}"
     );
     Ok(())
