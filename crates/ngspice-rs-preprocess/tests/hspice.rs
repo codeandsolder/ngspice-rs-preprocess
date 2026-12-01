@@ -102,6 +102,51 @@ fn linked_hspice_resource_spans_and_language_overrides() -> Result<()> {
     Ok(())
 }
 
+fn check_catalog_graph(raw: &PreparedBundle, cached: &PreparedBundle) -> Result<()> {
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &cached.primary.provenance
+    else {
+        anyhow::bail!("missing native spans and catalog graph");
+    };
+    let Provenance::Native {
+        lines: raw_lines,
+        source_graph: Some(raw_graph),
+    } = &raw.primary.provenance
+    else {
+        anyhow::bail!("missing raw catalog graph");
+    };
+    assert_eq!(lines, raw_lines);
+    assert_eq!(graph, raw_graph);
+    assert_eq!(graph.visits.len(), 3);
+    assert_eq!(graph.scopes.len(), 3);
+    let child_origin = lines
+        .iter()
+        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
+        .context("missing child physical origin")?;
+    let child_location = child_origin.linked.context("missing child location")?;
+    let child_visit = &graph.visits[child_location.visit];
+    assert_eq!(child_visit.parent, Some(1));
+    assert_eq!(child_location.scope, 0);
+    let model_scope = graph
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("test"))
+        .context("missing catalog lexical scope")?;
+    assert_eq!(model_scope, 2);
+    assert_eq!(graph.scopes[model_scope].parent, Some(0));
+    assert_eq!(
+        graph.scopes[model_scope]
+            .declaration
+            .as_ref()
+            .context("missing catalog scope declaration")?
+            .visit,
+        1
+    );
+    Ok(())
+}
+
 #[test]
 fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -164,47 +209,8 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
         2.0_f64.mul_add(-100_f64.ln(), actual).abs() < 1e-10,
         "{actual} {text}"
     );
-    let Provenance::Native {
-        lines,
-        source_graph: Some(graph),
-    } = &cached.primary.provenance
-    else {
-        anyhow::bail!("missing native spans and catalog graph");
-    };
-    let Provenance::Native {
-        lines: raw_lines,
-        source_graph: Some(raw_graph),
-    } = &raw.primary.provenance
-    else {
-        anyhow::bail!("missing raw catalog graph");
-    };
-    assert_eq!(lines, raw_lines);
-    assert_eq!(graph, raw_graph);
-    assert_eq!(graph.visits.len(), 3);
-    assert_eq!(graph.scopes.len(), 3);
-    let child_origin = lines
-        .iter()
-        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
-        .context("missing child physical origin")?;
-    let child_location = child_origin.linked.context("missing child location")?;
-    let child_visit = &graph.visits[child_location.visit];
-    assert_eq!(child_visit.parent, Some(1));
-    assert_eq!(child_location.scope, 0);
-    let model_scope = graph
-        .scopes
-        .iter()
-        .position(|scope| scope.name.as_deref() == Some("test"))
-        .context("missing catalog lexical scope")?;
-    assert_eq!(model_scope, 2);
-    assert_eq!(graph.scopes[model_scope].parent, Some(0));
-    assert_eq!(
-        graph.scopes[model_scope]
-            .declaration
-            .as_ref()
-            .context("missing catalog scope declaration")?
-            .visit,
-        1
-    );
+    check_catalog_graph(&raw, &cached)?;
+
     Ok(())
 }
 
@@ -305,6 +311,32 @@ fn values(path: &Path, file: &str) -> Result<Vec<Vec<f64>>> {
                 .map_err(Into::into)
         })
         .collect()
+}
+
+/// Compare the complete independently measured OP/DC/AC traces, including
+/// dimensions and every sample. Use the same physical absolute and relative
+/// error criterion for all of the mixed-source reference tests.
+fn compare_native_traces(
+    actual: &Path,
+    reference: &Path,
+    files: &[&str],
+    context: &str,
+) -> Result<()> {
+    for &file in files {
+        let observed = values(actual, file)?;
+        let expected = values(reference, file)?;
+        assert_eq!(observed.len(), expected.len());
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&actual, expected) in row.iter().zip(reference) {
+                ensure!(
+                    (actual - expected).abs() <= expected.abs().mul_add(1e-8, 1e-12),
+                    "{context} {file}: {actual:e} != {expected:e}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -1946,21 +1978,12 @@ M2 pm g 0 0 pmos L=1u W=2u
 ",
         script,
     )?;
-    for file in ["actual.dat", "dc.dat", "ac.dat"] {
-        let actual = values(dir.path(), file)?;
-        let expected = values(reference.path(), file)?;
-        assert_eq!(actual.len(), expected.len());
-        for (row, reference) in actual.iter().zip(expected) {
-            assert_eq!(row.len(), reference.len());
-            for (&a, e) in row.iter().zip(reference) {
-                ensure!(
-                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                    "{file}: {a:e} != {e:e}\n{native}"
-                );
-            }
-        }
-    }
-    Ok(())
+    compare_native_traces(
+        dir.path(),
+        reference.path(),
+        &["actual.dat", "dc.dat", "ac.dat"],
+        native,
+    )
 }
 
 #[test]
@@ -2049,25 +2072,40 @@ Rf2 f2 ref 1k
     Ok(())
 }
 
+fn check_passive_occurrence_initialization(bundle: &PreparedBundle) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    let policy = bundle
+        .initial_conditions
+        .context("missing PSpice initialization")?;
+    assert_eq!(policy.devices.len(), 4);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for device in &policy.devices {
+        assert_eq!(device.scope.len(), 1);
+        assert_eq!(device.mode.as_deref(), Some("2"));
+        let target = device.target.as_deref().context("missing explicit IC")?;
+        coordinates
+            .entry(device.scope[0].clone())
+            .or_default()
+            .push(library.evaluate_scalar(0, target, &[])?);
+    }
+    assert_eq!(coordinates.len(), 2);
+    let mut groups = coordinates.into_values().collect::<Vec<_>>();
+    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
+    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
+        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn pspice_passive_models_bind_declared_values_and_initialization_per_occurrence() -> Result<()> {
-    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
     use model_preprocess_simplis::source_dialect::model_mapping::Device;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("passives.lib"),
-        r"*#PSPICE
-.subckt cell r c l n params: factor=1
-.param RM=99
-.model RM RES(R={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-.model CM CAP(C={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-.model LM IND(L={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-R1 r n RM 1k
-C1 c n CM 1n IC={factor*0.1}
-L1 l n LM 1m IC={factor*0.2}
-.ends cell
-",
+        include_str!("fixtures/hspice/passive-occurrence.lib"),
     )?;
     fs::write(
         &root,
@@ -2132,27 +2170,8 @@ X2 r2 c2 l2 0 cell factor=3
             }
         }
     }
-    let policy = bundle
-        .initial_conditions
-        .context("missing PSpice initialization")?;
-    assert_eq!(policy.devices.len(), 4);
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
-    for device in &policy.devices {
-        assert_eq!(device.scope.len(), 1);
-        assert_eq!(device.mode.as_deref(), Some("2"));
-        let target = device.target.as_deref().context("missing explicit IC")?;
-        coordinates
-            .entry(device.scope[0].clone())
-            .or_default()
-            .push(library.evaluate_scalar(0, target, &[])?);
-    }
-    assert_eq!(coordinates.len(), 2);
-    let mut groups = coordinates.into_values().collect::<Vec<_>>();
-    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
-    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
-        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
-    }
+    check_passive_occurrence_initialization(&bundle)?;
+
     Ok(())
 }
 
@@ -2270,9 +2289,28 @@ fn oracle_projection_preserves_static_phase_rounding() -> Result<()> {
     Ok(())
 }
 
+fn check_occurrence_waveforms(
+    bundle: &PreparedBundle,
+    library: &model_normalize_ngspice::parameter_scope::ModelLibrary,
+    native: &str,
+) -> Result<()> {
+    let mut resolved = Vec::new();
+    for waveform in &bundle.waveforms {
+        assert_eq!(waveform.scope.len(), 1);
+        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
+        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
+        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        resolved.push((value.startup()?, value.dc));
+    }
+    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    Ok(())
+}
+
 #[test]
 fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
     use model_normalize_ngspice::{
+        NormalizationPass,
         linked_source::{RootKind, SourceDialect},
         parameter_scope::ModelLibrary,
     };
@@ -2318,7 +2356,6 @@ Rw2 w2 0 1k
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
-    use model_normalize_ngspice::NormalizationPass;
     assert!(
         bundle
             .normalization
@@ -2406,16 +2443,7 @@ Rw2 w2 0 1k
     }
     physical.sort_by(|left, right| left.0.total_cmp(&right.0));
     assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
-    let mut resolved = Vec::new();
-    for waveform in &bundle.waveforms {
-        assert_eq!(waveform.scope.len(), 1);
-        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
-        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
-        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
-        resolved.push((value.startup()?, value.dc));
-    }
-    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
-    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    check_occurrence_waveforms(&bundle, &library, native)?;
     measure_native(
         dir.path(),
         &op_deck,
@@ -2603,7 +2631,11 @@ X2 d2 g 0 0 cell gain=4
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let mut gains = Vec::new();
     for index in 0..library.models.len() {
-        if let Some(model) = library.resolve_ekv(index, &[], Default::default())? {
+        if let Some(model) = library.resolve_ekv(
+            index,
+            &[],
+            model_kernel_ekv::pspice::CircuitDefaults::default(),
+        )? {
             let bound = model.bind([])?;
             gains.push(bound.device.channel.kp);
             assert!((bound.device.channel.nominal_temperature - 300.15).abs() < 1e-12);
@@ -3090,20 +3122,12 @@ D2 pd 0 pdiode AREA=2
                 ),
                 script,
             )?;
-            for file in ["actual.dat", "dc.dat", "ac.dat"] {
-                let actual = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(actual.len(), expected.len());
-                for (row, reference) in actual.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                            "{format:?} {file}: {a:e} != {e:e}\n{native}"
-                        );
-                    }
-                }
-            }
+            compare_native_traces(
+                dir.path(),
+                reference.path(),
+                &["actual.dat", "dc.dat", "ac.dat"],
+                &format!("{format:?} {native}"),
+            )?;
         }
     }
     Ok(())
@@ -3333,20 +3357,12 @@ M2 d2 gb 0 0 ma L=2u W=3u
                 ),
                 script,
             )?;
-            for file in ["op.dat", "ac.dat"] {
-                let observed = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(observed.len(), expected.len());
-                for (row, reference) in observed.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                            "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
-                        );
-                    }
-                }
-            }
+            compare_native_traces(
+                dir.path(),
+                reference.path(),
+                &["op.dat", "ac.dat"],
+                &format!("{format:?} {rg} {actual}"),
+            )?;
         }
         for coordinates in [
             vec![ModelSweepCoordinate {

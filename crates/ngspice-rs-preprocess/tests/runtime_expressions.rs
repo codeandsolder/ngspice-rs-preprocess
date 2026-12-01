@@ -282,9 +282,11 @@ fn prepared_solver(dir: &Path) -> Result<std::process::Output> {
         .context("run the qualified prepared solver")
 }
 
+type TraceRows = Vec<Vec<f64>>;
+
 /// Each analysis deliberately emits one point. Resolve vector names from
 /// the rawfile rather than assuming the consumer's variable ordering.
-fn prepared_solver_trace(dir: &Path, columns: &[String]) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>)> {
+fn prepared_solver_trace(dir: &Path, columns: &[String]) -> Result<(TraceRows, TraceRows)> {
     let raw = fs::read_to_string(dir.join("test.raw"))?;
     let mut op = Vec::new();
     let mut ac = Vec::new();

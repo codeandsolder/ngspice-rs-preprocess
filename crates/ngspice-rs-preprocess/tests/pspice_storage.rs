@@ -141,12 +141,81 @@ quit
     Ok(())
 }
 
+fn check_device_ic_policy(
+    policy: &ngspice_rs_preprocess::passive_ic::InitialConditions,
+    skip_translation: bool,
+) -> Result<()> {
+    use ngspice_rs_preprocess::passive_ic::{
+        Analysis, BiasConstraint, MissingStorage, evaluate_expression,
+    };
+    assert_eq!(policy.devices.len(), 6);
+    for (name, value, capacitor) in [
+        ("C1", Some(-2.), true),
+        ("L1", Some(0.), false),
+        ("C2", Some(-5.), true),
+        ("L2", Some(0.5), false),
+        ("Cabsent", None, true),
+        ("Labsent", None, false),
+    ] {
+        let device = policy
+            .devices
+            .iter()
+            .find(|d| d.device.eq_ignore_ascii_case(name))
+            .context("missing device")?;
+        assert_eq!(device.missing_storage, MissingStorage::Zero);
+        assert_eq!(device.target.is_some(), value.is_some());
+        for analysis in [
+            Analysis::OperatingPoint,
+            Analysis::Ac,
+            Analysis::Noise,
+            Analysis::DcSweep,
+            Analysis::Transient { uic: false },
+            Analysis::Transient { uic: true },
+        ] {
+            let evaluate = |text: &str| {
+                evaluate_expression(text, analysis, |symbol| {
+                    ensure!(symbol.eq_ignore_ascii_case("x"), "unknown symbol {symbol}");
+                    Ok(5.)
+                })
+            };
+            let defaults = policy.resolve_defaults(evaluate)?;
+            let resolved = device.resolve(analysis, defaults, evaluate)?;
+            assert_eq!(
+                resolved.storage_ic,
+                if matches!(analysis, Analysis::Transient { uic: true }) {
+                    Some(value.unwrap_or_default())
+                } else {
+                    value
+                }
+            );
+            let expected = if skip_translation
+                || value.is_none()
+                || matches!(
+                    analysis,
+                    Analysis::DcSweep | Analysis::Transient { uic: true }
+                ) {
+                BiasConstraint::None
+            } else if capacitor {
+                BiasConstraint::CapacitorSoft {
+                    voltage: value.context("missing bias target")?,
+                    resistance: 0.002,
+                }
+            } else {
+                BiasConstraint::InductorSoft {
+                    current: value.context("missing bias target")?,
+                    conductance: 1e-9,
+                }
+            };
+            assert_eq!(resolved.bias, expected);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn device_ic_bias_policy_is_phase_specific_and_preserves_signed_occurrences() -> Result<()> {
     use ngspice_rs_preprocess::{
-        Cancellation, InputFormat, Options, Request, SourceInput,
-        passive_ic::{Analysis, BiasConstraint, MissingStorage, evaluate_expression},
-        prepare,
+        Cancellation, InputFormat, Options, Request, SourceInput, prepare,
     };
 
     let dir = tempfile::tempdir()?;
@@ -194,67 +263,7 @@ fn device_ic_bias_policy_is_phase_specific_and_preserves_signed_occurrences() ->
         let policy = bundle
             .initial_conditions
             .context("missing IC declarations")?;
-        assert_eq!(policy.devices.len(), 6);
-        for (name, value, capacitor) in [
-            ("C1", Some(-2.), true),
-            ("L1", Some(0.), false),
-            ("C2", Some(-5.), true),
-            ("L2", Some(0.5), false),
-            ("Cabsent", None, true),
-            ("Labsent", None, false),
-        ] {
-            let device = policy
-                .devices
-                .iter()
-                .find(|d| d.device.eq_ignore_ascii_case(name))
-                .context("missing device")?;
-            assert_eq!(device.missing_storage, MissingStorage::Zero);
-            assert_eq!(device.target.is_some(), value.is_some());
-            for analysis in [
-                Analysis::OperatingPoint,
-                Analysis::Ac,
-                Analysis::Noise,
-                Analysis::DcSweep,
-                Analysis::Transient { uic: false },
-                Analysis::Transient { uic: true },
-            ] {
-                let evaluate = |text: &str| {
-                    evaluate_expression(text, analysis, |symbol| {
-                        ensure!(symbol.eq_ignore_ascii_case("x"), "unknown symbol {symbol}");
-                        Ok(5.)
-                    })
-                };
-                let defaults = policy.resolve_defaults(evaluate)?;
-                let resolved = device.resolve(analysis, defaults, evaluate)?;
-                assert_eq!(
-                    resolved.storage_ic,
-                    if matches!(analysis, Analysis::Transient { uic: true }) {
-                        Some(value.unwrap_or_default())
-                    } else {
-                        value
-                    }
-                );
-                let expected = if skip_translation
-                    || value.is_none()
-                    || matches!(
-                        analysis,
-                        Analysis::DcSweep | Analysis::Transient { uic: true }
-                    ) {
-                    BiasConstraint::None
-                } else if capacitor {
-                    BiasConstraint::CapacitorSoft {
-                        voltage: value.context("missing bias target")?,
-                        resistance: 0.002,
-                    }
-                } else {
-                    BiasConstraint::InductorSoft {
-                        current: value.context("missing bias target")?,
-                        conductance: 1e-9,
-                    }
-                };
-                assert_eq!(resolved.bias, expected);
-            }
-        }
+        check_device_ic_policy(&policy, skip_translation)?;
     }
     Ok(())
 }

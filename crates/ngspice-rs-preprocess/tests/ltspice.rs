@@ -179,27 +179,41 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
         let rows = data(&dir.path().join(filename))?;
         ensure!(rows.len() >= minimum, "missing {filename} samples");
         for row in rows {
-            let [_, x, p, y, z, u, s, w, q] = row.as_slice() else {
+            let [
+                _,
+                input,
+                parameter,
+                output,
+                clamped,
+                square,
+                signed_square,
+                boolean,
+                power,
+            ] = row.as_slice()
+            else {
                 anyhow::bail!("unexpected {filename} row");
             };
-            near(*p, 27.)?;
-            // Use the actual solved x, not the nominal sweep coordinate.
+            near(*parameter, 27.)?;
+            // Use the actual solved input, not the nominal sweep coordinate.
             // At the discontinuity C's Newton trial can lie one ULP on
             // either side of the final printed voltage. Check both output
             // states there, and exact strict threshold for the static base.
-            if (*x - 0.5).abs() > 8. * f64::EPSILON {
-                near(*y, if *x > 0.5 { 10. } else { 20. })
-                    .with_context(|| format!("{filename}: x={x:.17e}"))?;
-                near(*w, if *x > 0.5 { 0. } else { 1. })?;
+            if (*input - 0.5).abs() > 8. * f64::EPSILON {
+                near(*output, if *input > 0.5 { 10. } else { 20. })
+                    .with_context(|| format!("{filename}: input={input:.17e}"))?;
+                near(*boolean, if *input > 0.5 { 0. } else { 1. })?;
             } else {
-                near(*w, w.round())?;
-                ensure!((0. ..=1.).contains(w), "invalid Boolean value {w}");
-                near(*y, 10.0_f64.mul_add(*w, 10.))?;
+                near(*boolean, boolean.round())?;
+                ensure!(
+                    (0. ..=1.).contains(boolean),
+                    "invalid Boolean value {boolean}"
+                );
+                near(*output, 10.0_f64.mul_add(*boolean, 10.))?;
             }
-            near(*z, x.clamp(-2., 2.))?;
-            near(*u, x * x)?;
-            near(*s, x.signum() * x * x)?;
-            near(*q, x * x)?;
+            near(*clamped, input.clamp(-2., 2.))?;
+            near(*square, input * input)?;
+            near(*signed_square, input.signum() * input * input)?;
+            near(*power, input * input)?;
         }
     }
     Ok(())
@@ -2318,7 +2332,7 @@ fn prepared_phase_selection_respects_runtime_symbol_shadowing() -> Result<()> {
         &bundle.primary.bytes,
         RootKind::Deck,
         &dialects,
-        Default::default(),
+        ngspice_rs_preprocess::WorkBudget::default(),
     )?;
     for line in text.lines().filter(|line| line.starts_with('B')) {
         let (_, expression) = line
@@ -2381,7 +2395,6 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
                 Ok::<_, anyhow::Error>(value)
             })?;
             let ordered = match index {
-                0 => vec![0., 1.],
                 1 => vec![1., 0.],
                 2 => vec![0., gate],
                 3 => vec![1. - gate, gate],

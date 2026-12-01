@@ -339,6 +339,7 @@ dependencies = [
  "model-analysis-plan",
  "model-import-ltspice",
  "model-kernel-diode",
+ "model-kernel-ekv",
  "model-normalize-ngspice",
  "model-prepare-mos",
  "model-preprocess-command",

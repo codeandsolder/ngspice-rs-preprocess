@@ -1094,21 +1094,21 @@ mod typed_analysis_tests {
         let sweeps =
             plan.bind_independent_sweeps(2, |_, _, text| parse_spice_constant(text), &budget)?;
         assert_eq!(sweeps.count(), 9);
-        let mut axes = sweeps.axes();
-        let axis = axes.next().context("missing duration sweep")?;
-        assert_eq!(axis.entry.command, ".STEP");
+        let mut coordinates = sweeps.coordinates();
+        let duration = coordinates.next().context("missing duration sweep")?;
+        assert_eq!(duration.entry.command, ".STEP");
         assert_eq!(
-            axis.coordinates.value(0).map(f64::to_bits),
+            duration.coordinates.value(0).map(f64::to_bits),
             Some(1e-3_f64.to_bits())
         );
-        let axis = axes.next().context("missing temperature sweep")?;
-        assert_eq!(axis.entry.command, ".TEMP");
+        let temperature = coordinates.next().context("missing temperature sweep")?;
+        assert_eq!(temperature.entry.command, ".TEMP");
         assert_eq!(
-            axis.coordinates.value(0).map(f64::to_bits),
+            temperature.coordinates.value(0).map(f64::to_bits),
             Some(25_f64.to_bits())
         );
         assert_eq!(
-            axis.coordinates.value(1).map(f64::to_bits),
+            temperature.coordinates.value(1).map(f64::to_bits),
             Some((-40_f64).to_bits())
         );
         let Directive::Transient { intent } = &plan.entries[2].directive else {

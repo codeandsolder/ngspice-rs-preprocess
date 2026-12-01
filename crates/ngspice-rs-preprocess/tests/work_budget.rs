@@ -3,6 +3,7 @@ use ngspice_rs_preprocess::{
     Cancellation, InputFormat, LibraryInput, Options, PreparedBundle, Request, SourceInput,
     WorkLimits, prepare,
 };
+use std::fmt::Write as _;
 use std::{fs, path::Path, sync::Arc};
 
 fn request(dir: &Path, format: InputFormat, source: &str) -> Request {
@@ -259,7 +260,6 @@ fn huge_vectors_and_recursive_expressions_fail_before_allocation() -> Result<()>
 fn repeated_specializations_share_budget() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut source = String::new();
-    use std::fmt::Write as _;
     for i in 1..=100 {
         writeln!(source, "X{i} a 0 T vars: R={i}")?;
     }
@@ -288,7 +288,6 @@ fn repeated_specializations_share_budget() -> Result<()> {
 fn deeply_nested_library_and_expanded_sources_are_bounded() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut source = String::new();
-    use std::fmt::Write as _;
     for i in 0..100 {
         writeln!(source, ".subckt T{i} a b")?;
     }
@@ -495,7 +494,6 @@ fn native_provenance_storage_is_charged_before_copying_paths() -> Result<()> {
 
 #[test]
 fn pspice_model_inheritance_shares_cumulative_resource_budget() -> Result<()> {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let mut source = String::from("* inherited model chain\n.model m0 D(IS=1p)\n");
     for index in 1..200 {
@@ -549,7 +547,6 @@ fn qspice_legacy_decoding_charges_expansion_before_allocation() -> Result<()> {
 
 #[test]
 fn qspice_symbolic_waveform_points_use_cumulative_node_budget() -> Result<()> {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let mut source = String::from("* waveform budget\n.param a=1\nV1 a 0 PWL(0 {a}");
     for _ in 0..512 {
@@ -572,7 +569,6 @@ fn qspice_symbolic_waveform_points_use_cumulative_node_budget() -> Result<()> {
 
 #[test]
 fn expanded_analysis_plan_charges_scope_metadata() -> Result<()> {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let name = "A".repeat(1024);
     let mut source = format!(".subckt {name} a b\n");
@@ -599,7 +595,6 @@ fn expanded_analysis_plan_charges_scope_metadata() -> Result<()> {
 
 #[test]
 fn hspice_acyclic_occurrence_fanout_consumes_shared_budget() -> Result<()> {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let mut deck = String::from(
         "* hierarchical fanout\nV1 a 0 1\nX1 a 0 stage8\n.subckt stage0 p n\nR1 p n 1k\n.ends stage0\n",
@@ -698,7 +693,6 @@ fn rational_transfer_algebra_shares_preparation_budget() -> Result<()> {
 
 #[test]
 fn ltspice_source_expression_and_waveform_share_cumulative_budget() -> Result<()> {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir()?;
     let deep = format!(
         "* source depth\n.param a={{{}1{}}}\nR1 a 0 1k\n.end\n",

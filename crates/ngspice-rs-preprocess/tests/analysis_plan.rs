@@ -432,16 +432,27 @@ fn native_deck_without_source_analysis_preserves_native_execution() -> Result<()
     Ok(())
 }
 
+struct RcCandidate<'a> {
+    resistance: f64,
+    temperature: f64,
+    timing: &'a [String],
+    uic: bool,
+    alter_parameter: bool,
+}
+
 fn native_rc_candidate(
     directory: &Path,
     name: &str,
     electrical: &[u8],
-    resistance: f64,
-    temperature: f64,
-    timing: &[String],
-    uic: bool,
-    alter_parameter: bool,
+    candidate: RcCandidate<'_>,
 ) -> Result<f64> {
+    let RcCandidate {
+        resistance,
+        temperature,
+        timing,
+        uic,
+        alter_parameter,
+    } = candidate;
     let mut deck = std::str::from_utf8(electrical)?
         .strip_suffix(".end\n")
         .context("missing electrical deck terminator")?
@@ -558,11 +569,13 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("prepared-{ordinal}"),
             &bundle.primary.bytes,
-            r,
-            temp,
-            arguments,
-            *uic,
-            true,
+            RcCandidate {
+                resistance: r,
+                temperature: temp,
+                timing: arguments,
+                uic: *uic,
+                alter_parameter: true,
+            },
         )?;
         let reference = format!(
             "reference\nV1 in 0 1\nR1 in out {r}\nC1 out 0 1u\n.options RELTOL=1e-8 ABSTOL=1e-12\n.end\n"
@@ -571,11 +584,13 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("reference-{ordinal}"),
             reference.as_bytes(),
-            r,
-            temp,
-            arguments,
-            *uic,
-            false,
+            RcCandidate {
+                resistance: r,
+                temperature: temp,
+                timing: arguments,
+                uic: *uic,
+                alter_parameter: false,
+            },
         )?;
         ensure!(
             (actual - expected).abs() < 3e-6,
