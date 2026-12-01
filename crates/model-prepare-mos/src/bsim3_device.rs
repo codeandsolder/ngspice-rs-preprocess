@@ -1,4 +1,4 @@
-//! Exact source-card projection onto the common BSIM3 v3.3 physical artifact.
+//! Exact source-card projection onto the exact BSIM3 physical artifact.
 //!
 //! The selected source revision, junction family and channel selectors are
 //! resolved before compilation. Model expressions and instance expressions
@@ -32,8 +32,6 @@ use super::{
 
 use super::mos_recipe::{bin_axis, evaluated_fields, integer, scalar};
 use super::{HspiceMosCandidateContext, HspiceMosDeck, MosBinAxis};
-
-const VARIANT: ModelVariant = ModelVariant::Bsim3V33;
 
 /// Resolved source-card parameters and the ordered physical model context.
 #[derive(Debug)]
@@ -263,11 +261,13 @@ fn model_parameter(
 }
 
 fn channel_parameters(
+    release: Bsim3Release,
     fields: &[MosParameter],
     scale: f64,
     capmod: u8,
     xpart: u8,
 ) -> Result<BoundParameters> {
+    let variant = release.revision().variant();
     let binunit = scalar(fields, &["binunit"], 1.)?;
     let binned_names = size_dependent_names();
     let mut values = Vec::new();
@@ -287,7 +287,7 @@ fn channel_parameters(
         if inactive_source_flag(name, parse_spice_constant(raw)?)? {
             continue;
         }
-        let spec = VARIANT
+        let spec = variant
             .parameter(ParameterScope::Model, channel_name(name))
             .with_context(|| format!("unqualified HSPICE BSIM3 model parameter {name}"))?;
         ensure!(
@@ -296,8 +296,8 @@ fn channel_parameters(
         );
         let value = model_parameter(spec, raw, fields, &binned_names, scale, binunit)?;
         match (&value, spec.name) {
-            (ParameterValue::Integer(3), "capmod")
-            | (ParameterValue::Integer(0), "nqsmod" | "acnqsmod")
+            (ParameterValue::Integer(0..=3), "capmod")
+            | (ParameterValue::Integer(0..=1), "nqsmod" | "acnqsmod")
             | (ParameterValue::Integer(1..=3), "mobmod") => (),
             (_, "capmod" | "nqsmod" | "acnqsmod") => {
                 bail!("unqualified BSIM3 charge mode {name}={raw}")
@@ -310,21 +310,17 @@ fn channel_parameters(
     for (name, value) in [
         ("capmod", ParameterValue::Integer(i32::from(capmod))),
         ("xpart", ParameterValue::Real(f64::from(xpart))),
-        ("version", ParameterValue::Text("3.3.0".into())),
+        ("version", ParameterValue::Text(release.version().into())),
     ] {
-        let spec = VARIANT
+        let spec = variant
             .parameter(ParameterScope::Model, name)
             .context("missing native model schema")?;
         if slots.insert(spec.slot) {
-            ensure!(
-                name != "capmod" || capmod == 3,
-                "unqualified default BSIM3 charge mode {capmod}; specify CAPMOD=3"
-            );
             values.push((name, value));
         }
     }
     Ok(BoundParameters::bind(
-        VARIANT,
+        variant,
         ParameterScope::Model,
         values,
     )?)
@@ -344,16 +340,9 @@ impl HspiceMosModel {
         let defaults = self
             .hspice_bsim3_defaults()
             .context("not an HSPICE BSIM3 source model")?;
-        ensure!(
-            matches!(
-                self.kind,
-                HspiceMosKind::Bsim3 {
-                    release: Bsim3Release::V33,
-                    ..
-                }
-            ),
-            "requires exact BSIM3 v3.3 source revision"
-        );
+        let HspiceMosKind::Bsim3 { release, .. } = self.kind else {
+            bail!("not an HSPICE BSIM3 source model");
+        };
         self.hspice_mos_junction()?;
         let mut resolved = self.clone();
         resolved.parameters = evaluated_fields(&self.parameters, evaluate_model)?;
@@ -374,16 +363,25 @@ impl HspiceMosModel {
             SourcePolarity::Nmos => MosPolarity::Nmos,
             SourcePolarity::Pmos => MosPolarity::Pmos,
         };
-        let parameters = channel_parameters(fields, scale, defaults.capmod, defaults.xpart)?;
-        let channel = ModelDefaults::prepare_with_overlap(
-            &parameters,
-            polarity,
-            options.nominal_temperature_k,
-            SelectedVersion::select(Some("3.3"))?,
-            OverlapDefaults::ZeroBulkNonnegative,
-        )?;
+        let parameters =
+            channel_parameters(release, fields, scale, defaults.capmod, defaults.xpart)?;
+        let channel = match release {
+            Bsim3Release::V324 => ModelDefaults::prepare_v32_with_overlap(
+                &parameters,
+                polarity,
+                options.nominal_temperature_k,
+                OverlapDefaults::ZeroBulkNonnegative,
+            )?,
+            Bsim3Release::V33 => ModelDefaults::prepare_with_overlap(
+                &parameters,
+                polarity,
+                options.nominal_temperature_k,
+                SelectedVersion::select(Some(release.version()))?,
+                OverlapDefaults::ZeroBulkNonnegative,
+            )?,
+        };
         Ok(HspiceBsim3Model {
-            context: ModelSetup::new(channel, options.nominal_temperature_k)?,
+            context: ModelSetup::new_with_policy(channel, options.nominal_temperature_k)?,
             junctions: resolved.bind_hspice_bsim3_junctions(options, parse_spice_constant)?,
             lithography,
             bins: [
@@ -434,7 +432,7 @@ fn instance_parameter(
         ParameterType::Integer => {
             let value = integer(value, spec.name)?;
             ensure!(
-                !matches!(spec.name, "nqsmod" | "acnqsmod") || value == 0,
+                !matches!(spec.name, "nqsmod" | "acnqsmod") || (0..=1).contains(&value),
                 "unqualified BSIM3 occurrence NQS mode"
             );
             ParameterValue::Integer(value)
@@ -448,19 +446,56 @@ fn instance_parameter(
     })
 }
 
-fn project_instance(
+fn project_drawn_geometry(
     fields: &[MosParameter],
     options: HspiceBsim3CompileOptions,
     mut evaluate: impl FnMut(&str) -> Result<f64>,
-) -> Result<InstanceProjection> {
+) -> Result<[f64; 2]> {
     let scale = options.occurrence.element_scale;
     ensure!(
         scale.is_finite() && scale > 0. && (scale * scale).is_finite() && scale * scale > 0.,
         "invalid BSIM3 element scale"
     );
+    let mut drawn = [options.default_length_m, options.occurrence.default_width_m];
+    let mut seen = [false; 2];
+    for field in fields {
+        let index = if field.name.eq_ignore_ascii_case("l") {
+            0
+        } else if field.name.eq_ignore_ascii_case("w") {
+            1
+        } else {
+            continue;
+        };
+        ensure!(
+            !seen[index],
+            "duplicate BSIM3 occurrence parameter {}",
+            field.name
+        );
+        seen[index] = true;
+        drawn[index] = evaluate(
+            field
+                .expression
+                .as_deref()
+                .context("missing drawn geometry value")?,
+        )? * scale;
+    }
+    ensure!(
+        drawn.iter().all(|value| value.is_finite() && *value > 0.),
+        "invalid BSIM3 drawn geometry"
+    );
+    Ok(drawn)
+}
+
+fn project_instance(
+    variant: ModelVariant,
+    fields: &[MosParameter],
+    drawn: [f64; 2],
+    options: HspiceBsim3CompileOptions,
+    mut evaluate: impl FnMut(&str) -> Result<f64>,
+) -> Result<InstanceProjection> {
+    let scale = options.occurrence.element_scale;
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
-    let mut drawn = [options.default_length_m, options.occurrence.default_width_m];
     let mut modifiers = OccurrenceModifiers::IDENTITY;
     for field in fields {
         let name = field.name.to_ascii_lowercase();
@@ -473,6 +508,10 @@ fn project_instance(
             seen.insert(name.to_owned()),
             "duplicate BSIM3 occurrence parameter {name}"
         );
+        // The source dimensions were evaluated exactly once before bin selection.
+        if matches!(name, "l" | "w") {
+            continue;
+        }
         let modifier = match name {
             "dtemp" => Some(&mut modifiers.temperature_offset_k),
             "mulua" => Some(&mut modifiers.ua_multiplier),
@@ -492,20 +531,12 @@ fn project_instance(
             );
             continue;
         }
-        let spec = VARIANT
+        let spec = variant
             .parameter(ParameterScope::Instance, name)
             .with_context(|| format!("unqualified HSPICE BSIM3 occurrence parameter {name}"))?;
         let value = instance_parameter(spec, field.expression.as_deref(), scale, &mut evaluate)?;
-        match (spec.name, value) {
-            ("l", ParameterValue::Real(length)) => drawn[0] = length,
-            ("w", ParameterValue::Real(width)) => drawn[1] = width,
-            (_, value) => values.push((spec.name, value)),
-        }
+        values.push((spec.name, value));
     }
-    ensure!(
-        drawn.iter().all(|value| value.is_finite() && *value > 0.),
-        "invalid BSIM3 drawn geometry"
-    );
     Ok(InstanceProjection {
         parameters: values,
         modifiers,
@@ -543,7 +574,15 @@ impl HspiceBsim3Model {
         options: HspiceBsim3CompileOptions,
         evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim3Artifact> {
-        let projected = project_instance(fields, options, evaluate_instance)?;
+        let mut evaluate_instance = evaluate_instance;
+        let drawn = project_drawn_geometry(fields, options, &mut evaluate_instance)?;
+        let projected = project_instance(
+            self.defaults().revision().variant(),
+            fields,
+            drawn,
+            options,
+            evaluate_instance,
+        )?;
         self.compile_projected(projected, options)
     }
 
@@ -562,7 +601,15 @@ impl HspiceBsim3Model {
                 ParameterValue::Real(projected.drawn[1] * self.lithography[1]),
             ),
         ]);
-        let instance = bind_instance(projected.parameters)?;
+        let instance = match self.defaults().revision().variant() {
+            ModelVariant::Bsim3V32 => BoundParameters::bind(
+                ModelVariant::Bsim3V32,
+                ParameterScope::Instance,
+                projected.parameters,
+            )?,
+            ModelVariant::Bsim3V33 => bind_instance(projected.parameters)?,
+            _ => bail!("invalid BSIM3 physical schema"),
+        };
         let policy = self.junctions.candidate_policy(
             options.occurrence,
             self.lithography[1],
@@ -577,7 +624,7 @@ impl HspiceBsim3Model {
             options.gmin,
             options.fingerprint,
             Arc::new(policy),
-            ChargeRequirement::QuasiStatic,
+            ChargeRequirement::Dynamic,
         )?;
         self.context = context;
         Ok(HspiceBsim3Artifact {
@@ -617,7 +664,7 @@ impl HspiceMosDeck {
             local_options
                 .fingerprint
                 .copy_from_slice(&digest.finalize()[..16]);
-            let projected = project_instance(&occurrence.fields, local_options, &mut evaluate)?;
+            let drawn = project_drawn_geometry(&occurrence.fields, local_options, &mut evaluate)?;
             let selected = occurrence.select(|candidate| {
                 let model = match models.entry(candidate.model.as_str()) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -629,11 +676,18 @@ impl HspiceMosDeck {
                         entry.insert(selection.bind_hspice_bsim3_model(source, &mut evaluate)?)
                     }
                 };
-                Ok((candidate.exact || model.matches_bin(projected.drawn)?).then_some(()))
+                Ok((candidate.exact || model.matches_bin(drawn)?).then_some(()))
             })?;
             let model = models
                 .get_mut(selected.0.as_str())
                 .context("selected MOS model missing")?;
+            let projected = project_instance(
+                model.defaults().revision().variant(),
+                &occurrence.fields,
+                drawn,
+                local_options,
+                &mut evaluate,
+            )?;
             let artifact = model.compile_projected(projected, local_options)?;
             result.insert(anchor.to_owned(), (selected.0, artifact));
         }

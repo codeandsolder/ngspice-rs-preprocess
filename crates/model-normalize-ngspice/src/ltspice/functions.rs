@@ -4,7 +4,7 @@
 use super::operators;
 use crate::{
     IdentifierAllocator, expression_start, lexical,
-    native_scalar::{LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT},
+    native_scalar::{LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT, LTSPICE_RUNTIME_VALUE},
     param_expression::{LtspicePhase, lower_ltspice},
 };
 use anyhow::{Context, Result, ensure};
@@ -150,9 +150,13 @@ fn specialized_names(
 }
 
 fn reserved(name: &[u8]) -> bool {
-    [LTSPICE_PHASE_SELECT, LTSPICE_INVALID_PHASE]
-        .iter()
-        .any(|marker| name.eq_ignore_ascii_case(marker.as_bytes()))
+    [
+        LTSPICE_PHASE_SELECT,
+        LTSPICE_INVALID_PHASE,
+        LTSPICE_RUNTIME_VALUE,
+    ]
+    .iter()
+    .any(|marker| name.eq_ignore_ascii_case(marker.as_bytes()))
 }
 
 /// An emitted phase selection may be quoted as a whole physical field.
@@ -449,6 +453,76 @@ mod tests {
         linked_source::{RootKind, SourceDialect},
         parameter_scope::ModelLibrary,
     };
+
+    #[test]
+    fn prepared_runtime_leaves_keep_source_phase_and_dialect() -> Result<()> {
+        let input = b"title\n.func native(x) {x+.3}\n.func source(x) {x+.3}\n.param p=.3\nVx x 0 .3\nBnative a 0 V=v(x)+.3\nBsource b 0 V=source(v(x))+p+.3 m=2\nBstatic c 0 V={.3}\nElinear e 0 x 0 .3\n.end\n";
+        let rows = [
+            SourceDialect::Ltspice,
+            SourceDialect::Native,
+            SourceDialect::Ltspice,
+            SourceDialect::Ltspice,
+            SourceDialect::Ltspice,
+            SourceDialect::Native,
+            SourceDialect::Ltspice,
+            SourceDialect::Ltspice,
+            SourceDialect::Ltspice,
+            SourceDialect::Ltspice,
+        ];
+        for target in [
+            super::super::NumericTarget::Portable,
+            super::super::NumericTarget::Prepared,
+        ] {
+            let mapped = crate::normalize_selected(
+                input,
+                RootKind::Deck,
+                SourceDialects::Rows(&rows),
+                None,
+                None,
+                target,
+                &WorkBudget::default(),
+            )?;
+            let text = std::str::from_utf8(&mapped.model.bytes)?;
+            let line = |prefix: &str| {
+                text.lines()
+                    .find(|line| line.starts_with(prefix))
+                    .with_context(|| format!("missing {prefix} in {text}"))
+            };
+            for prefix in [".func native(", "Bnative ", ".param p=", "Vx ", "Elinear "] {
+                ensure!(
+                    !line(prefix)?.contains(LTSPICE_RUNTIME_VALUE),
+                    "{}",
+                    line(prefix)?
+                );
+            }
+            if target == super::super::NumericTarget::Prepared {
+                let macro_body = line(".func source(")?;
+                ensure!(
+                    macro_body.contains("ltspice_runtime_value(x)"),
+                    "{macro_body}"
+                );
+                ensure!(
+                    macro_body.contains("ltspice_runtime_value(0.30000000000000004)"),
+                    "{macro_body}"
+                );
+                let source = line("Bsource ")?;
+                ensure!(source.contains("ltspice_runtime_value(p)"), "{source}");
+                ensure!(
+                    source.contains("ltspice_runtime_value(0.30000000000000004)"),
+                    "{source}"
+                );
+                ensure!(
+                    source.contains("v(x)") || source.contains("V(x)"),
+                    "{source}"
+                );
+                ensure!(source.ends_with("m=2"), "{source}");
+                ensure!(line("Bstatic ")?.contains("ltspice_substitute("));
+            } else {
+                ensure!(!text.contains(LTSPICE_RUNTIME_VALUE));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn measured_nested_group_alternatives() -> Result<()> {

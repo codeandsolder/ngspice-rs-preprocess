@@ -112,10 +112,21 @@ pub struct PreparedBranch {
     factor: f64,
     series_count: f64,
     floor: f64,
+    diffusion_floor: f64,
     resistance: f64,
     transit_time: f64,
     temperature: f64,
     shot_offset: f64,
+}
+
+/// Active filtered-current recovery law. The core current is expressed in
+/// the physical aggregate branch units, before the terminal projection.
+#[derive(Clone, Copy, Debug)]
+pub struct Recovery {
+    /// First-order filter time constant, seconds.
+    pub time_constant: f64,
+    /// Inverse area, the weight of the filtered core current.
+    pub inverse_area: f64,
 }
 
 /// Immutable bulk/sidewall law. When the sidewall has no separate
@@ -128,8 +139,8 @@ pub struct PreparedInstance {
     pub sidewall: Option<PreparedBranch>,
     /// Whether sidewall uses its own resistance rather than the bulk path.
     pub independent_sidewall: bool,
-    /// Prepared soft-recovery coefficient.
-    pub recovery: f64,
+    /// Physical filtered-current state, absent for snap recovery or a disabled occurrence.
+    pub recovery: Option<Recovery>,
     multiplier: f64,
     series: f64,
     noise: crate::Noise,
@@ -254,6 +265,7 @@ impl PreparedBranch {
             factor,
             series_count: instance.series,
             floor: instance.gmin,
+            diffusion_floor: instance.gmin,
             resistance,
             transit_time: model.transit_time,
             temperature: instance.temperature,
@@ -301,6 +313,11 @@ impl PreparedBranch {
             };
         let resistance = source.resistance * instance.series / factor;
         finite("LTspice sidewall resistance", &[resistance])?;
+        let floor = if side.transport.saturation_current > 0. {
+            instance.gmin * instance.multiplier
+        } else {
+            0.
+        };
         Ok(Self {
             law,
             forward_tail,
@@ -308,11 +325,8 @@ impl PreparedBranch {
             // Sidewall geometry is part of the unscaled law and ceiling.
             factor: 1.,
             series_count: instance.series,
-            floor: if side.transport.saturation_current > 0. {
-                instance.gmin * instance.multiplier
-            } else {
-                0.
-            },
+            floor,
+            diffusion_floor: floor,
             resistance,
             transit_time: model.bulk.transit_time,
             temperature: instance.temperature,
@@ -355,8 +369,13 @@ impl PreparedBranch {
             .evaluate(local, &mut super::GuardRecorder::disabled());
         let depletion_charge = self.factor * depletion.value;
         let depletion_capacitance = self.factor * depletion.derivative / self.series_count;
-        let diffusion_charge = self.transit_time * current;
-        let diffusion_capacitance = self.transit_time * conductance;
+        // The static floor and equilibrium diffusion floor are distinct
+        // physical coefficients (active VP sidewall floor has no storage).
+        let diffusion_charge = self.transit_time * self.diffusion_floor.mul_add(local, physical);
+        let diffusion_conductance = (f.derivative + r.derivative)
+            .mul_add(self.factor, self.diffusion_floor)
+            / self.series_count;
+        let diffusion_capacitance = self.transit_time * diffusion_conductance;
         let total = Evaluation {
             current,
             conductance,
@@ -436,29 +455,61 @@ impl SourceModel {
             .unwrap_or(self.sidewall.perimeter);
         finite("LTspice diode perimeter", &[perimeter])?;
         self.normalize()?;
-        if self.recovery > 0. && self.bulk.transit_time > 0. {
-            return Err(ModelError::Unsupported("LTspice dynamic VP recovery"));
-        }
         let disabled = instance.area == 0. || instance.multiplier <= 0.;
+        let recovery = if !disabled && self.recovery > 0. && self.bulk.transit_time > 0. {
+            let time_constant = self.recovery * self.bulk.transit_time;
+            positive("LTspice recovery time constant", time_constant)?;
+            let inverse_area = instance.area.recip();
+            finite("LTspice recovery area", &[inverse_area])?;
+            self.bulk.transit_time += time_constant;
+            finite(
+                "LTspice recovery core transit time",
+                &[self.bulk.transit_time],
+            )?;
+            Some(Recovery {
+                time_constant,
+                inverse_area,
+            })
+        } else {
+            None
+        };
         let bulk = if disabled {
             None
         } else {
-            Some(PreparedBranch::bulk(
-                &self.bulk,
-                instance,
-                instance.area * instance.multiplier,
-            )?)
+            let mut model = self.bulk;
+            if recovery.is_some() {
+                // The active recovery core uses the model's nominal series
+                // resistance, not its temperature-adjusted snap value.
+                // LTspice 24.0.12 substitutes one micro-ohm only for a
+                // nonpositive written RS; positive sub-micro-ohm RS survives.
+                if model.series.resistance <= 0. {
+                    model.series.resistance = 1e-6;
+                }
+                model.series.linear_temperature = 0.;
+                model.series.quadratic_temperature = 0.;
+            }
+            let branch =
+                PreparedBranch::bulk(&model, instance, instance.area * instance.multiplier)?;
+            if recovery.is_some() && branch.resistance == 0. {
+                return Err(ModelError::Invalid(
+                    "unrepresentable LTspice recovery resistance",
+                ));
+            }
+            Some(branch)
         };
         let sidewall = if !disabled
             && perimeter > 0.
             && self.sidewall.resistance >= 0.
             && (self.sidewall.transport.saturation_current > 0. || self.sidewall.capacitance != 0.)
+            // Active recovery suppresses a separate negative-n sidewall.
+            && !(recovery.is_some() && self.sidewall.resistance > 0. && instance.series < 0.)
         {
-            Some(PreparedBranch::sidewall(
-                &self,
-                instance,
-                perimeter * instance.multiplier,
-            )?)
+            let mut branch =
+                PreparedBranch::sidewall(&self, instance, perimeter * instance.multiplier)?;
+            if recovery.is_some() {
+                self.configure_recovery_sidewall(instance, &mut branch)?;
+            }
+            Some(branch)
         } else {
             None
         };
@@ -467,11 +518,39 @@ impl SourceModel {
             bulk,
             sidewall,
             independent_sidewall,
-            recovery: self.recovery,
+            recovery,
             multiplier: instance.multiplier,
             series: instance.series,
             noise: self.bulk.noise,
         })
+    }
+
+    fn configure_recovery_sidewall(
+        &self,
+        instance: Instance,
+        branch: &mut PreparedBranch,
+    ) -> Result<(), ModelError> {
+        // Active sidewall conductance floor is in terminal volts,
+        // independent of M and n, and is not diffusion storage.
+        if self.sidewall.transport.saturation_current > 0. {
+            branch.floor = instance.gmin * instance.series;
+        }
+        branch.diffusion_floor = 0.;
+        if branch.resistance != 0. {
+            branch.resistance *= temperature_factor(
+                self.bulk.series.linear_temperature,
+                self.bulk.series.quadratic_temperature,
+                instance.temperature - self.bulk.temperature.nominal,
+            );
+            finite("LTspice recovery sidewall resistance", &[branch.resistance])?;
+            if branch.resistance <= 0. {
+                return Err(ModelError::Unsupported(
+                    "LTspice recovery sidewall resistance boundary",
+                ));
+            }
+        }
+        finite("LTspice recovery sidewall floor", &[branch.floor])?;
+        Ok(())
     }
 
     fn normalize(&mut self) -> Result<(), ModelError> {

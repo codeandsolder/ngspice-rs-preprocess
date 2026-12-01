@@ -57,6 +57,24 @@ impl<S: Scalar> Jet<S> {
         self.unary(self.value.exp_m1(), self.value.exp())
     }
 
+    pub fn ln_1p(self) -> Self {
+        self.unary(self.value.ln_1p(), self.value.offset(1.).recip())
+    }
+
+    pub fn mul_add(self, multiplier: Self, addend: Self) -> Self {
+        Self {
+            value: self.value.mul_add(multiplier.value, addend.value),
+            gradient: std::array::from_fn(|i| {
+                self.value.mul_add(
+                    multiplier.gradient[i],
+                    multiplier
+                        .value
+                        .mul_add(self.gradient[i], addend.gradient[i]),
+                )
+            }),
+        }
+    }
+
     pub fn tanh(self) -> Self {
         let value = self.value.tanh();
         let tail = self.value.abs().scale(-2.).exp();

@@ -2212,6 +2212,64 @@ R2 b 0 100
     Ok(())
 }
 
+// This independent C-ngspice oracle consumes the electrical circuit, not
+// the prepared expression ABI. The hierarchy pass has already hoisted
+// occurrence-specific scalar bindings to root scope. Resolve only the
+// prepared phase operations in those bindings, retaining the native
+// circuit and every independent numerical assertion.
+fn project_root_phase_bindings(
+    native: &str,
+    library: &model_normalize_ngspice::parameter_scope::ModelLibrary,
+) -> Result<String> {
+    use model_normalize_ngspice::model_card::parse_assignments;
+    use std::fmt::Write as _;
+    let mut deck = String::new();
+    let mut depth = 0_usize;
+    for line in native.lines() {
+        let directive = line.split_ascii_whitespace().next().unwrap_or("");
+        if directive.eq_ignore_ascii_case(".subckt") {
+            depth += 1;
+        } else if directive.eq_ignore_ascii_case(".ends") {
+            depth = depth.checked_sub(1).context("unbalanced oracle scope")?;
+        }
+        if directive.eq_ignore_ascii_case(".param")
+            && (line.contains("ltspice_substitute(") || line.contains("ltspice_phase_select("))
+        {
+            ensure!(
+                depth == 0,
+                "oracle phase binding has not been hoisted to root scope"
+            );
+            for field in parse_assignments(&line[directive.len()..])? {
+                let expression = field.expression.context("missing oracle scalar")?;
+                let value = library.evaluate_scalar(0, &expression, &[])?;
+                writeln!(deck, ".param {}={value:.17e}", field.name)?;
+            }
+        } else {
+            writeln!(deck, "{line}")?;
+        }
+    }
+    ensure!(depth == 0, "unbalanced oracle scope");
+    Ok(deck)
+}
+
+#[test]
+fn oracle_projection_preserves_static_phase_rounding() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    let native = "oracle\n.param raw=1.234567890123456\n.param rounded={ltspice_substitute(raw)}\nV1 a 0 {rounded}\n.end\n";
+    let library = ModelLibrary::parse_source(native.as_bytes(), RootKind::Deck)?;
+    let projected = project_root_phase_bindings(native, &library)?;
+    assert!(!projected.contains("ltspice_substitute("));
+    assert!(projected.contains(".param raw=1.234567890123456"));
+    let dir = tempfile::tempdir()?;
+    measure_native(dir.path(), &projected, "op\nwrdata phase.dat v(a)")?;
+    let actual = values(dir.path(), "phase.dat")?;
+    ensure!(
+        (actual[0][1] - 1.234_567_890_123_46).abs() <= 2e-15,
+        "{actual:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
     use model_normalize_ngspice::{
@@ -2297,8 +2355,9 @@ Rw2 w2 0 1k
         .collect::<Vec<_>>();
     assert_eq!(parasitics.len(), 2, "{native}");
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let mut op_deck = native.to_owned();
-    let mut ac_deck = native.to_owned();
+    let oracle = project_root_phase_bindings(native, &library)?;
+    let mut ac_deck = oracle.clone();
+    let mut op_deck = oracle;
     let mut physical = Vec::new();
     for (line, origin) in parasitics {
         assert_eq!(origin.source, path);
