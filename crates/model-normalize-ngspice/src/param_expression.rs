@@ -6,7 +6,8 @@
 
 use crate::model_card::{identifier_start, parse_spice_constant};
 use crate::native_scalar::{
-    BinaryOp, ConditionalChain, Function, LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT, UnaryOp,
+    BinaryOp, ConditionalChain, Function, LTSPICE_INVALID_PHASE, LTSPICE_PHASE_SELECT,
+    LTSPICE_RUNTIME_VALUE, UnaryOp,
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -771,6 +772,8 @@ pub(crate) enum LtspicePhase {
     PreparedStatic,
     RuntimeMacro,
     PreparedRuntime,
+    PreparedRuntimeField,
+    PreparedRuntimeMacro,
     PreparedAlternative,
     BoundScalar,
 }
@@ -783,8 +786,18 @@ impl LtspicePhase {
         )
     }
 
+    const fn marks_runtime_leaves(self) -> bool {
+        matches!(
+            self,
+            Self::PreparedRuntime | Self::PreparedRuntimeMacro | Self::PreparedAlternative
+        )
+    }
+
     const fn macro_body(self) -> bool {
-        matches!(self, Self::StaticMacro | Self::RuntimeMacro)
+        matches!(
+            self,
+            Self::StaticMacro | Self::RuntimeMacro | Self::PreparedRuntimeMacro
+        )
     }
 }
 
@@ -807,11 +820,14 @@ pub(crate) fn lower_ltspice_if_needed(
     budget.charge(Resource::EvaluationSteps, raw.len().max(1))?;
     let tokens = tokenize(raw, Dialect::Ltspice, phase, budget)?;
     if !force
+        && !phase.marks_runtime_leaves()
         && !tokens.iter().any(|token| {
             matches!(token, Token::Value(_))
                 || matches!(
                     phase,
-                    LtspicePhase::PreparedRuntime | LtspicePhase::PreparedAlternative
+                    LtspicePhase::PreparedRuntime
+                        | LtspicePhase::PreparedRuntimeField
+                        | LtspicePhase::PreparedAlternative
                 ) && matches!(token, Token::BraceOpen)
         })
     {
@@ -845,15 +861,22 @@ impl Expr {
             phase,
             LtspicePhase::BoundScalar
                 | LtspicePhase::PreparedRuntime
+                | LtspicePhase::PreparedRuntimeField
                 | LtspicePhase::PreparedAlternative
         ) {
-            if phase == LtspicePhase::PreparedRuntime {
+            if matches!(
+                phase,
+                LtspicePhase::PreparedRuntime | LtspicePhase::PreparedRuntimeField
+            ) {
                 out.push('{');
             }
             out.push_str("ltspice_substitute(");
             value.render_ltspice(out, LtspicePhase::Static, budget)?;
             out.push(')');
-            if phase == LtspicePhase::PreparedRuntime {
+            if matches!(
+                phase,
+                LtspicePhase::PreparedRuntime | LtspicePhase::PreparedRuntimeField
+            ) {
                 out.push('}');
             }
         } else {
@@ -881,6 +904,14 @@ impl Expr {
                 _ => 32,
             },
         )?;
+        // Mark only source leaves, not whole subtrees: macro actuals can
+        // originate in a different dialect than the receiving definition.
+        let marked =
+            phase.marks_runtime_leaves() && matches!(self, Self::Number(_) | Self::Symbol(_));
+        if marked {
+            budget.charge(Resource::EmittedBytes, LTSPICE_RUNTIME_VALUE.len() + 2)?;
+            write!(out, "{LTSPICE_RUNTIME_VALUE}(")?;
+        }
         match self {
             Self::Number(value) => {
                 let plain = value.to_string();
@@ -952,6 +983,9 @@ impl Expr {
                 }
                 out.push(')');
             }
+        }
+        if marked {
+            out.push(')');
         }
         Ok(())
     }
