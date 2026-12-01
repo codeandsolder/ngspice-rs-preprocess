@@ -16,6 +16,7 @@ pub enum CommentSyntax {
     Native,
     Hspice,
     Simetrix,
+    Pspice,
 }
 
 #[derive(Default)]
@@ -53,9 +54,11 @@ impl Context {
         match self.syntax {
             CommentSyntax::Hspice => line[index] == b'$' && self.braces == 0,
             CommentSyntax::Simetrix => line[index] == b';' && self.braces == 0,
-            CommentSyntax::Native => match line[index] {
+            CommentSyntax::Native | CommentSyntax::Pspice => match line[index] {
                 b';' => true,
-                b'$' => self.braces == 0 && separated,
+                b'$' => {
+                    matches!(self.syntax, CommentSyntax::Native) && self.braces == 0 && separated
+                }
                 b'/' => line.get(index + 1) == Some(&b'/'),
                 _ => false,
             },
@@ -63,11 +66,17 @@ impl Context {
     }
 }
 
-const fn comment_line(line: &[u8]) -> bool {
-    matches!(
-        line.trim_ascii_start(),
-        [] | [b'*' | b'#' | b'$' | b';', ..] | [b'/', b'/', ..]
-    )
+const fn comment_line(line: &[u8], syntax: CommentSyntax) -> bool {
+    match syntax {
+        CommentSyntax::Hspice | CommentSyntax::Simetrix => {
+            matches!(line.trim_ascii_start(), [] | [b'*', ..])
+        }
+        CommentSyntax::Native | CommentSyntax::Pspice => match line.trim_ascii_start() {
+            [] | [b'*' | b'#' | b';', ..] | [b'/', b'/', ..] => true,
+            [b'$', ..] => matches!(syntax, CommentSyntax::Native),
+            _ => false,
+        },
+    }
 }
 
 pub fn split_line_ending(line: &[u8]) -> (&[u8], &[u8]) {
@@ -111,23 +120,23 @@ pub fn statements(input: &[u8]) -> Result<Vec<Statement>> {
 }
 
 pub fn statements_with_syntax(input: &[u8], syntax: CommentSyntax) -> Result<Vec<Statement>> {
+    statements_with(input, |_| Ok(syntax))
+}
+
+pub fn statements_with(
+    input: &[u8],
+    mut syntax_at: impl FnMut(usize) -> Result<CommentSyntax>,
+) -> Result<Vec<Statement>> {
     ensure_textual(input)?;
     let mut statements: Vec<Statement> = Vec::new();
     let mut offset = 0;
-    let mut context = Context {
-        syntax,
-        ..Context::default()
-    };
+    let mut context = Context::default();
     for (index, physical) in input.split_inclusive(|b| *b == b'\n').enumerate() {
         let start = offset;
         offset += physical.len();
         let (body, _) = split_line_ending(physical);
-        if match syntax {
-            CommentSyntax::Native => comment_line(body),
-            CommentSyntax::Hspice | CommentSyntax::Simetrix => {
-                matches!(body.trim_ascii_start(), [] | [b'*', ..])
-            }
-        } {
+        let syntax = syntax_at(index + 1)?;
+        if comment_line(body, syntax) {
             continue;
         }
         let trimmed = body.trim_ascii_start();
@@ -140,6 +149,7 @@ pub fn statements_with_syntax(input: &[u8], syntax: CommentSyntax) -> Result<Vec
                 ..Context::default()
             };
         }
+        context.syntax = syntax;
         let mut end = body.len();
         for at in code_start..body.len() {
             if context.comment(
@@ -225,14 +235,27 @@ fn trim_lexical_indent(mut bytes: &[u8]) -> &[u8] {
 }
 
 pub fn normalize_nbsp(input: &[u8]) -> Option<Vec<u8>> {
+    match normalize_nbsp_with(input, |_| {
+        Ok::<_, std::convert::Infallible>(CommentSyntax::Native)
+    }) {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
+}
+
+pub fn normalize_nbsp_with<E>(
+    input: &[u8],
+    mut syntax_at: impl FnMut(usize) -> std::result::Result<CommentSyntax, E>,
+) -> std::result::Result<Option<Vec<u8>>, E> {
     if !input.contains(&0xa0) {
-        return None;
+        return Ok(None);
     }
     let mut out = Vec::with_capacity(input.len());
     let mut context = Context::default();
-    for line in input.split_inclusive(|b| *b == b'\n') {
+    for (index, line) in input.split_inclusive(|b| *b == b'\n').enumerate() {
+        let syntax = syntax_at(index + 1)?;
         let tail = trim_lexical_indent(line);
-        let comment = comment_line(tail);
+        let comment = comment_line(tail, syntax);
         let scan_end = if comment {
             line.len() - tail.len()
         } else {
@@ -241,6 +264,7 @@ pub fn normalize_nbsp(input: &[u8]) -> Option<Vec<u8>> {
         if !comment && tail.first() != Some(&b'+') {
             context = Context::default();
         }
+        context.syntax = syntax;
         let mut index = 0;
         while index < scan_end {
             let separated = index == 0
@@ -266,7 +290,7 @@ pub fn normalize_nbsp(input: &[u8]) -> Option<Vec<u8>> {
         }
         out.extend_from_slice(&line[index..]);
     }
-    (out != input).then_some(out)
+    Ok((out != input).then_some(out))
 }
 
 /// Shared quote-aware delimiter tracking for logical source fields.
