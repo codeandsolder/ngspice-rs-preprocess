@@ -4,7 +4,6 @@ use ngspice_rs_preprocess::{
     Cancellation, CommandConfig, ConditioningPolicy, InputFormat, LibraryInput, ModelTarget,
     Options, PowerTarget, PreparedBundle, Request, SourceInput, prepare,
 };
-use serde::Serialize;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -220,74 +219,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Invocation>>
     }))
 }
 
-#[derive(Serialize)]
-struct Manifest<'a> {
-    version: u32,
-    input_format: InputFormat,
-    power_target: PowerTarget,
-    model_target: ModelTarget,
-    origin: String,
-    primary: &'a str,
-    artifacts: Vec<ManifestArtifact<'a>>,
-    normalization: &'a [model_normalize_ngspice::NormalizationPass],
-    required_code_models: Vec<ngspice_rs_preprocess::CodeModelRuntime>,
-    device_identities: &'a [model_preprocess_simplis::source_dialect::DeviceIdentity],
-    model_selections:
-        &'a [model_preprocess_simplis::source_dialect::model_mapping::ModelSelection],
-    model_bindings: &'a [ngspice_rs_preprocess::ModelBinding],
-    model_sweep_recipe: &'a Option<Box<ngspice_rs_preprocess::ModelSweepRecipe>>,
-    initial_conditions: &'a Option<ngspice_rs_preprocess::passive_ic::InitialConditions>,
-    analysis_plan: &'a Option<ngspice_rs_preprocess::analysis_plan::AnalysisPlan>,
-    waveforms: &'a [ngspice_rs_preprocess::waveform::PreparedWaveform],
-    pwl_resistors: &'a [ngspice_rs_preprocess::pwl_resistor::PreparedPwlResistor],
-    bsim3: &'a model_prepare_mos::HspiceMosDeck,
-    bsim4: &'a model_prepare_mos::HspiceMosDeck,
-}
-
-#[derive(Serialize)]
-struct ManifestArtifact<'a> {
-    filename: &'a str,
-    bytes: usize,
-    provenance: &'a ngspice_rs_preprocess::Provenance,
-    dependencies: &'a [String],
-    required_code_models: &'a [ngspice_rs_preprocess::CodeModelRuntime],
-    current_scalings: &'a [model_normalize_ngspice::conditioning::CurrentScaling],
-}
-
-fn manifest(bundle: &PreparedBundle) -> Manifest<'_> {
-    Manifest {
-        version: 19,
-        input_format: bundle.format,
-        power_target: bundle.power_target,
-        model_target: bundle.model_target,
-        origin: bundle.origin.to_string_lossy().into_owned(),
-        primary: &bundle.primary.filename,
-        artifacts: bundle
-            .artifacts()
-            .map(|artifact| ManifestArtifact {
-                filename: &artifact.filename,
-                bytes: artifact.bytes.len(),
-                provenance: &artifact.provenance,
-                dependencies: &artifact.dependencies,
-                required_code_models: &artifact.required_code_models,
-                current_scalings: &artifact.current_scalings,
-            })
-            .collect(),
-        normalization: &bundle.normalization,
-        required_code_models: bundle.required_code_models(),
-        device_identities: &bundle.device_identities,
-        model_selections: &bundle.model_selections,
-        model_bindings: &bundle.model_bindings,
-        model_sweep_recipe: &bundle.model_sweep_recipe,
-        initial_conditions: &bundle.initial_conditions,
-        analysis_plan: &bundle.analysis_plan,
-        waveforms: &bundle.waveforms,
-        pwl_resistors: &bundle.pwl_resistors,
-        bsim3: &bundle.bsim3,
-        bsim4: &bundle.bsim4,
-    }
-}
-
 fn output_path(path: &Path) -> Result<PathBuf> {
     let name = path
         .file_name()
@@ -309,18 +240,9 @@ fn publish(bundle: &PreparedBundle, destination: &Path) -> Result<()> {
         .parent()
         .context("output directory has no parent")?;
     let staging = tempfile::tempdir_in(parent)?;
-    let mut names = std::collections::BTreeSet::new();
+    ngspice_rs_preprocess::bundle::validate(bundle)?;
     for artifact in bundle.artifacts() {
         let name = &artifact.filename;
-        ensure!(
-            !name.is_empty()
-                && name != "."
-                && name != ".."
-                && name != "manifest.json"
-                && !name.contains(['/', '\\', ':', '\0'])
-                && names.insert(name),
-            "invalid or duplicate artifact filename {name:?}"
-        );
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -332,7 +254,7 @@ fn publish(bundle: &PreparedBundle, destination: &Path) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(staging.path().join("manifest.json"))?;
-    serde_json::to_writer_pretty(&mut file, &manifest(bundle))?;
+    ngspice_rs_preprocess::bundle::write_manifest(bundle, &mut file)?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     drop(file);
