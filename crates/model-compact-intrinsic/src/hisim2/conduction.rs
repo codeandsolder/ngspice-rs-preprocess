@@ -80,7 +80,7 @@ impl HiSim2ConductionInput {
         let source = jet(electrostatics.source);
         let difference = jet(electrostatics.difference);
         let coordinates = [body, gate, cox, source, difference];
-        let compose = |field: super::HiSim2ChargeDifferential| HiSim2BiasDifferential {
+        let compose = |field: super::HiSim2CoordinateDifferential<5>| HiSim2BiasDifferential {
             value: field.value,
             gradient: std::array::from_fn(|i| {
                 field
@@ -152,7 +152,14 @@ struct Mobility {
     phonon: [f64; 2],
     roughness: [f64; 2],
     saturation_velocity: f64,
-    velocity_exponent: f64,
+    velocity_exponent: VelocityExponent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum VelocityExponent {
+    Linear,
+    Quadratic,
+    General(f64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,17 +246,18 @@ impl ChannelLength {
 
 impl Mobility {
     fn velocity_factor(self, ratio: D) -> D {
-        let exponent = self.velocity_exponent;
-        if exponent == 1. {
-            D::constant(1.) / (ratio + 1.)
-        } else if exponent == 2. {
-            D::constant(1.) / ratio.hypot(D::constant(1.))
-        } else if ratio.value <= 1. {
-            (ratio.powf(exponent) + 1.).powf(-exponent.recip())
-        } else {
-            // Avoid overflowing the velocity power before its reciprocal root.
-            let inverse = D::constant(1.) / ratio;
-            inverse * (inverse.powf(exponent) + 1.).powf(-exponent.recip())
+        match self.velocity_exponent {
+            VelocityExponent::Linear => D::constant(1.) / (ratio + 1.),
+            VelocityExponent::Quadratic => D::constant(1.) / ratio.hypot(D::constant(1.)),
+            VelocityExponent::General(exponent) => {
+                if ratio.value <= 1. {
+                    (ratio.powf(exponent) + 1.).powf(-exponent.recip())
+                } else {
+                    // Avoid overflowing the velocity power before its reciprocal root.
+                    let inverse = D::constant(1.) / ratio;
+                    inverse * (inverse.powf(exponent) + 1.).powf(-exponent.recip())
+                }
+            }
         }
     }
 
@@ -407,11 +415,11 @@ pub(super) fn prepare_conduction(
     let mobility = channel.mobility;
     let exponent = positive(real(model, "bb")?, "velocity exponent")?;
     let exponent = if (exponent - 1.).abs() <= NATIVE_EPSILON {
-        1.
+        VelocityExponent::Linear
     } else if (exponent - 2.).abs() <= NATIVE_EPSILON {
-        2.
+        VelocityExponent::Quadratic
     } else {
-        exponent
+        VelocityExponent::General(exponent)
     };
     Ok(HiSim2Conduction {
         thermal_voltage: temperature.thermal_voltage_v,

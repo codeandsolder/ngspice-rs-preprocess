@@ -2,7 +2,7 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    HiSim2Electrostatics, HiSim2SurfaceZone, HiSim2Temperature,
+    HiSim2CoordinateDifferential, HiSim2Electrostatics, HiSim2SurfaceZone, HiSim2Temperature,
     poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_component, charge_jets},
 };
 use crate::{ModelError, differential::Jet};
@@ -37,44 +37,28 @@ impl HiSim2ChannelChargeInput {
     }
 }
 
-/// A channel charge or transport integral with its five independent partials.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HiSim2ChargeDifferential {
-    /// Physical value in the units of the containing field.
-    pub value: f64,
-    /// Partials in body, gate, oxide capacitance, source potential, difference order.
-    pub partials: [f64; 5],
-}
-
-impl From<D> for HiSim2ChargeDifferential {
-    fn from(value: D) -> Self {
-        Self {
-            value: value.value,
-            partials: value.gradient,
-        }
-    }
-}
-
+/// Partials follow the coordinate order of `HiSim2ChannelChargeInput`.
+///
 /// Intrinsic channel charge densities and drift-diffusion integrals before
 /// mobility, channel-length modulation, overlap and terminal assembly.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2ChannelChargePoint {
     /// Source-side depletion charge density.
-    pub source_bulk: HiSim2ChargeDifferential,
+    pub source_bulk: HiSim2CoordinateDifferential<5>,
     /// Source-side inversion charge density.
-    pub source_inversion: HiSim2ChargeDifferential,
+    pub source_inversion: HiSim2CoordinateDifferential<5>,
     /// Channel-averaged bulk charge density, signed in accumulation.
-    pub bulk: HiSim2ChargeDifferential,
+    pub bulk: HiSim2CoordinateDifferential<5>,
     /// Channel-averaged inversion charge density.
-    pub inversion: HiSim2ChargeDifferential,
+    pub inversion: HiSim2CoordinateDifferential<5>,
     /// Drain fraction of the inversion charge.
-    pub drain_fraction: HiSim2ChargeDifferential,
+    pub drain_fraction: HiSim2CoordinateDifferential<5>,
     /// Native Fdd integral divided by the surface-potential difference.
-    pub current_density_factor: HiSim2ChargeDifferential,
+    pub current_density_factor: HiSim2CoordinateDifferential<5>,
     /// Native Idd drift-diffusion integral, before mobility and geometry.
-    pub drift_diffusion: HiSim2ChargeDifferential,
+    pub drift_diffusion: HiSim2CoordinateDifferential<5>,
     /// Quintic interpolation between weak and strong inversion.
-    pub transition_weight: HiSim2ChargeDifferential,
+    pub transition_weight: HiSim2CoordinateDifferential<5>,
     /// Source electrostatic region.
     pub zone: HiSim2SurfaceZone,
 }

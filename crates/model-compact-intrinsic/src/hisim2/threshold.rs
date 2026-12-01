@@ -2,7 +2,7 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    HiSim2ChannelPreparation, HiSim2Geometry,
+    HiSim2ChannelPreparation, HiSim2CoordinateDifferential, HiSim2Geometry,
     channel::SILICON_PERMITTIVITY,
     electrostatic::{smooth_upper, smooth_zero},
     instance::positive,
@@ -47,38 +47,20 @@ impl HiSim2ThresholdInput {
     }
 }
 
-/// A threshold component and its independent-coordinate partial derivatives.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HiSim2ThresholdDifferential {
-    /// Voltage in volts.
-    pub value: f64,
-    /// Partials in shifted body, shifted drain, inverse oxide, minimum
-    /// surface potential and reciprocal surface potential order.
-    pub partials: [f64; 5],
-}
-
-impl From<D> for HiSim2ThresholdDifferential {
-    fn from(value: D) -> Self {
-        Self {
-            value: value.value,
-            partials: value.gradient,
-        }
-    }
-}
-
 /// Evaluated threshold corrections and operating-point threshold.
+/// Partials follow the coordinate order of `HiSim2ThresholdInput`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2ThresholdPoint {
     /// Drain-induced short-channel correction.
-    pub short_channel: HiSim2ThresholdDifferential,
+    pub short_channel: HiSim2CoordinateDifferential<5>,
     /// Pocket-induced short-channel correction.
-    pub pocket: HiSim2ThresholdDifferential,
+    pub pocket: HiSim2CoordinateDifferential<5>,
     /// Narrow-channel correction.
-    pub narrow_width: HiSim2ThresholdDifferential,
+    pub narrow_width: HiSim2CoordinateDifferential<5>,
     /// Total threshold reduction including the prepared width/length offset.
-    pub reduction: HiSim2ThresholdDifferential,
+    pub reduction: HiSim2CoordinateDifferential<5>,
     /// Reported operating-point threshold.
-    pub threshold: HiSim2ThresholdDifferential,
+    pub threshold: HiSim2CoordinateDifferential<5>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
