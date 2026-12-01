@@ -158,23 +158,37 @@ controls the clock: native PWL probes with TRIGGER 0 TRIGGER 1 run,
 whereas TRIGGER 1 TRIGGER 0 remain at startup. Malformed or unresolved
 earlier clauses are still errors, just as malformed final clauses are.
 
-Each clause is emitted as a separate scoped runtime function, participating
-in ordinary expression, intrinsic, macro and current-read normalization.
-The prepared `TriggerControl` owns the ordered nonempty sequence rather
-than an independently accessible active expression. Its `bind` method
-requires the consumer to bind and validate every clause in the actual
-occurrence, including electrical references, then returns only the final
-bound expression. Superseded controls are neither evaluated nor used for
-event localization. No artificial electrical devices are introduced.
-Occurrence parameter binding resolves waveform coefficients independently.
-The ordered-control schema requires prepared manifest version 20; no
-legacy singleton decoder is retained. The independent native reference
-fixture `trigger-precedence.tsv` covers direct and occurrence-overridden
-PWL, repeated PWL, SINE, PULSE and EXP, and braced static functions in
-both local and global lexical scope. Measurements are at 0.5 s with
-0.1 ms integration cap. Native errors were independently checked for
-malformed expressions, unknown symbols and unknown functions in both
-the first and last clause.
+The producer compiles each clause in the restricted LTspice trigger runtime
+namespace, not the general behavioral expression namespace. Explicit static
+parameter groups can resolve user parameters and functions in occurrence
+scope; a failed static group may use its independently admitted runtime
+alternative. Bare user parameters and user-function calls are not available
+at runtime. Builtin runtime functions retain their native meaning even if
+a source macro has the same name. Nested static substitutions are evaluated
+with LTspice's static-to-runtime numeric conversion. Runtime text retains
+electrical reads and stateful intrinsic calls without evaluating them.
+
+The prepared `TriggerControl` owns the ordered nonempty sequence. Its `bind`
+method accepts separate static resolution and runtime admission callbacks;
+a failed scalar substitution is distinct from a work-budget or cancellation
+failure. Admit every clause in occurrence order, including voltage-node
+references, but do not evaluate superseded controls or resolve their
+current-device identities. Bind current reads in the returned final law.
+Only that law participates in event localization for a clocked waveform.
+
+An ordinary constant voltage source with TRIGGER retains its native DC/AC
+and series-parasitic semantics. Its `PreparedSourceKind::ValidateVoltageControls`
+metadata has no waveform, no transient clock and no event surface. The same
+source identity and artifact/definition scope are shared with time-dependent
+`PreparedSourceKind::Waveform` declarations.
+
+Prepared manifest version 21 carries `independent_sources`, replacing the
+older waveform-only sequence. There is no legacy decoder. The independent
+native reference fixture `trigger-precedence.tsv` covers direct and
+occurrence-overridden PWL, repeated PWL, SINE, PULSE and EXP, and braced static
+functions in local and global lexical scope. Measurements are at 0.5 s with
+0.1 ms integration cap. Independent LTspice 24.0.12 probes also qualify the
+constant-source grammar, superseded controls, and static/runtime vocabulary.
 
 A numerical control is enabled strictly when greater than 0.5. Initially
 enabled sources start their local clock at zero; a disabled source holds

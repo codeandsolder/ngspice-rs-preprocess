@@ -623,26 +623,27 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceOutputOptions);
     }
-    let mut static_macros = static_functions;
+    let mut static_macros = BTreeSet::new();
     if let Some(specialization) = functions::specialize(
         &input.model.bytes,
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
         dialects,
         target,
-        &static_macros,
+        &static_functions,
         budget,
     )? {
         input.model.bytes.truncate(title);
         input.model.bytes.extend_from_slice(&specialization.bytes);
         input.input_lines.truncate(title_lines);
         input.input_lines.extend(specialization.origins);
-        static_macros.extend(specialization.static_macros);
+        static_macros = specialization.static_macros;
         input
             .model
             .passes
             .push(NormalizationPass::LtspiceIntrinsics);
     }
+    static_macros.extend(static_functions);
     if let Some(lowered) = operators::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
