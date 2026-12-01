@@ -51,6 +51,7 @@ if [[ ${1:-} == --metadata-only ]]; then
     [[ $# == 1 ]]
     selection=$(metadata)
     check_licenses "$selection"
+    bash .github/scripts/test-registry-status.sh
     printf 'Production package graph: %s crates; license and dependency metadata OK\n' "$(jq length <<<"$selection")"
     exit 0
 fi
