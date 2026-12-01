@@ -2793,13 +2793,14 @@ fn native_hisim2_nqs_relaxation() -> TestResult {
                 if dt == 0. || delay[i] == 0. {
                     equilibrium[i]
                 } else {
-                    previous[i] + (equilibrium[i] - previous[i]) * (dt / (dt + delay[i]))
+                    (previous[i] * (delay[i] / (dt + delay[i])))
+                        + equilibrium[i] * (dt / (dt + delay[i]))
                 }
             });
             let rates = if dt == 0. {
                 [0.; 2]
             } else {
-                std::array::from_fn(|i| (previous[i] - charges[i]) / dt)
+                std::array::from_fn(|i| (previous[i] - equilibrium[i]) / (dt + delay[i]))
             };
             let state = [charges[0] / SCALE, charges[1] / SCALE, rates[0], rates[1]];
             let point = sample.evaluate(state)?;
@@ -2824,7 +2825,14 @@ fn native_hisim2_nqs_relaxation() -> TestResult {
                 } else {
                     0.
                 };
-                assert!(algebraic.abs() <= roundoff + cancellation + 1e-28);
+                assert!(
+                    algebraic.abs() <= roundoff + cancellation + 1e-28,
+                    "card state {i}: {algebraic:e} with bound {:e}; dt {dt:e}, delay {:e}, equilibrium {:e}, previous {:e}",
+                    roundoff + cancellation + 1e-28,
+                    delay[i],
+                    equilibrium[i],
+                    previous[i]
+                );
             }
             let actual = [
                 delay[0],
