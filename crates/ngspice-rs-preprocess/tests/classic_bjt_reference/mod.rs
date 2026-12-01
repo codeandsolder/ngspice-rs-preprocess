@@ -137,7 +137,7 @@ pub fn measured_classic_bjt_temperatures(
             let kelvin = temperature + 273.15;
             let ratio = kelvin / (nominal + 273.15);
             // Historical SPICE k and q, default EG=1.11, XTI=3 and NF=1.
-            let vt = (1.3806226e-23 / 1.6021918e-19) * kelvin;
+            let vt = (1.380_622_6e-23 / 1.602_191_8e-19) * kelvin;
             let isat = saturation.context("missing fixture IS")?
                 * ratio.powi(3)
                 * (1.11 * (ratio - 1.0) / vt).exp();

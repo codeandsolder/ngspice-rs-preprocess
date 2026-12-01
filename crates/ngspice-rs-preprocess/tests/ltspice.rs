@@ -910,7 +910,7 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
     for (item, (dc, startup, frequency, stop_after)) in bundle.waveforms.iter().zip([
         (7., 2., 1e6, Some(1.5e-6)),
         (2., 2., -1e6, Some(-1.5e-6)),
-        (0.139292023575, 0.139292023575, 1e6, Some(1.5e-6)),
+        (0.139_292_023_575, 0.139_292_023_575, 1e6, Some(1.5e-6)),
         (2., 2., 0., None),
     ]) {
         let wave = item.resolve(parse_spice_constant)?;
@@ -1020,10 +1020,10 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     assert_eq!(bundle.waveforms.len(), 4);
     for (declaration, expected) in bundle.waveforms.iter().zip([
-        (7., 1.786938680574733, -1e-6, 5e-6),
+        (7., 1.786_938_680_574_733, -1e-6, 5e-6),
         (1., 1., 5e-6, 1e-6),
         (1., 1., 0., 5e-6),
-        (1.6973037388046939, 1.6973037388046939, -2e-6, -1e-6),
+        (1.697_303_738_804_693_9, 1.697_303_738_804_693_9, -2e-6, -1e-6),
     ]) {
         let waveform = declaration.resolve(parse_spice_constant)?;
         let Forcing::Exponential(exp) = waveform.forcing else {
@@ -1105,7 +1105,7 @@ fn exp_analysis_dependent_defaults_bind_actual_maximum_step() -> Result<()> {
             }
             near(bound.dc, waveform.dc)?;
             if matches!(index, 2 | 3) && cap.to_bits() == 20e-9_f64.to_bits() {
-                near(bound.startup()?, 1.786938680574733)?;
+                near(bound.startup()?, 1.786_938_680_574_733)?;
             }
         }
         for invalid in [0., -1., f64::INFINITY, f64::NAN, f64::from_bits(1)] {
@@ -1600,7 +1600,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         near(exp.dc, 3.)?;
         assert!(exp.startup().is_err());
         let exp = exp.bind_transient(20e-9)?;
-        near(exp.startup()?, 1.786938680574733)?;
+        near(exp.startup()?, 1.786_938_680_574_733)?;
         assert!(
             matches!(exp.forcing, Forcing::Triggered { waveform, .. } if matches!(*waveform, Forcing::Exponential(_)))
         );

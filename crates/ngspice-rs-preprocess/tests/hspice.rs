@@ -1808,7 +1808,7 @@ fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> 
             }
         }
     }
-    assert!(transient.last().context("missing transient samples")?[0] >= 0.004999);
+    assert!(transient.last().context("missing transient samples")?[0] >= 0.004_999);
     Ok(())
 }
 
@@ -2832,7 +2832,7 @@ fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> R
     for ((temperature, current), (expected_temperature, expected_current)) in
         temperatures_and_currents
             .into_iter()
-            .zip([(300.15, 8.210590332e-5), (323.15, 0.000363349064)])
+            .zip([(300.15, 8.210_590_332e-5), (323.15, 0.000_363_349_064)])
     {
         ensure!(
             (temperature - expected_temperature).abs() < 1e-10,
