@@ -470,3 +470,174 @@ fn transformer_scalar_attributes_remain_typed_until_physical_preparation() -> Re
     }
     Ok(())
 }
+
+fn near(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= 2e-15 * expected.abs(),
+        "{actual:.17e} != {expected:.17e}"
+    );
+}
+
+#[test]
+fn transformer_physical_recipe_qualifies_combined_passive_topology() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}* source\n×T «a b c d e f» Turns=10000 20000 -30000 L=2m K=-.8 RSER=3 CPAR=2u RPAR=50 RPARLEAK=5 RHIPOT=10 ISAT=.25 LSAT=.2m SATFRAC=.7\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    let bound = recipe.resolve_physical(
+        &mut |name: &str| bail!("unexpected parameter {name}"),
+        &budget,
+    )?;
+    assert_eq!(
+        bound.windings.iter().map(|w| w.turns).collect::<Vec<_>>(),
+        [-10000., 20000., -30000.]
+    );
+    for (winding, (p, n)) in bound
+        .windings
+        .iter()
+        .zip([("a", "b"), ("c", "d"), ("e", "f")])
+    {
+        assert_eq!(winding.terminals.positive, p);
+        assert_eq!(winding.terminals.negative, n);
+    }
+    near(bound.edge_resistance, 5e-10);
+    near(bound.winding_shunt_conductance, 1e-9);
+    near(bound.capacitance, 2e-6);
+    near(bound.insulation_conductance, 0.1);
+    let series = bound.series.context("missing series winding")?;
+    near(series.inductance, 0.00072);
+    near(series.resistance, 3.);
+    near(series.parallel_conductance, 0.2);
+    let mag = bound.magnetization.context("missing magnetization")?;
+    near(mag.inductance, 0.002);
+    near(mag.parallel_conductance, 0.02);
+    let saturation = mag.saturation.context("missing saturation")?;
+    near(saturation.inductance, 0.0002);
+    near(saturation.knee_current, 0.25 * 2_f64.sqrt());
+    let differential = |i: f64| {
+        saturation.inductance
+            + (mag.inductance - saturation.inductance)
+                / (1. + (i / saturation.knee_current).powi(2))
+    };
+    near(differential(0.), 0.002);
+    near(differential(0.25), 0.0014);
+    near(differential(-0.25), 0.0014);
+    Ok(())
+}
+
+#[test]
+fn transformer_physical_topology_rebinds_lexical_occurrences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}.subckt tr a b c d l=1m k=1 isat=1\n×T «a b c d» Turns=1 2 L={l} K={k} ISAT={isat} RSER=3 RPAR=-2 C=1u\n.ends tr\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    for (l, k, isat) in [
+        (0., -1., 1.),
+        (0.001, 0.5, 0.),
+        (0.002, -0.8, 2.),
+        (0., 2., -1.),
+    ] {
+        let bound = recipe.resolve_physical(
+            &mut |name: &str| match name {
+                "l" => Ok(l),
+                "k" => Ok(k),
+                "isat" => Ok(isat),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        near(bound.edge_resistance, 1e-9);
+        near(bound.capacitance, 1e-6);
+        assert_eq!(bound.windings[0].turns, if k < 0. { -1. } else { 1. });
+        assert_eq!(bound.windings[1].turns, 2.);
+        if l > 0. {
+            let mag = bound.magnetization.context("missing magnetizing branch")?;
+            near(mag.inductance, l);
+            near(mag.parallel_conductance, -0.5);
+            let series = bound.series.context("missing series branch")?;
+            let leak = l * (1. - k * k);
+            near(series.inductance, leak);
+            near(series.resistance, 3.);
+            near(
+                series.parallel_conductance,
+                1e-12 / (std::f64::consts::TAU * leak),
+            );
+            if isat > 0. {
+                let sat = mag.saturation.context("missing saturation")?;
+                near(sat.inductance, 0.1 * l);
+                near(sat.knee_current, isat * 2_f64.sqrt());
+            } else {
+                assert!(mag.saturation.is_none());
+            }
+        } else {
+            assert!(bound.magnetization.is_none() && bound.series.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_physical_defaults_and_explicit_rejections() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    for (attributes, valid) in [
+        ("", true),
+        ("L=-1 K=-2 RSER=3 RPAR=-1 ISAT=1 C=-1u RHIPOT=-1", true),
+        ("K=-1 LEAK=1m RPARLEAK=0", true),
+        ("L=1 K=0 LEAK=1m RPARLEAK=-1", true),
+        ("L=1 K=.8 LEAK=-1", true),
+        ("L=1 RSER=3 RPARLEAK=1", true),
+        ("L=1 ISAT=1 LSAT=-1 SATFRAC=-1", true),
+        ("L=1 ISAT=0 LSAT=2 SATFRAC=.2", true),
+        ("L=1 ISAT=-1 LSAT=2 SATFRAC=.2", true),
+        ("L=1 K=.8 LEAK=1m", false),
+        ("K=.8", false),
+        ("L=0 K=-.5", false),
+        ("L=1 ISAT=1 LSAT=.2 SATFRAC=.2", false),
+        ("L=1 ISAT=1 LSAT=.9 SATFRAC=.7", false),
+        ("L=1 ISAT=1 SATFRAC=1", false),
+        ("L=1 ISAT=1 SATFRAC=1.1", false),
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d» Turns=1 2 {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let result = declaration.transformer_recipe(&budget)?.resolve_physical(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        );
+        assert_eq!(result.is_ok(), valid, "{attributes}: {result:?}");
+        if let Err(error) = result {
+            let diagnostic = error
+                .downcast_ref::<Unsupported>()
+                .context("missing physical diagnostic")?;
+            assert_eq!(diagnostic.feature, Feature::ModelLaw);
+            assert_eq!(diagnostic.line, 2);
+        }
+    }
+    Ok(())
+}
