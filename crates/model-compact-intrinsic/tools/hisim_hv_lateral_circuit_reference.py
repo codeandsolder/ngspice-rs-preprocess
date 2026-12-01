@@ -15,11 +15,13 @@ CARDS=(
 def main():
     with tempfile.TemporaryDirectory(prefix='hisim-lateral-') as tmp, Path(sys.argv[1]).open('w') as f:
         f.write('# family polarity temp length width M NF config Vgs Vds Vbs; delta qg qd qb\n')
-        for family,polarity,temp,config in product((1,2),(1,-1),(27.,100.),range(len(CARDS))):
+        for family,polarity,temp,config in product((2,) if "--depletion" in sys.argv[2:] else (1,2),(1,-1),(27.,100.),range(len(CARDS))):
             rows=list(product(((3e-6,10e-6,2.,1.),(4e-6,30e-6,3.,3.)),(-2.,0.,1.,2.,3.,5.,8.),(0.,0.01,1.,5.,15.),(0.,-.5)))
             model=f'{"nmos" if polarity==1 else "pmos"} level=73 version={"1.24" if family==1 else "2.20"} corsrd=0 coisti=0 coisub=0 coadov=1 coovlp=0 coovlps=0 conqs=0 coiigs=0 cogidl=0'
             if family==2:
                 model+=' cordrift=0'
+            if '--depletion' in sys.argv[2:]:
+                model+=' codep=1'
             extra=' clm1=0.4' if config==2 else ''
             deck=['* wrapper title','* paired lateral charge',f'.model baseline {model}{extra} xqy=0 xqy1=0',f'.model active {model} {CARDS[config]}',f'.temp {temp}']
             for i,((length,width,m,nf),vg,vd,vb) in enumerate(rows):

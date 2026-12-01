@@ -2,11 +2,14 @@
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvOverlapBias, ModelError,
     ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvInstance, PreparedHiSimHvModel,
-    prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
-    prepare_hisim_hv_overlap, prepare_hisim_hv_transport,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_instance, prepare_hisim_hv_model,
+    prepare_hisim_hv_normal_channel, prepare_hisim_hv_overlap, prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
+fn prepare(
+    row: &[f64],
+    depletion: bool,
+) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = match row[0] {
         1. => ModelVariant::HiSimHv1,
         2. => ModelVariant::HiSimHv2,
@@ -24,6 +27,9 @@ fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance
     }
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
     }
     let (drain, source, mode, nover, novers, external) = match row[7] {
         0. => (1, 0, 1, 0., 5e17, 0.),
@@ -80,7 +86,12 @@ fn close(a: f64, b: f64, relative: f64, absolute: f64, ctx: impl std::fmt::Debug
     );
 }
 
-fn native_overlap_charge(fixture: &str, reversed: bool, expected_count: usize) -> TestResult {
+fn native_overlap_charge(
+    fixture: &str,
+    reversed: bool,
+    depletion: bool,
+    expected_count: usize,
+) -> TestResult {
     let mut count = 0;
     let mut failures = 0;
     let mut worst = 0_f64;
@@ -94,8 +105,7 @@ fn native_overlap_charge(fixture: &str, reversed: bool, expected_count: usize) -
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native overlap fixture width")?;
-        let (model, instance) = prepare(&row)?;
-        let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+        let (model, instance) = prepare(&row, depletion)?;
         let overlap = prepare_hisim_hv_overlap(&model, &instance)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let intrinsic = HiSimHvIntrinsicBias {
@@ -108,18 +118,24 @@ fn native_overlap_charge(fixture: &str, reversed: bool, expected_count: usize) -
             vds: row[9],
             vbs: row[10],
         };
-        let state = channel.evaluate(intrinsic, &temp)?;
-        let q = overlap
-            .evaluate(
-                HiSimHvOverlapBias {
-                    intrinsic,
-                    external,
-                    reversed,
-                },
-                &state.electrostatics,
-                &temp.temperature,
-            )?
-            .charges;
+        let bias = HiSimHvOverlapBias {
+            intrinsic,
+            external,
+            reversed,
+        };
+        let q = if depletion {
+            let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+            let state = channel.evaluate(intrinsic, &temp)?;
+            overlap
+                .evaluate_depletion(bias, &state, &temp.temperature)?
+                .charges
+        } else {
+            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let state = channel.evaluate(intrinsic, &temp)?;
+            overlap
+                .evaluate(bias, &state.electrostatics, &temp.temperature)?
+                .charges
+        };
         for (field, actual) in [
             q.intrinsic.gate.value + q.external.gate.value,
             if reversed {
@@ -170,6 +186,7 @@ fn paired_native_overlap_charge() -> TestResult {
     native_overlap_charge(
         include_str!("fixtures/hisim-hv-overlap-circuit-ngspice47.txt"),
         false,
+        false,
         6720,
     )
 }
@@ -178,15 +195,36 @@ fn paired_native_reversed_overlap_charge() -> TestResult {
     native_overlap_charge(
         include_str!("fixtures/hisim-hv-overlap-reverse-ngspice47.txt"),
         true,
+        false,
         3840,
     )
 }
 #[test]
+fn paired_native_depletion_overlap_charge() -> TestResult {
+    native_overlap_charge(
+        include_str!("fixtures/hisim-hv-depletion-overlap-ngspice47.txt"),
+        false,
+        true,
+        3360,
+    )
+}
+
+#[test]
+fn paired_native_reversed_depletion_overlap_charge() -> TestResult {
+    native_overlap_charge(
+        include_str!("fixtures/hisim-hv-depletion-overlap-reverse-ngspice47.txt"),
+        true,
+        true,
+        1920,
+    )
+}
+
+#[test]
 fn independent_overlap_coordinates_and_orientation() -> TestResult {
-    for family in [1., 2.] {
+    for (family, depletion) in [(1., false), (2., false), (2., true)] {
         for config in [0., 1., 2., 3., 4., 5.] {
-            let (model, instance) = prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config])?;
-            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let (model, instance) =
+                prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config], depletion)?;
             let overlap = prepare_hisim_hv_overlap(&model, &instance)?;
             for reversed in [false, true] {
                 let evaluate = |x: [f64; 7]| {
@@ -201,18 +239,21 @@ fn independent_overlap_coordinates_and_orientation() -> TestResult {
                         vbs: x[6],
                     };
                     let t = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
-                    let state = channel.evaluate(intrinsic, &t)?;
-                    overlap
-                        .evaluate(
-                            HiSimHvOverlapBias {
-                                intrinsic,
-                                external,
-                                reversed,
-                            },
-                            &state.electrostatics,
-                            &t.temperature,
-                        )
-                        .map(|point| point.charges)
+                    let bias = HiSimHvOverlapBias {
+                        intrinsic,
+                        external,
+                        reversed,
+                    };
+                    if depletion {
+                        let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+                        let state = channel.evaluate(intrinsic, &t)?;
+                        overlap.evaluate_depletion(bias, &state, &t.temperature)
+                    } else {
+                        let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+                        let state = channel.evaluate(intrinsic, &t)?;
+                        overlap.evaluate(bias, &state.electrostatics, &t.temperature)
+                    }
+                    .map(|point| point.charges)
                 };
                 for gate in [-2., 0.2, 1.3, 3., 7.] {
                     for drain in [0.12, 1.6, 8.] {

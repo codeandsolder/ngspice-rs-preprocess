@@ -2,14 +2,16 @@
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvNqsEquilibrium,
     HiSimHvNqsPoint, HiSimHvNqsState, ModelError, ModelVariant, ParameterScope, ParameterValue,
-    PreparedHiSimHvInstance, PreparedHiSimHvModel, prepare_hisim_hv_instance,
-    prepare_hisim_hv_model, prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
+    PreparedHiSimHvInstance, PreparedHiSimHvModel, prepare_hisim_hv_depletion_channel,
+    prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
+    prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn prepare(
     row: &[f64],
     enabled: bool,
+    depletion: bool,
 ) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = if row[0] == 1. {
         ModelVariant::HiSimHv1
@@ -30,6 +32,9 @@ fn prepare(
     }
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
     }
     let [dly1, dly2, dly3] = if row[7] == 0. {
         [100e-12, 0.7, 0.8e-6]
@@ -82,15 +87,11 @@ fn axis(gradient: &[f64], excitation: f64, reverse: bool) -> f64 {
         _ => gradient[2],
     }
 }
-#[test]
-fn paired_native_nqs_ac_response() -> TestResult {
+fn native_nqs_ac_response(fixture: &str, depletion: bool, expected_count: usize) -> TestResult {
     let mut count = 0;
     let mut failures = 0;
     let mut worst = 0_f64;
-    for (index, line) in include_str!("fixtures/hisim-hv-nqs-ngspice47.txt")
-        .lines()
-        .enumerate()
-    {
+    for (index, line) in fixture.lines().enumerate() {
         if line.starts_with('#') {
             continue;
         }
@@ -100,8 +101,7 @@ fn paired_native_nqs_ac_response() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native NQS fixture width")?;
-        let (model, instance) = prepare(&row, true)?;
-        let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+        let (model, instance) = prepare(&row, true, depletion)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let bias = HiSimHvIntrinsicBias {
             vgs: row[10],
@@ -114,8 +114,19 @@ fn paired_native_nqs_ac_response() -> TestResult {
             vbs: bias.vbs,
         };
         let reverse = row[8] == 1.;
-        let state = channel.evaluate_with_parasitics(bias, outer, 0., reverse, &temp)?;
-        let eq = state.nqs.ok_or("NQS target missing")?;
+        let (eq, q) = if depletion {
+            let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+            let state = channel.evaluate_with_parasitics(bias, outer, reverse, &temp)?;
+            (state.nqs, state.channel.intrinsic.terminal_charges)
+        } else {
+            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let state = channel.evaluate_with_parasitics(bias, outer, 0., reverse, &temp)?;
+            (
+                state.nqs,
+                state.channel.intrinsic.electrostatics.terminal_charges,
+            )
+        };
+        let eq = eq.ok_or("NQS target missing")?;
         let p = eq.evaluate(equilibrium(eq))?;
         let omega = 2. * std::f64::consts::PI * row[13];
         let response = |r: model_compact_intrinsic::HiSimHvNqsScalar, coordinate: usize| {
@@ -126,7 +137,6 @@ fn paired_native_nqs_ac_response() -> TestResult {
         };
         let (ir, ii) = response(p.inversion_residual_a, 4);
         let (br, bi) = response(p.bulk_residual_a, 5);
-        let q = state.channel.intrinsic.electrostatics.terminal_charges;
         let mut rows = [
             (p.drain_charge_c, q.drain),
             (p.source_charge_c, q.source),
@@ -160,17 +170,37 @@ fn paired_native_nqs_ac_response() -> TestResult {
         }
         count += 1;
     }
-    assert_eq!(count, 11520);
+    assert_eq!(count, expected_count);
     assert_eq!(failures, 0, "worst relative {worst}");
     Ok(())
 }
 
 #[test]
+fn paired_native_nqs_ac_response() -> TestResult {
+    native_nqs_ac_response(
+        include_str!("fixtures/hisim-hv-nqs-ngspice47.txt"),
+        false,
+        11520,
+    )
+}
+#[test]
+fn paired_native_depletion_nqs_ac_response() -> TestResult {
+    native_nqs_ac_response(
+        include_str!("fixtures/hisim-hv-depletion-nqs-ngspice47.txt"),
+        true,
+        5760,
+    )
+}
+
+#[test]
 fn independent_nqs_trial_rows() -> TestResult {
-    for family in [1., 2.] {
+    for (family, depletion) in [(1., false), (2., false), (2., true)] {
         for config in [0., 1.] {
-            let (model, instance) = prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config], true)?;
-            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let (model, instance) = prepare(
+                &[family, 1., 27., 4e-6, 30e-6, 3., 3., config],
+                true,
+                depletion,
+            )?;
             let evaluate = |x: [f64; 6]| -> Result<HiSimHvNqsPoint, Box<dyn std::error::Error>> {
                 let b = HiSimHvIntrinsicBias {
                     vgs: x[0],
@@ -183,9 +213,16 @@ fn independent_nqs_trial_rows() -> TestResult {
                     vbs: b.vbs,
                 };
                 let t = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
-                let state = channel.evaluate_with_parasitics(b, outer, 0., false, &t)?;
-                Ok(state
-                    .nqs
+                let target = if depletion {
+                    prepare_hisim_hv_depletion_channel(&model, &instance)?
+                        .evaluate_with_parasitics(b, outer, false, &t)?
+                        .nqs
+                } else {
+                    prepare_hisim_hv_normal_channel(&model, &instance)?
+                        .evaluate_with_parasitics(b, outer, 0., false, &t)?
+                        .nqs
+                };
+                Ok(target
                     .ok_or("NQS target missing")?
                     .evaluate(HiSimHvNqsState {
                         inversion_charge_c: x[4],
@@ -255,31 +292,32 @@ fn independent_nqs_trial_rows() -> TestResult {
                     }
                 }
             }
-            let (model, instance) =
-                prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config], false)?;
-            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let (model, instance) = prepare(
+                &[family, 1., 27., 4e-6, 30e-6, 3., 3., config],
+                false,
+                depletion,
+            )?;
             let b = HiSimHvIntrinsicBias {
                 vgs: 3.,
                 vds: 2.,
                 vbs: 0.,
             };
             let t = prepare_hisim_hv_transport(&model, &instance, 300., 0.)?;
-            assert!(
-                channel
-                    .evaluate_with_parasitics(
-                        b,
-                        HiSimHvExternalBias {
-                            vgs: 3.,
-                            vds: 2.,
-                            vbs: 0.
-                        },
-                        0.,
-                        false,
-                        &t
-                    )?
+            let outer = HiSimHvExternalBias {
+                vgs: b.vgs,
+                vds: b.vds,
+                vbs: b.vbs,
+            };
+            let target = if depletion {
+                prepare_hisim_hv_depletion_channel(&model, &instance)?
+                    .evaluate_with_parasitics(b, outer, false, &t)?
                     .nqs
-                    .is_none()
-            );
+            } else {
+                prepare_hisim_hv_normal_channel(&model, &instance)?
+                    .evaluate_with_parasitics(b, outer, 0., false, &t)?
+                    .nqs
+            };
+            assert!(target.is_none());
         }
     }
     Ok(())

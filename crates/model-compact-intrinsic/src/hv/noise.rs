@@ -303,8 +303,8 @@ impl Noise {
         let channel = &state.intrinsic;
         // The native no-inversion flag is set from actual accumulation,
         // not the smoothed carrier used for surface transport.
-        let source_density = -channel.source.accumulation_charge.value;
-        if !self.flicker || source_density < self.small {
+        let source_density = channel.source_inversion_density().value;
+        if !self.flicker || !channel.has_inversion() {
             return Ok(HiSimHvChannelNoise::default());
         }
         let p = FlickerPoint {

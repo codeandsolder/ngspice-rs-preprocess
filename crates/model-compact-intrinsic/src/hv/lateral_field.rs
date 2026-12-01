@@ -4,9 +4,10 @@ use std::sync::OnceLock;
 
 use super::{
     AdditiveChargeSlots, HiSimHvChannelElectrostaticPoint, HiSimHvChannelRegion,
-    HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet, PreparedHiSimHvInstance,
-    PreparedHiSimHvModel, PreparedHiSimHvTemperature, compile_additive_charge_slots,
-    compiled_hv_by_family, instance::model_real, instance_real_at, lookup_slot, source_real_at,
+    HiSimHvDepletionChannelEvaluation, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet,
+    PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvTemperature,
+    compile_additive_charge_slots, compiled_hv_by_family, instance::model_real, instance_real_at,
+    lookup_slot, source_real_at,
 };
 use crate::{ModelError, ModelVariant, ParameterValue};
 
@@ -34,6 +35,14 @@ pub struct HiSimHvLateralFieldCharge {
     pub gate_body_derivative_f: f64,
 }
 
+#[derive(Clone, Copy)]
+struct LateralState {
+    active: bool,
+    integral: Jet,
+    source_density: Jet,
+    depletion_width_factor: f64,
+}
+
 impl PreparedHiSimHvLateralFieldCharge {
     /// Total native Qy on the gate, with equal and opposite charge on the drain.
     /// # Errors
@@ -44,29 +53,67 @@ impl PreparedHiSimHvLateralFieldCharge {
         channel: &HiSimHvChannelElectrostaticPoint,
         temperature: &PreparedHiSimHvTemperature,
     ) -> Result<Jet, ModelError> {
+        let charge = &channel.charge;
+        self.evaluate_state(
+            bias,
+            LateralState {
+                active: matches!(
+                    charge.region,
+                    HiSimHvChannelRegion::Transition | HiSimHvChannelRegion::StrongInversion
+                ),
+                integral: charge.drift_diffusion_integral,
+                source_density: charge.source_inversion_density,
+                depletion_width_factor: channel.material.bulk_depletion_width_factor,
+            },
+            temperature,
+        )
+    }
+
+    /// Total native Qy for the distinct depletion-channel solution.
+    /// # Errors
+    /// Invalid local electrostatic state or nonfinite charge.
+    pub fn evaluate_depletion_charge(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        channel: &HiSimHvDepletionChannelEvaluation,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<Jet, ModelError> {
+        self.evaluate_state(
+            bias,
+            LateralState {
+                active: channel.has_inversion(),
+                integral: channel.channel.drift_diffusion_integral,
+                source_density: channel.source_inversion_density(),
+                depletion_width_factor: channel.frontend.material.bulk_depletion_width_factor,
+            },
+            temperature,
+        )
+    }
+
+    fn evaluate_state(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        state: LateralState,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<Jet, ModelError> {
         let body = Jet::coordinate(bias.vbs, 2, 1.);
         let additive = self.effective_body_capacitance_f * body;
         if self.field_coefficient == 0. {
             return additive.checked("HiSIM-HV lateral body charge");
         }
-        let charge = &channel.charge;
-        let drop = if matches!(
-            charge.region,
-            HiSimHvChannelRegion::Transition | HiSimHvChannelRegion::StrongInversion
-        ) && charge.drift_diffusion_integral.value >= 1e-15
-        {
+        let drop = if state.active && state.integral.value >= 1e-15 {
             let beta = Jet::coordinate(
                 temperature.inverse_thermal_voltage,
                 3,
                 temperature.inverse_thermal_voltage_derivative,
             );
-            charge.drift_diffusion_integral / (beta * charge.source_inversion_density)
+            state.integral / (beta * state.source_density)
         } else {
             Jet::constant(0.)
         };
         (additive
             - self.field_coefficient
-                * channel.material.bulk_depletion_width_factor
+                * state.depletion_width_factor
                 * (Jet::coordinate(bias.vds, 1, 1.) - drop))
             .checked("HiSIM-HV lateral field charge")
     }

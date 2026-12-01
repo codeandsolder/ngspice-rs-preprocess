@@ -244,17 +244,8 @@ impl HiSimHvNormalChannelWithParasiticsPoint {
     /// # Errors
     /// Nonfinite combined terminal charge or Jacobian.
     pub fn quasistatic_charge_network(&self) -> Result<HiSimHvChargeNetwork, ModelError> {
-        let mut charges = self.parasitic_charges;
-        let core = self.channel.intrinsic.electrostatics.terminal_charges;
-        charges.intrinsic.gate =
-            (charges.intrinsic.gate + core.gate).checked("HiSIM-HV assembled gate charge")?;
-        charges.intrinsic.drain =
-            (charges.intrinsic.drain + core.drain).checked("HiSIM-HV assembled drain charge")?;
-        charges.intrinsic.source =
-            (charges.intrinsic.source + core.source).checked("HiSIM-HV assembled source charge")?;
-        charges.intrinsic.bulk =
-            (charges.intrinsic.bulk + core.bulk).checked("HiSIM-HV assembled bulk charge")?;
-        Ok(charges)
+        self.parasitic_charges
+            .add_channel(self.channel.intrinsic.electrostatics.terminal_charges)
     }
 }
 
@@ -316,18 +307,11 @@ impl PreparedHiSimHvNormalChannel {
             electrostatics,
             &transport.temperature,
         )?;
-        let mut charges = overlap.charges;
-        charges.intrinsic.gate = (charges.intrinsic.gate + lateral_gate_charge_c)
-            .checked("HiSIM-HV assembled intrinsic gate charge")?;
-        charges.intrinsic.drain = (charges.intrinsic.drain - lateral_gate_charge_c)
-            .checked("HiSIM-HV assembled intrinsic drain charge")?;
-        let outer_gate = Jet::coordinate(external.vgs, 0, 1.);
-        let outer_drain = Jet::coordinate(external.vds, 1, 1.);
-        let fringe = self.fringing.effective_capacitance_f;
-        charges.gate_drain_prime = (charges.gate_drain_prime + fringe * (outer_gate - outer_drain))
-            .checked("HiSIM-HV assembled gate/drain-prime charge")?;
-        charges.gate_source_prime = (charges.gate_source_prime + fringe * outer_gate)
-            .checked("HiSIM-HV assembled gate/source-prime charge")?;
+        let charges = overlap.charges.add_lateral_and_fringing(
+            lateral_gate_charge_c,
+            self.fringing.effective_capacitance_f,
+            external,
+        )?;
         Ok(HiSimHvNormalChannelWithParasiticsPoint {
             channel,
             impact,

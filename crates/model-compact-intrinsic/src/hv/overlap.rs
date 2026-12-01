@@ -1,10 +1,11 @@
 //! HiSIM-HV overlap charge on intrinsic and external physical nodes.
 use super::{
     HiSimHvAccumulationInputs, HiSimHvChannelElectrostaticPoint, HiSimHvChannelTerminalCharges,
-    HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet, HiSimHvSurfaceInputs,
-    PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvTemperature,
-    evaluate_hisim_hv_accumulation, evaluate_hisim_hv_surface, instance::model_real,
-    instance_real_at, lookup_slot, prepare_hisim_hv_quantum_oxide, smoothing::upper,
+    HiSimHvDepletionChannelEvaluation, HiSimHvExternalBias, HiSimHvIntrinsicBias,
+    HiSimHvIntrinsicScalar as Jet, HiSimHvSurfaceInputs, PreparedHiSimHvInstance,
+    PreparedHiSimHvModel, PreparedHiSimHvTemperature, evaluate_hisim_hv_accumulation,
+    evaluate_hisim_hv_surface, instance::model_real, instance_real_at, lookup_slot,
+    prepare_hisim_hv_quantum_oxide, smoothing::upper,
 };
 use crate::{ModelError, ModelVariant, ParameterScope, ParameterValue};
 const EPS: f64 = 10. * f64::EPSILON;
@@ -30,6 +31,42 @@ pub struct HiSimHvChargeNetwork {
     pub external: HiSimHvChannelTerminalCharges,
     pub gate_drain_prime: Jet,
     pub gate_source_prime: Jet,
+}
+
+impl HiSimHvChargeNetwork {
+    pub(super) fn add_lateral_and_fringing(
+        mut self,
+        lateral: Jet,
+        fringe: f64,
+        external: HiSimHvExternalBias,
+    ) -> Result<Self, ModelError> {
+        self.intrinsic.gate =
+            (self.intrinsic.gate + lateral).checked("HiSIM-HV assembled intrinsic gate charge")?;
+        self.intrinsic.drain = (self.intrinsic.drain - lateral)
+            .checked("HiSIM-HV assembled intrinsic drain charge")?;
+        let outer_gate = Jet::coordinate(external.vgs, 0, 1.);
+        let outer_drain = Jet::coordinate(external.vds, 1, 1.);
+        self.gate_drain_prime = (self.gate_drain_prime + fringe * (outer_gate - outer_drain))
+            .checked("HiSIM-HV assembled gate/drain-prime charge")?;
+        self.gate_source_prime = (self.gate_source_prime + fringe * outer_gate)
+            .checked("HiSIM-HV assembled gate/source-prime charge")?;
+        Ok(self)
+    }
+
+    pub(super) fn add_channel(
+        mut self,
+        core: HiSimHvChannelTerminalCharges,
+    ) -> Result<Self, ModelError> {
+        self.intrinsic.gate =
+            (self.intrinsic.gate + core.gate).checked("HiSIM-HV assembled gate charge")?;
+        self.intrinsic.drain =
+            (self.intrinsic.drain + core.drain).checked("HiSIM-HV assembled drain charge")?;
+        self.intrinsic.source =
+            (self.intrinsic.source + core.source).checked("HiSIM-HV assembled source charge")?;
+        self.intrinsic.bulk =
+            (self.intrinsic.bulk + core.bulk).checked("HiSIM-HV assembled bulk charge")?;
+        Ok(self)
+    }
 }
 
 /// Local physical drain-side electrostatics, before area or multiplicity.
@@ -71,6 +108,14 @@ pub struct PreparedHiSimHvOverlap {
     external_fraction: f64,
     mode: i32,
     extra_drain_charge: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ChannelSurface {
+    maximum_body: Jet,
+    source: Jet,
+    drain: Jet,
+    difference: Jet,
 }
 
 #[derive(Clone, Copy)]
@@ -278,13 +323,52 @@ impl PreparedHiSimHvOverlap {
         channel: &HiSimHvChannelElectrostaticPoint,
         temperature: &PreparedHiSimHvTemperature,
     ) -> Result<HiSimHvOverlapPoint, ModelError> {
+        self.evaluate_surface(
+            bias,
+            ChannelSurface {
+                maximum_body: channel.conditioned.maximum_body,
+                source: channel.charge.source_surface,
+                drain: channel.charge.drain_surface,
+                difference: channel.charge.surface_difference,
+            },
+            temperature,
+        )
+    }
+
+    /// Overlap charge using the native depletion-channel endpoint solution.
+    /// # Errors
+    /// Invalid local constitutive state or nonfinite charge.
+    pub fn evaluate_depletion(
+        self,
+        bias: HiSimHvOverlapBias,
+        channel: &HiSimHvDepletionChannelEvaluation,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvOverlapPoint, ModelError> {
+        self.evaluate_surface(
+            bias,
+            ChannelSurface {
+                maximum_body: channel.frontend.conditioned.maximum_body,
+                source: channel.source.surface.surface,
+                drain: channel.drain.surface.surface,
+                difference: channel.channel.surface_difference,
+            },
+            temperature,
+        )
+    }
+
+    fn evaluate_surface(
+        self,
+        bias: HiSimHvOverlapBias,
+        channel: ChannelSurface,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvOverlapPoint, ModelError> {
         let zero = Jet::constant(0.);
         let mut inner = Charges::default();
         let mut outer = Charges::default();
         let mut primes = [zero; 2];
         let mut physical_drain = HiSimHvDrainOverlap::default();
         if self.enabled || self.drift {
-            let material = LocalMaterial::new(temperature, channel.conditioned.maximum_body);
+            let material = LocalMaterial::new(temperature, channel.maximum_body);
             let intrinsic = voltages(bias.intrinsic.vgs, bias.intrinsic.vds, bias.intrinsic.vbs);
             let external = voltages(bias.external.vgs, bias.external.vds, bias.external.vbs);
             let sides = if bias.reversed {
@@ -293,9 +377,8 @@ impl PreparedHiSimHvOverlap {
                 [self.source, self.drain]
             };
             let orientation = if bias.reversed { -1. } else { 1. };
-            let qextra = orientation
-                * self.extra_drain_charge
-                * (intrinsic[1] - channel.charge.surface_difference);
+            let qextra =
+                orientation * self.extra_drain_charge * (intrinsic[1] - channel.difference);
             for (index, side) in sides.into_iter().enumerate() {
                 let drain = index == 1;
                 let physical_drain_side = drain != bias.reversed;
@@ -313,11 +396,7 @@ impl PreparedHiSimHvOverlap {
                         side,
                         intrinsic[0],
                         local,
-                        if drain {
-                            channel.charge.drain_surface
-                        } else {
-                            channel.charge.source_surface
-                        },
+                        if drain { channel.drain } else { channel.source },
                     );
                     inner.add_side(drain, -q, -q, zero);
                 } else if side.doping > 0. {

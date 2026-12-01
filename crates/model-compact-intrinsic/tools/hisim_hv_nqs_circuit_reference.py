@@ -15,11 +15,13 @@ FREQS=(1e8,1e9,1e10)
 def main():
     with tempfile.TemporaryDirectory(prefix='hisim-nqs-') as tmp, Path(sys.argv[1]).open('w') as f:
         f.write('# family polarity temp length width M NF config reverse excitation Vgs Vds Vbs frequency; NQS-QS source currents real/imag (D,S,B,G)\n')
-        for family,polarity,temp,config,excite in product((1,2),(1,-1),(27.,100.),range(len(CARDS)),('g','d','b')):
+        for family,polarity,temp,config,excite in product((2,) if "--depletion" in sys.argv[2:] else (1,2),(1,-1),(27.,100.),range(len(CARDS)),('g','d','b')):
             rows=list(product(((3e-6,10e-6,2.,1.),(4e-6,30e-6,3.,3.)),(False,True),(-2.,1.,3.,5.,8.),(0.1,5.),(0.,-.5)))
             model=f'{"nmos" if polarity==1 else "pmos"} level=73 version={"1.24" if family==1 else "2.20"} corsrd=0 coisti=0 coisub=0 coadov=0 coovlp=0 coovlps=0 coiigs=0 cogidl=0 xqy=0 xqy1=0 {CARDS[config]}'
             if family==2:
                 model+=' cordrift=0'
+            if '--depletion' in sys.argv[2:]:
+                model+=' codep=1'
             deck=['* wrapper title','* paired AC NQS',f'.model baseline {model} conqs=0',f'.model active {model} conqs=1',f'.temp {temp}']
             for i,((length,width,m,nf),reverse,vg,vd,vb) in enumerate(rows):
                 dv,gv,bv=(-vd,vg-vd,vb-vd) if reverse else (vd,vg,vb)

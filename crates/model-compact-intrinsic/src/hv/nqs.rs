@@ -1,7 +1,8 @@
 //! HiSIM-HV non-quasistatic channel charge relaxation, independent of solver history.
 use super::{
-    HiSimHvChannelRegion, HiSimHvIntrinsicScalar as Jet, HiSimHvNormalChannelPoint,
-    PreparedHiSimHvModel, instance::model_real, lookup_slot,
+    HiSimHvChannelRegion, HiSimHvChannelTerminalCharges, HiSimHvDepletionChannelEvaluation,
+    HiSimHvIntrinsicScalar as Jet, HiSimHvNormalChannelPoint, PreparedHiSimHvModel,
+    instance::model_real, lookup_slot,
 };
 use crate::{ModelError, ModelVariant, ParameterValue, differential::Differential};
 
@@ -105,12 +106,51 @@ impl Nqs {
         } else {
             Jet::constant(self.inversion_limit)
         };
+        self.targets(
+            electro.terminal_charges,
+            charge.drain_fraction,
+            delay,
+            electro.oxide.capacitance,
+        )
+    }
+
+    pub(super) fn equilibrium_depletion(
+        self,
+        state: &HiSimHvDepletionChannelEvaluation,
+        length: f64,
+    ) -> Result<Option<HiSimHvNqsEquilibrium>, ModelError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        // CODEP leaves VgVt and all its derivatives zero. The native
+        // inversion-active branch still includes its denominator floor.
+        let delay = if state.has_inversion() {
+            let transport = self.transport_factor * length * length;
+            self.inversion_limit * transport / (transport + self.denominator_floor)
+        } else {
+            self.inversion_limit
+        };
+        self.targets(
+            state.terminal_charges,
+            Jet::constant(0.5),
+            Jet::constant(delay),
+            state.frontend.oxide.capacitance,
+        )
+    }
+
+    fn targets(
+        self,
+        charges: HiSimHvChannelTerminalCharges,
+        fraction: Jet,
+        delay: Jet,
+        oxide: Jet,
+    ) -> Result<Option<HiSimHvNqsEquilibrium>, ModelError> {
         Ok(Some(HiSimHvNqsEquilibrium {
-            inversion_charge_c: electro.terminal_charges.drain + electro.terminal_charges.source,
-            bulk_charge_c: electro.terminal_charges.bulk,
-            drain_fraction: charge.drain_fraction,
+            inversion_charge_c: charges.drain + charges.source,
+            bulk_charge_c: charges.bulk,
+            drain_fraction: fraction,
             inversion_delay_s: positive_delay(delay)?,
-            bulk_delay_s: positive_delay(self.bulk_factor * electro.oxide.capacitance)?,
+            bulk_delay_s: positive_delay(self.bulk_factor * oxide)?,
         }))
     }
 }

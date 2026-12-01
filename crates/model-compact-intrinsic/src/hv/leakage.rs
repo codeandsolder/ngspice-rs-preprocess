@@ -106,7 +106,7 @@ impl Leakage {
             inversion_density: channel.channel.channel_density,
             poisson_coefficient: front.material.poisson_coefficient,
             zero_field_oxide_capacitance: channel.classical_oxide_capacitance,
-            has_inversion: -channel.source.accumulation_charge.value >= 1e-25,
+            has_inversion: channel.has_inversion(),
         };
         self.evaluate_state(bias, &state, temperature)
     }

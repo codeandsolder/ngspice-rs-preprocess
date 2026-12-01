@@ -76,7 +76,8 @@ pub use channel_modulation::{
 };
 pub use depletion_channel::{
     HiSimHvDepletionChannelEvaluation, HiSimHvDepletionChannelWithAccessPoint,
-    PreparedHiSimHvDepletionChannel, prepare_hisim_hv_depletion_channel,
+    HiSimHvDepletionChannelWithParasiticsPoint, PreparedHiSimHvDepletionChannel,
+    prepare_hisim_hv_depletion_channel,
 };
 pub use depletion_drain::{
     HiSimHvDepletionDrainInputs, HiSimHvDepletionDrainPoint, evaluate_hisim_hv_depletion_drain,

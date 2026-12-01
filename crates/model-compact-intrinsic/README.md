@@ -1195,8 +1195,15 @@ CODEP=1 now shares these five leakage branches with its actual solved depletion
 state; 1,920 additional native operating points and independent four-coordinate
 Jacobian comparisons pass without changing the existing tolerances. The
 overlap, fringing, NQS, channel noise and HV2 CORDRIFT evaluators are
-qualified separately above. HV2 depletion-mode transport, full device topology and electrothermal
-assembly remain work.
+qualified separately above. The HV2 CODEP=1 evaluator now composes the same conservative overlap, lateral
+and fringing charge network using its actual finite-layer endpoint solution.
+The non-quasistatic targets use the native equal drain/source partition and
+zero inversion voltage, with solver-owned relaxation coordinates. Native
+paired measurements cover 1,680 lateral-charge points, 3,360 forward and
+1,920 reversed overlap points, and 5,760 NQS AC responses; all pass the
+ordinary existing criteria. Independent electrical, thermal and charge-state
+derivatives also pass. Full device topology and electrothermal assembly
+remain work.
 
 ## Reference test coverage
 

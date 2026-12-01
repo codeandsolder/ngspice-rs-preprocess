@@ -30,6 +30,10 @@ pub struct PreparedHiSimHvDepletionChannel {
     access: PreparedHiSimHvAccessCorrection,
     noise: super::noise::Noise,
     leakage: super::leakage::Leakage,
+    lateral: super::PreparedHiSimHvLateralFieldCharge,
+    overlap: super::PreparedHiSimHvOverlap,
+    fringing: super::PreparedHiSimHvFringing,
+    nqs: super::nqs::Nqs,
     layer_thickness_m: f64,
     drift_gate_offset: f64,
     drift_scale: f64,
@@ -53,11 +57,44 @@ pub struct HiSimHvDepletionChannelEvaluation {
     pub drain_current_a: Jet,
 }
 
+impl HiSimHvDepletionChannelEvaluation {
+    /// Actual accumulation sheet density, distinct from the smoothed transport carrier.
+    pub fn source_inversion_density(&self) -> Jet {
+        -self.source.accumulation_charge
+    }
+
+    /// The native CODEP inversion-population cutoff.
+    pub fn has_inversion(&self) -> bool {
+        self.source_inversion_density().value >= 1e-25
+    }
+}
+
 /// Intrinsic state together with the independent-coordinate access correction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSimHvDepletionChannelWithAccessPoint {
     pub intrinsic: HiSimHvDepletionChannelEvaluation,
     pub access: HiSimHvAccessCorrectionPoint,
+}
+
+/// Coupled depletion channel and its leakage, overlap, lateral, fringing and NQS targets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiSimHvDepletionChannelWithParasiticsPoint {
+    pub channel: HiSimHvDepletionChannelWithAccessPoint,
+    pub leakage: super::HiSimHvLeakagePoint,
+    pub lateral_gate_charge_c: Jet,
+    pub parasitic_charges: super::HiSimHvChargeNetwork,
+    pub physical_drain_overlap: super::HiSimHvDrainOverlap,
+    pub nqs: Option<super::HiSimHvNqsEquilibrium>,
+}
+
+impl HiSimHvDepletionChannelWithParasiticsPoint {
+    /// Combine the equilibrium channel and parasitic charges for QS stamping.
+    /// # Errors
+    /// Nonfinite combined terminal charge or Jacobian.
+    pub fn quasistatic_charge_network(&self) -> Result<super::HiSimHvChargeNetwork, ModelError> {
+        self.parasitic_charges
+            .add_channel(self.channel.intrinsic.terminal_charges)
+    }
 }
 
 fn prepare_mobility(
@@ -127,6 +164,10 @@ pub fn prepare_hisim_hv_depletion_channel(
         access: prepare_hisim_hv_access_correction(model, instance)?,
         noise: super::noise::Noise::prepare(model, instance)?,
         leakage: super::leakage::Leakage::prepare(model, instance)?,
+        lateral: super::prepare_hisim_hv_lateral_field_charge(model, instance)?,
+        overlap: super::prepare_hisim_hv_overlap(model, instance)?,
+        fringing: super::prepare_hisim_hv_fringing(model, instance)?,
+        nqs: super::nqs::Nqs::prepare(model)?,
         layer_thickness_m: model_real(model, "tndep")?,
         drift_gate_offset: model_real(model, "depvdsef1")?,
         drift_scale: model_real(model, "depvdsef2")?,
@@ -339,5 +380,50 @@ impl PreparedHiSimHvDepletionChannel {
         let channel = self.evaluate(bias, transport)?;
         self.leakage
             .evaluate_depletion(bias, &channel, &transport.temperature)
+    }
+
+    /// Evaluate the coupled depletion channel and its physical parasitic charge network.
+    /// # Errors
+    /// Invalid trial state or mismatched prepared context.
+    pub fn evaluate_with_parasitics(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        external: HiSimHvExternalBias,
+        reversed: bool,
+        transport: &PreparedHiSimHvTransport,
+    ) -> Result<HiSimHvDepletionChannelWithParasiticsPoint, ModelError> {
+        let channel = self.evaluate_with_access(bias, external, transport)?;
+        let intrinsic = &channel.intrinsic;
+        let temperature = &transport.temperature;
+        let leakage = self
+            .leakage
+            .evaluate_depletion(bias, intrinsic, temperature)?;
+        let lateral_gate_charge_c =
+            self.lateral
+                .evaluate_depletion_charge(bias, intrinsic, temperature)?;
+        let overlap = self.overlap.evaluate_depletion(
+            super::HiSimHvOverlapBias {
+                intrinsic: bias,
+                external,
+                reversed,
+            },
+            intrinsic,
+            temperature,
+        )?;
+        let parasitic_charges = overlap.charges.add_lateral_and_fringing(
+            lateral_gate_charge_c,
+            self.fringing.effective_capacitance_f,
+            external,
+        )?;
+        Ok(HiSimHvDepletionChannelWithParasiticsPoint {
+            channel,
+            leakage,
+            lateral_gate_charge_c,
+            parasitic_charges,
+            physical_drain_overlap: overlap.physical_drain,
+            nqs: self
+                .nqs
+                .equilibrium_depletion(intrinsic, self.mobility.length_m)?,
+        })
     }
 }

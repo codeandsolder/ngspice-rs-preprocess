@@ -2,13 +2,17 @@
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvChannelElectrostaticPoint, HiSimHvChannelRegion, HiSimHvExternalBias,
     HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar, ModelError, ModelVariant, ParameterScope,
-    ParameterValue, PreparedHiSimHvInstance, PreparedHiSimHvModel, prepare_hisim_hv_instance,
+    ParameterValue, PreparedHiSimHvInstance, PreparedHiSimHvModel,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_instance,
     prepare_hisim_hv_lateral_field_charge, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
     prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
+fn prepare(
+    row: &[f64],
+    depletion: bool,
+) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = match row[0] {
         1. => ModelVariant::HiSimHv1,
         2. => ModelVariant::HiSimHv2,
@@ -28,6 +32,9 @@ fn prepare(row: &[f64]) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance
     }
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
     }
     let parameters: &[(&str, f64)] = match row[7] {
         0. => &[("xqy", 1e-7), ("xqy1", 0.)],
@@ -111,14 +118,10 @@ fn native_endpoint_roundoff(
         * f64::EPSILON
         * (c.source_surface.value.abs() + c.drain_surface.value.abs()))
 }
-#[test]
-fn paired_native_lateral_charge() -> TestResult {
+fn native_lateral_charge(fixture: &str, depletion: bool, expected_count: usize) -> TestResult {
     let mut count = 0;
 
-    for (index, line) in include_str!("fixtures/hisim-hv-lateral-circuit-ngspice47.txt")
-        .lines()
-        .enumerate()
-    {
+    for (index, line) in fixture.lines().enumerate() {
         if line.starts_with('#') {
             continue;
         }
@@ -128,8 +131,7 @@ fn paired_native_lateral_charge() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native lateral fixture width")?;
-        let (model, instance) = prepare(&row)?;
-        let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+        let (model, instance) = prepare(&row, depletion)?;
         let lateral = prepare_hisim_hv_lateral_field_charge(&model, &instance)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let bias = HiSimHvIntrinsicBias {
@@ -142,16 +144,32 @@ fn paired_native_lateral_charge() -> TestResult {
             vds: bias.vds,
             vbs: bias.vbs,
         };
-        let state = channel.evaluate_with_parasitics(bias, external, 0., false, &temp)?;
-        let electrostatics = &state.channel.intrinsic.electrostatics;
-        let q = lateral.evaluate_channel_charge(bias, electrostatics, &temp.temperature)?;
-        assert_eq!(state.lateral_gate_charge_c, q);
-        let roundoff = native_endpoint_roundoff(
-            &row,
-            &instance,
-            electrostatics,
-            temp.temperature.inverse_thermal_voltage,
-        )?;
+        let (q, roundoff) = if depletion {
+            let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+            let state = channel.evaluate_with_parasitics(bias, external, false, &temp)?;
+            let q = lateral.evaluate_depletion_charge(
+                bias,
+                &state.channel.intrinsic,
+                &temp.temperature,
+            )?;
+            assert_eq!(state.lateral_gate_charge_c, q);
+            (q, 0.)
+        } else {
+            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let state = channel.evaluate_with_parasitics(bias, external, 0., false, &temp)?;
+            let electrostatics = &state.channel.intrinsic.electrostatics;
+            let q = lateral.evaluate_channel_charge(bias, electrostatics, &temp.temperature)?;
+            assert_eq!(state.lateral_gate_charge_c, q);
+            (
+                q,
+                native_endpoint_roundoff(
+                    &row,
+                    &instance,
+                    electrostatics,
+                    temp.temperature.inverse_thermal_voltage,
+                )?,
+            )
+        };
         close(
             q.value,
             row[11],
@@ -169,15 +187,33 @@ fn paired_native_lateral_charge() -> TestResult {
         close(0., row[13], 0., 2e-27, (index, &row[..11]));
         count += 1;
     }
-    assert_eq!(count, 3360);
+    assert_eq!(count, expected_count);
     Ok(())
 }
 #[test]
+fn paired_native_lateral_charge() -> TestResult {
+    native_lateral_charge(
+        include_str!("fixtures/hisim-hv-lateral-circuit-ngspice47.txt"),
+        false,
+        3360,
+    )
+}
+
+#[test]
+fn paired_native_depletion_lateral_charge() -> TestResult {
+    native_lateral_charge(
+        include_str!("fixtures/hisim-hv-depletion-lateral-ngspice47.txt"),
+        true,
+        1680,
+    )
+}
+
+#[test]
 fn local_lateral_charge_derivatives() -> TestResult {
-    for family in [1., 2.] {
+    for (family, depletion) in [(1., false), (2., false), (2., true)] {
         for config in [0., 1., 2.] {
-            let (model, instance) = prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config])?;
-            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let (model, instance) =
+                prepare(&[family, 1., 27., 4e-6, 30e-6, 3., 3., config], depletion)?;
             let lateral = prepare_hisim_hv_lateral_field_charge(&model, &instance)?;
             let evaluate = |x: [f64; 4]| -> Result<HiSimHvIntrinsicScalar, ModelError> {
                 let temp = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
@@ -186,8 +222,15 @@ fn local_lateral_charge_derivatives() -> TestResult {
                     vds: x[1],
                     vbs: x[2],
                 };
-                let state = channel.evaluate(bias, &temp)?;
-                lateral.evaluate_channel_charge(bias, &state.electrostatics, &temp.temperature)
+                if depletion {
+                    let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+                    let state = channel.evaluate(bias, &temp)?;
+                    lateral.evaluate_depletion_charge(bias, &state, &temp.temperature)
+                } else {
+                    let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+                    let state = channel.evaluate(bias, &temp)?;
+                    lateral.evaluate_channel_charge(bias, &state.electrostatics, &temp.temperature)
+                }
             };
             for gate in [-2., 0., 2., 3., 5., 8.] {
                 for drain in [0.01, 0.2, 2., 10.] {
