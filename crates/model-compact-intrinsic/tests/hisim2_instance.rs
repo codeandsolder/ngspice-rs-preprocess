@@ -873,3 +873,95 @@ fn post_gate_derivatives_follow_their_laws() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_threshold_corrections() -> TestResult {
+    use model_compact_intrinsic::HiSim2ThresholdInput;
+    for (fixture, rows) in [
+        (include_str!("fixtures/hisim2/threshold_default.txt"), 13),
+        (include_str!("fixtures/hisim2/threshold_direct.txt"), 13),
+        (
+            include_str!("fixtures/hisim2/threshold_direct_quantum.txt"),
+            13,
+        ),
+        (include_str!("fixtures/hisim2/threshold_reciprocal.txt"), 43),
+        (
+            include_str!("fixtures/hisim2/threshold_reciprocal_quantum.txt"),
+            44,
+        ),
+        (include_str!("fixtures/hisim2/threshold_depletion.txt"), 13),
+        (include_str!("fixtures/hisim2/threshold_binned.txt"), 13),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let threshold = instance.threshold();
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(values.len(), 19);
+            let quantum = values[3] != 0.;
+            assert_eq!(threshold.reciprocal(), values[4] != 0.);
+            let coordinates = [values[5], values[6], values[7], values[8], values[9]];
+            let input = |x: [f64; 5]| HiSim2ThresholdInput {
+                shifted_body_v: x[0],
+                shifted_drain_v: x[1],
+                inverse_oxide_capacitance: x[2],
+                minimum_surface_v: x[3],
+                reciprocal_surface_v: x[4],
+            };
+            let fields = |point: model_compact_intrinsic::HiSim2ThresholdPoint| {
+                [
+                    point.short_channel,
+                    point.pocket,
+                    point.narrow_width,
+                    point.reduction,
+                    point.threshold,
+                ]
+            };
+            let result = threshold.evaluate(input(coordinates), quantum)?;
+            let actual = fields(result);
+            for (i, (field, expected)) in actual.iter().zip(&values[10..15]).enumerate() {
+                let tolerance = 3e-12 * expected.abs().max(field.value.abs()).max(1.);
+                assert!(
+                    (field.value - expected).abs() <= tolerance,
+                    "threshold field {i} at {line}: {:.17e} != {expected:.17e}",
+                    field.value
+                );
+            }
+            if threshold.reciprocal() {
+                assert!(
+                    (result.reduction.partials[4] - values[18]).abs()
+                        <= 3e-12 * values[18].abs().max(1.),
+                    "reciprocal derivative at {line}: {:.17e} != {:.17e}",
+                    result.reduction.partials[4],
+                    values[18]
+                );
+            }
+            // Native bias Jacobians omit certain cross terms. Check the
+            // complete independent-coordinate derivatives of the value law.
+            for i in 0..5 {
+                let step = 1e-6 * coordinates[i].abs().max(0.01);
+                let mut plus = coordinates;
+                let mut minus = coordinates;
+                plus[i] += step;
+                minus[i] -= step;
+                let hi = fields(threshold.evaluate(input(plus), quantum)?);
+                let lo = fields(threshold.evaluate(input(minus), quantum)?);
+                for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                    let numerical = (hi.value - lo.value) / (2. * step);
+                    let tolerance = 5e-7 * field.partials[i].abs().max(1.);
+                    assert!(
+                        (numerical - field.partials[i]).abs() <= tolerance,
+                        "threshold field {j}, coordinate {i} at {line}: {numerical:.17e} != {:.17e}",
+                        field.partials[i]
+                    );
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, rows);
+    }
+    Ok(())
+}

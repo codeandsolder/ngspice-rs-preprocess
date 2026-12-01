@@ -104,3 +104,15 @@ native poly/drain smoothing subtracts voltage-scale quantities even when the
 result tends to zero; its comparison includes an explicit floating-point
 roundoff allowance scaled to those input voltages, in addition to relative
 error. Independent finite-difference tests check the returned Jacobians.
+
+### Threshold corrections
+
+Immediately after both `Vth = Pb2 + Vfb + T2 * Cox0_inv - dVth ;`
+statements in an observation-only native evaluator copy, record flg_qme,
+corecip, Vbsz, Vdsz, Cox_inv, Ps0_min, PS0Z_SCE, dVthSC, dVthLP, dVthW,
+dVth, Vth, dVth_dVb, dVth_dVd, dVth_dVg and dVth_dPS0Z. The rows prefix
+these with external normalized VBS, VDS, VGS. The test compares the five
+component/total/threshold values and the reciprocal partial, and independently
+finite-differences every coordinate of the constitutive value laws. The
+native bias derivatives are retained as observations, not imposed where
+the handwritten evaluator omits a chain-rule term.

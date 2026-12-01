@@ -12,6 +12,7 @@ use super::{
     post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
     temperature::{HiSim2Temperature, prepare_temperature},
+    threshold::{HiSim2Threshold, prepare_threshold},
 };
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
 
@@ -69,6 +70,7 @@ pub struct PreparedHiSim2Instance {
     poisson: Option<HiSim2ChannelPoisson>,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
+    threshold: HiSim2Threshold,
     initial_conditions: [Option<f64>; 3],
 }
 
@@ -155,6 +157,12 @@ impl PreparedHiSim2Instance {
     #[must_use = "the drain-end Poisson equation uses the effective drain bias"]
     pub const fn effective_drain(&self) -> Option<HiSim2EffectiveDrain> {
         self.drain
+    }
+
+    /// Frozen short-channel, pocket and narrow-width threshold laws.
+    #[must_use = "these corrections determine the effective gate bias"]
+    pub const fn threshold(&self) -> HiSim2Threshold {
+        self.threshold
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -525,6 +533,7 @@ pub fn prepare_hisim2_instance(
         None
     };
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
+    let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -539,6 +548,7 @@ pub fn prepare_hisim2_instance(
         poisson,
         poly,
         drain,
+        threshold,
         initial_conditions,
     })
 }

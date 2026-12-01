@@ -25,11 +25,15 @@ pub use post_gate::{
 };
 mod rules;
 mod temperature;
+mod threshold;
 mod transport;
 pub use instance::{
     HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
 };
 pub use temperature::{HiSim2JunctionTemperature, HiSim2Temperature};
+pub use threshold::{
+    HiSim2Threshold, HiSim2ThresholdDifferential, HiSim2ThresholdInput, HiSim2ThresholdPoint,
+};
 pub use transport::HiSim2TransportPreparation;
 
 use crate::{
