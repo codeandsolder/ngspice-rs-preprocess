@@ -214,7 +214,7 @@ pub enum ControlConnection {
 }
 
 /// A short-transition switch declaration, including zero delay, and all its lexical model layers.
-/// No pending event cancellation policy is assumed from the source spelling.
+/// Transport timing is independently measured; native delivery is qualified separately.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ThresholdSwitchDeclaration {
     /// Original source device identifier.
@@ -230,7 +230,7 @@ pub struct ThresholdSwitchDeclaration {
 }
 
 /// Resolved physical parameters for the instantaneous transition law.
-/// The native event kernel owns accepted state, deadlines and cancellation.
+/// The native event kernel owns accepted state, queued transitions and delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct BoundThreshold {
     /// On resistance in ohms.
@@ -245,29 +245,29 @@ pub struct BoundThreshold {
     pub delay: f64,
 }
 
-/// State-specific thresholds in the original differential-control units.
-/// The comparison operators are part of the source contract.
+/// Algebraic threshold levels in the original differential-control units.
+/// Analysis-specific comparison and event history belong to the native law.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct ThresholdBoundaries {
-    /// An off switch requests turn-on when the control reaches this value.
-    pub turn_on_at_or_above: f64,
-    /// An on switch requests turn-off only below this value.
-    pub turn_off_below: f64,
+    /// Threshold plus signed hysteresis.
+    pub plus: f64,
+    /// Threshold minus signed hysteresis.
+    pub minus: f64,
 }
 
 impl BoundThreshold {
-    /// Compute the two documented transition boundaries without changing
+    /// Compute the two algebraic threshold levels without changing
     /// the order of the source addition/subtraction or clamping hysteresis.
     ///
     /// # Errors
     /// Nonfinite or overflowing threshold coordinates.
     pub fn boundaries(self) -> Result<ThresholdBoundaries> {
         let boundaries = ThresholdBoundaries {
-            turn_on_at_or_above: self.threshold + self.hysteresis,
-            turn_off_below: self.threshold - self.hysteresis,
+            plus: self.threshold + self.hysteresis,
+            minus: self.threshold - self.hysteresis,
         };
         ensure!(
-            boundaries.turn_on_at_or_above.is_finite() && boundaries.turn_off_below.is_finite(),
+            boundaries.plus.is_finite() && boundaries.minus.is_finite(),
             "nonfinite PSpice transition boundary"
         );
         Ok(boundaries)
@@ -289,9 +289,9 @@ impl ThresholdSwitchDeclaration {
 
     /// Resolve effective parameters in the scopes of their declarations.
     ///
-    /// The 16.6 reference specifies inclusive turn-on at threshold plus
-    /// hysteresis and strict turn-off below threshold minus hysteresis.
-    /// This API does not decide when a scheduled transition is cancelled.
+    /// Preserve signed hysteresis and delay independently of analysis policy.
+    /// The 17.2 reference witnesses distinguish DC from transient threshold
+    /// behavior and establish transport delivery; binding does not simulate it.
     ///
     /// # Errors
     /// Missing model, invalid/nonfinite parameters or exhausted budget.

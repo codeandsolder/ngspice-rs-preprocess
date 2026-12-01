@@ -1360,3 +1360,100 @@ R1 out 0 1k
     ngspice_rs_preprocess::bundle::validate(&bundle)?;
     Ok(())
 }
+
+#[test]
+fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::{LinkLimits, RootKind, SourceDialect, SourceLinker},
+        model_card::parse_spice_constant,
+        pspice::{digital_source::capture_linked, switch_source::ControlConnection},
+    };
+    use model_preprocess_command::{SourceSession, WorkBudget};
+
+    #[derive(serde::Deserialize)]
+    struct Model {
+        control: String,
+        threshold: f64,
+        hysteresis: f64,
+        delay: f64,
+        ron: f64,
+        roff: f64,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Witness {
+        name: String,
+        deck: String,
+        model: Model,
+        rejected: Option<String>,
+    }
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("witness.cir");
+    let records = include_str!(
+        "../../model-normalize-ngspice/tests/fixtures/pspice-digital/threshold-switch-witness.jsonl"
+    );
+    for line in records.lines() {
+        let witness: Witness = serde_json::from_str(line)?;
+        fs::write(&path, &witness.deck)?;
+        let mut session = SourceSession::default();
+        let admitted = session.load(&path)?;
+        let linked = SourceLinker {
+            dialect: SourceDialect::Pspice,
+            ..SourceLinker::default()
+        }
+        .link_admitted(
+            &admitted,
+            RootKind::Deck,
+            LinkLimits::default(),
+            &mut session,
+        )?;
+        let budget = WorkBudget::default();
+        let captured = capture_linked(&linked, RootKind::Deck, &budget)?;
+        let [switch] = captured.threshold_switches.as_slice() else {
+            anyhow::bail!("{}: expected one threshold switch", witness.name);
+        };
+        let model = witness.model;
+        match &switch.control {
+            ControlConnection::Voltage { positive, negative } => {
+                assert_eq!(model.control, "voltage");
+                assert_eq!(positive, "3");
+                assert_eq!(negative, "0");
+            }
+            ControlConnection::Current { branch } => {
+                assert_eq!(model.control, "current");
+                assert!(branch.eq_ignore_ascii_case("vsense"));
+            }
+        }
+        assert_eq!(switch.terminals, ["1", "2"]);
+        assert_eq!(switch.requires_delayed_kernel(), model.delay != 0.);
+        let bound = switch.bind(
+            |_, field| parse_spice_constant(field.expression.as_deref().context("missing field")?),
+            &budget,
+        );
+        if let Some(reason) = witness.rejected {
+            assert_eq!(reason, "negative TD");
+            let error = bound.expect_err("negative TD is not a valid delay");
+            assert!(error.to_string().contains("negative PSpice switch delay"));
+            continue;
+        }
+        let bound = bound.with_context(|| witness.name.clone())?;
+        let levels = bound.boundaries()?;
+        for (actual, expected) in [
+            (bound.threshold, model.threshold),
+            (bound.hysteresis, model.hysteresis),
+            (bound.delay, model.delay),
+            (bound.ron, model.ron),
+            (bound.roff, model.roff),
+            (levels.plus, model.threshold + model.hysteresis),
+            (levels.minus, model.threshold - model.hysteresis),
+        ] {
+            assert!(
+                (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
+                "{}: {actual} != {expected}",
+                witness.name
+            );
+        }
+    }
+    Ok(())
+}
