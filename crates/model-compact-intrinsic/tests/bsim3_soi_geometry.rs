@@ -59,12 +59,12 @@ fn dimensions(prepared: &Bsim3SoiOccurrenceGeometry) -> BTreeMap<&'static str, f
     ]);
     if let Some(pd) = g.pd {
         out.extend([
-            ("diode_d", pd.diode_width_m[0]),
-            ("diode_s", pd.diode_width_m[1]),
-            ("diode_cv_d", pd.diode_cv_width_m[0]),
-            ("diode_cv_s", pd.diode_cv_width_m[1]),
-            ("body_cv_l", pd.body_cv_length_m),
-            ("backgate_cv_l", pd.backgate_cv_length_m),
+            ("diode_d", pd.diode_width[0]),
+            ("diode_s", pd.diode_width[1]),
+            ("diode_cv_d", pd.diode_cv_width[0]),
+            ("diode_cv_s", pd.diode_cv_width[1]),
+            ("body_cv_l", pd.body_cv_length),
+            ("backgate_cv_l", pd.backgate_cv_length),
         ]);
     }
     out

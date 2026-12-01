@@ -17,17 +17,17 @@ pub struct Bsim3SoiDimensions {
     pub width_m: f64,
 }
 
-/// Extra partially depleted layout-dependent capacitance dimensions.
+/// Extra partially depleted layout-dependent capacitance dimensions, in metres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim3SoiPdDimensions {
     /// Drain and source diode widths for the current model, respectively.
-    pub diode_width_m: [f64; 2],
+    pub diode_width: [f64; 2],
     /// Drain and source diode widths for the charge model, respectively.
-    pub diode_cv_width_m: [f64; 2],
+    pub diode_cv_width: [f64; 2],
     /// Body-charge effective channel length.
-    pub body_cv_length_m: f64,
+    pub body_cv_length: f64,
     /// Backgate-charge effective channel length.
-    pub backgate_cv_length_m: f64,
+    pub backgate_cv_length: f64,
 }
 
 /// Geometry prior to the native model-check and temperature passes.
@@ -112,7 +112,7 @@ fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
     }
 }
 
-fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
+const fn finite(value: f64, name: &'static str) -> Result<f64, ModelError> {
     if value.is_finite() {
         Ok(value)
     } else {
@@ -281,10 +281,10 @@ fn pd_geometry(
         dc,
         cv,
         Bsim3SoiPdDimensions {
-            diode_width_m: diode_width(dc.width_m)?,
-            diode_cv_width_m: diode_width(cv.width_m)?,
-            body_cv_length_m: body,
-            backgate_cv_length_m: backgate,
+            diode_width: diode_width(dc.width_m)?,
+            diode_cv_width: diode_width(cv.width_m)?,
+            body_cv_length: body,
+            backgate_cv_length: backgate,
         },
     ))
 }
