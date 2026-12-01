@@ -64,14 +64,18 @@ impl Bsim4InstanceDefaults<'_> {
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_saturation(&self, temperature_k: f64) -> Result<PreparedBsim4Saturation> {
         let native = self.prepare_native_channel(temperature_k)?;
-        Ok(PreparedBsim4Saturation {
-            transport: PreparedBsim4ChannelTransport::new(self.model(), &native)?,
-            saturation: Saturation::new(self.model(), &native)?,
-        })
+        PreparedBsim4Saturation::new(self.model(), &native)
     }
 }
 
 impl PreparedBsim4Saturation {
+    pub(crate) fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
+        Ok(Self {
+            transport: PreparedBsim4ChannelTransport::new(model, native)?,
+            saturation: Saturation::new(model, native)?,
+        })
+    }
+
     /// Evaluate the exact saturation law using the common physical germ.
     ///
     /// # Errors

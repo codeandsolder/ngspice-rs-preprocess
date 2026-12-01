@@ -230,3 +230,31 @@ Independent C witnesses cover 42 cases and 336 comparisons, including
 reference geometry/temperature, pocket shifts, centroid coefficients,
 both polarities and compatibility. Separate AB/BA tests qualify model
 traversal order.
+
+## Intrinsic current law
+
+The prepared model group shares its native physical oxide. Each immutable
+occurrence composes the saturation stage with the original centroid,
+effective oxide capacitance, beta, linear channel conductance, pocket
+factor, PVAG, CLM, DIBL, DITS and SCBE laws. Impact ionization uses the
+current before SCBE and source velocity limiting; the final drain current
+includes both. The 4.5.0 centroid constants and SCBE selector differ from
+the later material-dependent centroid and nonnegative PSCBE1 condition.
+The normalized, mode-selected currents include finger multiplicity, but
+not instance multiplicity or terminal polarity remapping. The noise
+conductance is the per-finger native IDS intermediate floored at 1 nS.
+
+Forty independently compiled C cases cover 440 bias points and 27,520
+value and derivative comparisons across sixteen outputs. All scalar
+reference rows retain the original native double arithmetic. To avoid
+cancellation in the derivative witness, perturbed samples use log1p
+with a constant correction anchored at the original rounded inversion
+logarithm at each center. Five centered four-point stencils use
+increments from 100 uV to 10 mV. Selection uses convergence of adjacent
+estimates and Richardson correction when fourth-order truncation
+dominates; it never consults the Rust results. The derivative of the
+native noise floor selects the unclamped conductance slope or zero at
+the center rather than differencing across the floor. The same
+mode-boundary exclusion as in prior stages applies to central drain
+derivatives at zero drain bias. No numerical comparison tolerances were
+relaxed.
