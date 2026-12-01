@@ -193,3 +193,23 @@ Scalar and Taylor values are compared independently. The older reference
 analytical Newton partials are not presumed to be derivatives of the
 actual equations. The width, bulk, resistance and mobility continuation
 branches are covered with model parameters selected to activate them.
+
+## Saturation and velocity overshoot
+
+The immutable saturation stage computes the A1/A2 lambda law, saturation
+voltage, effective and excess drain voltage, velocity overshoot, and
+saturation Early voltage. It preserves A2 checks under PARAMCHK and
+activates velocity overshoot only when the model explicitly supplies a
+positive LAMBDA, using the binned coefficient. The field-length product
+and electric field remain distinct in 4.5.0; 4.6.4 and 4.7.0 update both
+after overshoot. The quadratic root is rationalized to retain accuracy
+in its linear limit, and the equivalent effective drain expression
+preserves the zero-drain germ without cancellation. DELTA=0 uses the
+exact minimum with its physical guard surface.
+
+Independent C witnesses cover 76 model/geometry/temperature cases and
+836 bias points, 26,144 comparisons of eight outputs and their four-point
+numerical slopes. Central drain differentiation across the mode boundary
+is excluded; the separate zero-drain Taylor test verifies the one-sided
+slope. A near-degenerate quadratic witness also checks the residual
+without relying on the unstable subtractive form of the native code.

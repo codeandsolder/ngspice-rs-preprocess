@@ -48,6 +48,7 @@ mod bsim4_material;
 mod bsim4_model;
 mod bsim4_native_channel;
 mod bsim4_occurrence;
+mod bsim4_saturation;
 mod bsim4_size;
 mod bsim4_transport;
 mod catalog;
@@ -74,6 +75,7 @@ pub use bsim4_occurrence::{
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
 };
+pub use bsim4_saturation::{Bsim4SaturationPoint, PreparedBsim4Saturation};
 pub use bsim4_size::{
     Bsim4AxisCorrections, Bsim4BinCoordinates, Bsim4BinUnit, Bsim4EffectiveSize,
     Bsim4SizeCoefficient, Bsim4SizeModel, Bsim4SizeTerms,

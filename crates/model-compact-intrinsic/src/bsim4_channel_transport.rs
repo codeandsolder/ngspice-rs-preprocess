@@ -109,7 +109,7 @@ impl Bsim4InstanceDefaults<'_> {
 }
 
 impl PreparedBsim4ChannelTransport {
-    fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
+    pub(crate) fn new(model: &Bsim4ModelDefaults, native: &Bsim4NativeChannel) -> Result<Self> {
         let bias = PreparedBsim4Bias::new(model, native)?;
         let size = &native.size;
         let binned = &size.transport.binned;
