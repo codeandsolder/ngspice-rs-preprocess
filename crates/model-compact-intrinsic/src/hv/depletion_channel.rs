@@ -59,12 +59,12 @@ pub struct HiSimHvDepletionChannelEvaluation {
 
 impl HiSimHvDepletionChannelEvaluation {
     /// Actual accumulation sheet density, distinct from the smoothed transport carrier.
-    pub fn source_inversion_density(&self) -> Jet {
+    pub(super) fn source_inversion_density(&self) -> Jet {
         -self.source.accumulation_charge
     }
 
     /// The native CODEP inversion-population cutoff.
-    pub fn has_inversion(&self) -> bool {
+    pub(super) fn has_inversion(&self) -> bool {
         self.source_inversion_density().value >= 1e-25
     }
 }
