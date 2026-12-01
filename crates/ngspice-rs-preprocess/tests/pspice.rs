@@ -1010,3 +1010,58 @@ fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
     assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
     Ok(())
 }
+
+#[test]
+fn bsim3_standalone_projection_retains_source_and_selected_revision() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bsim.lib");
+    fs::write(&path, b".model base NMOS(LEVEL=7 VERSION=3.24 VTH0=.6)\n.model derived AKO:base NMOS(VERSION=3.2.4 VTH0=.8)\n.model p PMOS(LEVEL=7 VERSION=3.2.4 VTH0=-.6)\n.model defaulted NMOS(LEVEL=7)\n")?;
+    let bundle = prepare_source(&path, InputFormat::PspiceLibrary)?;
+    let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
+    let mixed = dir.path().join("mixed.cir");
+    fs::write(
+        &path,
+        format!(
+            "*#PSPICE\n.subckt BSIM d g s\n{}M1 d g s s base L=1u W=5u\nM2 d g s s derived L=1u W=5u\nM3 s g d d p L=1u W=5u\nM4 d g s s defaulted L=1u W=5u\n.ends BSIM\n",
+            fs::read_to_string(&path)?
+        ),
+    )?;
+    fs::write(
+        &mixed,
+        b"Mixed source BSIM3\n.inc bsim.lib\nVd d 0 1\nVg g 0 1\nX1 d g 0 BSIM\n.op\n.end\n",
+    )?;
+    let mixed = prepare_source(&mixed, InputFormat::HspiceDeck)?;
+    for selection in &mixed.model_selections {
+        assert_eq!(selection.effective_version.as_deref(), Some("3.2.4"));
+        assert_eq!(selection.mapping.key.level, 7);
+    }
+    assert_eq!(mixed.model_selections.len(), 4);
+    assert_eq!(cards.len(), 4);
+    for card in &cards {
+        let lookup = |name| {
+            card.parameters
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .and_then(|p| p.expression.as_deref())
+        };
+        assert_eq!(lookup("level"), Some("8"));
+        assert_eq!(lookup("version"), Some("3.2.4"));
+    }
+    for (level, version) in [
+        (6, "3.24"),
+        (7, "3.2"),
+        (7, "3.21"),
+        (7, "3.22"),
+        (7, "3.23"),
+    ] {
+        fs::write(
+            &path,
+            format!(".model base NMOS(LEVEL={level} VERSION={version})\n"),
+        )?;
+        assert!(
+            prepare_source(&path, InputFormat::PspiceLibrary).is_err(),
+            "LEVEL={level} VERSION={version}"
+        );
+    }
+    Ok(())
+}
