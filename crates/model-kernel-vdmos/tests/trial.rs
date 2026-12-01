@@ -42,6 +42,51 @@ fn points(
     Ok((previous, proposed))
 }
 
+fn verify_common_mode(
+    compiled: &model_kernel_api::Artifact<model_kernel_vdmos::artifact::VdmosKernel>,
+    prepared: &model_kernel_api::Prepared<model_kernel_vdmos::artifact::VdmosKernel>,
+    previous: &[f64],
+    proposed: &[f64],
+    first: &[f64],
+    output: &mut [f64],
+) -> model_kernel_api::Result<()> {
+    // A common-mode shift cannot change the local electrical
+    // differences that the family actually limits.
+    let mut shifted = proposed.to_vec();
+    for (coordinate, row) in shifted.iter_mut().zip(&compiled.descriptor().equations) {
+        if row.kind == EquationKind::Electrical {
+            *coordinate += 16.;
+        }
+    }
+    assert_eq!(
+        compiled.linearize_trial(
+            prepared,
+            TrialInput {
+                proposed: &shifted,
+                phase: TrialPhase::Newton { previous }
+            },
+            output
+        )?,
+        TrialOutcome::Limited
+    );
+    for ((actual, expected), row) in output
+        .iter()
+        .zip(first)
+        .zip(&compiled.descriptor().equations)
+    {
+        let offset = if row.kind == EquationKind::Electrical {
+            16.
+        } else {
+            0.
+        };
+        assert!(
+            (actual - expected - offset).abs() <= 1e-12,
+            "common mode: {row:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn extreme_trials_are_limited_coherently_across_all_series_aliases()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -108,7 +153,7 @@ fn extreme_trials_are_limited_coherently_across_all_series_aliases()
                     for (coordinate, row) in small.iter_mut().zip(&compiled.descriptor().equations)
                     {
                         if row.name == "gate" || row.name == "gate_prime" {
-                            *coordinate += 0.001 * polarity.sign();
+                            *coordinate = 0.001_f64.mul_add(polarity.sign(), *coordinate);
                         }
                         if row.kind == EquationKind::Thermal {
                             *coordinate += 0.01;
@@ -128,44 +173,14 @@ fn extreme_trials_are_limited_coherently_across_all_series_aliases()
                         TrialOutcome::Exact
                     );
                     assert_eq!(output, small);
-                    // A common-mode shift cannot change the local electrical
-                    // differences that the family actually limits.
-                    let mut shifted = proposed.clone();
-                    for (coordinate, row) in
-                        shifted.iter_mut().zip(&compiled.descriptor().equations)
-                    {
-                        if row.kind == EquationKind::Electrical {
-                            *coordinate += 16.;
-                        }
-                    }
-                    assert_eq!(
-                        compiled.linearize_trial(
-                            &prepared,
-                            TrialInput {
-                                proposed: &shifted,
-                                phase: TrialPhase::Newton {
-                                    previous: &previous
-                                }
-                            },
-                            &mut output
-                        )?,
-                        TrialOutcome::Limited
-                    );
-                    for ((actual, expected), row) in output
-                        .iter()
-                        .zip(&first)
-                        .zip(&compiled.descriptor().equations)
-                    {
-                        let offset = if row.kind == EquationKind::Electrical {
-                            16.
-                        } else {
-                            0.
-                        };
-                        assert!(
-                            (actual - expected - offset).abs() <= 1e-12,
-                            "common mode: {row:?}"
-                        );
-                    }
+                    verify_common_mode(
+                        &compiled,
+                        &prepared,
+                        &previous,
+                        &proposed,
+                        &first,
+                        &mut output,
+                    )?;
                 }
             }
         }

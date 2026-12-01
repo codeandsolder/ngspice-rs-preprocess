@@ -154,15 +154,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matching_root_resolves_tangent_and_small_positive_excess() {
+    fn matching_root_resolves_tangent_and_small_positive_excess() -> Result<(), ModelError> {
         for (delta, nbv, expected) in [
             (0., 1. + f64::EPSILON, 2. * f64::EPSILON),
             (1e-24, 1., 2e-24_f64.sqrt()),
             (1e-20, 0.5, 2e-20),
             (0., 2., 1.256_431_208_626_169_7),
         ] {
-            let root = solve_log_root(delta, nbv).unwrap();
+            let root = solve_log_root(delta, nbv)?;
             assert!((root / expected - 1.).abs() < 1e-10, "{delta} {nbv} {root}");
         }
+        Ok(())
     }
 }
