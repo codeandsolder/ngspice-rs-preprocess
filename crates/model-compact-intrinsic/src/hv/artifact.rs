@@ -8,6 +8,7 @@ use super::{
 use crate::{
     BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterSpec, ParameterValue,
 };
+use model_kernel_api::residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout};
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result, noise,
@@ -245,6 +246,55 @@ impl HiSimHvGroup {
             default: gmin,
             changes_topology: false,
         });
+        let forward = device.physical_incidence(false);
+        let mut terms = forward.clone();
+        let reverse = device
+            .physical_incidence(true)
+            .into_iter()
+            .enumerate()
+            .map(|(i, incidence)| {
+                if forward.get(i) == Some(&incidence) {
+                    MappedTerm {
+                        incidence,
+                        slot: i,
+                        sign: 1.,
+                    }
+                } else if let Incidence::Branch { positive, negative } = incidence
+                    && forward.get(i) == Some(&Incidence::branch(negative, positive))
+                {
+                    MappedTerm {
+                        incidence,
+                        slot: i,
+                        sign: -1.,
+                    }
+                } else {
+                    let slot = terms.len();
+                    terms.push(incidence);
+                    MappedTerm {
+                        incidence,
+                        slot,
+                        sign: 1.,
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let gmin_start = terms.len();
+        for (body, terminal) in [
+            (topology.drain_body, Node::External(0)),
+            (topology.source_body, Node::External(2)),
+        ] {
+            let index = |node| {
+                device
+                    .nodes()
+                    .iter()
+                    .position(|&n| n == node)
+                    .ok_or(Error::Schema("HiSIM-HV missing gmin node"))
+            };
+            if body != terminal {
+                terms.push(Incidence::branch(index(body)?, index(terminal)?));
+            }
+        }
+        let residual = ResidualLayout::new(&equations, terms)?;
         Artifact::new(
             Descriptor {
                 family: match self.model.variant() {
@@ -254,6 +304,7 @@ impl HiSimHvGroup {
                 },
                 fingerprint,
                 abi: ABI_VERSION,
+                residual,
                 equations,
                 parameters,
                 charge: Capability::Computed,
@@ -264,6 +315,9 @@ impl HiSimHvGroup {
             HiSimHvKernel {
                 group: Arc::clone(self),
                 index,
+                forward,
+                reverse,
+                gmin_start,
             },
         )
     }
@@ -314,11 +368,21 @@ fn validate_gmin(gmin: f64) -> Result<()> {
     }
 }
 
+#[derive(Debug)]
+struct MappedTerm {
+    incidence: Incidence,
+    slot: usize,
+    sign: f64,
+}
+
 /// Generalized-equation kernel for one selected HiSIM-HV occurrence.
 #[derive(Debug)]
 pub struct HiSimHvKernel {
     group: Arc<HiSimHvGroup>,
     index: usize,
+    forward: Vec<Incidence>,
+    reverse: Vec<MappedTerm>,
+    gmin_start: usize,
 }
 
 /// Candidate-local physical and thermal preparation.
@@ -355,19 +419,21 @@ impl HiSimHvPrepared {
             .map_err(|error| domain(&error))
     }
 
-    fn stamp_gmin(&self, coordinates: &[f64], out: &mut Point<'_>) -> Result<()> {
-        if self.gmin == 0. {
-            return Ok(());
-        }
+    fn stamp_gmin(&self, coordinates: &[f64], out: &mut Point<'_>, mut term: usize) -> Result<()> {
         let t = self.device.topology();
         let n = coordinates.len();
         for (body, terminal) in [
             (t.drain_body, Node::External(0)),
             (t.source_body, Node::External(2)),
         ] {
+            if body == terminal {
+                continue;
+            }
             let i = self.index(body)?;
             let j = self.index(terminal)?;
             let current = self.gmin * (coordinates[i] - coordinates[j]);
+            out.residual.set(term, current)?;
+            term += 1;
             out.current[i] += current;
             out.current[j] -= current;
             out.conductance[i * n + i] += self.gmin;
@@ -461,7 +527,39 @@ impl Kernel for HiSimHvKernel {
             out.conductance[i * n..(i + 1) * n].copy_from_slice(&row.residual.gradient[..n]);
             out.capacitance[i * n..(i + 1) * n].copy_from_slice(&row.storage.gradient[..n]);
         }
-        prepared.stamp_gmin(coordinates, out)
+        out.residual.electrical();
+        let topology = prepared.device.topology();
+        for (row, &node) in prepared.device.nodes().iter().enumerate() {
+            if node == Node::Temperature
+                || matches!(node, Node::External(4 | 5)) && topology.substrate != Some(node)
+            {
+                out.residual.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
+            }
+        }
+        out.residual.values.fill(0.);
+        let terms = point.contributions.terms();
+        if point.reversed {
+            if terms.len() != self.reverse.len() {
+                return Err(Error::Schema("HiSIM-HV residual contribution count"));
+            }
+            for (mapping, &(actual, value)) in self.reverse.iter().zip(terms) {
+                if mapping.incidence != actual {
+                    return Err(Error::Schema("HiSIM-HV reverse contribution order"));
+                }
+                out.residual.set(mapping.slot, mapping.sign * value)?;
+            }
+        } else {
+            if terms.len() != self.forward.len() {
+                return Err(Error::Schema("HiSIM-HV residual contribution count"));
+            }
+            for (i, (&expected, &(actual, value))) in self.forward.iter().zip(terms).enumerate() {
+                if expected != actual {
+                    return Err(Error::Schema("HiSIM-HV forward contribution order"));
+                }
+                out.residual.set(i, value)?;
+            }
+        }
+        prepared.stamp_gmin(coordinates, out, self.gmin_start)
     }
 
     fn evaluate_noise(

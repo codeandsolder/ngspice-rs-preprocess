@@ -97,3 +97,29 @@ physical Jacobian at the original tolerance. The separate 120-record
 intrinsic gradient fixture and generator document that correction. Native
 DC distributed-body and reverse gate-current Jacobian omissions are likewise
 not copied into the physical conservative assembly.
+
+
+The ABI 7 physical residual layout retains the channel, neutral-body
+collector, individual junction mechanisms, impact/leakage, edge/channel
+gate currents and each resistor separately. Thermal conduction and
+negative generated power are independent owned contributions; the
+thermal tolerance uses the physical residual domain. Homogeneous batch
+rollback and commit include the contribution and tolerance buffers,
+not just residual, charge and Jacobians.
+
+The independent native transient fixture qualifies 48 clamped electrical
+and thermal trajectories across both polarities, SOIMOD 0–2, CAPMOD 2–3,
+self-heating and both conduction directions. All 6,144 adjacent accepted
+backward-Euler timestep comparisons pass at 5e-5 relative plus 1e-11
+absolute and a floating-point charge-subtraction bound. The raw reference
+is preserved. Heated PMOS in native B4SOIload omits polarity in several
+thermal capacitance matrix terms and incorrectly uses physical rather
+than normalized temperature partials in the companion RHS before the
+final polarity conversion. The independent correction script
+`tools/bsim_soi_transient_reference_correction.py` repairs only those signs
+in pinned ngspice revision 972dbf45db1e47d18bc4fda5d8bb829aff2d0e05.
+The corrected fixture is used only for the heated PMOS cases; no Rust
+charge law or acceptance tolerance is altered. Reproduce the native
+fixtures with `tools/bsim_soi_transient_reference.py OUTPUT --ngspice EXECUTABLE`
+using the raw or independently corrected native executable. The reference
+build configuration is documented in model-compact-intrinsic's README.

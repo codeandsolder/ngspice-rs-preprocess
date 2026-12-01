@@ -51,7 +51,7 @@ fn artifact_matches_local_native_qualified_points() -> TestResult {
             );
             coordinates[i] += sample.temperature;
         }
-        let mut buffer = PointBuffer::new(n)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&candidate, &coordinates, &mut buffer.point())?;
         let point = buffer.point();
         let expected = device.evaluate_with_noise(&sample.values, sample.temperature, 1e6)?;
@@ -149,9 +149,20 @@ fn group_batch_candidate_rollback() -> TestResult {
     invalid[slot("i1_l")?] = -1.;
     let mut tile = PreparedTile::new(&artifact, &[(&defaults, 300.15), (&defaults, 300.15)])?;
     let coordinates = [2., 5., 0., -0.5, 2., 5., 0., -0.5];
-    let mut out = BatchOutput::new(4, 2)?;
+    let mut out = BatchOutput::new(artifact.descriptor(), 2)?;
     tile.evaluate(&coordinates, &mut out)?;
-    let before = out.current.clone();
+    let snapshot = |out: &BatchOutput| {
+        [
+            &out.current,
+            &out.charge,
+            &out.conductance,
+            &out.capacitance,
+            &out.residual,
+        ]
+        .map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+    };
+    let before = snapshot(&out);
+    let tolerances = out.tolerances.clone();
     let updates = [
         LaneUpdate {
             lane: 0,
@@ -166,38 +177,42 @@ fn group_batch_candidate_rollback() -> TestResult {
     ];
     assert!(tile.stage_replacements(&artifact, &updates).is_err());
     tile.evaluate(&coordinates, &mut out)?;
-    assert_eq!(
-        out.current.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        before.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-    );
+    assert_eq!(snapshot(&out), before);
+    assert_eq!(out.tolerances, tolerances);
     drop(tile.stage_replacements(&artifact, &updates[..1])?);
     tile.evaluate(&coordinates, &mut out)?;
-    assert_eq!(
-        out.current.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        before.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-    );
+    assert_eq!(snapshot(&out), before);
+    assert_eq!(out.tolerances, tolerances);
     tile.stage_replacements(&artifact, &updates[..1])?.commit();
     tile.evaluate(&coordinates, &mut out)?;
-    assert!(!close(out.current[0], before[0], 1e-6, 1e-15));
-    assert_eq!(out.current[4].to_bits(), before[4].to_bits());
-    let mut scalar = PointBuffer::new(4)?;
+    let mut scalar = PointBuffer::new(artifact.descriptor())?;
     artifact.evaluate(
         &artifact.prepare(&changed, 300.15)?,
         &coordinates[..4],
         &mut scalar.point(),
     )?;
-    assert_eq!(
-        out.current[..4]
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        scalar
-            .point()
-            .current
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>()
-    );
+    let point = scalar.point();
+    let after = snapshot(&out);
+    for (i, field) in [
+        point.current,
+        point.charge,
+        point.conductance,
+        point.capacitance,
+        point.residual.values,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = field.len();
+        assert_eq!(
+            &after[i][..n],
+            field.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(&after[i][n..], &before[i][n..]);
+    }
+    assert_eq!(&out.tolerances[..4], point.residual.tolerances);
+    assert_eq!(&out.tolerances[4..], &tolerances[4..]);
+    assert_ne!(&after[0][..4], &before[0][..4]);
     Ok(())
 }
 
@@ -230,8 +245,8 @@ fn native_family_gmin_policy() -> TestResult {
         let group = HiSimHvGroup::new(model, vec![input])?;
         let artifact = group.artifact(0, 0., [45; 16])?;
         let coords = [1., 5., 0., -0.25];
-        let mut baseline = PointBuffer::new(4)?;
-        let mut changed = PointBuffer::new(4)?;
+        let mut baseline = PointBuffer::new(artifact.descriptor())?;
+        let mut changed = PointBuffer::new(artifact.descriptor())?;
         let gmin = 1e-4;
         artifact.evaluate(
             &artifact.prepare(&group.defaults(0.), 300.15)?,
@@ -287,6 +302,56 @@ fn native_family_gmin_policy() -> TestResult {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
         );
+    }
+    Ok(())
+}
+
+// At native equilibrium the relaxation residual is nearly zero, but
+// its constituent state and equilibrium currents are individually finite.
+#[test]
+fn physical_contributions_preserve_nqs_cancellation() -> TestResult {
+    use model_kernel_api::residual::{AbsoluteTolerance, Incidence};
+    for sample in samples()?
+        .into_iter()
+        .filter(|s| s.card == 2 || s.card == 3 || s.card == 4)
+    {
+        let device = prepare(sample.family, sample.polarity, sample.card)?;
+        let (artifact, defaults) = artifact_for(sample.family, sample.polarity, sample.card)?;
+        let prepared = artifact.prepare(&defaults, sample.temperature)?;
+        let mut coordinates = sample.values.clone();
+        if let Some(node) = device.topology().temperature {
+            let row = device
+                .nodes()
+                .iter()
+                .position(|&n| n == node)
+                .ok_or("thermal row")?;
+            coordinates[row] += sample.temperature;
+        }
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
+        artifact.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+        let point = buffer.point();
+        for (row, equation) in artifact.descriptor().equations.iter().enumerate() {
+            if equation.kind != EquationKind::Internal {
+                continue;
+            }
+            let terms = artifact
+                .descriptor()
+                .residual
+                .terms()
+                .iter()
+                .zip(point.residual.values.iter())
+                .filter_map(|(incidence, &value)| {
+                    (*incidence == Incidence::Owned { row }).then_some(value)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(terms.len(), 2);
+            assert!(close(terms[0] + terms[1], point.current[row], 1e-8, 1e-13));
+            if coordinates[row].abs() > 1e-24 {
+                assert!(terms[0].abs() > point.current[row].abs());
+                assert!(terms[0] * terms[1] < 0.);
+            }
+            assert_eq!(point.residual.tolerances[row], AbsoluteTolerance::KCL);
+        }
     }
     Ok(())
 }

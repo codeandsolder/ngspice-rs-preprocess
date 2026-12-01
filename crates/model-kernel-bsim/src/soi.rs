@@ -226,12 +226,15 @@ impl BsimSoiGroup {
             default: gmin,
             changes_topology: false,
         });
+        let equations = layout.equations();
+        let residual = layout.residual_layout(&equations)?;
         Artifact::new(
             Descriptor {
                 family: "bsimsoi_4_4".into(),
                 fingerprint,
                 abi: ABI_VERSION,
-                equations: layout.equations(),
+                residual,
+                equations,
                 parameters,
                 charge: Capability::Computed,
                 noise: Capability::Computed,

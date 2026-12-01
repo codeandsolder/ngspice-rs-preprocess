@@ -111,13 +111,15 @@ struct Sample {
     q: Vec<f64>,
     g: Vec<f64>,
     c: Vec<f64>,
+    contributions: Vec<f64>,
+    tolerances: Vec<model_kernel_api::residual::AbsoluteTolerance>,
 }
 fn sample(
     a: &Artifact<BsimSoiKernel>,
     p: &Prepared<BsimSoiKernel>,
     x: &[f64],
 ) -> TestResult<Sample> {
-    let mut buf = PointBuffer::new(x.len())?;
+    let mut buf = PointBuffer::new(a.descriptor())?;
     let mut point = buf.point();
     a.evaluate(p, x, &mut point)?;
     Ok(Sample {
@@ -125,6 +127,8 @@ fn sample(
         q: point.charge.to_vec(),
         g: point.conductance.to_vec(),
         c: point.capacitance.to_vec(),
+        contributions: point.residual.values.to_vec(),
+        tolerances: point.residual.tolerances.to_vec(),
     })
 }
 fn close(a: f64, b: f64, rel: f64, abs: f64, context: impl std::fmt::Debug) {
@@ -423,6 +427,37 @@ fn physical_native_capacitance(
     Ok(native)
 }
 
+fn native_artifact(
+    raw_card: &[(&str, ParameterValue)],
+    pmos: bool,
+    soi: i32,
+    cap: i32,
+    heat: i32,
+) -> TestResult<(Arc<Artifact<BsimSoiKernel>>, Prepared<BsimSoiKernel>)> {
+    let model = Arc::new(prepare_bsim_soi_model(
+        &BoundParameters::bind(
+            ModelVariant::BsimSoi,
+            ParameterScope::Model,
+            raw_card.iter().cloned().chain([
+                ("pmos", Flag(pmos)),
+                ("soimod", Integer(soi)),
+                ("fdmod", Integer(1)),
+                ("capmod", Integer(cap)),
+                ("shmod", Integer(heat)),
+                ("vth0", Real(if pmos { -0.55 } else { 0.55 })),
+            ]),
+        )?,
+        300.15,
+    )?);
+    let mut raw = instance(7, true, 5e-7)?;
+    raw.parameters.assign("nrd", Real(0.))?;
+    raw.parameters.assign("nrs", Real(0.))?;
+    let model_group = BsimSoiGroup::new(model, vec![raw])?;
+    let artifact = model_group.artifact(0, 1e-18, [4; 16])?;
+    let prepared = artifact.prepare(&model_group.defaults(1e-18), 300.15)?;
+    Ok((artifact, prepared))
+}
+
 #[test]
 fn native_clamped_terminal_residual_and_admittance() -> TestResult {
     let fixture = include_str!("fixtures/bsimsoi-clamped-ngspice47.txt");
@@ -451,27 +486,7 @@ fn native_clamped_terminal_residual_and_admittance() -> TestResult {
         let reverse = values[4] == "1";
         let excite = values[5].parse::<usize>()?;
         if excite == 0 {
-            let model = Arc::new(prepare_bsim_soi_model(
-                &BoundParameters::bind(
-                    ModelVariant::BsimSoi,
-                    ParameterScope::Model,
-                    raw_card.iter().cloned().chain([
-                        ("pmos", Flag(pmos)),
-                        ("soimod", Integer(soi)),
-                        ("fdmod", Integer(1)),
-                        ("capmod", Integer(cap)),
-                        ("shmod", Integer(heat)),
-                        ("vth0", Real(if pmos { -0.55 } else { 0.55 })),
-                    ]),
-                )?,
-                300.15,
-            )?);
-            let mut raw = instance(7, true, 5e-7)?;
-            raw.parameters.assign("nrd", Real(0.))?;
-            raw.parameters.assign("nrs", Real(0.))?;
-            let model_group = BsimSoiGroup::new(model, vec![raw])?;
-            let artifact = model_group.artifact(0, 1e-18, [4; 16])?;
-            let prepared = artifact.prepare(&model_group.defaults(1e-18), 300.15)?;
+            let (artifact, prepared) = native_artifact(&raw_card, pmos, soi, cap, heat)?;
             group = Some((artifact, prepared));
         }
         let (a, p) = group.as_ref().ok_or("native fixture group")?;
@@ -544,7 +559,7 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     let x = coordinates(&artifact, false, false);
     let n = x.len();
     let xy = [x.as_slice(), x.as_slice()].concat();
-    let mut out = BatchOutput::new(n, 2)?;
+    let mut out = BatchOutput::new(artifact.descriptor(), 2)?;
     tile.evaluate(&xy, &mut out)?;
     let snapshot = |out: &BatchOutput| {
         [
@@ -552,10 +567,12 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
             &out.charge,
             &out.conductance,
             &out.capacitance,
+            &out.residual,
         ]
         .map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
     };
     let before = snapshot(&out);
+    let tolerances = out.tolerances.clone();
     let updates = [
         LaneUpdate {
             lane: 0,
@@ -571,17 +588,31 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     assert!(tile.stage_replacements(&artifact, &updates).is_err());
     tile.evaluate(&xy, &mut out)?;
     assert_eq!(snapshot(&out), before);
+    assert_eq!(out.tolerances, tolerances);
     drop(tile.stage_replacements(&artifact, &updates[..1])?);
     tile.evaluate(&xy, &mut out)?;
     assert_eq!(snapshot(&out), before);
+    assert_eq!(out.tolerances, tolerances);
     tile.stage_replacements(&artifact, &updates[..1])?.commit();
     tile.evaluate(&xy, &mut out)?;
     let expected = sample(&artifact, &artifact.prepare(&changed, 310.15)?, &x)?;
     let after = snapshot(&out);
-    let sizes = [n, n, n * n, n * n];
-    for (field, expected) in [expected.f, expected.q, expected.g, expected.c]
-        .iter()
-        .enumerate()
+    let sizes = [
+        n,
+        n,
+        n * n,
+        n * n,
+        artifact.descriptor().residual.terms().len(),
+    ];
+    for (field, expected) in [
+        expected.f,
+        expected.q,
+        expected.g,
+        expected.c,
+        expected.contributions,
+    ]
+    .iter()
+    .enumerate()
     {
         let size = sizes[field];
         assert_eq!(
@@ -590,6 +621,90 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
         );
         assert_eq!(&after[field][size..], &before[field][size..]);
     }
+    assert_eq!(&out.tolerances[..n], expected.tolerances);
+    assert_eq!(&out.tolerances[n..], &tolerances[n..]);
     assert_ne!(&after[0][..n], &before[0][..n]);
+    Ok(())
+}
+
+#[test]
+fn native_clamped_transient_storage() -> TestResult {
+    let fixture = include_str!("fixtures/bsimsoi-transient-ngspice47.txt");
+    let card = native_card(fixture)?;
+    let mut group = None;
+    let mut groups = 0;
+    let mut count = 0;
+    let mut failures = [0; 3];
+    let mut max_error = [0_f64; 3];
+    let mut max_ratio = [0_f64; 3];
+    let heated_pmos = |line: &str| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("1") && fields.nth(2) == Some("1")
+    };
+    let corrected = include_str!("fixtures/bsimsoi-transient-corrected-ngspice47.txt");
+    for line in fixture
+        .lines()
+        .filter(|l| !l.starts_with('#') && !heated_pmos(l))
+        .chain(corrected.lines().filter(|l| !l.starts_with('#')))
+    {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(fields.len(), 28);
+        let key = (
+            fields[0] == "1",
+            fields[1].parse::<i32>()?,
+            fields[2].parse::<i32>()?,
+            fields[3].parse::<i32>()?,
+            fields[4] == "1",
+        );
+        if group
+            .as_ref()
+            .is_none_or(|(previous, _, _)| *previous != key)
+        {
+            let (a, p) = native_artifact(&card, key.0, key.1, key.2, key.3)?;
+            group = Some((key, a, p));
+            groups += 1;
+        }
+        let (_, a, p) = group.as_ref().ok_or("missing native transient group")?;
+        let data = fields[5..]
+            .iter()
+            .map(|value| value.parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let dt = data[1] - data[0];
+        assert!(dt > 0.);
+        let mut previous = data[2..9].to_vec();
+        let mut current = data[9..16].to_vec();
+        previous[6] += 300.15;
+        current[6] += 300.15;
+        let old = sample(a, p, &previous)?;
+        let new = sample(a, p, &current)?;
+        let mode = usize::try_from(key.1)?;
+        for (i, &expected) in data[16..].iter().enumerate() {
+            let storage = (new.q[i] - old.q[i]) / dt;
+            let actual = new.f[i] + storage;
+            let scale = expected.abs().max(new.f[i].abs()).max(storage.abs());
+            let roundoff = 64. * f64::EPSILON * new.q[i].abs().max(old.q[i].abs()) / dt;
+            let tolerance = 5e-5f64.mul_add(scale, 1e-11 + roundoff);
+            let error = (actual - expected).abs();
+            let ratio = error / tolerance;
+            if error > tolerance {
+                failures[mode] += 1;
+                if failures[mode] <= 6 || ratio > max_ratio[mode] {
+                    eprintln!(
+                        "{key:?} time={:e} dt={dt:e} row={i} F={:e} dQdt={storage:e} actual={actual:e} expected={expected:e} tolerance={tolerance:e}",
+                        data[1], new.f[i]
+                    );
+                }
+            }
+            max_error[mode] = max_error[mode].max(error);
+            max_ratio[mode] = max_ratio[mode].max(ratio);
+        }
+        count += 1;
+    }
+    eprintln!(
+        "BSIMSOI transient groups {groups} pairs {count} failures {failures:?} max_error {max_error:?} max_ratio {max_ratio:?}"
+    );
+    assert_eq!(groups, 48);
+    assert_eq!(count, 6144);
+    assert_eq!(failures, [0; 3]);
     Ok(())
 }

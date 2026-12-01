@@ -176,6 +176,8 @@ impl Biases {
 pub(super) struct Stamp<'a> {
     values: &'a mut [f64],
     jacobian: &'a mut [f64],
+    contributions: Option<&'a mut [f64]>,
+    term: usize,
 }
 
 impl<'a> Stamp<'a> {
@@ -183,13 +185,37 @@ impl<'a> Stamp<'a> {
         Self {
             values: out.current,
             jacobian: out.conductance,
+            contributions: Some(out.residual.values),
+            term: 0,
         }
     }
     pub(super) const fn charge(out: &'a mut Point<'_>) -> Self {
         Self {
             values: out.charge,
             jacobian: out.capacitance,
+            contributions: None,
+            term: 0,
         }
+    }
+
+    pub(super) fn contribution(&mut self, value: f64) -> Result<()> {
+        if let Some(terms) = &mut self.contributions {
+            *terms
+                .get_mut(self.term)
+                .ok_or(Error::Shape("BSIMSOI residual term"))? = value;
+            self.term += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<()> {
+        if self
+            .contributions
+            .is_some_and(|terms| terms.len() != self.term)
+        {
+            return Err(Error::Shape("BSIMSOI residual contribution count"));
+        }
+        Ok(())
     }
 
     pub(super) fn row(&mut self, row: usize, value: &Differential, scale: f64) {
@@ -214,6 +240,7 @@ impl<'a> Stamp<'a> {
         }
         match (positive, negative) {
             (Some(a), Some(b)) => {
+                self.contribution(value.value)?;
                 self.row(a, value, 1.);
                 self.row(b, value, -1.);
                 Ok(())

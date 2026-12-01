@@ -15,6 +15,7 @@ use super::{
     prepare_hisim_hv_transport, topology::model_integer,
 };
 use crate::{ModelError, ModelVariant, MosPolarity, differential::Differential};
+use model_kernel_api::residual::Incidence;
 use std::sync::Arc;
 
 mod coordinates;
@@ -23,6 +24,36 @@ use coordinates::{Coordinates, Layout, pullback};
 /// Maximum independent local coordinates: six external and nine hidden.
 pub const HISIM_HV_MAX_COORDINATES: usize = 15;
 type Jet = Differential<HISIM_HV_MAX_COORDINATES>;
+
+// Each active physical branch contributes independently before cancellation.
+// The largest topology has nine channel/leakage, four NQS, two series,
+// two junction, four gate/body and two thermal contributions.
+const MAX_TERMS: usize = 23;
+type Term = (Incidence, f64);
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Contributions {
+    terms: [Term; MAX_TERMS],
+    count: usize,
+}
+
+impl Contributions {
+    const fn new() -> Self {
+        Self {
+            terms: [(Incidence::Owned { row: 0 }, 0.); MAX_TERMS],
+            count: 0,
+        }
+    }
+
+    const fn push(&mut self, incidence: Incidence, value: f64) {
+        self.terms[self.count] = (incidence, value);
+        self.count += 1;
+    }
+
+    pub(super) fn terms(&self) -> &[Term] {
+        &self.terms[..self.count]
+    }
+}
 
 /// One generalized physical equation: F + dQ/dt = 0.
 ///
@@ -40,6 +71,8 @@ pub struct HiSimHvDeviceRow {
 pub struct HiSimHvDevicePoint {
     rows: [HiSimHvDeviceRow; HISIM_HV_MAX_COORDINATES],
     count: usize,
+    pub(super) contributions: Contributions,
+    pub(super) reversed: bool,
     /// Native source-referred series-noise spectra in physical D/S order.
     pub series_noise_a2_per_hz: [f64; 2],
     /// Channel spectra at the requested frequency, if noise was requested.
@@ -219,6 +252,84 @@ pub(super) struct ThermalState {
 }
 
 impl PreparedHiSimHvDevice {
+    pub(super) fn physical_incidence(&self, reversed: bool) -> Vec<Incidence> {
+        let topology = self.topology;
+        let hv1 = self.model.variant() == ModelVariant::HiSimHv1;
+        let (drain, source, outer_drain, outer_source) = if reversed {
+            (
+                topology.source_prime,
+                topology.drain_prime,
+                Node::External(2),
+                Node::External(0),
+            )
+        } else {
+            (
+                topology.drain_prime,
+                topology.source_prime,
+                Node::External(0),
+                Node::External(2),
+            )
+        };
+        let gate = topology.gate_prime;
+        let body = topology.body_prime;
+        let mut terms = Vec::new();
+        let branch = |terms: &mut Vec<Incidence>, first, second| {
+            if first != second
+                && let (Some(positive), Some(negative)) =
+                    (self.layout.index(first), self.layout.index(second))
+            {
+                terms.push(Incidence::branch(positive, negative));
+            }
+        };
+        let owned = |terms: &mut Vec<Incidence>, node| {
+            if let Some(row) = self.layout.index(node) {
+                terms.extend([Incidence::Owned { row }; 2]);
+            }
+        };
+        for (first, second) in [
+            (drain, source),
+            if hv1 {
+                (drain, source)
+            } else {
+                (outer_drain, outer_source)
+            },
+            (drain, body),
+            (if hv1 { drain } else { outer_drain }, body),
+            (gate, drain),
+            (gate, source),
+            (gate, body),
+            (drain, body),
+            (source, body),
+        ] {
+            branch(&mut terms, first, second);
+        }
+        if let Some(nodes) = topology.nqs {
+            for node in nodes {
+                owned(&mut terms, node);
+            }
+        }
+        for (first, second) in [
+            (Node::External(0), topology.drain_prime),
+            (Node::External(2), topology.source_prime),
+            (topology.drain_body, Node::External(0)),
+            (topology.source_body, Node::External(2)),
+        ] {
+            branch(&mut terms, first, second);
+        }
+        if self.gate_body.gate_siemens.is_some() {
+            branch(&mut terms, Node::External(1), topology.gate_prime);
+        }
+        if self.gate_body.body.is_some() {
+            for node in [Node::External(3), topology.drain_body, topology.source_body] {
+                branch(&mut terms, topology.body_prime, node);
+            }
+        }
+        if let Some(node) = topology.temperature {
+            owned(&mut terms, node);
+        }
+        terms
+    }
+
     fn thermal_state(&self, ambient: f64, rise: f64) -> Result<ThermalState, ModelError> {
         let transport = prepare_hisim_hv_transport(&self.model, &self.instance, ambient, rise)?;
         let diodes = prepare_hisim_hv_junction_diodes(&self.model, &self.instance, &transport)?;
@@ -252,6 +363,8 @@ impl<'a> Stamp<'a> {
                     storage: Jet::constant(0.),
                 }; HISIM_HV_MAX_COORDINATES],
                 count: layout.count,
+                contributions: Contributions::new(),
+                reversed: false,
                 series_noise_a2_per_hz: [0.; 2],
                 channel_noise: None,
             },
@@ -274,7 +387,24 @@ impl<'a> Stamp<'a> {
     }
 
     fn current(&mut self, first: Node, second: Node, current: Jet) {
+        if first != second
+            && let (Some(a), Some(b)) = (self.layout.index(first), self.layout.index(second))
+        {
+            self.point
+                .contributions
+                .push(Incidence::branch(a, b), current.value);
+        }
         self.pair(first, second, current, Jet::constant(0.));
+    }
+
+    fn owned(&mut self, node: Node, terms: [f64; 2]) {
+        if let Some(row) = self.layout.index(node) {
+            for value in terms {
+                self.point
+                    .contributions
+                    .push(Incidence::Owned { row }, value);
+            }
+        }
     }
 
     fn charge(&mut self, first: Node, second: Node, charge: Jet) {
@@ -354,13 +484,15 @@ impl PreparedHiSimHvDevice {
         let mut current = current_jet(point.current);
         let feedback = point.impact.bulk_feedback_current_a;
         let hv1 = self.model.variant() == ModelVariant::HiSimHv1;
+        stamp.current(drain, source, self.polarity * pullback(current, &channel));
         if hv1 {
             let [ig, id, ib, dt, eg, ed, eb, _] = feedback.gradient;
-            current = current
-                + Differential {
-                    value: feedback.value,
-                    gradient: [ig, id, ib, dt, eg, ed, eb],
-                };
+            let feedback = Differential {
+                value: feedback.value,
+                gradient: [ig, id, ib, dt, eg, ed, eb],
+            };
+            stamp.current(drain, source, self.polarity * pullback(feedback, &channel));
+            current = current + feedback;
         } else {
             stamp.current(
                 outer_drain,
@@ -368,7 +500,6 @@ impl PreparedHiSimHvDevice {
                 self.polarity * pullback(feedback, &impact),
             );
         }
-        stamp.current(drain, source, self.polarity * pullback(current, &channel));
         stamp.current(
             drain,
             body,
@@ -440,6 +571,22 @@ impl PreparedHiSimHvDevice {
                 (body, state.body_charge_c),
             ] {
                 stamp.charge(node, gate, self.polarity * pullback(charge, &coords));
+            }
+            for (node, coordinate, target, delay) in [
+                (
+                    Node::InversionCharge,
+                    coordinates.qi.value,
+                    nqs.inversion_charge_c.value,
+                    nqs.inversion_delay_s.value,
+                ),
+                (
+                    Node::BulkCharge,
+                    coordinates.qb.value,
+                    nqs.bulk_charge_c.value,
+                    nqs.bulk_delay_s.value,
+                ),
+            ] {
+                stamp.owned(node, [coordinate / delay, -target / delay]);
             }
             stamp.row(
                 Node::InversionCharge,
@@ -551,10 +698,14 @@ impl PreparedHiSimHvDevice {
         .into_iter()
         .enumerate()
         {
-            stamp.pair(
+            stamp.current(
                 body,
                 terminal,
                 self.polarity * junction_current(current, c.junction[i], c.temperature),
+            );
+            stamp.charge(
+                body,
+                terminal,
                 self.polarity * junction_charge(charge, c.junction[i], c.temperature),
             );
         }
@@ -606,8 +757,10 @@ impl PreparedHiSimHvDevice {
                 p,
                 heat.generated_power_temperature_derivative_w_per_kelvin,
             );
-            let residual =
-                thermal.conductance_w_per_kelvin * c.temperature - pullback(power, &c.channel());
+            let conducted = thermal.conductance_w_per_kelvin * c.temperature;
+            let generated = pullback(power, &c.channel());
+            stamp.owned(node, [conducted.value, -generated.value]);
+            let residual = conducted - generated;
             stamp.row(
                 node,
                 residual,
@@ -677,6 +830,7 @@ impl PreparedHiSimHvDevice {
         let channel = self.channel.evaluate(&c, transport, frequency)?;
         let mut stamp = Stamp::new(&self.layout);
         stamp.point.channel_noise = channel.noise;
+        stamp.point.reversed = c.reversed;
         let current = self.stamp_channel(&mut stamp, &c, &channel);
         self.stamp_charges(&mut stamp, &c, &channel)?;
         self.stamp_series(&mut stamp, &c, &channel, transport)?;

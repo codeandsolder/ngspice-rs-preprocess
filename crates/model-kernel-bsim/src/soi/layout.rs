@@ -1,5 +1,8 @@
 use model_compact_intrinsic::{BsimSoiNode, BsimSoiTopology};
-use model_kernel_api::{Binding, Equation, EquationKind, Error, Result};
+use model_kernel_api::{
+    Binding, Equation, EquationKind, Error, Result,
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
+};
 
 pub(super) const MAX_ROWS: usize = 15;
 
@@ -98,6 +101,60 @@ impl Layout {
             thermal: row(topology.temperature)?,
             gate_mid,
         })
+    }
+
+    pub(super) fn residual_layout(self, equations: &[Equation]) -> Result<ResidualLayout> {
+        let mut terms = Vec::new();
+        let branch = |terms: &mut Vec<Incidence>, first, second, count| {
+            if let (Some(a), Some(b)) = (first, second)
+                && a != b
+            {
+                terms.extend(std::iter::repeat_n(Incidence::branch(a, b), count));
+            }
+        };
+        branch(&mut terms, Some(self.drain), Some(self.source), 2);
+        branch(&mut terms, self.source_body, Some(self.source), 4);
+        branch(&mut terms, self.drain_body, Some(self.drain), 4);
+        if let Some(row) = self.thermal {
+            terms.extend([Incidence::Owned { row }; 2]);
+        }
+        for terminal in [self.drain, self.source] {
+            branch(&mut terms, Some(terminal), self.body, 2);
+        }
+        for (terminal, count) in [
+            (Some(self.drain), 2),
+            (Some(self.source), 2),
+            (self.body, 1),
+            (self.contact, 1),
+        ] {
+            branch(&mut terms, Some(self.gate), terminal, count);
+        }
+        for (a, b) in [
+            (Some(0), Some(self.drain)),
+            (Some(2), Some(self.source)),
+            (Some(1), Some(self.gate_mid.unwrap_or(self.gate))),
+            (Some(self.gate_mid.unwrap_or(1)), Some(self.gate)),
+            (self.body, self.contact),
+            (self.body, self.source_body),
+            (self.body, self.drain_body),
+            (Some(self.gate), Some(self.drain)),
+            (self.body, Some(self.source)),
+        ] {
+            branch(&mut terms, a, b, 1);
+        }
+        ResidualLayout::new(equations, terms)
+    }
+
+    pub(super) fn tolerances(self, output: &mut model_kernel_api::residual::Output<'_>) {
+        output.electrical();
+        for row in self
+            .external_thermal
+            .map(usize::from)
+            .into_iter()
+            .chain(self.thermal)
+        {
+            output.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
+        }
     }
 
     pub(super) fn equations(self) -> Vec<Equation> {

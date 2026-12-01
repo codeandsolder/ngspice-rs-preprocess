@@ -156,8 +156,8 @@ values are not a ready-to-evaluate physical kernel.
 - Parameters without a registered, source-derived default remain absent in the
   prepared buffer rather than being assigned an invented zero.
 - This represents **model-card setup-stage defaults**. The next preparation
-  stage resolves instance topology and raw size-dependent parameters; it does
-  not yet constitute a complete temperature or numerical physical kernel.
+  stage resolves instance topology and raw size-dependent parameters; the
+  subsequent preparation stages and artifact assembly are documented below.
 
 ### BSIMSOI ordered instance and size preparation
 
@@ -212,8 +212,8 @@ Rth0/(Weff+Wth0)*NSEG/NF and Cth0*(Weff+Wth0)*NF/NSEG expressions,
 including parallel multiplicity M. Self-heating is active only on a
 resolved thermal node. The heat-port coordinate is absolute kelvin;
 the zero of stored heat and conductive heat is the bound ambient.
-Generated device heat is a separate physical contribution, not yet
-assembled by this preparation layer.
+Generated device heat is a separate physical contribution assembled by
+the parasitic and complete artifact layers.
 
 The focused derivative test covers 96 temperature points across
 silicon/generalized material, both polarities, both substrate signs,
@@ -248,8 +248,8 @@ in addition to finite-difference and stress-sum checks.
 carrier density and effective gate overdrive. The five-component forward-mode
 gradient follows physical Vgs, Vds, Vbs, Ves and absolute kelvin even when
 native source/drain orientation reverses. Outputs are normalized to the
-native conduction orientation; this is electrostatics, not yet a complete
-terminal current/charge stamp. Finite differences cover 192 operating points;
+native conduction orientation; this electrostatic state feeds the terminal
+current/charge assembly. Finite differences cover 192 operating points;
 96 native threshold comparisons cover both polarities, both thermal modes
 and all three depletion modes.
 
@@ -363,8 +363,8 @@ and the native unswapped channel partition used by reversed gate shot noise.
 Invalid negative/nonfinite densities are rejected; a zero raw body-contact
 resistance uses the actual finite physical resistor rather than infinite
 noise. The native clamped-terminal differential fixtures cover thermal and
-flicker selectors, frequency, polarity, temperature and reversal; numerical
-qualification is required before advertising a complete solver kernel.
+flicker selectors, frequency, polarity, temperature and reversal. The
+complete artifact carries these spectra through explicit injection pairs.
 
 ### BSIMSOI body junction transport and storage
 
@@ -389,8 +389,7 @@ differentiated as actual piecewise functions, rather than reproducing
 the native suppressed or incomplete Newton tangents. The grading=1
 logarithmic limit is evaluated without a removable singularity.
 
-These are local conservative branch laws, not a complete MOS channel
-kernel or a solver stamp. The focused tests cover independent junction
+These conservative branch laws feed the complete prepared device assembly. The focused tests cover independent junction
 current, asymmetric neutral-body collector and storage derivatives,
 and independent native current and AC comparisons. Run
 `cargo +nightly test -p model-compact-intrinsic --test bsim_soi_junction --test bsim_soi_neutral -- --include-ignored`.
@@ -716,8 +715,8 @@ voltage-partition cases, exact `POWRAT=1` with a non-unity smoothed ratio,
 `SHEMAX` smooth limit and derivative, complete NMOS/PMOS nodal stamps,
 all seven analytic derivatives against finite differences, active ceiling
 threshold and invalid-input behavior. These are **source-algebra/chain-rule
-regressions**; directly comparing native simulator DC/AC/transient outputs
-still requires the real nonlinear HiSIM-HV I/Q kernel and solver integration.
+regressions**; the complete-device DC/AC/transient comparisons are described
+in the assembled HiSIM-HV section below.
 
 A separate **opt-in native ngspice C oracle**
 `tests/hisim_hv_heat_oracle.rs` locates the pinned ngspice 47 source checkout
@@ -987,11 +986,9 @@ Run `cargo test -p model-compact-intrinsic --offline --locked --test
 hisim_hv_fringing_oracle -- --ignored --nocapture` against the pinned ngspice
 47 source checkout.
 
-The crate now has **65 source-free Rust tests**, **23 opt-in native reference
-tests** and **95,806 numeric reference comparisons** spanning the original
-model preparation, electrothermal power/Jacobian, substrate junction Q/C,
-physical diode I/G, and external fringing components. This component-level
-coverage does not imply full MOS channel I/Q or circuit-solver parity.
+The component oracles cover model preparation, electrothermal power/Jacobian,
+substrate junction Q/C, physical diode I/G and external fringing components.
+Complete-device qualification is documented below.
 
 ### Physical HiSIM-HV source/drain junction diode currents
 
@@ -1063,11 +1060,8 @@ cargo test -p model-compact-intrinsic --offline --locked \
   --test hisim_hv_diode_oracle -- --ignored --nocapture
 ```
 
-The crate now has **65 source-free Rust tests**, **23 opt-in native
-reference cases**, and **95,806 direct numeric reference comparisons** across
-three disjoint physical components and original setup/reference data. These
-are *component numerical conformance*, not yet full self-consistent MOSFET
-DC/AC/transient solver parity.
+The diode comparisons are component numerical conformance; the complete
+device witnesses independently exercise their assembled circuit equations.
 
 ### Physical HiSIM-HV source/drain junction depletion charge
 
@@ -1173,8 +1167,8 @@ limit. The 960-case native reference uses an independent extended-precision
 bisection and finite differences. The accumulation law retains the version-
 specific surface confinement and source cubic equation, using a rationalized
 Cardano expression and a Newton refinement; 320 native cases cover its charge
-and gradient. These are intrinsic electrostatic primitives, not yet the complete
-coupled HiSIM-HV channel evaluation.
+and gradient. These intrinsic electrostatic primitives feed the coupled
+HiSIM-HV channel evaluation.
 
 ### HiSIM-HV material preparation and intrinsic bias conditioning
 
@@ -1361,14 +1355,19 @@ reference uses RELTOL=1e-7, ABSTOL=1e-16, VNTOL=1e-12 and CHGTOL=1e-16.
 No resampling or integration across nonadjacent points is used. The
 NQS residual is converted into the exact equivalent charge-state defect
 using its own BE diagonal, and tested at 2e-7 relative + 1e-25 C.
-The combined intrinsic and BSIM kernel regression gate passed 292 tests
-before the new transient and batch tests were added.
+The current ABI 7 artifact reports individual oriented physical residual
+terms, not reconstructed net currents. Channel conduction and body
+feedback remain distinct, as do junction, leakage and series currents;
+NQS relaxation reports state/delay and negative equilibrium/delay
+separately, and the thermal row reports conducted and negative generated
+heat. The descriptor preserves incidence across reversed conduction
+without changing topology. Group rollback compares physical contributions
+and row tolerance buffers as well as F/Q and Jacobians.
 
-BSIMSOI ordered candidates now also check resolved topology for every
-occurrence in the group. A homogeneous two-lane test proves failed and
-discarded preparation leave all F/Q and Jacobian buffers unchanged,
-while a committed geometry/temperature replacement matches independent
-scalar preparation and preserves the other lane bit-for-bit.
+BSIMSOI ordered candidates also check resolved topology for every
+occurrence in the group. The complete BSIMSOI assembly, reference
+corrections and homogeneous transactional qualification are documented in
+[model-kernel-bsim](../model-kernel-bsim/README.md#bsimsoi-44-prepared-assembly).
 
 ## Reference test coverage
 
@@ -1398,25 +1397,16 @@ cargo fmt --all -- --check
 
 ## Implementation sequence
 
-1. Expand representative *actual PDK* model-card/mode/selector coverage, then
-   prioritize HiSIM-HV and BSIMSOI numerical packages against measured usage.
-2. Extend defaults and selector checks to HiSIM2 and BSIM3SOI; qualify SOI3 artifact integration;
-   complete BSIMSOI temperature-dependent preparation and **temperature-dependent,
-   remaining electrothermal and topology/state preparation** for both
-   source-backed HiSIM-HV families. Verify real selector/parameter batches
-   before building the numerical kernels; HV1/HV2 instance defaults, binning,
-   effective geometry and common leading temperature laws are implemented.
-3. Port and validate each family's **real physical I/Q/thermal/noise laws** under
-   its upstream license, with analytic/autodiff derivatives and conservation checks.
-   Do not create approximation subcircuits or map to a weaker MOS family.
-4. Compare DC, AC, transient and noise outputs against independent ngspice 47
-   reference models. Test Jacobians numerically under physically meaningful biases,
-   charge conservation, electrothermal feedback and accepted/trial state isolation.
-5. Export batch-friendly typed kernel views through the common artifact API in
-   `model-kernel-api` for the generic
-   solver adapter in
-   [ngspice-rs-fast #189](https://github.com/codeandsolder/ngspice-rs-fast/issues/189).
-   No string lookup, parameter preparation or topology reconstruction in Newton loops.
+HiSIM-HV1/HV2 and BSIMSOI 4.4 now have source-backed prepared physical
+artifacts with independent DC, AC, transient and noise witnesses.
+Continue expanding actual PDK selector/model-card coverage and integrate
+the typed artifacts through the generic solver adapter in
+[ngspice-rs-fast #189](https://github.com/codeandsolder/ngspice-rs-fast/issues/189).
+The remaining adjacent HiSIM2 and BSIM3SOI families have their own distinct
+source selectors and physical preparation; do not map them onto a weaker
+MOS family or introduce analysis-dependent charge approximations. The
+circuit consumer owns topology binding, accepted history and integration;
+no parameter lookup or topology reconstruction belongs in Newton loops.
 
 The upstream `DEVICES` manifest marks HiSIM2 and HiSIM-HV as *to be tested*,
 BSIM3SOI DD/PD and SOI3 as obsolete, BSIM3SOI FD as *to be tested*, and

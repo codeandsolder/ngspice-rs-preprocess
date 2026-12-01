@@ -57,8 +57,12 @@ fn stamp_channel(
             (bias.axes[4], collector.d_temperature),
         ],
     );
-    let current = Differential::channel(point.drain.current, &bias.axes) + bipolar;
-    stamp.pair(Some(layout.drain), Some(layout.source), &current)?;
+    for current in [
+        Differential::channel(point.drain.current, &bias.axes),
+        bipolar,
+    ] {
+        stamp.pair(Some(layout.drain), Some(layout.source), &current)?;
+    }
     for (side, node, terminal, voltage, neutral) in [
         (
             point.junctions.source,
@@ -75,14 +79,14 @@ fn stamp_channel(
             point.junctions.neutral_body.drain_recombination,
         ),
     ] {
-        let current = Differential::junction(
-            side.independent_current().plus(neutral),
-            voltage,
-            bias.axes[4],
-        );
-        stamp.pair(node, Some(terminal), &current)?;
+        for component in [side.diffusion, side.recombination, side.tunneling, neutral] {
+            let current = Differential::junction(component, voltage, bias.axes[4]);
+            stamp.pair(node, Some(terminal), &current)?;
+        }
     }
     if let Some(row) = layout.thermal {
+        stamp.contribution(point.parasitics.heat.conducted.value)?;
+        stamp.contribution(-point.parasitics.heat.generated.value)?;
         stamp.row(
             row,
             &Differential::channel(point.parasitics.heat.residual, &bias.axes),
@@ -115,7 +119,7 @@ fn stamp_leakage(
         (layout.drain, impact.drain_to_body, leakage.drain_to_body),
         (layout.source, impact.source_to_body, leakage.source_to_body),
     ] {
-        let current = Differential::channel(impact.current + leakage, &bias.axes)
+        let current = Differential::channel(impact.current, &bias.axes)
             + Differential::lift(
                 0.,
                 [
@@ -124,6 +128,11 @@ fn stamp_leakage(
                 ],
             );
         stamp.pair(Some(node), layout.body, &current)?;
+        stamp.pair(
+            Some(node),
+            layout.body,
+            &Differential::channel(leakage, &bias.axes),
+        )?;
     }
     let gate = prepared
         .gate
@@ -133,8 +142,10 @@ fn stamp_leakage(
         })
         .map_err(|error| super::super::domain(&error))?;
     for (terminal, point) in [
-        (Some(layout.drain), gate.drain_edge + gate.drain_channel),
-        (Some(layout.source), gate.source_edge + gate.source_channel),
+        (Some(layout.drain), gate.drain_edge),
+        (Some(layout.drain), gate.drain_channel),
+        (Some(layout.source), gate.source_edge),
+        (Some(layout.source), gate.source_channel),
         (layout.body, gate.body),
     ] {
         stamp.pair(
@@ -185,10 +196,13 @@ fn stamp_resistors(
     let p = point.parasitics;
     let resistance_branch =
         |stamp: &mut Stamp<'_>, a: Option<usize>, b: Option<usize>, g: f64| -> Result<()> {
-            if g == 0. || a == b {
+            if a == b {
                 return Ok(());
             }
             let (Some(a), Some(b)) = (a, b) else {
+                if g == 0. {
+                    return Ok(());
+                }
                 return Err(Error::Shape("BSIMSOI resistor terminals"));
             };
             let current = Differential::constant(g) * Differential::voltage(coordinates, a, b);
@@ -317,10 +331,12 @@ pub(super) fn evaluate(
     out.conductance.fill(0.);
     out.charge.fill(0.);
     out.capacitance.fill(0.);
+    layout.tolerances(&mut out.residual);
     let mut current = Stamp::current(out);
     stamp_channel(&mut current, layout, &point, &bias)?;
     stamp_leakage(&mut current, layout, prepared, &bias)?;
     stamp_resistors(&mut current, layout, prepared, &point, &bias, coordinates)?;
+    current.finish()?;
     stamp_charges(&mut Stamp::charge(out), layout, prepared, &point, &bias)
 }
 

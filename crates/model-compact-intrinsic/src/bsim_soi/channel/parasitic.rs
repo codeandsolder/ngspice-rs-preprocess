@@ -12,6 +12,7 @@ use crate::ModelError;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BsimSoiHeatPoint {
     pub generated: Jet,
+    pub conducted: Jet,
     pub residual: Jet,
     pub energy: Jet,
 }
@@ -121,6 +122,7 @@ impl PreparedBsimSoiParasitics {
             source_body: self.source_body,
             heat: BsimSoiHeatPoint {
                 generated: generated.checked("generated heat")?,
+                conducted: Jet::thermal(thermal.conductive_heat),
                 residual: (Jet::thermal(thermal.conductive_heat) - generated)
                     .checked("thermal residual")?,
                 energy: Jet::thermal(thermal.stored_heat),
