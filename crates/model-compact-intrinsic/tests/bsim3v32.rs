@@ -428,7 +428,7 @@ fn native_setup_reapplies_omitted_density_defaults_but_retains_given_storage() -
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 448);
     let variant = ModelVariant::Bsim3V32;
-    for sequence in rows.chunks_exact(7) {
+    for sequence in rows.as_chunks::<7>().0 {
         let header = sequence[0].split_whitespace().collect::<Vec<_>>();
         let mut fields = vec![
             ("version", Text(header[0].into())),
