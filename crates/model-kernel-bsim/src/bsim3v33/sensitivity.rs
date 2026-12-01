@@ -1,5 +1,10 @@
 //! Exact source-coordinate sensitivity of the native v3.3 occurrence.
-use super::*;
+use super::{
+    Bsim3Observations, Bsim3Revision, Bsim3V33Kernel, DeficitObservation, Error, GuardRecorder,
+    IntrinsicTerminals, OccurrenceGeometry, ParameterDirection, Point, Result, Scalar,
+    SensitivityKernel, Tangent, branch, physical_error, scatter,
+};
+use model_compact_intrinsic::bsim3v33::ParameterInstance;
 
 #[derive(Clone, Debug)]
 pub struct Bsim3Sensitivity {
@@ -84,7 +89,7 @@ impl SensitivityKernel for Bsim3V33Kernel {
         let mut external_current = std::array::from_fn(|row| {
             rows.iter()
                 .position(|&i| i == row)
-                .map_or(Tangent::constant(0.), |i| current[i])
+                .map_or_else(|| Tangent::constant(0.), |i| current[i])
         });
         let conductances = [
             setup.multiplier * setup.drain_conductance,
@@ -120,24 +125,32 @@ impl SensitivityKernel for Bsim3V33Kernel {
                 multiplier: setup.multiplier,
                 polarity: setup.polarity,
             },
-            geometry: OccurrenceGeometry {
-                drawn_length: setup.length,
-                drawn_width: setup.width,
-                effective_length: setup.leff,
-                effective_width: setup.weff,
-                cv_length: setup.leff_cv,
-                cv_width: setup.weff_cv,
-                drain_area: setup.drain_area,
-                source_area: setup.source_area,
-                drain_perimeter: setup.drain_perimeter,
-                source_perimeter: setup.source_perimeter,
-                drain_conductance: conductances[0],
-                source_conductance: conductances[1],
-                reported_length: setup.length,
-            },
+            geometry: geometry(&physical, conductances),
             temperature_k: physical.temperature_k(),
             nominal_temperature_k: physical.nominal_temperature_k(),
         })
+    }
+}
+
+fn geometry(
+    physical: &ParameterInstance,
+    conductances: [Tangent; 2],
+) -> OccurrenceGeometry<Tangent> {
+    let setup = physical.setup();
+    OccurrenceGeometry {
+        drawn_length: setup.length,
+        drawn_width: setup.width,
+        effective_length: setup.leff,
+        effective_width: setup.weff,
+        cv_length: setup.leff_cv,
+        cv_width: setup.weff_cv,
+        drain_area: setup.drain_area,
+        source_area: setup.source_area,
+        drain_perimeter: setup.drain_perimeter,
+        source_perimeter: setup.source_perimeter,
+        drain_conductance: conductances[0],
+        source_conductance: conductances[1],
+        reported_length: setup.length,
     }
 }
 

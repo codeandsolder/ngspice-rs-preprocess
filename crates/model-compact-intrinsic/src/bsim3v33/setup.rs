@@ -91,7 +91,7 @@ fn c_g<S: Scalar>(value: S) -> String {
 
 /// Effective geometry, size-dependent parameters and instance-level setup
 /// results. Every `pparam` entry is a `b3temp.c` `pParam` field by keyword.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceSetup<S = f64, J = PreparedMosJunction> {
     /// Scaled deck L (C `here->BSIM3l`), after the 5 µm default.
     pub length: S,
@@ -358,6 +358,7 @@ impl<S: Scalar> AdjustedSize<S> {
 }
 
 /// Defaulted, typed instance input, before geometry can be computed.
+#[derive(Clone, Copy)]
 struct InstanceInputs<S = f64> {
     length: S,
     width: S,

@@ -562,7 +562,9 @@ pub trait ObservedKernel: Kernel {
 }
 
 /// Optional exact derivative of a prepared physical point with respect to a
-/// family-defined independent source coordinate. The output buffers hold
+/// family-defined independent source coordinate.
+///
+/// The output buffers hold
 /// derivatives of F, Q and both local Jacobians, not a perturbed point.
 pub trait SensitivityKernel: Kernel {
     type Direction;

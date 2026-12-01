@@ -13,10 +13,10 @@ const DELTA_4: f64 = 0.02;
 pub fn depletion<S: Scalar + Lift<P>, P: Scalar>(arg: Jet<S>, k1: P) -> Jet<S> {
     let half = k1.scale(0.5);
     let root = (arg + Jet::constant_value(S::lift(half * half))).sqrt();
-    if half.compare(0.) != Some(Ordering::Less) {
-        arg / (root + Jet::constant_value(S::lift(half))) * Jet::constant_value(S::lift(k1))
-    } else {
+    if half.compare(0.) == Some(Ordering::Less) {
         (root - Jet::constant_value(S::lift(half))) * Jet::constant_value(S::lift(k1))
+    } else {
+        arg / (root + Jet::constant_value(S::lift(half))) * Jet::constant_value(S::lift(k1))
     }
 }
 

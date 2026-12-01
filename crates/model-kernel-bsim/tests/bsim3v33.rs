@@ -3229,3 +3229,114 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn parameter_asks_and_currents_match_ngspice_perturbations() -> TestResult {
+    use model_kernel_bsim::bsim3v33::{OperatingAsk, ParameterDirection};
+    let mut lines = include_str!("fixtures/bsim3v33-sensitivity-ngspice47.txt").lines();
+    let asks = lines
+        .next()
+        .ok_or("missing header")?
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix("ask_"))
+        .map(|name| OperatingAsk::from_keyword(name).ok_or("unknown ask"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(asks.len(), 15);
+    let mut count = 0;
+    for line in lines {
+        let row: Vec<_> = line.split_whitespace().collect();
+        let [
+            sign,
+            temperature,
+            capmod,
+            d,
+            g,
+            s,
+            b,
+            scope,
+            name,
+            raw,
+            h,
+            reference @ ..,
+        ] = row.as_slice()
+        else {
+            return Err("invalid parameter witness".into());
+        };
+        let sign: f64 = sign.parse()?;
+        let temp: f64 = temperature.parse()?;
+        let capmod: i32 = capmod.parse()?;
+        let voltage = [d.parse()?, g.parse()?, s.parse()?, b.parse()?];
+        let raw: f64 = raw.parse()?;
+        let h: f64 = h.parse()?;
+        let polarity = if sign > 0. {
+            MosPolarity::Nmos
+        } else {
+            MosPolarity::Pmos
+        };
+        let mut context = model(polarity, 1, capmod)?.at_temperature(temp + 273.15)?;
+        let (a, candidate) = artifact(
+            &mut context,
+            &instance([0., 0.], 2.)?,
+            1e-12,
+            [100; 16],
+            ChargeRequirement::QuasiStatic,
+        )?;
+        let direction = match *scope {
+            "temperature" => ParameterDirection::Temperature,
+            "model" => ParameterDirection::Model(
+                ModelVariant::Bsim3V33
+                    .parameter(ParameterScope::Model, name)
+                    .ok_or("model slot")?
+                    .slot,
+            ),
+            "instance" => ParameterDirection::Instance(
+                ModelVariant::Bsim3V33
+                    .parameter(ParameterScope::Instance, name)
+                    .ok_or("instance slot")?
+                    .slot,
+            ),
+            _ => return Err("unknown scope".into()),
+        };
+        let mut buffer = PointBuffer::new(4)?;
+        let mut out = buffer.point();
+        let sensitivity = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)?;
+        let observed = &sensitivity.observations;
+        let actual = asks
+            .iter()
+            .map(|&ask| {
+                observed
+                    .ask(ask)
+                    .ok_or("missing ask")
+                    .map(|v| v.coefficient(1))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .chain(out.current.iter().copied());
+        let reference = reference
+            .iter()
+            .map(|s| s.parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let width = asks.len() + 4;
+        assert_eq!(reference.len(), 2 * width);
+        for (i, (a, (&low, &high))) in actual
+            .zip(reference[..width].iter().zip(&reference[width..]))
+            .enumerate()
+        {
+            let expected = (high - low) / (2. * h);
+            // ngspice solves an independent constrained circuit to obtain
+            // these asks. Account for the measured point scale in the
+            // cancellation error of the centered verification difference.
+            let floor = 1e-7 * low.abs().max(high.abs()) / raw.abs();
+            close(
+                &format!("{sign} {capmod} {voltage:?} {name} field {i}"),
+                a,
+                expected,
+                3e-4,
+                floor,
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 128);
+    Ok(())
+}
