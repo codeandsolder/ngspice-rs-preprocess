@@ -1513,3 +1513,42 @@ fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()>
     assert_eq!(settings.output_capacitance[1], 0.);
     Ok(())
 }
+
+#[test]
+fn amplifier_noise_amplitudes_and_signed_corners_bind_per_occurrence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    for (selector, required) in [("MULTGMAMP", "GM=.01"), ("RROPAMP", "AVOL=1000")] {
+        fs::write(
+            &root,
+            format!(
+                "\u{feff}.subckt amp dd ss out inn inp e=1n i=1p c=1k\nÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ {selector} {required} EN={{e}} ENK={{c}} IN={{i}} INK=-1k INF=2p M=3 TEMP=85\n.ends amp\n"
+            ),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected amplifier");
+        };
+        let recipe = device.amplifier_recipe(&budget)?;
+        for (en, inoise, corner) in [(1e-9, 1e-12, 1000.), (-1e-9, -1e-12, -1000.), (0., 0., 0.)] {
+            let bound = recipe.resolve(
+                &mut |name: &str| match name {
+                    "e" => Ok(en),
+                    "i" => Ok(inoise),
+                    "c" => Ok(corner),
+                    _ => bail!("unexpected parameter {name}"),
+                },
+                &budget,
+            )?;
+            let noise = bound.noise();
+            near(noise.voltage, en.max(0.));
+            near(noise.current, inoise.max(0.));
+            assert_eq!(noise.voltage_corner, corner);
+            assert_eq!(noise.current_corner, -1000.);
+            near(noise.common_current, 2e-12);
+        }
+    }
+    Ok(())
+}

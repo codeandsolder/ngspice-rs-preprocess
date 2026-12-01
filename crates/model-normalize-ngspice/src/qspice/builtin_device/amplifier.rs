@@ -246,6 +246,26 @@ pub struct AmplifierInputNetwork {
     pub ft_pole: Option<f64>,
 }
 
+/// Source noise coefficients shared by the amplifier families.
+///
+/// The physical solver owns noise-source placement and covariance. The
+/// density coefficients are positive amplitudes, whereas the two corner
+/// parameters retain their sign (a negative corner can make a spectrum
+/// nonphysical at low frequency and must not silently become positive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmplifierNoise {
+    /// Input-referred voltage noise amplitude in V/sqrt(Hz).
+    pub voltage: f64,
+    /// Signed voltage-noise corner in Hz.
+    pub voltage_corner: f64,
+    /// Independent current noise amplitude at each primary input in A/sqrt(Hz).
+    pub current: f64,
+    /// Signed input-current noise corner in Hz.
+    pub current_corner: f64,
+    /// Shared frequency-proportional input current noise coefficient.
+    pub common_current: f64,
+}
+
 /// Numeric source contract for MULTGMAMP, not an electrical model.
 ///
 /// The shared material law operates on the signed command after rail-relative
@@ -430,6 +450,22 @@ fn phase_time(target: f64, bandwidth: f64) -> Result<Option<f64>> {
 }
 
 impl BoundAmplifier<'_> {
+    /// Normalize measured noise settings without assigning solver noise stamps.
+    /// Nonpositive amplitudes disable the corresponding noise source;
+    /// signed corner parameters are preserved for frequency-domain diagnostics.
+    #[must_use]
+    pub fn noise(&self) -> AmplifierNoise {
+        use AmplifierParameter as P;
+        let values = Values(&self.parameters);
+        AmplifierNoise {
+            voltage: values.get(P::VoltageNoise, 0.).max(0.),
+            voltage_corner: values.get(P::VoltageNoiseCorner, 0.),
+            current: values.get(P::CurrentNoise, 0.).max(0.),
+            current_corner: values.get(P::CurrentNoiseCorner, 0.),
+            common_current: values.get(P::CommonCurrentNoise, 0.).max(0.),
+        }
+    }
+
     /// Normalize the measured two-stage RROPAMP material and optional phase
     /// compensation. The phase target uses the unloaded compensation
     /// network with its specified resistive load, excluding output
