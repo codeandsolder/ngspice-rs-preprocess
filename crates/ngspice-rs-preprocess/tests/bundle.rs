@@ -53,7 +53,7 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
         ),
         (
             "ltspice-deck",
-            "Prepared waveform\nV1 a 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
+            "Prepared waveform\nV1 a 0 TRIGGER 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT TRIGGER 1\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
         ),
         (
             "hspice-deck",
@@ -73,7 +73,15 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
         let bundle = roundtrip(&output)?;
         assert_eq!(bundle.format, InputFormat::parse(format)?);
         if format == "ltspice-deck" {
-            assert_eq!(bundle.waveforms.len(), 1);
+            let [waveform] = bundle.waveforms.as_slice() else {
+                anyhow::bail!("missing clocked waveform");
+            };
+            let ngspice_rs_preprocess::waveform::WaveformSpec::LtspiceTriggered { control, .. } =
+                &waveform.spec
+            else {
+                anyhow::bail!("missing ordered trigger metadata");
+            };
+            assert_eq!(control.expressions().count(), 2);
             assert!(bundle.analysis_plan.is_some());
         }
         if format == "hspice-deck" {
@@ -158,8 +166,10 @@ fn mandatory_manifest_fields_and_exact_version_are_checked() -> Result<()> {
         reject(&output, &malformed, "missing field")?;
     }
     let mut invalid = original.clone();
-    invalid["version"] = json!(MANIFEST_VERSION + 1);
-    reject(&output, &invalid, "unsupported prepared bundle version")?;
+    for version in [MANIFEST_VERSION - 1, MANIFEST_VERSION + 1] {
+        invalid["version"] = json!(version);
+        reject(&output, &invalid, "unsupported prepared bundle version")?;
+    }
     let mut invalid = original.clone();
     invalid["unexpected_execution_metadata"] = json!({});
     reject(&output, &invalid, "unknown field")?;
@@ -393,7 +403,7 @@ fn electrical_metadata_must_bind_to_declared_artifact_and_scope() -> Result<()> 
     for (format, source, field, key) in [
         (
             "ltspice-deck",
-            "Waveform\nV1 a 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
+            "Waveform\nV1 a 0 TRIGGER 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT TRIGGER 1\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
             "waveforms",
             "source",
         ),
