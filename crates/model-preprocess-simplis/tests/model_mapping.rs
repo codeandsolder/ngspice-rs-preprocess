@@ -1966,3 +1966,21 @@ fn instance_fields(
             .collect(),
     )
 }
+
+#[test]
+fn pspice_bsim3_cannot_use_simetrix_release_aliases() -> Result<()> {
+    for version in ["3.2", "3.22", "3.24", "3.3"] {
+        let card = format!(".model m NMOS LEVEL=7 VERSION={version}");
+        let mut source = statements(&card);
+        source[0].context.language = SourceDialect::Pspice;
+        let error = table("")?
+            .select_card(&source[0], &[], &WorkBudget::default())
+            .err()
+            .context("PSpice BSIM3 must not consume SIMetrix selection")?;
+        assert!(
+            error.to_string().contains("standalone physical projection"),
+            "{error}"
+        );
+    }
+    Ok(())
+}
