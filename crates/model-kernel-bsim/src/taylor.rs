@@ -6,6 +6,7 @@ use model_compact_intrinsic::bsim3v33::{NqsPoint, TerminalPoint, TerminalStorage
 
 /// Borrow the exact-width physical equations, without padding/copying a
 /// four-terminal series into an augmented NQS point.
+#[derive(Clone, Copy)]
 pub struct PhysicalTaylor<'a, const N: usize> {
     current: &'a [Series; N],
     charge: &'a [Series; N],
@@ -25,7 +26,7 @@ impl<'a> From<&'a NqsPoint<Series>> for PhysicalTaylor<'a, 5> {
 }
 
 impl<'a> PhysicalTaylor<'a, 4> {
-    pub fn terminal(
+    pub const fn terminal(
         point: &'a TerminalPoint<Series>,
         storage: &'a TerminalStorage<Series>,
     ) -> Self {

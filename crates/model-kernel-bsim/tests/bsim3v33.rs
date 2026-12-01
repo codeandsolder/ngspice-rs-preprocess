@@ -3333,3 +3333,118 @@ fn parameter_asks_and_currents_match_ngspice_perturbations() -> TestResult {
     assert_eq!(count, 128);
     Ok(())
 }
+
+fn boundary_candidate(
+    name: &'static str,
+    value: f64,
+    polarity: MosPolarity,
+    capmod: i32,
+) -> TestResult<(
+    std::sync::Arc<Artifact<Bsim3V33Kernel>>,
+    Prepared<Bsim3V33Kernel>,
+)> {
+    let (a, _) = artifact(
+        &mut model_with_parameters(
+            polarity,
+            1,
+            capmod,
+            [
+                ("paramchk", Integer(0)),
+                ("a2", Real(0.7)),
+                ("prwg", Real(0.4)),
+                ("prwb", Real(0.2)),
+                (name, Real(value)),
+            ],
+        )?,
+        &instance([2., 3.], 2.)?,
+        1e-12,
+        [101; 16],
+        ChargeRequirement::Dynamic,
+    )?;
+    let p = a.prepare(&values(&a), 335.)?;
+    Ok((a, p))
+}
+
+#[test]
+fn parameter_germs_at_zero_follow_the_positive_source_direction() -> TestResult {
+    use model_kernel_bsim::bsim3v33::ParameterDirection;
+    for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+        let sign = if polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        for capmod in 0..=3 {
+            for (name, h) in [("a1", 1e-5), ("alpha0", 1e-9), ("rdsw", 1e-3)] {
+                let (a, p) = boundary_candidate(name, 0., polarity, capmod)?;
+                let (a1, p1) = boundary_candidate(name, h, polarity, capmod)?;
+                let (a2, p2) = boundary_candidate(name, h * 0.5, polarity, capmod)?;
+                let slot = ModelVariant::Bsim3V33
+                    .parameter(ParameterScope::Model, name)
+                    .ok_or("boundary slot")?
+                    .slot;
+                for d in [-0.8_f64, 0.8] {
+                    let voltage = [d, 1.8, 0., d.min(0.) - 0.35, d - 0.01, 0.01].map(|v| sign * v);
+                    let mut buf = PointBuffer::new(voltage.len())?;
+                    let mut out = buf.point();
+                    a.evaluate_parameter(&p, ParameterDirection::Model(slot), &voltage, &mut out)?;
+                    let zero = sample(&a, &p, &voltage)?;
+                    let high = sample(&a1, &p1, &voltage)?;
+                    let mid = sample(&a2, &p2, &voltage)?;
+                    for (actual, base, full, half) in [
+                        (&*out.current, &zero.current, &high.current, &mid.current),
+                        (&*out.charge, &zero.charge, &high.charge, &mid.charge),
+                        (
+                            &*out.conductance,
+                            &zero.conductance,
+                            &high.conductance,
+                            &mid.conductance,
+                        ),
+                        (
+                            &*out.capacitance,
+                            &zero.capacitance,
+                            &high.capacitance,
+                            &mid.capacitance,
+                        ),
+                    ] {
+                        for (i, (((x, b), f), m)) in
+                            actual.iter().zip(base).zip(full).zip(half).enumerate()
+                        {
+                            let expected = (4. * (m - b) - (f - b)) / h;
+                            let floor = 512. * f64::EPSILON * f.abs().max(m.abs()).max(b.abs()) / h;
+                            close(
+                                &format!("{polarity:?} capmod={capmod} {name} d={d} index={i}"),
+                                *x,
+                                expected,
+                                3e-4,
+                                floor,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn discontinuous_parameter_enable_switches_are_not_derivatives() -> TestResult {
+    use model_kernel_bsim::bsim3v33::ParameterDirection;
+    for (name, value) in [("beta0", 0.), ("pscbe2", 0.), ("ngate", 1e18)] {
+        let (a, p) = boundary_candidate(name, value, MosPolarity::Nmos, 3)?;
+        let slot = ModelVariant::Bsim3V33
+            .parameter(ParameterScope::Model, name)
+            .ok_or("boundary slot")?
+            .slot;
+        let voltage = [1.5, 1.8, 0., -0.35, 1.49, 0.01];
+        let mut buf = PointBuffer::new(voltage.len())?;
+        let mut out = buf.point();
+        let result = a.evaluate_parameter(&p, ParameterDirection::Model(slot), &voltage, &mut out);
+        assert!(
+            matches!(result, Err(Error::Domain(ref message)) if message.contains("discontinuous")),
+            "{name}: {result:?}"
+        );
+    }
+    Ok(())
+}
