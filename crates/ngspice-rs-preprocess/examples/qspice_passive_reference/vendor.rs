@@ -189,6 +189,7 @@ pub fn check(solver: &Path) -> Result<()> {
         include_str!("../../tests/fixtures/qspice-passive/startup-static.json"),
         include_str!("../../tests/fixtures/qspice-passive/multiplicity-noisy.json"),
         include_str!("../../tests/fixtures/qspice-passive/startup-transient.json"),
+        include_str!("../../tests/fixtures/qspice-passive/winding-bias-signed-loss.json"),
     ] {
         let cases: Vec<Case> = serde_json::from_str(fixture)?;
         count += cases.len();
