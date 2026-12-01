@@ -382,3 +382,44 @@ fn native_layout_and_channel_material_preparation() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_transport_preparation() -> TestResult {
+    for fixture in [
+        include_str!("fixtures/hisim2/transport_default.txt"),
+        include_str!("fixtures/hisim2/transport_modifiers.txt"),
+        include_str!("fixtures/hisim2/transport_sc3_n.txt"),
+        include_str!("fixtures/hisim2/transport_sc3_p.txt"),
+        include_str!("fixtures/hisim2/transport_sc3_unchanged.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let t = &instance.channel().transport;
+        let mut count = 0;
+        for line in output.lines() {
+            let (name, expected) = line.split_once(' ').unwrap();
+            let actual = match name.strip_prefix("transport:").unwrap() {
+                "clmmod" => t.channel_modulation,
+                "lgatesm" => t.short_channel_length_m,
+                "dVthsm" => t.short_channel_threshold_v,
+                "wsti" => t.sti_width_m,
+                "ddlt" => t.drain_transition,
+                "vg2const" => t.substrate_current[0],
+                "xvbs" => t.substrate_current[1],
+                "xgate" => t.substrate_current[2],
+                "xsub1" => t.substrate_current[3],
+                "xsub2" => t.substrate_current[4],
+                "cfrng" => t.fringing_capacitance_f,
+                "cqyb0" => t.lateral_charge,
+                "ptl0" => t.parasitic_channel[0],
+                "pt40" => t.parasitic_channel[1],
+                "gdl0" => t.parasitic_channel[2],
+                "sc3" => t.effective_sc3,
+                _ => panic!("unexpected transport quantity {name}"),
+            };
+            compare(actual, expected.parse()?, name);
+            count += 1;
+        }
+        assert_eq!(count, 16);
+    }
+    Ok(())
+}

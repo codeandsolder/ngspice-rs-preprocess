@@ -245,6 +245,22 @@ int main(int argc, char **argv) {
     OUT("channel:depmueback1", device.HSM2_depmueback1);
     OUT("channel:depvdsef1", device.HSM2_depvdsef1);
     OUT("channel:depvdsef2", device.HSM2_depvdsef2);
+    OUT("transport:clmmod", device.HSM2_clmmod);
+    OUT("transport:lgatesm", device.HSM2_lgatesm);
+    OUT("transport:dVthsm", device.HSM2_dVthsm);
+    OUT("transport:wsti", device.HSM2_wsti);
+    OUT("transport:ddlt", device.HSM2_ddlt);
+    OUT("transport:vg2const", device.HSM2_vg2const);
+    OUT("transport:xvbs", device.HSM2_xvbs);
+    OUT("transport:xgate", device.HSM2_xgate);
+    OUT("transport:xsub1", device.HSM2_xsub1);
+    OUT("transport:xsub2", device.HSM2_xsub2);
+    OUT("transport:cfrng", device.HSM2_cfrng);
+    OUT("transport:cqyb0", device.HSM2_cqyb0);
+    OUT("transport:ptl0", device.HSM2_ptl0);
+    OUT("transport:pt40", device.HSM2_pt40);
+    OUT("transport:gdl0", device.HSM2_gdl0);
+    OUT("transport:sc3", device.pParam.HSM2_sc3);
     if (argc == 8) {
         double state[128] = {0.0};
         circuit.CKTstate0 = state;

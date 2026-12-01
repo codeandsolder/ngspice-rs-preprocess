@@ -470,6 +470,7 @@ pub fn prepare_hisim2_instance(
         &binned,
         geometry,
         &temperature,
+        model.polarity(),
     )?;
     Ok(PreparedHiSim2Instance {
         parameters,

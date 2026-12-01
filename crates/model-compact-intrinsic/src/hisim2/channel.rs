@@ -6,11 +6,12 @@ use super::{
     instance::{occurrence_real, positive},
     integer, real,
     temperature::{ELECTRON_CHARGE, INTRINSIC_CARRIER_REFERENCE, binned},
+    transport::{HiSim2TransportPreparation, prepare_transport},
 };
-use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope};
+use crate::{BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope};
 
 // Material constants from the original HiSIM2 evaluation environment.
-const SILICON_PERMITTIVITY: f64 = 1.034_943e-10;
+pub(super) const SILICON_PERMITTIVITY: f64 = 1.034_943e-10;
 const VACUUM_PERMITTIVITY: f64 = 8.854_187_8e-12;
 const INVERSE_VT_300: f64 = 38.682_83;
 const DOPING_FLOOR: f64 = 1e21;
@@ -108,23 +109,25 @@ pub struct HiSim2ChannelPreparation {
     pub electrostatics: HiSim2Electrostatics,
     /// Additional coefficients for depletion-mode devices.
     pub depletion_mode: Option<HiSim2DepletionMode>,
+    /// Geometry, substrate-current and fringe modifiers, including SC3 limiting.
+    pub transport: HiSim2TransportPreparation,
 }
 
-struct Inputs<'a> {
-    model: &'a BoundParameters,
+pub(super) struct Inputs<'a> {
+    pub(super) model: &'a BoundParameters,
     occurrence: &'a BoundParameters,
     source: &'a BoundParameters,
     values: &'a [Option<f64>],
-    geometry: HiSim2Geometry,
-    temperature: &'a HiSim2Temperature,
+    pub(super) geometry: HiSim2Geometry,
+    pub(super) temperature: &'a HiSim2Temperature,
 }
 
 impl Inputs<'_> {
-    fn model(&self, name: &str) -> Result<f64, ModelError> {
+    pub(super) fn model(&self, name: &str) -> Result<f64, ModelError> {
         real(self.model, name)
     }
 
-    fn bin(&self, name: &str) -> Result<f64, ModelError> {
+    pub(super) fn bin(&self, name: &str) -> Result<f64, ModelError> {
         binned(self.values, name)
     }
 
@@ -144,11 +147,11 @@ impl Inputs<'_> {
         Ok(self.source.get_slot(index).is_some())
     }
 
-    fn length_um(&self) -> f64 {
+    pub(super) fn length_um(&self) -> f64 {
         self.geometry.gate_length_m * 1e6
     }
 
-    fn width_um(&self) -> f64 {
+    pub(super) fn width_um(&self) -> f64 {
         self.geometry.gate_width_per_finger_m * 1e6
     }
 
@@ -479,6 +482,7 @@ pub(super) fn prepare_channel(
     values: &[Option<f64>],
     geometry: HiSim2Geometry,
     temperature: &HiSim2Temperature,
+    polarity: MosPolarity,
 ) -> Result<HiSim2ChannelPreparation, ModelError> {
     let input = Inputs {
         model,
@@ -494,10 +498,12 @@ pub(super) fn prepare_channel(
     let doping = profile.doping(&input, stress)?;
     let depletion_mode = depletion_mode(&input, doping)?;
     let electrostatics = electrostatics(&input, doping, depletion_mode)?;
+    let transport = prepare_transport(&input, doping, &electrostatics, polarity)?;
     Ok(HiSim2ChannelPreparation {
         doping,
         mobility,
         electrostatics,
         depletion_mode,
+        transport,
     })
 }
