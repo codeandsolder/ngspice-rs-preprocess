@@ -42,8 +42,8 @@ pub(super) fn floor<const N: usize>(value: D<N>, bound: f64, delta: f64, power: 
 // Taylor polynomial of (exp(x)-1-x)/x², through x⁸/10!.
 // For |x| <= .01 the omitted term is below double precision relative to 1/2.
 const REMAINDER_COEFFICIENTS: [f64; 9] = [
-    1. / 3628800.,
-    1. / 362880.,
+    1. / 3_628_800.,
+    1. / 362_880.,
     1. / 40320.,
     1. / 5040.,
     1. / 720.,
