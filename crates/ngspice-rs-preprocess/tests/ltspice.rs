@@ -296,7 +296,7 @@ fn vendor_operator_precedence_and_table_limiter_dc_sweep() -> Result<()> {
             if (x - 0.5).abs() <= 8. * f64::EPSILON && (3..8).contains(&index) {
                 assert!((0. ..=1.).contains(&actual));
             } else if x.abs() <= 8. * f64::EPSILON && index == 20 {
-                assert!(actual == 5. || actual == 8.);
+                assert!(matches!(actual, 5. | 8.));
             } else {
                 near(actual, expected).with_context(|| format!("x={x}, column={index}"))?;
             }

@@ -323,6 +323,7 @@ impl DcModel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sample;
     use crate::{
         BoundParameters, ModelVariant, MosPolarity, ParameterScope,
         ParameterValue::{Integer, Real},
@@ -331,12 +332,6 @@ mod tests {
     use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
 
     const ORDER: usize = 12;
-
-    fn sample(germ: Series, time: f64) -> f64 {
-        (0..=germ.order())
-            .rev()
-            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
-    }
 
     fn germ(base: f64, slope: f64) -> model_kernel_api::Result<Series> {
         let mut coefficients = [0.; ORDER + 1];
@@ -359,7 +354,7 @@ mod tests {
 
     /// Check the coefficientwise total derivative against independent local
     /// partials, including cancellation in the direction contraction.
-    fn chain(value: Series, pairs: &[(Series, Series)], context: &str) {
+    fn chain(value: &Series, pairs: &[(&Series, &Series)], context: &str) {
         for (n, degree) in (1_u32..).take(ORDER).enumerate() {
             let mut sum = 0.;
             let mut scale = 0.;
@@ -496,64 +491,64 @@ mod tests {
                                     vbs.value()
                                 );
                                 chain(
-                                    e.vth,
-                                    &[(e.dvth_dvd, vds), (e.dvth_dvb, e.vbseff)],
+                                    &e.vth,
+                                    &[(&e.dvth_dvd, &vds), (&e.dvth_dvb, &e.vbseff)],
                                     &format!("threshold {context}"),
                                 );
                                 chain(
-                                    e.n,
-                                    &[(e.dn_dvd, vds), (e.dn_dvb, e.vbseff)],
+                                    &e.n,
+                                    &[(&e.dn_dvd, &vds), (&e.dn_dvb, &e.vbseff)],
                                     &format!("subthreshold factor {context}"),
                                 );
                                 chain(
-                                    e.vgs_eff,
-                                    &[(e.dvgseff_dvg, vgs)],
+                                    &e.vgs_eff,
+                                    &[(&e.dvgseff_dvg, &vgs)],
                                     &format!("poly gate {context}"),
                                 );
                                 chain(
-                                    e.vgsteff,
+                                    &e.vgsteff,
                                     &[
-                                        (e.dvgsteff_dvg, vgs),
-                                        (e.dvgsteff_dvd, vds),
-                                        (e.dvgsteff_dvb, e.vbseff),
+                                        (&e.dvgsteff_dvg, &vgs),
+                                        (&e.dvgsteff_dvd, &vds),
+                                        (&e.dvgsteff_dvb, &e.vbseff),
                                     ],
                                     &format!("overdrive {context}"),
                                 );
                                 chain(
-                                    g.weff,
-                                    &[(g.dweff_dvg, e.vgsteff), (g.dweff_dvb, e.vbseff)],
+                                    &g.weff,
+                                    &[(&g.dweff_dvg, &e.vgsteff), (&g.dweff_dvb, &e.vbseff)],
                                     &format!("width {context}"),
                                 );
                                 chain(
-                                    g.rds,
-                                    &[(g.drds_dvg, e.vgsteff), (g.drds_dvb, e.vbseff)],
+                                    &g.rds,
+                                    &[(&g.drds_dvg, &e.vgsteff), (&g.drds_dvb, &e.vbseff)],
                                     &format!("resistance {context}"),
                                 );
                                 chain(
-                                    g.abulk0,
-                                    &[(g.dabulk0_dvb, e.vbseff)],
+                                    &g.abulk0,
+                                    &[(&g.dabulk0_dvb, &e.vbseff)],
                                     &format!("bulk0 {context}"),
                                 );
                                 chain(
-                                    g.abulk,
-                                    &[(g.dabulk_dvg, e.vgsteff), (g.dabulk_dvb, e.vbseff)],
+                                    &g.abulk,
+                                    &[(&g.dabulk_dvg, &e.vgsteff), (&g.dabulk_dvb, &e.vbseff)],
                                     &format!("bulk {context}"),
                                 );
                                 chain(
-                                    g.ueff,
+                                    &g.ueff,
                                     &[
-                                        (g.dueff_dvg, e.vgsteff),
-                                        (g.dueff_dvd, vds),
-                                        (g.dueff_dvb, e.vbseff),
+                                        (&g.dueff_dvg, &e.vgsteff),
+                                        (&g.dueff_dvd, &vds),
+                                        (&g.dueff_dvb, &e.vbseff),
                                     ],
                                     &format!("mobility {mobmod} {context}"),
                                 );
                                 let time = 0.001;
                                 let point = model.electrostatics(
                                     Bias {
-                                        vgs: sample(vgs, time),
-                                        vds: sample(vds, time),
-                                        vbs: sample(vbs, time),
+                                        vgs: sample(&vgs, time),
+                                        vds: sample(&vds, time),
+                                        vbs: sample(&vbs, time),
                                     },
                                     &mut GuardRecorder::disabled(),
                                 );
@@ -591,7 +586,7 @@ mod tests {
                                     (e.dvgsteff_dvd, point.dvgsteff_dvd),
                                     (e.dvgsteff_dvb, point.dvgsteff_dvb),
                                 ] {
-                                    close(sample(series, time), scalar, scalar.abs(), &context);
+                                    close(sample(&series, time), scalar, scalar.abs(), &context);
                                 }
                             }
                         }

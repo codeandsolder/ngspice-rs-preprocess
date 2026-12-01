@@ -116,8 +116,14 @@ pub fn measured_classic_bjt_temperatures(
                 match parameter.name.to_ascii_lowercase().as_str() {
                     "is" => saturation = Some(value),
                     "tnom" => nominal = value,
-                    "bf" => ensure!(value == 100.0, "unexpected fixture BF"),
-                    "level" => ensure!(value == 1.0, "unexpected fixture LEVEL"),
+                    "bf" => ensure!(
+                        value.to_bits() == 100.0_f64.to_bits(),
+                        "unexpected fixture BF"
+                    ),
+                    "level" => ensure!(
+                        value.to_bits() == 1.0_f64.to_bits(),
+                        "unexpected fixture LEVEL"
+                    ),
                     other => anyhow::bail!("fixture transport equation cannot evaluate {other}"),
                 }
             }

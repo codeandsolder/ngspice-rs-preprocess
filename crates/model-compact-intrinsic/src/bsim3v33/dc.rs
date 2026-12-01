@@ -946,13 +946,8 @@ impl DcEvaluation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sample;
     use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
-
-    fn sample(germ: Series, time: f64) -> f64 {
-        (0..=germ.order())
-            .rev()
-            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
-    }
 
     fn close(actual: f64, expected: f64) {
         let tolerance = 2e-11_f64.mul_add(actual.abs().max(expected.abs()), 2e-14);
@@ -962,14 +957,15 @@ mod tests {
         );
     }
 
-    fn check_chain(value: Series, slope: Series, coordinate: Series, order: usize) {
-        for n in 0..order {
+    fn check_chain(value: &Series, slope: &Series, coordinate: &Series, order: usize) {
+        for (n, degree) in (0..order).zip(1_u32..) {
             let expected = (0..=n)
-                .map(|k| {
-                    slope.coefficient(k) * (n - k + 1) as f64 * coordinate.coefficient(n - k + 1)
+                .zip((1..=degree).rev())
+                .map(|(k, factor)| {
+                    slope.coefficient(k) * f64::from(factor) * coordinate.coefficient(n - k + 1)
                 })
                 .sum::<f64>();
-            close((n + 1) as f64 * value.coefficient(n + 1), expected);
+            close(f64::from(degree) * value.coefficient(n + 1), expected);
         }
     }
 
@@ -994,9 +990,9 @@ mod tests {
                     trace.records()[0].selected,
                     bias < 0. || (bias == 0. && rate < 0.)
                 );
-                check_chain(germ.vbseff, germ.dvbseff_dvb, voltage, 12);
-                check_chain(germ.phis, germ.dphis_dvb, germ.vbseff, 12);
-                check_chain(germ.sqrt_phis, germ.dsqrt_phis_dvb, germ.vbseff, 12);
+                check_chain(&germ.vbseff, &germ.dvbseff_dvb, &voltage, 12);
+                check_chain(&germ.phis, &germ.dphis_dvb, &germ.vbseff, 12);
+                check_chain(&germ.sqrt_phis, &germ.dsqrt_phis_dvb, &germ.vbseff, 12);
                 // Near the clamp, do not evaluate outside the selected germ.
                 let time = if bias.abs() < 1e-6 && bias != 0. {
                     1e-8
@@ -1004,7 +1000,7 @@ mod tests {
                     1e-3
                 };
                 let point = body_surface(
-                    sample(voltage, time),
+                    sample(&voltage, time),
                     -2.,
                     0.7,
                     0.7_f64.powf(1.5),
@@ -1018,7 +1014,7 @@ mod tests {
                     (germ.dphis_dvb, point.dphis_dvb),
                     (germ.dsqrt_phis_dvb, point.dsqrt_phis_dvb),
                 ] {
-                    close(sample(value, time), expected);
+                    close(sample(&value, time), expected);
                 }
             }
         }

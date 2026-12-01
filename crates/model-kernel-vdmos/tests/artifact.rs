@@ -462,7 +462,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                 // row (series resistance, diode, recovery, and shunt) for this
                 // forward-body-diode case. The degree-22 value specifically
                 // detects cancellation in separately expanded exponentials.
-                if polarity == Polarity::N && thermal && drain == -0.5 {
+                if polarity == Polarity::N && thermal && drain.to_bits() == (-0.5_f64).to_bits() {
                     close(
                         series_point.current[22 * width],
                         -3.870_974_049_562_93e-35,

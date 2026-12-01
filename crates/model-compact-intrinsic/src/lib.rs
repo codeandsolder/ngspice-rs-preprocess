@@ -48,6 +48,8 @@ mod hv;
 mod legacy_bsim;
 mod mos_junction;
 mod soi3;
+#[cfg(test)]
+mod test_support;
 
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,

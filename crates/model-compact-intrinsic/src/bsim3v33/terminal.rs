@@ -285,6 +285,7 @@ pub(super) fn extrinsic_storage<S: Scalar>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sample;
     use crate::{
         BoundParameters, ModelVariant, MosPolarity, ParameterScope,
         ParameterValue::{Integer, Real},
@@ -295,12 +296,6 @@ mod tests {
     const ORDER: usize = 12;
     const GMIN: f64 = 1e-12;
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
-
-    fn sample(germ: Series, time: f64) -> f64 {
-        (0..=germ.order())
-            .rev()
-            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
-    }
 
     fn germ(base: f64, rate: f64) -> model_kernel_api::Result<Series> {
         let mut coefficients = [0.; ORDER + 1];
@@ -573,14 +568,14 @@ mod tests {
                                 shortened_samples += usize::from(time < 0.001);
                                 minimum_sample = minimum_sample.min(time);
                                 assert!(time > 0. && time.is_finite(), "{context}");
-                                let volt = v.map(|x| sample(x, time));
+                                let volt = v.each_ref().map(|x| sample(x, time));
                                 let scalar = instance
                                     .terminal_point(volt, GMIN)?
                                     .storage
                                     .ok_or("missing scalar charge")?;
                                 for row in 0..4 {
                                     charge_close(
-                                        sample(p.charge[row], time),
+                                        sample(&p.charge[row], time),
                                         scalar.charge[row],
                                         scalar.charge[row].abs(),
                                         2e-10,
@@ -631,7 +626,7 @@ mod tests {
                                             .sum::<f64>()
                                             / (2. * h);
                                         charge_close(
-                                            sample(p.capacitance[row][column], time),
+                                            sample(&p.capacitance[row][column], time),
                                             expected,
                                             scale,
                                             3e-5,
@@ -837,11 +832,11 @@ mod tests {
                                 }
                             }
                             let time = 0.001;
-                            let volt = v.map(|x| sample(x, time));
+                            let volt = v.each_ref().map(|x| sample(x, time));
                             let scalar = scalar_current(&instance, volt)?;
                             for row in 0..4 {
                                 close(
-                                    sample(p.current[row], time),
+                                    sample(&p.current[row], time),
                                     scalar.current[row],
                                     scalar.current[row].abs(),
                                     2e-10,
@@ -890,7 +885,7 @@ mod tests {
                                         + minus.current[row].abs())
                                         / (2. * h);
                                     close(
-                                        sample(p.conductance[row][column], time),
+                                        sample(&p.conductance[row][column], time),
                                         expected,
                                         scale,
                                         3e-5,

@@ -302,18 +302,13 @@ impl<S: Scalar> EarlierCharge<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::sample;
     use crate::{
         BoundParameters, ModelVariant, MosPolarity, ParameterScope,
         ParameterValue::{Integer, Real},
         bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
     };
     use model_kernel_api::taylor::{GuardTrace, arithmetic::Series};
-
-    fn sample(germ: Series, time: f64) -> f64 {
-        (0..=germ.order())
-            .rev()
-            .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
-    }
 
     fn coordinates<S: Scalar>(v: [S; 6]) -> EarlierBias<S> {
         EarlierBias {
@@ -404,21 +399,21 @@ mod tests {
                         }
                         for time in [0., 0.0005, 0.001, 0.002] {
                             let point = model.earlier_law(
-                                coordinates(germs.map(|germ| sample(germ, time))),
+                                coordinates(germs.each_ref().map(|germ| sample(germ, time))),
                                 capmod,
                                 &mut GuardRecorder::disabled(),
                             );
                             let expected = [point.gate, point.bulk, point.drain, point.source];
                             for (actual, expected) in outputs.iter().zip(expected) {
-                                assert_close(sample(actual.value, time), expected.value);
+                                assert_close(sample(&actual.value, time), expected.value);
                                 for (actual, expected) in
                                     actual.gradient.iter().zip(expected.gradient)
                                 {
-                                    assert_close(sample(*actual, time), expected);
+                                    assert_close(sample(actual, time), expected);
                                 }
                             }
                             assert_close(
-                                sample(series.inversion.value, time),
+                                sample(&series.inversion.value, time),
                                 point.inversion.value,
                             );
                         }
