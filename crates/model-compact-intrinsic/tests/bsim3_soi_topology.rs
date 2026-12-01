@@ -1,7 +1,7 @@
 //! Native setup allocation and source-terminal binding witnesses.
 use model_compact_intrinsic::{
     BoundParameters, Bsim3SoiBodyMode, Bsim3SoiInternalNode, Bsim3SoiNode, ModelError,
-    ModelVariant, ParameterScope, ParameterValue, prepare_bsim3_soi_model,
+    ModelVariant, ParameterScope, ParameterValue, PreparedBsim3SoiModel, prepare_bsim3_soi_model,
     prepare_bsim3_soi_occurrence,
 };
 
@@ -23,7 +23,7 @@ fn node_number(
     })
 }
 
-fn allocation_name(role: Bsim3SoiInternalNode) -> &'static str {
+const fn allocation_name(role: Bsim3SoiInternalNode) -> &'static str {
     match role {
         Bsim3SoiInternalNode::DrainPrime => "drain",
         Bsim3SoiInternalNode::SourcePrime => "source",
@@ -32,16 +32,14 @@ fn allocation_name(role: Bsim3SoiInternalNode) -> &'static str {
     }
 }
 
-fn compare_case(variant: ModelVariant, line: &str) -> TestResult {
-    let fields: Vec<_> = line.split('\t').collect();
-    assert_eq!(fields.len(), 15);
-    let count = fields[0].parse()?;
-    let body = fields[1].parse::<i32>()?;
-    let heat = fields[2].parse::<i32>()?;
-    let series = fields[3].parse::<i32>()?;
-    let debug = fields[4].parse()?;
-    let rbody = if body == 1 { 12.0 } else { 0.0 };
-    let model = prepare_bsim3_soi_model(
+fn case_model(
+    variant: ModelVariant,
+    body: i32,
+    heat: i32,
+    series: i32,
+    rbody: f64,
+) -> Result<PreparedBsim3SoiModel, Box<dyn std::error::Error>> {
+    Ok(prepare_bsim3_soi_model(
         &BoundParameters::bind(
             variant,
             ParameterScope::Model,
@@ -63,7 +61,19 @@ fn compare_case(variant: ModelVariant, line: &str) -> TestResult {
             ],
         )?,
         300.15,
-    )?;
+    )?)
+}
+
+fn compare_case(variant: ModelVariant, line: &str) -> TestResult {
+    let fields: Vec<_> = line.split('\t').collect();
+    assert_eq!(fields.len(), 15);
+    let count = fields[0].parse()?;
+    let body = fields[1].parse::<i32>()?;
+    let heat = fields[2].parse::<i32>()?;
+    let series = fields[3].parse::<i32>()?;
+    let debug = fields[4].parse()?;
+    let rbody = if body == 1 { 12.0 } else { 0.0 };
+    let model = case_model(variant, body, heat, series, rbody)?;
     let mut instance = vec![
         ("nrd", ParameterValue::Real(f64::from(series & 1))),
         ("nrs", ParameterValue::Real(f64::from((series >> 1) & 1))),
