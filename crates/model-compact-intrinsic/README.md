@@ -95,14 +95,24 @@ is zero beyond the source's overflow ceiling, unlike the native Newton stamp.
 The diode includes the supplied gmin once; the native external DC stamp
 contains another gmin term, which is not part of the constitutive law.
 
-This is not a solver-capable SOI3 kernel. Channel I/Q, impact ionization, full
+`prepare_soi3_channel` implements polarity-normalized intrinsic front-channel
+transport, source/drain orientation, DIBL, mobility degradation, velocity
+saturation, both channel-length modulation laws, impact ionization and
+channel-associated heat (including series loss). Its four-coordinate physical
+Jacobian is evaluated with the shared forward-differentiation primitive.
+Cancellation-resistant surface-potential differences retain small
+subthreshold currents and derivatives. Occurrence setup also resolves both
+gate overlap capacitances, respecting explicit-zero overrides and the
+source's area-given conditions for the back gate.
+
+This is not a solver-capable SOI3 kernel. Intrinsic charge partition, full
 electrothermal residual assembly and noise remain separate. The model's
 obsolete upstream status is unchanged.
 
 On Linux with ngspice 47 installed, the independent model preparation oracle is:
 
 ```sh
-cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction -- --include-ignored --nocapture
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction --test soi3_channel -- --include-ignored --nocapture
 ```
 
 ## BSIMSOI 4.x source-derived model preparation

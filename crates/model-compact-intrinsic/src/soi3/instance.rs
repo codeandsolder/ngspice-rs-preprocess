@@ -40,6 +40,7 @@ pub struct Soi3ThermalStage {
 pub struct PreparedSoi3Instance {
     parameters: BoundParameters,
     temperature: Soi3Temperature,
+    overlap: Soi3OverlapCapacitances,
     effective_length: f64,
     thermal_area: f64,
     thermal: [Soi3ThermalStage; 5],
@@ -47,7 +48,22 @@ pub struct PreparedSoi3Instance {
     source: Soi3SeriesTerminal,
 }
 
+/// Gate overlap capacitances in farads, per device before M scaling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soi3OverlapCapacitances {
+    /// Front gate to source, drain and body, in that order.
+    pub front: [f64; 3],
+    /// Back gate to source, drain and body, in that order.
+    pub back: [f64; 3],
+}
+
 impl PreparedSoi3Instance {
+    /// Source-resolved overlap capacitances.
+    #[must_use]
+    pub const fn overlap(&self) -> Soi3OverlapCapacitances {
+        self.overlap
+    }
+
     /// Temperature-adjusted physical coefficients at ambient.
     #[must_use]
     pub const fn temperature(&self) -> &Soi3Temperature {
@@ -290,6 +306,59 @@ fn resolve_geometry(
     }
 }
 
+fn overlap(
+    model: &PreparedSoi3Model,
+    raw: &BoundParameters,
+    card: &BoundParameters,
+    effective_length: f64,
+) -> Result<Soi3OverlapCapacitances, ModelError> {
+    let p = model.parameters();
+    let width = real(card, "w")?;
+    let ld = real(p, "ld")?;
+    let fmin = real(p, "fmin")? * 1e-6;
+    let e = model.electrostatics();
+    let front_default = [
+        ld * width * e.front_oxide,
+        ld * width * e.front_oxide,
+        effective_length * 0.1 * fmin * e.front_oxide,
+    ];
+    let back_sd = 2.0_f64.mul_add(fmin, ld) * width * e.back_oxide;
+    let back_default = [
+        back_sd,
+        back_sd,
+        effective_length * 0.1_f64.mul_add(fmin, width) * e.back_oxide,
+    ];
+    let mut front = front_default;
+    let mut back = back_default;
+    for (i, (name, measure)) in [
+        ("cgfso", width),
+        ("cgfdo", width),
+        ("cgfbo", effective_length),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if model_given(model, name)? {
+            front[i] = real(p, name)? * measure;
+        }
+    }
+    for (i, (name, area)) in [("cgbso", "as"), ("cgbdo", "ad"), ("cgbbo", "ab")]
+        .into_iter()
+        .enumerate()
+    {
+        let factor = real(p, name)?;
+        if model_given(model, name)? && (factor == 0.0 || given(raw, area)?) {
+            back[i] = factor * real(card, area)?;
+        }
+    }
+    if !front.into_iter().chain(back).all(f64::is_finite) {
+        return Err(ModelError::InvalidPhysicalParameter(
+            "SOI3 overlap capacitance",
+        ));
+    }
+    Ok(Soi3OverlapCapacitances { front, back })
+}
+
 /// Prepare an occurrence using source-order geometry, thermal, resistance and
 /// ambient-temperature rules. This is setup only, not a physical I/Q kernel.
 ///
@@ -313,11 +382,13 @@ pub fn prepare_soi3_instance(
     positive(&parameters, "temp")?;
     let width = real(&parameters, "w")?;
     let drain = series(model, "rd", "rdw", real(&parameters, "nrd")?, width)?;
+    let overlap = overlap(model, source, &parameters, effective_length)?;
     let source = series(model, "rs", "rsw", real(&parameters, "nrs")?, width)?;
     let temperature = prepare_temperature(model, &parameters)?;
     Ok(PreparedSoi3Instance {
         parameters,
         temperature,
+        overlap,
         effective_length,
         thermal_area,
         thermal,

@@ -2,6 +2,11 @@
 //! Derived from ngspice 47 soi3set.c and soi3temp.c, under the DERA terms
 //! retained in the package LICENSE. This is not a complete physical kernel.
 
+mod channel;
+pub use channel::{
+    PreparedSoi3Channel, Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelPoint,
+    prepare_soi3_channel,
+};
 mod instance;
 mod junction;
 pub use junction::{
@@ -10,8 +15,8 @@ pub use junction::{
 };
 mod temperature;
 pub use instance::{
-    PreparedSoi3Instance, Soi3CircuitDefaults, Soi3SeriesTerminal, Soi3ThermalStage,
-    bind_soi3_instance, prepare_soi3_instance,
+    PreparedSoi3Instance, Soi3CircuitDefaults, Soi3OverlapCapacitances, Soi3SeriesTerminal,
+    Soi3ThermalStage, bind_soi3_instance, prepare_soi3_instance,
 };
 pub use temperature::{Soi3JunctionCapacitance, Soi3JunctionTemperature, Soi3Temperature};
 
