@@ -85,8 +85,9 @@ pub fn compare(input: &[f64], boundary: f64) -> Option<Ordering> {
 
 /// Truncated product. A scalar factor uses direct multiplication; the
 /// constant coefficient uses scalar multiplication even for nonconstant inputs,
-/// preserving its IEEE signed-zero behavior. Missing coefficients are not
-/// multiplied, even in the scalar-factor fast path.
+/// preserving its IEEE signed-zero behavior.
+///
+/// Missing coefficients are not multiplied, even in the scalar-factor fast path.
 /// # Errors
 /// Empty or excessive input or output order.
 pub fn multiply(lhs: &[f64], rhs: &[f64], output: &mut [f64]) -> Result<()> {
