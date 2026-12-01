@@ -51,6 +51,49 @@ impl PreparedInstance {
         self.nqs_law(voltage, deficit, &mut GuardRecorder::disabled())
     }
 
+    /// Augmented scalar residual and the very same constitutive observations.
+    /// # Errors
+    /// Disabled NQS or invalid physical equations.
+    pub fn nqs_sample(
+        &self,
+        voltage: [f64; 4],
+        deficit: f64,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<(NqsPoint, super::TerminalSample)> {
+        if !self.nqs_enabled() || !deficit.is_finite() {
+            return Err(Error::Domain(
+                "BSIM3 v3.1 NQS requires enabled state and finite deficit".into(),
+            ));
+        }
+        let sample = self.terminal_sample(voltage, guards)?;
+        let storage = sample
+            .terminal
+            .storage
+            .as_ref()
+            .ok_or_else(|| Error::Domain("missing NQS storage".into()))?;
+        let relaxation = self.relaxation(&sample.dc, &sample.charge, guards)?;
+        let point = augmented(
+            &sample.terminal,
+            storage,
+            relaxation,
+            deficit,
+            self.size.instance.multiplier,
+        );
+        if !point
+            .current
+            .iter()
+            .chain(&point.charge)
+            .chain(point.conductance.iter().flatten())
+            .chain(point.capacitance.iter().flatten())
+            .all(|v| v.is_finite())
+        {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 v3.1 augmented NQS point".into(),
+            ));
+        }
+        Ok((point, sample))
+    }
+
     /// Exact one-sided augmented physical Taylor germ.
     /// # Errors
     /// NQS disabled or nonrepresentable physical law.

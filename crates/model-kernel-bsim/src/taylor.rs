@@ -2,14 +2,51 @@
 use super::branch;
 use model_kernel_api::taylor::{TaylorPoint, arithmetic::Series};
 
-// Borrow the already evaluated germ rather than introduce another by-value
-// return frame around the large constitutive series in a debug build.
-pub fn stamp_taylor_output(
-    out: &mut TaylorPoint<'_>,
+/// Disjoint numeric output borrow; the guard trace is owned by the
+/// constitutive evaluator until its series are ready to scatter.
+pub struct TaylorArrays<'a> {
+    pub current: &'a mut [f64],
+    pub charge: &'a mut [f64],
+    pub conductance: &'a mut [f64],
+    pub capacitance: &'a mut [f64],
+}
+
+impl<'a> From<&'a mut TaylorPoint<'_>> for TaylorArrays<'a> {
+    fn from(out: &'a mut TaylorPoint<'_>) -> Self {
+        Self {
+            current: out.current,
+            charge: out.charge,
+            conductance: out.conductance,
+            capacitance: out.capacitance,
+        }
+    }
+}
+
+/// A borrowed physical germ, of its actual equation width.
+pub struct TaylorFields<'a, const N: usize> {
+    pub current: &'a [Series; N],
+    pub charge: &'a [Series; N],
+    pub conductance: &'a [[Series; N]; N],
+    pub capacitance: &'a [[Series; N]; N],
+}
+
+impl<'a> From<&'a model_compact_intrinsic::bsim3v33::NqsPoint<Series>> for TaylorFields<'a, 5> {
+    fn from(point: &'a model_compact_intrinsic::bsim3v33::NqsPoint<Series>) -> Self {
+        Self {
+            current: &point.current,
+            charge: &point.charge,
+            conductance: &point.conductance,
+            capacitance: &point.capacitance,
+        }
+    }
+}
+
+pub fn stamp_taylor_output<const N: usize>(
+    out: &mut TaylorArrays<'_>,
     rows: &[usize],
     width: usize,
     order: usize,
-    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
+    physical: &TaylorFields<'_, N>,
     series: &[(usize, usize, Series, f64)],
 ) {
     out.current.fill(0.);

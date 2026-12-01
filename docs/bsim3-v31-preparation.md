@@ -32,9 +32,8 @@ reproduction instructions in
 SizePreparation explicitly represents the stage *before* native model
 checks and subsequent threshold derivation. It is not a prepared
 constitutive kernel. The checked preparation stage below completes model temperature,
-native checks and threshold derivation. Channel, intrinsic charge,
-noise, NQS, and common artifact qualification remain required before
-executable v3.1 admission.
+native checks and threshold derivation. The subsequent constitutive
+and artifact stages use this checked state.
 
 ## Checked physical preparation
 
@@ -182,3 +181,55 @@ Celsius offset. The CLM term is active above saturation even when
 EM is negative. The v3.1 model exposes only the four native selectors;
 invalid selectors are not silently replaced during evaluation.
 The independent C source fixture passes all 6,912 observations.
+
+## Executable artifact
+
+The typed v3.1 adapter in `model_kernel_bsim::bsim3v31` shares the
+early-release kernel binder with v3.0. The first lexical VERSION token
+selects the exact source family independently of ordered numeric
+VERSION setters. Candidates prepare their own immutable checked
+physical state, with topology-changing series resistance edits rejected.
+The descriptor exposes physical electrical rows, optional sheet nodes
+and an optional independent NQS deficit state. Startup metadata retains
+ordered IC vector writes and the final OFF setter. GMIN is a separate
+solver shunt; it does not enter the intrinsic or noise equations.
+
+The shared Taylor scatter accepts borrowed four- or five-row physical
+series directly, rather than copying and padding a four-row physical
+result. Electrical charge conservation and reference invariance are
+completed in the common binder. The v3.1 tests cover 240 artifact bias
+points with all three CAPMOD choices, four XPART choices, both
+polarities, all sheet-node arrangements, both directions, QS/NQS and
+full-order Taylor coefficients.
+
+The original ngspice-47 circuit AC fixture contains 720 four-terminal
+excitations (60 operating points, four excitations, three frequencies).
+The old CAPMOD=0 native Newton capacitance does not consistently
+differentiate the physical charge: it overwrites the effective-body
+derivative before subsequent body-dependent charge slopes, and the
+XPART<0.5 linear branch uses T11 (the body derivative) instead of
+T10 (the drain derivative) in cbdb. The independently sampled native
+nonlinear currents and charges are differentiated with two five-point
+stencils (100 and 50 microvolt steps) to qualify physical AC admittance
+at every excitation, including the CAPMOD=0 discrepancy.
+The NQS response uses the independently measured equilibrium charge
+gradient and relaxation rate. Both raw circuit and derivative-based
+fixtures are retained. The physical AC comparison passes all 5,760
+entries; 300 discrepancies against the native circuit matrix are
+confined to CAPMOD=0 imaginary entries.
+
+The native transient fixtures contain 840 default-drift and 336
+diffusion-only points. Positive diffusion areas, JS=0, ALPHA0=0 and
+GMIN=0 isolate channel and storage dynamics; both polarities,
+orientations, partition selections and 0/85 C temperatures are covered.
+All 4,704 terminal-current comparisons pass.
+
+Reproduce using the pinned ngspice-47 executable and the standalone C
+oracle described in the intrinsic fixture README:
+
+```sh
+for mode in ac transient transient-diffusion; do
+  uv run --no-project python -B .github/scripts/generate_bsim3_early_dynamic_oracle.py /path/to/ngspice /path/to/scratch 3.1 "$mode" > "$mode.txt"
+done
+uv run --no-project python -B .github/scripts/generate_bsim3_early_dynamic_oracle.py /path/to/bsim3v31-oracle /path/to/scratch 3.1 physical-ac > ac-physical.txt
+```

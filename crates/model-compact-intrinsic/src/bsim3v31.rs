@@ -299,6 +299,15 @@ pub struct PreparedInstance {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// One scalar physical sample; native observations exclude multiplicity.
+#[derive(Clone, Debug)]
+pub struct TerminalSample {
+    pub bias: Bias,
+    pub dc: DcEvaluation,
+    pub charge: ChargeEvaluation,
+    pub terminal: crate::bsim3v33::TerminalPoint,
+}
+
 impl ModelSetup {
     /// Prepare the model-wide thermal state using the native v3.1 equations.
     /// No later temperature-dependent junction capacitance coefficients apply.
@@ -497,6 +506,71 @@ impl PreparedInstance {
         )
         .evaluate_law::<S, PHYSICAL>(bias, 0., points, guards)?;
         Ok((dc, points))
+    }
+
+    /// One scalar constitutive evaluation, preserving the observations used
+    /// to assemble the terminal residual. Active NQS keeps instantaneous
+    /// extrinsic charge only; the deficit equation is evaluated separately.
+    /// # Errors
+    /// Invalid bias or unavailable constitutive mode.
+    pub fn terminal_sample(
+        &self,
+        voltage: [f64; 4],
+        guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
+    ) -> Result<TerminalSample> {
+        use crate::bsim3v33::terminal::{
+            assemble_current, extrinsic_storage, terminal_bias, terminal_storage, validate_terminal,
+        };
+        let sign = self.sign();
+        let m = self.size.instance.multiplier;
+        let bias = terminal_bias(voltage, sign);
+        let (dc, points) = self.dc_and_junctions::<f64, true>(bias, guards)?;
+        let charge = crate::bsim3v33::charges::evaluate_v31(self, &dc, bias, points, guards)?;
+        let mut terminal = assemble_current(&dc, sign, m, 1.);
+        let vgb = bias.vgs - bias.vbs;
+        terminal.storage = Some(if self.nqs_enabled() {
+            extrinsic_storage(&charge, vgb, sign, m)
+        } else {
+            terminal_storage(
+                &charge,
+                vgb,
+                sign,
+                m,
+                if dc.mode >= 0 { [0, 2] } else { [2, 0] },
+            )
+        });
+        validate_terminal(&terminal)?;
+        Ok(TerminalSample {
+            bias,
+            dc,
+            charge,
+            terminal,
+        })
+    }
+
+    /// Physical polarity of this occurrence.
+    #[must_use = "polarity defines physical terminal orientation"]
+    pub fn polarity(&self) -> MosPolarity {
+        self.model.polarity
+    }
+
+    /// Qualified charge and spectral selectors, independent of the bias.
+    #[must_use = "selectors determine executable capabilities"]
+    pub fn supports_dynamic_noise(&self) -> bool {
+        matches!(self.model.values.integer("capmod"), Some(0..=2))
+            && matches!(self.model.values.integer("noimod"), Some(1..=4))
+    }
+
+    /// Native zero-bias threshold after checked size preparation.
+    #[must_use = "the threshold is used by engine trial policy"]
+    pub const fn threshold_parameter(&self) -> f64 {
+        self.size.adjusted.binned.vth0
+    }
+
+    /// Native critical junction voltage used by engine limiting.
+    #[must_use = "critical voltage is used by engine trial policy"]
+    pub fn critical_voltage(&self) -> f64 {
+        self.temperature.critical_voltage()
     }
 
     /// Complete physical quasi-static terminal current and charge, in D/G/S/B

@@ -62,6 +62,12 @@ pub struct TemperatureModel {
 }
 
 impl TemperatureModel {
+    /// Native critical junction voltage.
+    #[must_use = "the critical voltage defines junction limiting"]
+    pub const fn critical_voltage(&self) -> f64 {
+        self.vcrit
+    }
+
     /// Apply C's model-level temperature pass. `temperature` is the circuit
     /// temperature in absolute Kelvin (`CKTtemp` in C).
     ///
