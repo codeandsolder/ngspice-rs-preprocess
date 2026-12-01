@@ -37,19 +37,19 @@ impl<const N: usize> SmallSlots<N> {
     }
 
     /// The number of stored numerical entries.
-    #[must_use]
+    #[must_use = "the stored entry count determines numerical buffer size"]
     pub const fn slots(&self) -> usize {
         self.count
     }
 
     /// The physical coordinate count.
-    #[must_use]
+    #[must_use = "the physical width determines coordinate bounds"]
     pub const fn width(&self) -> usize {
         self.width
     }
 
     /// None denotes an absent structural entry or out-of-range coordinate.
-    #[must_use]
+    #[must_use = "an absent coordinate has no writable numerical slot"]
     pub fn slot(&self, row: usize, column: usize) -> Option<usize> {
         let slot = *self.map.get(row)?.get(column)?;
         (slot != u8::MAX).then_some(usize::from(slot))
