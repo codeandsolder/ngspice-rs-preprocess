@@ -8,7 +8,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 pub use transformer::{
-    BoundTransformer, BoundTransformerWinding, TransformerParameter, TransformerRecipe,
+    BoundTransformer, BoundTransformerWinding, Magnetization, PhysicalTransformer, Saturation,
+    SeriesWinding, TransformerParameter, TransformerRecipe,
 };
 
 /// Fixed-width QSPICE built-in device designator.
