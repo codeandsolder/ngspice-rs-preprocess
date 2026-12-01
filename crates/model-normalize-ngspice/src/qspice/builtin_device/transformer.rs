@@ -164,28 +164,36 @@ impl BoundTransformer<'_> {
 
     fn saturation(&self, inductance: f64) -> Result<Option<Saturation>> {
         use TransformerParameter as P;
-        let isat = self.parameter(P::SaturationCurrent);
-        if isat <= 0. {
+        let saturation_current = self.parameter(P::SaturationCurrent);
+        if saturation_current <= 0. {
             return Ok(None);
         }
-        let lsat = self.parameter(P::SaturatedInductance);
-        let lsat = if lsat > 0. { lsat } else { 0.1 * inductance };
+        let saturated_inductance = self.parameter(P::SaturatedInductance);
+        let saturated_inductance = if saturated_inductance > 0. {
+            saturated_inductance
+        } else {
+            0.1 * inductance
+        };
         let fraction = self.parameter(P::SaturationFraction);
         let fraction = if fraction > 0. { fraction } else { 0.7 };
         // SATFRAC >= 1 can yield a nonfinite or singular differential law.
         // Do not admit it as a different, silently clamped physical model.
-        let relative = lsat / inductance;
+        let relative = saturated_inductance / inductance;
         ensure!(
-            lsat.is_finite() && lsat > 0. && relative < fraction && fraction < 1.,
+            saturated_inductance.is_finite()
+                && saturated_inductance > 0.
+                && relative < fraction
+                && fraction < 1.,
             "transformer saturation requires 0 < LSAT/L < SATFRAC < 1"
         );
-        let knee_current = isat * ((fraction - relative).sqrt() / (1. - fraction).sqrt());
+        let knee_current =
+            saturation_current * ((fraction - relative).sqrt() / (1. - fraction).sqrt());
         ensure!(
             knee_current.is_finite() && knee_current > 0.,
             "unrepresentable transformer saturation current scale"
         );
         Ok(Some(Saturation {
-            inductance: lsat,
+            inductance: saturated_inductance,
             knee_current,
         }))
     }
