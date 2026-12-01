@@ -123,23 +123,10 @@ impl R2rLadder {
     fn series_and_shunt(&mut self, series: f64, shunt: f64) -> Result<Elimination> {
         let a = self.reference_output;
         let b = self.return_output;
-        // Normalize before summing to prevent avoidable intermediate
-        // overflow with small resistances and large conductances.
-        let scale = series.abs().max(a.abs()).max(b.abs());
-        if scale == 0. {
-            self.return_output = shunt;
-            return Ok(Elimination::ZERO);
-        }
-        let denominator = series / scale + a / scale + b / scale;
-        require(
-            denominator.is_finite() && denominator != 0.,
-            "singular disconnected R-2R stage",
-        )?;
-        let reference_ratio = (a / scale) / denominator;
-        let series_ratio = (series / scale) / denominator;
-        self.reference_return = reference_ratio.mul_add(b, self.reference_return);
-        self.reference_output = a * series_ratio;
-        self.return_output = b.mul_add(series_ratio, shunt);
+        let weights = Elimination::new(a, b, series)?;
+        self.reference_return = weights.product_add(a, b, self.reference_return);
+        self.reference_output = weights.product_add(a, series, 0.);
+        self.return_output = weights.product_add(b, series, shunt);
         require(
             [
                 self.reference_return,
@@ -150,11 +137,7 @@ impl R2rLadder {
             .all(|v| v.is_finite()),
             "nonrepresentable disconnected R-2R stage",
         )?;
-        Ok(Elimination {
-            reference: reference_ratio,
-            transfer: series_ratio,
-            internal: (a / scale + b / scale) / denominator,
-        })
+        Ok(weights)
     }
     /// Equilibrium thermal covariance when every reduced conductance is
     /// dissipative at the same temperature. Multiply by 4*k*T for PSD.
@@ -228,52 +211,128 @@ impl R2rLadder {
         // exactly noiseless rather than leaving a rounding residual.
         let mut noise = TerminalNoise::ZERO;
         let mut reference_current = network.reference_output;
-        let mut reference_voltage = 0.;
-        let mut output_voltage = 1.;
+        let mut shunt_current = 0.;
+        let unit_root = unit.sqrt();
+        // Scale the output adjoint by sqrt(unit) before back-substitution.
+        // An unweighted voltage ratio can underflow even if the actual
+        // resistor-noise amplitude remains representable.
+        let mut output_amplitude = unit_root;
         for (index, weights) in eliminations[..count].iter().enumerate().rev() {
-            let series = if index + 1 == count {
-                isolation_conductance
+            let at_isolation = index + 1 == count;
+            let root = if at_isolation {
+                isolation_conductance.sqrt()
             } else {
-                unit
+                unit_root
             };
-            if series != 0. {
-                let root = series.sqrt();
-                noise.accumulate(
-                    reference_current / root,
-                    root * weights.internal * output_voltage,
-                );
+            if root != 0. {
+                let adjoint = if at_isolation { root } else { output_amplitude };
+                noise.accumulate(reference_current / root, weights.internal_product(adjoint));
             }
-            reference_voltage = weights
-                .transfer
-                .mul_add(reference_voltage, weights.reference);
-            output_voltage *= weights.transfer;
+            output_amplitude = weights.product_add(weights.series, output_amplitude, 0.);
             if index != 0 {
-                reference_current = off_conductance.mul_add(reference_voltage, reference_current);
+                // Propagate shunt current directly instead of a potentially
+                // underflowing reference voltage multiplied by the shunt.
+                shunt_current = weights.product_add(
+                    weights.series,
+                    shunt_current,
+                    weights.product_add(weights.reference, off_conductance, 0.),
+                );
+                reference_current += shunt_current;
             }
         }
-        // The terminating resistor is the final thermal generator. It
-        // connects to reference or return; reference excitation vanishes
-        // identically if the termination is low.
-        let root = unit.sqrt();
-        noise.accumulate(reference_current / root, root * output_voltage);
+        // The terminating resistor is the final thermal generator.
+        noise.accumulate(reference_current / unit_root, output_amplitude);
         noise.validate()?;
         Ok((network, noise))
     }
 }
 
+/// A star elimination retains the actual arms, so products of transfer
+/// ratios with current or noise scales need not form underflowing ratios
+/// first. The denominator is scaled only if its actual sum overflows.
 #[derive(Clone, Copy)]
 struct Elimination {
     reference: f64,
-    transfer: f64,
-    internal: f64,
+    return_path: f64,
+    series: f64,
+    scale: f64,
+    denominator: f64,
 }
 
 impl Elimination {
     const ZERO: Self = Self {
         reference: 0.,
-        transfer: 0.,
-        internal: 0.,
+        return_path: 0.,
+        series: 0.,
+        scale: 1.,
+        denominator: 1.,
     };
+
+    fn new(reference: f64, return_path: f64, series: f64) -> Result<Self> {
+        if reference == 0. && return_path == 0. && series == 0. {
+            return Ok(Self::ZERO);
+        }
+        // In the signed material domain, combine the largest opposing
+        // arms before the small remaining arm. Dividing every arm by a
+        // large scale first can erase a real nonzero cancellation residual.
+        let mut arms = [reference, return_path, series];
+        if arms.iter().any(|arm| *arm < 0.) {
+            arms.sort_by(|a, b| b.abs().total_cmp(&a.abs()));
+            if arms[0].is_sign_negative() == arms[1].is_sign_negative()
+                && arms[0].is_sign_negative() != arms[2].is_sign_negative()
+            {
+                arms.swap(1, 2);
+            }
+        }
+        let [first, second, third] = arms;
+        let sum = (first + second) + third;
+        let (scale, denominator) = if sum.is_finite() {
+            (1., sum)
+        } else {
+            let scale = first.abs().max(second.abs()).max(third.abs());
+            (scale, first / scale + second / scale + third / scale)
+        };
+        require(
+            denominator.is_finite() && denominator != 0.,
+            "singular disconnected R-2R stage",
+        )?;
+        Ok(Self {
+            reference,
+            return_path,
+            series,
+            scale,
+            denominator,
+        })
+    }
+
+    /// x*y / sum + offset. Divide the larger factor first to retain small
+    /// but representable Schur products; fuse the accumulation in the
+    /// ordinary case. A near-singular signed star may require the other
+    /// division order or a product-first expression to avoid overflow.
+    fn product_add(self, x: f64, y: f64, offset: f64) -> f64 {
+        if x == 0. || y == 0. {
+            return offset;
+        }
+        let (small, large) = if x.abs() <= y.abs() { (x, y) } else { (y, x) };
+        let ratio = (large / self.scale) / self.denominator;
+        if ratio.is_finite() {
+            return small.mul_add(ratio, offset);
+        }
+        let alternative = (small / self.scale) / self.denominator;
+        if alternative.is_finite() {
+            large.mul_add(alternative, offset)
+        } else {
+            ((small * large) / self.scale) / self.denominator + offset
+        }
+    }
+
+    fn internal_product(self, amplitude: f64) -> f64 {
+        self.product_add(
+            self.reference,
+            amplitude,
+            self.product_add(self.return_path, amplitude, 0.),
+        )
+    }
 }
 
 /// Terminal current covariance per 4*k*T of physical resistor noise.
