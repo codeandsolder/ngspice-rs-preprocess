@@ -38,6 +38,12 @@ impl Bsim4Revision {
         Some(self.instance_input(name)?.2)
     }
 
+    /// Canonical source assignment identity, including native aliases.
+    #[must_use = "aliases must bind the same numeric candidate slot"]
+    pub fn canonical_instance_parameter(self, name: &str) -> Option<&'static str> {
+        Some(self.instance_input(name)?.1)
+    }
+
     /// Native instance keywords, excluding output-only measurements.
     pub fn instance_parameters(self) -> impl Iterator<Item = (&'static str, ParameterType)> {
         catalog::INPUTS

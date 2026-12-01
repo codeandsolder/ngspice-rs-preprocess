@@ -528,3 +528,30 @@ identity. Capacity dispatch and local-coordinate assembly at the physical
 artifact boundary remain necessary; maximum-order stack usage of the
 integrated artifact is not yet qualified. Do not increase test thread
 stack sizes as a substitute for reducing intermediate storage.
+
+### Solver-facing physical artifact (implementation checkpoint)
+
+The `model_kernel_bsim::bsim4` artifact binds a native model group in
+native occurrence order, with a frozen electrical/state layout. It exposes
+physical static residual branch contributions before cancellation, total
+charge, exact local-coordinate Jacobians, AC and noise evaluations.
+The three release families remain distinct.
+
+- Numeric instance slots preserve canonical alias last-wins assignment
+  semantics. Structural changes require recompilation.
+- Low-order Taylor uses three local derivative coordinates; higher orders
+  tile those coordinates individually, with primal values and guard records
+  emitted once. The full supported order 64 is exercised at maximum
+  topology width on all three releases.
+- AC uses the native ACNQS selector independently of TRNQS; the transient
+  deficit row is isolated for AC. Channel and mobile-charge delay use
+  frequency-dependent complex weights on the same physical branches.
+- Correlated channel/gate noise is emitted as one coherent source with
+  mode-dependent incidence and quadrature phase.
+- Independent live native qualification checks 3,108 DC/AC residual
+  components across 144 circuits. For 4.5.0, DC is checked directly;
+  its known nonphysical AC derivative is not substituted for the exact
+  constitutive derivative. Later releases are checked using the complete
+  native internal-node AC vector, external source currents and hidden KCL.
+- The artifact's native trial policy and shared-EOT edit semantics still
+  need completion before the release integration is published.
