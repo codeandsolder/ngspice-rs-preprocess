@@ -1,0 +1,15 @@
+* Independent source terminal identity reference
+*#SIMETRIX sep=$
+V1 in 0 2
+X$named in in 0 load pinnames: InputA InputB Return
+X$ordinal in in 0 load
+.subckt load a b ref
+*#hierarchy
+R1 a ref 1k
+R2 b ref 2k
+.ends load
+.keep named#InputA named#InputB named#Return ordinal#1 ordinal#2 ordinal#3 V1#P
+.options KeepNone
+.tran 1u 4u 0 1u
+.print tran {named#InputA} {named#InputB} {named#Return} {ordinal#1} {ordinal#2} {ordinal#3} {V1#P}
+.end
