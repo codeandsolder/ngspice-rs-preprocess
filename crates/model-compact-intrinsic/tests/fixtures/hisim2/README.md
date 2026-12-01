@@ -116,3 +116,18 @@ component/total/threshold values and the reciprocal partial, and independently
 finite-differences every coordinate of the constitutive value laws. The
 native bias derivatives are retained as observations, not imposed where
 the handwritten evaluator omits a chain-rule term.
+
+### Coupled enhancement electrostatics
+
+At the unique end-of-PART-1 label (`/* end_of_part_1: */` immediately before
+`end_of_part_1 = 0;`) in the native evaluator, record CORECIP, flg_zone, NNN,
+Vbs, Vds, Vgs, Vzadd, Vzadd_dVds, dVth, Vth, Vgp, Vdseff, Ps0, Psl, Pds
+and PS0Z_SCE. Each fixture row prefixes these with external normalized
+VBS, VDS, VGS. The unmodified source runs its five-iteration reciprocal
+feedback limit, while the port solves the full implicit residual to
+1e-12 relative voltage precision. The original native outer update criterion is 4e-7 V, but all retained
+direct and reciprocal observations agree at sub-picovolt precision,
+so both use the same tight value comparison.
+Independent finite differences check the full coupled Jacobians, including
+effective-drain feedback. The direct evaluator does not define PS0Z_SCE;
+accumulation does not define Vdseff. Neither unused observation is compared.

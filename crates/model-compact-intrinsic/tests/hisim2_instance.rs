@@ -927,3 +927,110 @@ fn native_threshold_corrections() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_coupled_enhancement_electrostatics() -> TestResult {
+    use model_compact_intrinsic::{HiSim2EnhancementInput, HiSim2SurfaceZone};
+    let mut maximum_native_error = [0_f64; 2];
+    let mut maximum_derivative_error = 0_f64;
+    for fixture in [
+        include_str!("fixtures/hisim2/coupled_default.txt"),
+        include_str!("fixtures/hisim2/coupled_direct.txt"),
+        include_str!("fixtures/hisim2/coupled_direct_quantum.txt"),
+        include_str!("fixtures/hisim2/coupled_reciprocal.txt"),
+        include_str!("fixtures/hisim2/coupled_reciprocal_quantum.txt"),
+        include_str!("fixtures/hisim2/coupled_binned.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.enhancement().unwrap();
+        let mut count = 0;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 19);
+            let bias = [v[6], v[7], v[8]];
+            let confined = instance.bias().confine_body(v[0])?;
+            let input = |bias: [f64; 3]| -> Result<HiSim2EnhancementInput, ModelError> {
+                Ok(HiSim2EnhancementInput {
+                    bias,
+                    symmetry: instance.bias().symmetry(confined, bias[1])?,
+                })
+            };
+            let prepared = input(bias)?;
+            assert!((prepared.symmetry.voltage - v[9]).abs() <= 2e-13);
+            let result = law
+                .evaluate(prepared)
+                .unwrap_or_else(|e| panic!("{e} at {line}"));
+            let zone = match result.zone {
+                HiSim2SurfaceZone::Accumulation => -1.,
+                HiSim2SurfaceZone::Depletion => 1.,
+                HiSim2SurfaceZone::Transition => 2.,
+                HiSim2SurfaceZone::Inversion => 3.,
+            };
+            assert_eq!(zone, v[4], "native region at {line}");
+            let fields = |point: model_compact_intrinsic::HiSim2EnhancementPoint| {
+                [
+                    point.threshold_reduction,
+                    point.threshold,
+                    point.effective_gate,
+                    point.effective_drain,
+                    point.source,
+                    point.drain,
+                    point.difference,
+                    point.symmetric_surface,
+                ]
+            };
+            let actual = fields(result);
+            // Although the original outer solve allows a 4e-7 V update,
+            // these native witnesses converge to sub-picovolt agreement.
+            let tolerance = 3e-12;
+            for (i, (field, expected)) in actual.iter().zip(&v[11..]).enumerate() {
+                if (i == 7 && v[3] == 0.) || (i == 3 && zone == -1.) {
+                    continue;
+                }
+                let mode = usize::from(v[3] != 0.);
+                maximum_native_error[mode] =
+                    maximum_native_error[mode].max((field.value - expected).abs());
+                assert!(
+                    (field.value - expected).abs() <= tolerance * expected.abs().max(1.),
+                    "coupled field {i} at {line}: {:.17e} != {expected:.17e}",
+                    field.value
+                );
+            }
+            // Finite differences of the fully converged coupled value law,
+            // not the original finite-iteration handwritten Jacobian.
+            for i in 0..3 {
+                if i == 1 && bias[i] == 0. {
+                    continue;
+                }
+                let step = 1e-6 * bias[i].abs().max(0.01);
+                let mut plus = bias;
+                let mut minus = bias;
+                plus[i] += step;
+                minus[i] -= step;
+                let hi = fields(law.evaluate(input(plus)?)?);
+                let lo = fields(law.evaluate(input(minus)?)?);
+                for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                    let numerical = (hi.value - lo.value) / (2. * step);
+                    maximum_derivative_error = maximum_derivative_error.max(
+                        (numerical - field.gradient[i]).abs() / field.gradient[i].abs().max(1.),
+                    );
+                    assert!(
+                        (numerical - field.gradient[i]).abs()
+                            <= 3e-6 * field.gradient[i].abs().max(1.),
+                        "coupled field {j}, coordinate {i} at {line}: {numerical:.17e} != {:.17e}",
+                        field.gradient[i]
+                    );
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, 25);
+    }
+    println!(
+        "maximum native absolute errors (direct, reciprocal) {maximum_native_error:?} V; maximum scaled finite-difference error {maximum_derivative_error:e}"
+    );
+    Ok(())
+}
