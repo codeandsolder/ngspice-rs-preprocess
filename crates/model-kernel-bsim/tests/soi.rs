@@ -517,3 +517,79 @@ fn native_clamped_terminal_residual_and_admittance() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn homogeneous_batch_replacements_are_transactional() -> TestResult {
+    use model_kernel_api::batch::{BatchOutput, LaneUpdate, PreparedTile};
+    let group = BsimSoiGroup::new(
+        model(false, 0, 3, true, 3, 1, 1)?,
+        vec![instance(7, true, 5e-7)?, instance(7, true, 8e-7)?],
+    )?;
+    let artifact = group.artifact(0, 1e-12, [5; 16])?;
+    let defaults = group.defaults(1e-12);
+    let mut changed = defaults.clone();
+    let slot = |name| {
+        artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or("missing group parameter")
+    };
+    changed[slot("i0_w")?] *= 1.5;
+    changed[slot("i1_l")?] *= 1.5;
+    let mut invalid = changed.clone();
+    invalid[slot("i1_l")?] = -1.;
+    let mut tile = PreparedTile::new(&artifact, &[(&defaults, 300.15), (&defaults, 300.15)])?;
+    let x = coordinates(&artifact, false, false);
+    let n = x.len();
+    let xy = [x.as_slice(), x.as_slice()].concat();
+    let mut out = BatchOutput::new(n, 2)?;
+    tile.evaluate(&xy, &mut out)?;
+    let snapshot = |out: &BatchOutput| {
+        [
+            &out.current,
+            &out.charge,
+            &out.conductance,
+            &out.capacitance,
+        ]
+        .map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+    };
+    let before = snapshot(&out);
+    let updates = [
+        LaneUpdate {
+            lane: 0,
+            values: &changed,
+            ambient_kelvin: 310.15,
+        },
+        LaneUpdate {
+            lane: 1,
+            values: &invalid,
+            ambient_kelvin: 300.15,
+        },
+    ];
+    assert!(tile.stage_replacements(&artifact, &updates).is_err());
+    tile.evaluate(&xy, &mut out)?;
+    assert_eq!(snapshot(&out), before);
+    drop(tile.stage_replacements(&artifact, &updates[..1])?);
+    tile.evaluate(&xy, &mut out)?;
+    assert_eq!(snapshot(&out), before);
+    tile.stage_replacements(&artifact, &updates[..1])?.commit();
+    tile.evaluate(&xy, &mut out)?;
+    let expected = sample(&artifact, &artifact.prepare(&changed, 310.15)?, &x)?;
+    let after = snapshot(&out);
+    let sizes = [n, n, n * n, n * n];
+    for (field, expected) in [expected.f, expected.q, expected.g, expected.c]
+        .iter()
+        .enumerate()
+    {
+        let size = sizes[field];
+        assert_eq!(
+            &after[field][..size],
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(&after[field][size..], &before[field][size..]);
+    }
+    assert_ne!(&after[0][..n], &before[0][..n]);
+    Ok(())
+}

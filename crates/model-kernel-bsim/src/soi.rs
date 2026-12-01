@@ -254,7 +254,15 @@ impl BsimSoiGroup {
         for (slot, &value) in self.slots.iter().zip(values) {
             slot.apply(value, &mut instances)?;
         }
-        setup(&self.model, &instances)
+        let candidate = setup(&self.model, &instances)?;
+        for index in 0..instances.len() {
+            if self.layout(&candidate, index)? != self.layout(&self.reference, index)? {
+                return Err(Error::Unsupported(
+                    "BSIMSOI candidate changes group topology",
+                ));
+            }
+        }
+        Ok(candidate)
     }
 }
 
@@ -294,11 +302,6 @@ impl Kernel for BsimSoiKernel {
             return Err(Error::Domain("BSIMSOI gmin".into()));
         }
         let setup = self.group.candidate(values)?;
-        if self.group.layout(&setup, self.index)? != self.layout {
-            return Err(Error::Unsupported(
-                "BSIMSOI candidate changes node topology",
-            ));
-        }
         let i = self.index;
         let instance = &setup.instances()[i];
         let m_slot = ModelVariant::BsimSoi

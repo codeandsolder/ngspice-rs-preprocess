@@ -1274,8 +1274,24 @@ All 928 native-qualified device points pass artifact equivalence,
 including noise injections, and homogeneous lane preparation,
 failed/discarded transaction rollback, committed replacement, earlier
 occurrence topology rejection and gmin tests pass. Integration and
-accepted history are solver-owned; transient circuit qualification and
-the broader campaign integration gate remain separate.
+accepted history are solver-owned. The independent native transient
+fixture covers 72 full-device trajectories (both families, polarities,
+temperatures, directions and six cards), with 128 adjacent accepted
+backward-Euler timestep pairs per trajectory. The 9,216 comparisons
+include simultaneous electrical and thermal excursions, nonlinear
+storage, and both NQS charge states. Native bypass is disabled; the
+reference uses RELTOL=1e-7, ABSTOL=1e-16, VNTOL=1e-12 and CHGTOL=1e-16.
+No resampling or integration across nonadjacent points is used. The
+NQS residual is converted into the exact equivalent charge-state defect
+using its own BE diagonal, and tested at 2e-7 relative + 1e-25 C.
+The combined intrinsic and BSIM kernel regression gate passed 292 tests
+before the new transient and batch tests were added.
+
+BSIMSOI ordered candidates now also check resolved topology for every
+occurrence in the group. A homogeneous two-lane test proves failed and
+discarded preparation leave all F/Q and Jacobian buffers unchanged,
+while a committed geometry/temperature replacement matches independent
+scalar preparation and preserves the other lane bit-for-bit.
 
 ## Reference test coverage
 

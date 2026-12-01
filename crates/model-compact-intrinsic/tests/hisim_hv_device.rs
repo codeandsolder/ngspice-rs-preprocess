@@ -367,3 +367,6 @@ fn assembled_noise_preserves_equations() -> TestResult {
 
 #[path = "hisim_hv_device/artifact.rs"]
 mod artifact;
+
+#[path = "hisim_hv_device/transient.rs"]
+mod transient;
