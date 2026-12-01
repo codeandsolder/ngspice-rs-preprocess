@@ -257,7 +257,7 @@ impl BoundDac<'_> {
         let threshold = self
             .parameters
             .get(&DacParameter::Threshold)
-            .map_or(positive.midpoint(negative), |offset| negative + offset);
+            .map_or_else(|| positive.midpoint(negative), |offset| negative + offset);
         ensure!(threshold.is_finite(), "unrepresentable DAC logic threshold");
         let word = bits.iter().enumerate().fold(0_u16, |word, (index, value)| {
             word | (u16::from(
