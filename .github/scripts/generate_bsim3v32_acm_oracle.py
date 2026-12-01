@@ -1,4 +1,5 @@
 """Generate native ngspice-47 ACM junction witnesses, including mixed presence."""
+
 import itertools
 import sys
 import tempfile
@@ -15,7 +16,7 @@ GEOMETRIES = (
     "ad=0 as=0 pd=0 ps=0 nrd=0 nrs=0",
     "ad=4p as=15p pd=3u ps=20u nrd=2 nrs=4",
 )
-BIASES = (-0.5, 0., 0.3, 0.6)
+BIASES = (-0.5, 0.0, 0.3, 0.6)
 ASKS = ("capbd", "capbs", "ibd", "ibs", "gbd", "gbs", "vbs", "vds")
 MODEL = (
     "wmlt=0.8 xw=1u hdif=2u ld=0.2u ldif=0.5u rsh=45 rd=90 rs=70 rdc=3 rsc=4 "
@@ -25,24 +26,39 @@ MODEL = (
 )
 
 
-def generate(binary, directory):
-    print("# native ngspice 47 ACM geometry and physical junction outputs; external D/S grounded")
-    print("# revision sign temp acm calcacm ijth geo geometry vbody capbd capbs ibd ibs gbd gbs vbs vds id is")
-    for revision, sign, temp, (acm, calc), ijth in itertools.product(REVISIONS, (1, -1), (27, 85), MODES, (0., 1e-5)):
+def generate(binary: str, directory: Path) -> None:
+    print(
+        "# native ngspice 47 ACM geometry and physical junction outputs; external D/S grounded"
+    )
+    print(
+        "# revision sign temp acm calcacm ijth geo geometry vbody capbd capbs ibd ibs gbd gbs vbs vds id is"
+    )
+    for revision, sign, temp, (acm, calc), ijth in itertools.product(
+        REVISIONS, (1, -1), (27, 85), MODES, (0.0, 1e-5)
+    ):
         family = "nmos" if sign == 1 else "pmos"
         lines = ["BSIM3 v3.2 ACM independent witness"]
         cases = tuple(itertools.product(range(4), range(len(GEOMETRIES)), BIASES))
         for i, (geo, geometry, bias) in enumerate(cases):
-            lines.extend((
-                f"vd{i} d{i} 0 0", f"vg{i} g{i} 0 {-0.6 * sign}",
-                f"vs{i} s{i} 0 0", f"vb{i} b{i} 0 {bias * sign:.17g}",
-                f"m{i} d{i} g{i} s{i} b{i} mm l=2u w=10u m=2 geo={geo} {GEOMETRIES[geometry]}",
-            ))
-        lines.extend((
-            f".model mm {family} level=8 version={revision} acm={acm} calcacm={calc} ijth={ijth:.17g} {MODEL}",
-            f".options temp={temp} tnom=27 bypass=0 gmin=1e-12 reltol=1e-10 abstol=1e-20 vntol=1e-12",
-            ".control", "set numdgt=17", "set num_threads=1", "op",
-        ))
+            lines.extend(
+                (
+                    f"vd{i} d{i} 0 0",
+                    f"vg{i} g{i} 0 {-0.6 * sign}",
+                    f"vs{i} s{i} 0 0",
+                    f"vb{i} b{i} 0 {bias * sign:.17g}",
+                    f"m{i} d{i} g{i} s{i} b{i} mm l=2u w=10u m=2 geo={geo} {GEOMETRIES[geometry]}",
+                )
+            )
+        lines.extend(
+            (
+                f".model mm {family} level=8 version={revision} acm={acm} calcacm={calc} ijth={ijth:.17g} {MODEL}",
+                f".options temp={temp} tnom=27 bypass=0 gmin=1e-12 reltol=1e-10 abstol=1e-20 vntol=1e-12",
+                ".control",
+                "set numdgt=17",
+                "set num_threads=1",
+                "op",
+            )
+        )
         names = []
         for i in range(len(cases)):
             pairs = [(f"x{i}_{ask}", f"@m{i}[{ask}]") for ask in ASKS]
@@ -54,7 +70,17 @@ def generate(binary, directory):
         values = iter(run_deck(binary, directory, "\n".join(lines) + "\n", names))
         for geo, geometry, bias in cases:
             result = [next(values) for _ in range(10)]
-            print(revision, sign, temp, acm, calc, ijth, geo, geometry, *(f"{v:.17g}" for v in (bias, *result)))
+            print(
+                revision,
+                sign,
+                temp,
+                acm,
+                calc,
+                ijth,
+                geo,
+                geometry,
+                *(f"{v:.17g}" for v in (bias, *result)),
+            )
 
 
 if __name__ == "__main__":
