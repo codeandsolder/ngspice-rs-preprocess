@@ -1,0 +1,478 @@
+use ParameterValue::{Flag, Integer, Real};
+use model_compact_intrinsic::{
+    BoundParameters, ModelVariant, ParameterScope, ParameterValue, Soi3Artifact,
+    Soi3CircuitDefaults, bind_soi3_instance, prepare_soi3_model, soi3_artifacts,
+};
+use model_kernel_api::{
+    Binding, EquationKind, PointBuffer,
+    noise::{Sink, Source},
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+const CIRCUIT: Soi3CircuitDefaults = Soi3CircuitDefaults {
+    temperature_kelvin: 300.15,
+    length_m: 1e-4,
+    width_m: 1e-4,
+};
+const GMIN: f64 = 1e-12;
+
+fn artifacts(
+    model: &[(&str, ParameterValue)],
+    raw: &[(&BoundParameters, [u8; 16])],
+) -> Result<Vec<Soi3Artifact>, Box<dyn std::error::Error>> {
+    let source = BoundParameters::bind(
+        ModelVariant::Soi3,
+        ParameterScope::Model,
+        [
+            ("tof", Real(20e-9)),
+            ("tob", Real(300e-9)),
+            ("tb", Real(500e-9)),
+            ("nsub", Real(1e16)),
+            ("betabjt", Real(1e-12)),
+            ("tauf", Real(1e-9)),
+            ("taur", Real(2e-9)),
+            ("kf", Real(1e-25)),
+            ("af", Real(1.2)),
+        ]
+        .into_iter()
+        .chain(model.iter().cloned()),
+    )?;
+    let model = prepare_soi3_model(&source, CIRCUIT.temperature_kelvin)?;
+    Ok(soi3_artifacts(&model, raw, CIRCUIT, GMIN)?)
+}
+
+fn device(
+    model: &[(&str, ParameterValue)],
+    occurrence: &[(&str, ParameterValue)],
+) -> Result<Soi3Artifact, Box<dyn std::error::Error>> {
+    let raw = bind_soi3_instance(
+        [
+            ("l", Real(2e-6)),
+            ("w", Real(10e-6)),
+            ("m", Real(2.0)),
+            ("rt", Real(100.0)),
+            ("ct", Real(1e-12)),
+        ]
+        .into_iter()
+        .chain(occurrence.iter().cloned()),
+    )?;
+    artifacts(model, &[(&raw, [1; 16])])?
+        .pop()
+        .ok_or("missing device".into())
+}
+
+fn close(name: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
+    let tolerance = rel.mul_add(expected.abs(), abs);
+    assert!(
+        actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
+        "{name}: {actual:.17e} != {expected:.17e} (tolerance {tolerance:e})"
+    );
+}
+
+#[derive(Debug)]
+struct Evaluation {
+    f: Vec<f64>,
+    q: Vec<f64>,
+    g: Vec<f64>,
+    c: Vec<f64>,
+}
+
+fn evaluate(device: &Soi3Artifact, x: &[f64]) -> Result<Evaluation, model_kernel_api::Error> {
+    let mut buffer = PointBuffer::new(x.len())?;
+    let mut point = buffer.point();
+    device.0.evaluate(&device.1, x, &mut point)?;
+    Ok(Evaluation {
+        f: point.current.to_vec(),
+        q: point.charge.to_vec(),
+        g: point.conductance.to_vec(),
+        c: point.capacitance.to_vec(),
+    })
+}
+
+fn verify_derivatives(device: &Soi3Artifact, x: &[f64]) -> TestResult {
+    let actual = evaluate(device, x)?;
+    let n = x.len();
+    for col in 0..n {
+        let h = match device.0.descriptor().equations[col].kind {
+            EquationKind::Electrical => 1e-5,
+            EquationKind::Thermal | EquationKind::Internal => 1e-3,
+        };
+        let mut hi = x.to_vec();
+        let mut lo = x.to_vec();
+        hi[col] += h;
+        lo[col] -= h;
+        let hi = evaluate(device, &hi)?;
+        let lo = evaluate(device, &lo)?;
+        for row in 0..n {
+            for (name, jac, hi, lo, floor) in [
+                ("F", &actual.g, &hi.f, &lo.f, 1e-15),
+                ("Q", &actual.c, &hi.q, &lo.q, 1e-23),
+            ] {
+                let uncertainty = 64.0 * f64::EPSILON * (hi[row].abs() + lo[row].abs()) / (2.0 * h);
+                close(
+                    &format!("{name} [{row},{col}]"),
+                    jac[row * n + col],
+                    (hi[row] - lo[row]) / (2.0 * h),
+                    2e-5,
+                    floor + uncertainty,
+                );
+            }
+        }
+    }
+    let mut shifted = x.to_vec();
+    for (v, row) in shifted.iter_mut().zip(&device.0.descriptor().equations) {
+        if row.kind == EquationKind::Electrical {
+            *v += 0.125;
+        }
+    }
+    let shifted = evaluate(device, &shifted)?;
+    for (a, b) in actual.f.into_iter().zip(shifted.f) {
+        close("gauge F", a, b, 1e-12, 1e-18);
+    }
+    for (a, b) in actual.q.into_iter().zip(shifted.q) {
+        close("gauge Q", a, b, 1e-12, 1e-25);
+    }
+    Ok(())
+}
+
+#[test]
+fn topology_and_physical_residual_jacobians() -> TestResult {
+    let dev = device(
+        &[
+            ("rd", Real(10.0)),
+            ("rs", Real(20.0)),
+            ("cgbso", Real(4e-4)),
+            ("cgfdo", Real(3e-10)),
+            ("alpha0", Real(3e4)),
+            ("vsat", Real(8e6)),
+        ],
+        &[
+            ("as", Real(2e-12)),
+            ("rt1", Real(200.0)),
+            ("ct1", Real(2e-12)),
+            ("rt2", Real(300.0)),
+            ("ct2", Real(3e-12)),
+            ("rt3", Real(400.0)),
+            ("ct3", Real(4e-12)),
+            ("rt4", Real(500.0)),
+            ("ct4", Real(5e-12)),
+        ],
+    )?;
+    let names: Vec<_> = dev
+        .0
+        .descriptor()
+        .equations
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "drain",
+            "front_gate",
+            "source",
+            "back_gate",
+            "body",
+            "thermal",
+            "drain_prime",
+            "source_prime",
+            "thermal_1",
+            "thermal_2",
+            "thermal_3",
+            "thermal_4"
+        ]
+    );
+    assert!(
+        dev.0.descriptor().equations[6..]
+            .iter()
+            .all(|e| e.binding == Binding::Hidden)
+    );
+    let x = [
+        0.6, 1.7, 0.1, -0.3, 0.0, 330.15, 0.59, 0.11, 325.15, 320.15, 315.15, 310.15,
+    ];
+    verify_derivatives(&dev, &x)?;
+    let mut reverse = x;
+    reverse.swap(0, 2);
+    reverse.swap(6, 7);
+    verify_derivatives(&dev, &reverse)?;
+    let point = evaluate(&dev, &x)?;
+    close("drain series current", point.f[0], 0.002, 1e-12, 0.0);
+    close("source series current", point.f[2], -0.001, 1e-12, 0.0);
+    close("thermal stage 1", point.f[8], -0.1 + 0.05, 1e-12, 0.0);
+    close("thermal storage stage 1", point.q[8], 1e-11, 1e-12, 0.0);
+    close("last thermal storage", point.q[11], 6e-11, 1e-12, 0.0);
+    Ok(())
+}
+
+#[test]
+fn disabled_thermal_constraint_and_batch_identity() -> TestResult {
+    let raw = bind_soi3_instance([
+        ("l", Real(2e-6)),
+        ("w", Real(10e-6)),
+        ("rt", Real(0.0)),
+        ("temp", Real(85.0)),
+    ])?;
+    let other = bind_soi3_instance([("l", Real(3e-6)), ("w", Real(8e-6)), ("rt", Real(100.0))])?;
+    let devices = artifacts(&[], &[(&raw, [1; 16]), (&other, [2; 16])])?;
+    let a = &devices[0];
+    assert_eq!(a.0.descriptor().equations[6].kind, EquationKind::Internal);
+    assert_eq!(a.0.descriptor().equations[6].name, "thermal_branch");
+    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 300.15, 0.0];
+    let actual = evaluate(a, &x)?;
+    close("thermal constraint", actual.f[6], 0.0, 0.0, 0.0);
+    assert_eq!(actual.g[6 * 7 + 5], 1.0);
+    assert_eq!(actual.g[5 * 7 + 6], 1.0);
+    let mut solved = x;
+    solved[6] = -actual.f[5];
+    close("heat balance", evaluate(a, &solved)?.f[5], 0.0, 0.0, 1e-20);
+    verify_derivatives(a, &solved)?;
+    assert!(a.0.prepare(&[], 301.15).is_err());
+    let mut buffer = PointBuffer::new(x.len())?;
+    assert!(
+        a.0.evaluate(&devices[1].1, &x, &mut buffer.point())
+            .is_err()
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct Noise(Vec<(String, f64, [usize; 2])>);
+
+impl Sink for Noise {
+    fn push(&mut self, source: Source<'_>) -> model_kernel_api::Result<()> {
+        let [a, b] = source.injections else {
+            return Err(model_kernel_api::Error::Shape("noise injections"));
+        };
+        assert_eq!([a.re, b.re, a.im, b.im], [1.0, -1.0, 0.0, 0.0]);
+        self.0
+            .push((source.name.into(), source.density, [a.row, b.row]));
+        Ok(())
+    }
+}
+
+fn noise(
+    device: &Soi3Artifact,
+    x: &[f64],
+    frequency: f64,
+) -> Result<Noise, model_kernel_api::Error> {
+    let mut sink = Noise::default();
+    device
+        .0
+        .evaluate_noise(&device.1, x, frequency, &mut sink)?;
+    Ok(sink)
+}
+
+#[test]
+fn noise_sources_have_independent_physical_pairs() -> TestResult {
+    let dev = device(&[("rd", Real(10.0)), ("rs", Real(20.0))], &[])?;
+    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 330.15, 0.59, 0.11];
+    let n = noise(&dev, &x, 1000.0)?;
+    assert_eq!(n.0.len(), 4);
+    assert_eq!(n.0[0].2, [0, 6]);
+    assert_eq!(n.0[1].2, [2, 7]);
+    assert_eq!(n.0[2].2, [6, 7]);
+    assert_eq!(n.0[3].2, [6, 7]);
+    let factor = 4.0 * 1.380_648_52e-23 * 330.15 * 2.0;
+    close("drain thermal", n.0[0].1, factor / 10.0, 1e-14, 0.0);
+    close("source thermal", n.0[1].1, factor / 20.0, 1e-14, 0.0);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod oracle {
+    use super::*;
+    use std::{
+        collections::BTreeMap,
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    fn simulate(deck: &str) -> Result<BTreeMap<String, f64>, Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut child = Command::new("ngspice")
+            .current_dir(directory.path())
+            .args(["-b", "/dev/stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(deck.as_bytes())?;
+        }
+        let output = child.wait_with_output()?;
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(
+            output.status.success() && stdout.contains("No. of Data Rows"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(stdout
+            .lines()
+            .filter_map(|line| {
+                let (name, value) = line.split_once(" = ")?;
+                Some((name.trim().to_owned(), value.trim().parse::<f64>().ok()?))
+            })
+            .collect())
+    }
+
+    fn deck(sign: f64, d: f64, s: f64, resistance: bool, mode: i32, control: &str) -> String {
+        let polarity = if sign > 0.0 { "nsoi" } else { "psoi" };
+        let series = if resistance { "rd=10 rs=20" } else { "" };
+        format!(
+            "* stdin wrapper\nSOI3 device oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 tauf=1n taur=2n kf=1e-25 af=1.2 nlev={mode} {series}\nVd d 0 {}\nVg g 0 {} AC 1\nVs s 0 {}\nVbg bg 0 {}\nVb b 0 0\nVt t 0 30\nM1 d g s bg b t xsoi l=2u w=10u m=2 rt=100 ct=1p rt1=200 ct1=2p rt2=300 ct2=3p\nHout out 0 Vd 1\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\n{control}\nquit\n.endc\n.end\n",
+            sign * d,
+            sign * 1.7,
+            sign * s,
+            -sign * 0.3
+        )
+    }
+
+    fn fixture(
+        sign: f64,
+        resistance: bool,
+        mode: i32,
+    ) -> Result<Soi3Artifact, Box<dyn std::error::Error>> {
+        let mut model = vec![("psoi", Flag(sign < 0.0)), ("nlev", Integer(mode))];
+        if resistance {
+            model.extend([("rd", Real(10.0)), ("rs", Real(20.0))]);
+        }
+        device(
+            &model,
+            &[
+                ("rt1", Real(200.0)),
+                ("ct1", Real(2e-12)),
+                ("rt2", Real(300.0)),
+                ("ct2", Real(3e-12)),
+            ],
+        )
+    }
+
+    fn value(r: &BTreeMap<String, f64>, key: &str) -> Result<f64, Box<dyn std::error::Error>> {
+        r.get(key)
+            .copied()
+            .ok_or_else(|| format!("missing {key}: {r:?}").into())
+    }
+
+    #[test]
+    #[ignore = "requires installed ngspice 47"]
+    fn native_complete_dc_thermal_ladder_and_charge() -> TestResult {
+        for (sign, d, s, resistance) in [
+            (1.0, 0.6, 0.1, true),
+            (-1.0, 0.6, 0.1, true),
+            (1.0, 0.1, 0.6, true),
+            (-1.0, 0.1, 0.6, false),
+        ] {
+            let dev = fixture(sign, resistance, 0)?;
+            let r = simulate(&deck(
+                sign,
+                d,
+                s,
+                resistance,
+                0,
+                "op\nprint all\nac lin 1 1meg 1meg\nprint @m1[qgf] @m1[qd] @m1[qs] @m1[qbs] @m1[qbd]",
+            ))?;
+            let currents = [
+                "vd#branch",
+                "vg#branch",
+                "vs#branch",
+                "vbg#branch",
+                "vb#branch",
+                "vt#branch",
+            ]
+            .map(|key| value(&r, key));
+            let [id, ig, is, ibg, ib, it] = currents;
+            let (id, ig, is, ibg, ib, it) = (id?, ig?, is?, ibg?, ib?, it?);
+            let mut x = vec![sign * d, sign * 1.7, sign * s, -sign * 0.3, 0.0, 330.15];
+            // Hidden prime voltages reconstructed independently from native
+            // external current and the explicitly specified series resistors.
+            let (dp, sp) = if resistance {
+                let dp = (10.0 / 2.0_f64).mul_add(id, x[0]);
+                let sp = (20.0 / 2.0_f64).mul_add(is, x[2]);
+                x.extend([dp, sp]);
+                (6, 7)
+            } else {
+                (0, 2)
+            };
+            x.extend([
+                CIRCUIT.temperature_kelvin + value(&r, "m1#tout1")?,
+                CIRCUIT.temperature_kelvin + value(&r, "m1#tout2")?,
+            ]);
+            let p = evaluate(&dev, &x)?;
+            let mut expected = vec![-id, -ig, -is, -ibg, -ib, -it];
+            if resistance {
+                expected.extend([0.0, 0.0]);
+            }
+            expected.extend([0.0, 0.0]);
+            // Physical residual excludes the extra native gmin RHS term.
+            expected[dp] -= 2.0 * GMIN * x[dp];
+            expected[sp] -= 2.0 * GMIN * x[sp];
+            expected[4] += 2.0 * GMIN * (x[dp] + x[sp]);
+            for (row, (a, b)) in p.f.iter().zip(expected).enumerate() {
+                close(&format!("native F row {row}"), *a, b, 2e-7, 1e-13);
+            }
+            close(
+                "front gate stored charge",
+                p.q[1],
+                sign * value(&r, "@m1[qgf]")?,
+                2e-7,
+                1e-23,
+            );
+            let qd = sign * (value(&r, "@m1[qd]")? - value(&r, "@m1[qbd]")?);
+            let qs = sign * (value(&r, "@m1[qs]")? - value(&r, "@m1[qbs]")?);
+            // BJT storage is not exposed by the native QD/QS queries. The
+            // test's tau is 1/2 ns and its reverse-biased currents are <pA.
+            close("drain stored charge", p.q[dp], qd, 2e-7, 1e-21);
+            close("source stored charge", p.q[sp], qs, 2e-7, 1e-21);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed ngspice 47"]
+    fn native_channel_and_flicker_noise() -> TestResult {
+        for sign in [1.0, -1.0] {
+            for mode in [0, 1, 2] {
+                let dev = fixture(sign, false, mode)?;
+                let x = [
+                    sign * 0.6,
+                    sign * 1.7,
+                    sign * 0.1,
+                    -sign * 0.3,
+                    0.0,
+                    330.15,
+                    325.15,
+                    315.15,
+                ];
+                for frequency in [1000.0, 3000.0] {
+                    let control = format!(
+                        "set sqrnoise\nnoise v(out) Vg lin 1 {frequency} {frequency} 1\nsetplot noise1\nprint onoise_m1_id[0] onoise_m1_1over[0] onoise_m1[0]"
+                    );
+                    let r = simulate(&deck(sign, 0.6, 0.1, false, mode, &control))?;
+                    let n = noise(&dev, &x, frequency)?;
+                    close(
+                        "native thermal channel noise",
+                        n.0[0].1,
+                        value(&r, "onoise_m1_id[0]")?,
+                        2e-7,
+                        0.0,
+                    );
+                    close(
+                        "native flicker noise",
+                        n.0[1].1,
+                        value(&r, "onoise_m1_1over[0]")?,
+                        2e-7,
+                        0.0,
+                    );
+                    close(
+                        "native total noise",
+                        n.0[0].1 + n.0[1].1,
+                        value(&r, "onoise_m1[0]")?,
+                        2e-7,
+                        0.0,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}

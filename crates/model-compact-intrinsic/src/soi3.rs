@@ -7,6 +7,8 @@ pub use channel::{
     PreparedSoi3Channel, Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelPoint,
     Soi3IntrinsicCharge, prepare_soi3_channel,
 };
+mod device;
+pub use device::{Soi3Artifact, Soi3DeviceInstance, Soi3DeviceKernel, soi3_artifacts};
 mod instance;
 mod junction;
 pub use junction::{

@@ -64,12 +64,13 @@ pub use legacy_bsim::{
 };
 pub use soi3::{
     PreparedSoi3Channel, PreparedSoi3Instance, PreparedSoi3JunctionInstance, PreparedSoi3Model,
-    Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelLengthModulation, Soi3ChannelPoint,
-    Soi3CircuitDefaults, Soi3Electrostatics, Soi3IntrinsicCharge, Soi3JunctionBias,
-    Soi3JunctionCapacitance, Soi3JunctionDifferential, Soi3JunctionPoint, Soi3JunctionTemperature,
-    Soi3OverlapCapacitances, Soi3SeriesTerminal, Soi3Temperature, Soi3ThermalStage,
-    bind_soi3_instance, prepare_soi3_channel, prepare_soi3_instance, prepare_soi3_junction_batch,
-    prepare_soi3_model,
+    Soi3Artifact, Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelLengthModulation,
+    Soi3ChannelPoint, Soi3CircuitDefaults, Soi3DeviceInstance, Soi3DeviceKernel,
+    Soi3Electrostatics, Soi3IntrinsicCharge, Soi3JunctionBias, Soi3JunctionCapacitance,
+    Soi3JunctionDifferential, Soi3JunctionPoint, Soi3JunctionTemperature, Soi3OverlapCapacitances,
+    Soi3SeriesTerminal, Soi3Temperature, Soi3ThermalStage, bind_soi3_instance,
+    prepare_soi3_channel, prepare_soi3_instance, prepare_soi3_junction_batch, prepare_soi3_model,
+    soi3_artifacts,
 };
 
 pub use mos_junction::{

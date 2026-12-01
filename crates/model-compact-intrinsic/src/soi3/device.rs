@@ -1,0 +1,576 @@
+//! Complete STAG electrothermal device on the native F/Q contract.
+//! The occurrence artifact freezes batch-dependent activation and topology.
+
+use std::sync::Arc;
+
+use model_kernel_api::{
+    ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
+    Point, Prepared, Result,
+    noise::{Injection, Sink, Source},
+    taylor::TaylorCapability,
+    trial::TrialCapabilities,
+};
+
+use super::{
+    BOLTZMANN, PreparedSoi3Channel, PreparedSoi3JunctionInstance, PreparedSoi3Model,
+    Soi3ChannelBias, Soi3ChannelDifferential, Soi3ChannelPoint, Soi3CircuitDefaults,
+    Soi3JunctionBias, Soi3JunctionDifferential, Soi3JunctionPoint, Soi3OverlapCapacitances,
+    integer, polarity_sign, prepare_soi3_channel, prepare_soi3_junction_batch, real,
+};
+use crate::BoundParameters;
+
+const DRAIN: usize = 0;
+const FRONT: usize = 1;
+const SOURCE: usize = 2;
+const BACK: usize = 3;
+const BODY: usize = 4;
+const THERMAL: usize = 5;
+
+fn domain(error: crate::ModelError) -> Error {
+    Error::Domain(error.to_string())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    drain: usize,
+    source: usize,
+    thermal: [usize; 5],
+    stages: usize,
+    constraint: Option<usize>,
+    width: usize,
+}
+
+impl Layout {
+    fn new(instance: &PreparedSoi3JunctionInstance) -> (Self, Vec<Equation>) {
+        let p = instance.instance();
+        let mut equations = Vec::new();
+        let mut add = |name: &str, kind, binding| {
+            let index = equations.len();
+            equations.push(Equation {
+                name: name.into(),
+                kind,
+                binding,
+            });
+            index
+        };
+        for name in ["drain", "front_gate", "source", "back_gate", "body"] {
+            add(name, EquationKind::Electrical, Binding::Terminal);
+        }
+        add("thermal", EquationKind::Thermal, Binding::Terminal);
+        let drain = if p.drain().prime_node {
+            add("drain_prime", EquationKind::Electrical, Binding::Hidden)
+        } else {
+            DRAIN
+        };
+        let source = if p.source().prime_node {
+            add("source_prime", EquationKind::Electrical, Binding::Hidden)
+        } else {
+            SOURCE
+        };
+        let stages = p.thermal_nodes();
+        let mut thermal = [THERMAL; 5];
+        for (row, name) in thermal
+            .iter_mut()
+            .skip(1)
+            .take(stages.saturating_sub(1))
+            .zip(["thermal_1", "thermal_2", "thermal_3", "thermal_4"])
+        {
+            *row = add(name, EquationKind::Thermal, Binding::Hidden);
+        }
+        let constraint =
+            (stages == 0).then(|| add("thermal_branch", EquationKind::Internal, Binding::Hidden));
+        let width = equations.len();
+        (
+            Self {
+                drain,
+                source,
+                thermal,
+                stages,
+                constraint,
+                width,
+            },
+            equations,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NoiseLaw {
+    level: i32,
+    coefficient: f64,
+    exponent: f64,
+    length: f64,
+    width: f64,
+    oxide: f64,
+}
+
+#[derive(Debug)]
+struct Device {
+    channel: PreparedSoi3Channel,
+    junction: PreparedSoi3JunctionInstance,
+    layout: Layout,
+    sign: f64,
+    multiplier: f64,
+    ambient: f64,
+    gmin: f64,
+    noise: NoiseLaw,
+}
+
+/// Kernel for a frozen SOI3 occurrence. Build complete model batches with
+/// [`soi3_artifacts`] so shared activation defaults are resolved only once.
+#[derive(Debug)]
+pub struct Soi3DeviceKernel {
+    device: Arc<Device>,
+}
+
+/// Prepared device data tied to its exact occurrence artifact.
+#[derive(Debug)]
+pub struct Soi3DeviceInstance {
+    device: Arc<Device>,
+}
+
+/// One compiled occurrence and its validated reference candidate.
+pub type Soi3Artifact = (Arc<Artifact<Soi3DeviceKernel>>, Prepared<Soi3DeviceKernel>);
+
+#[derive(Clone, Copy)]
+struct Bias {
+    gate: f64,
+    drain: f64,
+    source: f64,
+    rise: f64,
+    thermal_slope: f64,
+}
+
+struct Evaluation {
+    bias: Bias,
+    channel: Soi3ChannelPoint,
+    source: Soi3JunctionPoint,
+    drain: Soi3JunctionPoint,
+}
+
+impl Device {
+    fn bias(&self, x: &[f64]) -> Result<Bias> {
+        if x.len() != self.layout.width || !x.iter().all(|v| v.is_finite()) {
+            return Err(Error::Shape("SOI3 device coordinates"));
+        }
+        if self.layout.thermal[..self.layout.stages.max(1)]
+            .iter()
+            .any(|&i| x[i] <= 0.0)
+        {
+            return Err(Error::Domain(
+                "nonpositive SOI3 absolute temperature".into(),
+            ));
+        }
+        let raw_rise = x[THERMAL] - self.ambient;
+        let active = self.layout.stages != 0 && raw_rise >= 0.0;
+        Ok(Bias {
+            gate: self.sign * (x[FRONT] - x[BODY]),
+            drain: self.sign * (x[self.layout.drain] - x[BODY]),
+            source: self.sign * (x[self.layout.source] - x[BODY]),
+            rise: if active { raw_rise } else { 0.0 },
+            thermal_slope: f64::from(active),
+        })
+    }
+
+    fn evaluate(&self, x: &[f64]) -> Result<Evaluation> {
+        let bias = self.bias(x)?;
+        let channel = self
+            .channel
+            .evaluate(Soi3ChannelBias {
+                front_gate: bias.gate,
+                drain: bias.drain,
+                source: bias.source,
+                temperature_rise: bias.rise,
+            })
+            .map_err(domain)?;
+        let junction_bias = |v| Soi3JunctionBias {
+            voltage: -v,
+            temperature_rise: bias.rise,
+            gmin: self.gmin,
+        };
+        let source = self
+            .junction
+            .source_junction(junction_bias(bias.source))
+            .map_err(domain)?;
+        let drain = self
+            .junction
+            .drain_junction(junction_bias(bias.drain))
+            .map_err(domain)?;
+        Ok(Evaluation {
+            bias,
+            channel,
+            source,
+            drain,
+        })
+    }
+}
+
+/// A differential row writer, used for both F and Q. Branches conserve by
+/// construction; all electrical voltage differences have an explicit return.
+struct Rows<'a> {
+    values: &'a mut [f64],
+    jacobian: &'a mut [f64],
+    width: usize,
+}
+
+impl Rows<'_> {
+    fn add(&mut self, row: usize, value: f64, partials: &[(usize, f64)], scale: f64) {
+        self.values[row] = value.mul_add(scale, self.values[row]);
+        for &(col, derivative) in partials {
+            let index = row * self.width + col;
+            self.jacobian[index] = derivative.mul_add(scale, self.jacobian[index]);
+        }
+    }
+
+    fn branch(&mut self, ends: [usize; 2], value: f64, partials: &[(usize, f64)], scale: f64) {
+        self.add(ends[0], value, partials, scale);
+        self.add(ends[1], value, partials, -scale);
+    }
+
+    fn linear(&mut self, ends: [usize; 2], x: &[f64], coefficient: f64) {
+        if ends[0] != ends[1] {
+            self.branch(
+                ends,
+                x[ends[0]] - x[ends[1]],
+                &[(ends[0], 1.0), (ends[1], -1.0)],
+                coefficient,
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stamp {
+    layout: Layout,
+    sign: f64,
+    m: f64,
+    thermal_slope: f64,
+}
+
+impl Stamp {
+    fn channel_partials(self, p: Soi3ChannelDifferential) -> [(usize, f64); 5] {
+        let [gate, drain, source, thermal] = p.gradient;
+        [
+            (FRONT, self.sign * gate),
+            (self.layout.drain, self.sign * drain),
+            (self.layout.source, self.sign * source),
+            (BODY, -self.sign * (gate + drain + source)),
+            (THERMAL, thermal * self.thermal_slope),
+        ]
+    }
+
+    fn channel_branch(self, rows: &mut Rows<'_>, ends: [usize; 2], p: Soi3ChannelDifferential) {
+        rows.branch(ends, p.value, &self.channel_partials(p), self.sign * self.m);
+    }
+
+    fn channel_row(self, rows: &mut Rows<'_>, row: usize, p: Soi3ChannelDifferential, scale: f64) {
+        rows.add(row, p.value, &self.channel_partials(p), scale * self.m);
+    }
+
+    fn junction(
+        self,
+        rows: &mut Rows<'_>,
+        ends: [usize; 2],
+        controlled: usize,
+        p: Soi3JunctionDifferential,
+    ) {
+        rows.branch(
+            ends,
+            p.value,
+            &[
+                (BODY, self.sign * p.voltage),
+                (controlled, -self.sign * p.voltage),
+                (THERMAL, self.thermal_slope * p.temperature),
+            ],
+            self.sign * self.m,
+        );
+    }
+}
+
+fn stamp_overlap(
+    rows: &mut Rows<'_>,
+    layout: Layout,
+    overlap: Soi3OverlapCapacitances,
+    x: &[f64],
+    m: f64,
+) {
+    for (gate, caps) in [(FRONT, overlap.front), (BACK, overlap.back)] {
+        for (node, cap) in [layout.source, layout.drain, BODY].into_iter().zip(caps) {
+            rows.linear([gate, node], x, m * cap);
+        }
+    }
+}
+
+impl Device {
+    fn stamp_electrical(&self, eval: &Evaluation, x: &[f64], f: &mut Rows<'_>, q: &mut Rows<'_>) {
+        let p = self.junction.instance();
+        let d = self.layout.drain;
+        let s = self.layout.source;
+        let stamp = Stamp {
+            layout: self.layout,
+            sign: self.sign,
+            m: self.multiplier,
+            thermal_slope: eval.bias.thermal_slope,
+        };
+        let c = &eval.channel;
+        stamp.channel_branch(f, [d, s], c.current);
+        stamp.channel_branch(f, [d, BODY], c.drain_impact);
+        stamp.channel_branch(f, [s, BODY], c.source_impact);
+        for (node, opposite, junction) in [(s, d, &eval.source), (d, s, &eval.drain)] {
+            stamp.junction(f, [BODY, node], node, junction.diode);
+            stamp.junction(f, [opposite, BODY], node, junction.bipolar);
+            stamp.junction(q, [BODY, node], node, junction.depletion);
+            stamp.junction(q, [BODY, node], node, junction.bipolar_storage);
+        }
+        // Use the body as the explicit return, rather than independently summing
+        // four rounded charges into a potentially nonconserving residual.
+        for (row, charge) in [
+            (FRONT, c.charge.front_gate),
+            (d, c.charge.drain),
+            (s, c.charge.source),
+        ] {
+            stamp.channel_branch(q, [row, BODY], charge);
+        }
+        stamp_overlap(q, self.layout, p.overlap(), x, self.multiplier);
+        f.linear([DRAIN, d], x, self.multiplier * p.drain().conductance_s);
+        f.linear([SOURCE, s], x, self.multiplier * p.source().conductance_s);
+    }
+
+    fn stamp_thermal(&self, eval: &Evaluation, x: &[f64], f: &mut Rows<'_>, q: &mut Rows<'_>) {
+        let stamp = Stamp {
+            layout: self.layout,
+            sign: self.sign,
+            m: self.multiplier,
+            thermal_slope: eval.bias.thermal_slope,
+        };
+        stamp.channel_row(f, THERMAL, eval.channel.heat, -1.0);
+        if let Some(branch) = self.layout.constraint {
+            f.add(THERMAL, x[branch], &[(branch, 1.0)], self.multiplier);
+            f.add(
+                branch,
+                x[THERMAL] - self.ambient,
+                &[(THERMAL, 1.0)],
+                self.multiplier,
+            );
+        } else {
+            let thermal = &self.layout.thermal[..self.layout.stages];
+            let stages = self.junction.instance().thermal_stages();
+            for (i, &row) in thermal.iter().enumerate() {
+                let stage = stages[i];
+                let conductance = self.multiplier / stage.resistance;
+                let capacitance = self.multiplier * stage.capacitance;
+                if let Some(&next) = thermal.get(i + 1) {
+                    f.linear([row, next], x, conductance);
+                    q.linear([row, next], x, capacitance);
+                } else {
+                    let rise = x[row] - self.ambient;
+                    f.add(row, rise, &[(row, 1.0)], conductance);
+                    q.add(row, rise, &[(row, 1.0)], capacitance);
+                }
+            }
+        }
+    }
+
+    fn noise_density(&self, eval: &Evaluation, x: &[f64], frequency: f64) -> [f64; 4] {
+        let p = self.junction.instance();
+        let m = self.multiplier;
+        let thermal_factor = 4.0 * BOLTZMANN * (self.ambient + eval.bias.rise);
+        let overlap = p.overlap();
+        let q = &eval.channel.charge;
+        let gate_charge = |i, node| {
+            overlap.front[i] * self.sign * (x[FRONT] - x[node])
+                + overlap.back[i] * self.sign * (x[BACK] - x[node])
+        };
+        let channel_charge = q.drain.value + q.source.value
+            - gate_charge(0, self.layout.source)
+            - gate_charge(1, self.layout.drain);
+        let id = eval.channel.current.value - eval.drain.diode.value
+            + eval.channel.drain_impact.value
+            + eval.source.bipolar.value;
+        let n = self.noise;
+        let area = n.oxide * n.width * n.length * m;
+        let flicker = match n.level {
+            2 => {
+                n.coefficient * (eval.channel.current.gradient[0] * m).powi(2)
+                    / (area * frequency.max(1e-38).powf(n.exponent))
+            }
+            1 => n.coefficient * (id * m).abs().max(1e-38).powf(n.exponent) / (frequency * area),
+            _ => {
+                n.coefficient * id.abs().max(1e-38).powf(n.exponent)
+                    / (frequency * n.length * n.length * n.oxide)
+            }
+        };
+        [
+            thermal_factor * p.drain().conductance_s * m,
+            thermal_factor * p.source().conductance_s * m,
+            thermal_factor * eval.channel.mobility.value * m * channel_charge.abs()
+                / (n.length * n.length),
+            flicker,
+        ]
+    }
+}
+
+impl Kernel for Soi3DeviceKernel {
+    type Prepared = Soi3DeviceInstance;
+
+    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+        if !values.is_empty() || ambient_kelvin.to_bits() != self.device.ambient.to_bits() {
+            return Err(Error::Unsupported(
+                "SOI3 model batch must be rebuilt for parameter or ambient changes",
+            ));
+        }
+        Ok(Soi3DeviceInstance {
+            device: Arc::clone(&self.device),
+        })
+    }
+
+    fn evaluate(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<()> {
+        let d = &prepared.device;
+        let n = d.layout.width;
+        if out.current.len() != n
+            || out.charge.len() != n
+            || out.conductance.len() != n * n
+            || out.capacitance.len() != n * n
+        {
+            return Err(Error::Shape("SOI3 device output"));
+        }
+        let eval = d.evaluate(coordinates)?;
+        out.current.fill(0.0);
+        out.conductance.fill(0.0);
+        out.charge.fill(0.0);
+        out.capacitance.fill(0.0);
+        let mut f = Rows {
+            values: out.current,
+            jacobian: out.conductance,
+            width: n,
+        };
+        let mut q = Rows {
+            values: out.charge,
+            jacobian: out.capacitance,
+            width: n,
+        };
+        d.stamp_electrical(&eval, coordinates, &mut f, &mut q);
+        d.stamp_thermal(&eval, coordinates, &mut f, &mut q);
+        Ok(())
+    }
+
+    fn evaluate_noise(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        frequency: f64,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let d = &prepared.device;
+        let eval = d.evaluate(coordinates)?;
+        let densities = d.noise_density(&eval, coordinates, frequency);
+        for ((name, ends), density) in [
+            ("rd", [DRAIN, d.layout.drain]),
+            ("rs", [SOURCE, d.layout.source]),
+            ("id", [d.layout.drain, d.layout.source]),
+            ("1overf", [d.layout.drain, d.layout.source]),
+        ]
+        .into_iter()
+        .zip(densities)
+        {
+            if ends[0] == ends[1] {
+                continue;
+            }
+            let injections = [
+                Injection {
+                    row: ends[0],
+                    re: 1.0,
+                    im: 0.0,
+                },
+                Injection {
+                    row: ends[1],
+                    re: -1.0,
+                    im: 0.0,
+                },
+            ];
+            sink.push(Source {
+                name,
+                density,
+                injections: &injections,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Compile an entire model's ordered occurrence batch into native artifacts.
+/// Each tuple contains the raw instance and its caller-provided content
+/// fingerprint. All numerical and topology inputs are frozen; rebuild the
+/// whole batch if the ambient or model/instance parameters change.
+///
+/// Electrical terminals follow deck order D/GF/S/GB/B. Thermal coordinates
+/// are absolute kelvin (native thermal voltage plus circuit ambient). A
+/// disabled thermal ladder uses an explicit hidden heat-flow constraint.
+///
+/// # Errors
+/// Invalid setup, model, fingerprint or topology, or nonfinite circuit inputs.
+pub fn soi3_artifacts(
+    model: &PreparedSoi3Model,
+    native_order: &[(&BoundParameters, [u8; 16])],
+    circuit: Soi3CircuitDefaults,
+    gmin: f64,
+) -> Result<Vec<Soi3Artifact>> {
+    if !gmin.is_finite()
+        || gmin < 0.0
+        || !circuit.temperature_kelvin.is_finite()
+        || circuit.temperature_kelvin <= 0.0
+    {
+        return Err(Error::Domain("invalid SOI3 circuit defaults".into()));
+    }
+    let prepared =
+        prepare_soi3_junction_batch(model, native_order.iter().map(|(raw, _)| *raw), circuit)
+            .map_err(domain)?;
+    prepared
+        .into_iter()
+        .zip(native_order)
+        .map(|(junction, (_, fingerprint))| {
+            let p = junction.instance();
+            let card = model.parameters();
+            let (layout, equations) = Layout::new(&junction);
+            let device = Arc::new(Device {
+                channel: prepare_soi3_channel(model, p).map_err(domain)?,
+                noise: NoiseLaw {
+                    level: integer(card, "nlev").map_err(domain)?,
+                    coefficient: real(card, "kf").map_err(domain)?,
+                    exponent: real(card, "af").map_err(domain)?,
+                    length: p.effective_length(),
+                    width: real(p.parameters(), "w").map_err(domain)?,
+                    oxide: model.electrostatics().front_oxide,
+                },
+                multiplier: real(p.parameters(), "m").map_err(domain)?,
+                junction,
+                layout,
+                sign: polarity_sign(model.polarity()),
+                ambient: circuit.temperature_kelvin,
+                gmin,
+            });
+            Artifact::new_seeded(
+                Descriptor {
+                    family: "soi3".into(),
+                    fingerprint: *fingerprint,
+                    abi: ABI_VERSION,
+                    equations,
+                    parameters: Vec::new(),
+                    charge: Capability::Computed,
+                    noise: Capability::Computed,
+                    trial: TrialCapabilities::ENGINE,
+                    taylor: TaylorCapability::Unavailable,
+                },
+                Soi3DeviceKernel {
+                    device: Arc::clone(&device),
+                },
+                Soi3DeviceInstance { device },
+            )
+        })
+        .collect()
+}
