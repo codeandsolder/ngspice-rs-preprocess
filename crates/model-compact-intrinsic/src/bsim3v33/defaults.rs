@@ -11,6 +11,9 @@ use crate::{
     bsim3v32::{JunctionState, Revision},
 };
 
+use model_kernel_api::taylor::arithmetic::Scalar;
+use std::{cmp::Ordering, sync::Arc};
+
 const EPS_OXIDE: f64 = 3.453_133e-11;
 // b3set.c uses this rounded constant, not the platform's full-precision pi.
 // Preserve the exact binary64 value of b3set.c's deliberately rounded PI.
@@ -18,7 +21,7 @@ const SETUP_PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 
 /// One actual C model value and its given bit. Numeric zero initialization
 /// is the `GENmodel` allocation rule, not a fallback for a missing parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ModelField<T> {
     pub(super) value: T,
     pub(super) given: bool,
@@ -32,26 +35,24 @@ impl<T> ModelField<T> {
     }
 }
 
+impl<S: Scalar> ModelField<S> {
+    fn apply_literal(&mut self, value: f64) {
+        self.apply_default(S::constant(value));
+    }
+}
+
 // Numeric names and types come from the generated schema. Every canonical
 // numeric parameter is present by construction; aliases are resolved only by
 // the public keyword boundary. Integer selectors never inhabit f64 storage.
 macro_rules! define_model_values {
     (real { $(($real_name:literal, $real:ident),)* } integer { $(($integer_name:literal, $integer:ident),)* }) => {
-        #[derive(Debug, Clone, PartialEq, Default)]
-        pub(super) struct ModelValues {
-            $(pub(super) $real: ModelField<f64>,)*
+        #[derive(Debug, Clone, PartialEq, Eq, Default)]
+        pub(super) struct ModelValues<S = f64> {
+            $(pub(super) $real: ModelField<S>,)*
             $(pub(super) $integer: ModelField<i32>,)*
         }
 
         impl ModelValues {
-            fn get(&self, canonical: &str) -> Option<f64> {
-                match canonical {
-                    $($real_name => Some(self.$real.value),)*
-                    $($integer_name => Some(f64::from(self.$integer.value)),)*
-                    _ => None,
-                }
-            }
-
             fn given(&self, canonical: &str) -> bool {
                 match canonical {
                     $($real_name => self.$real.given,)*
@@ -60,14 +61,35 @@ macro_rules! define_model_values {
                 }
             }
 
-            fn from_bound(source: &BoundParameters) -> Result<Self> {
+            // Aliases share a catalog slot. Canonical field names are generated
+            // from the existing typed native model, not an independent map.
+            fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
+                let slot = variant.parameter(ParameterScope::Model, name)?.slot;
+                [ $($real_name,)* $($integer_name,)* "version", "nmos", "pmos" ]
+                    .into_iter()
+                    .find(|canonical| variant.parameter(ParameterScope::Model, canonical)
+                        .is_some_and(|p| p.slot == slot))
+            }
+
+        }
+
+        impl<S: Scalar> ModelValues<S> {
+            fn get(&self, canonical: &str) -> Option<S> {
+                match canonical {
+                    $($real_name => Some(self.$real.value),)*
+                    $($integer_name => Some(S::constant(f64::from(self.$integer.value))),)*
+                    _ => None,
+                }
+            }
+
+            fn from_bound(source: &BoundParameters, seed: &mut impl FnMut(&'static str, f64) -> S) -> Result<Self> {
                 let mut values = Self::default();
                 $(
                     if let Some(value) = bound(source, $real_name)? {
                         let ParameterValue::Real(raw) = value else {
                             return Err(ModelError::WrongModelScope.into());
                         };
-                        values.$real = ModelField { value: native_real($real_name, *raw)?, given: true };
+                        values.$real = ModelField { value: native_real($real_name, seed($real_name, *raw))?, given: true };
                     }
                 )*
                 $(
@@ -79,16 +101,6 @@ macro_rules! define_model_values {
                     }
                 )*
                 Ok(values)
-            }
-
-            // Aliases share a catalog slot. Canonical field names are generated
-            // from the existing typed native model, not an independent map.
-            fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
-                let slot = variant.parameter(ParameterScope::Model, name)?.slot;
-                [ $($real_name,)* $($integer_name,)* "version", "nmos", "pmos" ]
-                    .into_iter()
-                    .find(|canonical| variant.parameter(ParameterScope::Model, canonical)
-                        .is_some_and(|p| p.slot == slot))
             }
 
         }
@@ -109,7 +121,7 @@ fn bound<'a>(source: &'a BoundParameters, name: &str) -> Result<Option<&'a Param
     Ok(source.get_slot(spec.slot))
 }
 
-fn native_real(name: &str, raw: f64) -> Result<f64> {
+fn native_real<S: Scalar>(name: &str, raw: S) -> Result<S> {
     let threshold = match name {
         "nch" | "lnch" | "wnch" | "pnch" => 1e20,
         "ngate" => 1.000_001e24,
@@ -117,14 +129,25 @@ fn native_real(name: &str, raw: f64) -> Result<f64> {
         _ => f64::INFINITY,
     };
     if name == "tnom" {
-        let kelvin = raw + 273.15;
-        if kelvin.is_finite() && kelvin > 0. {
+        let kelvin = raw.offset(273.15);
+        if kelvin.is_finite() && kelvin.value() > 0. {
             Ok(kelvin)
         } else {
             Err(ModelError::InvalidNominalTemperature.into())
         }
     } else {
-        Ok(if raw > threshold { raw * 1e-6 } else { raw })
+        if raw.value().partial_cmp(&threshold) == Some(Ordering::Equal)
+            && raw.compare(threshold) == Some(Ordering::Greater)
+        {
+            return Err(Error::Domain(format!(
+                "BSIM3 {name} sensitivity crosses a discontinuous input-unit conversion"
+            )));
+        }
+        Ok(if raw.value() > threshold {
+            raw.scale(1e-6)
+        } else {
+            raw
+        })
     }
 }
 
@@ -175,17 +198,20 @@ impl SelectedVersion {
 /// temperature- or geometry-processed transistor. Zero-initialized but ungiven
 /// fields (such as K1/K2) remain distinguishable through [`Self::is_given`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct ModelDefaults {
-    pub(super) values: ModelValues,
+pub struct ModelDefaults<S = f64> {
+    pub(super) values: ModelValues<S>,
+    pub(super) source: Arc<BoundParameters>,
+    pub(super) nominal_temperature_input: S,
+    pub(super) overlap_defaults: OverlapDefaults,
     version_given: bool,
     revision: Bsim3Revision,
-    length_multiplier: Option<ModelField<f64>>,
+    length_multiplier: Option<ModelField<S>>,
     /// Effective NMOS (+1) or PMOS (-1), after ordered type flags.
     pub polarity: i8,
     /// VERSION's last string setter, or C's setup default `3.3.0`.
     pub version: String,
     /// C's `BSIM3cox`, calculated from TOX (F/m²).
-    pub oxide_capacitance: f64,
+    pub oxide_capacitance: S,
     /// C's NQS selector reset warnings, in setup order.
     pub warnings: Vec<ModelWarning>,
 }
@@ -201,17 +227,6 @@ pub enum OverlapDefaults {
 }
 
 impl ModelDefaults {
-    /// A numeric model field, including setup defaults and zero initialization.
-    /// Flags and VERSION are exposed separately; aliases use the same C ID.
-    #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
-    pub fn get(&self, name: &str) -> Option<f64> {
-        if name.eq_ignore_ascii_case("lmlt") {
-            return self.length_multiplier.map(|field| field.value);
-        }
-        self.values
-            .get(ModelValues::canonical(self.revision.variant(), name)?)
-    }
-
     /// C's given-bit state, not whether the final number differs from a
     /// default. Aliases (and the two type flags) share their actual C bit.
     #[must_use = "the result distinguishes explicitly supplied parameters from setup defaults even when their values coincide"]
@@ -226,12 +241,6 @@ impl ModelDefaults {
                 field => self.values.given(field),
             }
         })
-    }
-
-    /// Native physical revision retained from the source binding.
-    #[must_use = "the physical release selects constitutive equations"]
-    pub const fn revision(&self) -> Bsim3Revision {
-        self.revision
     }
 
     pub(crate) fn scale_length(&self, length: f64) -> f64 {
@@ -389,21 +398,60 @@ impl ModelDefaults {
         revision: Bsim3Revision,
         overlap_defaults: OverlapDefaults,
     ) -> Result<Self> {
+        Self::prepare_revision_with(
+            source,
+            polarity,
+            nominal_temperature_k,
+            revision,
+            overlap_defaults,
+            |_, value| value,
+        )
+    }
+}
+
+impl<S: Scalar> ModelDefaults<S> {
+    /// Native physical revision retained from the source binding.
+    #[must_use = "the physical release selects constitutive equations"]
+    pub const fn revision(&self) -> Bsim3Revision {
+        self.revision
+    }
+
+    /// A numeric model field, including setup defaults and zero initialization.
+    /// Flags and VERSION are exposed separately; aliases use the same C ID.
+    #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
+    pub fn get(&self, name: &str) -> Option<S> {
+        if name.eq_ignore_ascii_case("lmlt") {
+            return self.length_multiplier.map(|field| field.value);
+        }
+        self.values.get(ModelValues::<f64>::canonical(
+            self.revision.variant(),
+            name,
+        )?)
+    }
+
+    pub(super) fn prepare_revision_with(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+        nominal_temperature_k: S,
+        revision: Bsim3Revision,
+        overlap_defaults: OverlapDefaults,
+        mut seed: impl FnMut(&'static str, f64) -> S,
+    ) -> Result<Self> {
         if source.variant() != revision.variant() || source.scope() != ParameterScope::Model {
             return Err(ModelError::WrongModelScope.into());
         }
-        if !nominal_temperature_k.is_finite() || nominal_temperature_k <= 0. {
+        if !nominal_temperature_k.is_finite() || nominal_temperature_k.value() <= 0. {
             return Err(ModelError::InvalidNominalTemperature.into());
         }
         let version = bound(source, "version")?;
         let length_multiplier = if matches!(revision, Bsim3Revision::V32(_)) {
             Some(match bound(source, "lmlt")? {
                 Some(ParameterValue::Real(value)) => ModelField {
-                    value: *value,
+                    value: seed("lmlt", *value),
                     given: true,
                 },
                 None => ModelField {
-                    value: 1.,
+                    value: S::constant(1.),
                     given: false,
                 },
                 _ => return Err(ModelError::WrongModelScope.into()),
@@ -413,8 +461,11 @@ impl ModelDefaults {
         };
         let mut result = Self {
             revision,
+            source: Arc::new(source.clone()),
+            nominal_temperature_input: nominal_temperature_k,
+            overlap_defaults,
             length_multiplier,
-            values: ModelValues::from_bound(source)?,
+            values: ModelValues::from_bound(source, &mut seed)?,
             version_given: version.is_some(),
             polarity: match polarity {
                 MosPolarity::Nmos => 1,
@@ -429,7 +480,7 @@ impl ModelDefaults {
                 .into(),
                 _ => return Err(ModelError::WrongModelScope.into()),
             },
-            oxide_capacitance: 0.,
+            oxide_capacitance: S::constant(0.),
             warnings: Vec::new(),
         };
         let values = &mut result.values;
@@ -451,20 +502,20 @@ impl ModelDefaults {
         }
         let nmos = result.polarity > 0;
         let values = &mut result.values;
-        values.vth0.apply_default(if nmos { 0.7 } else { -0.7 });
-        values.u0.apply_default(if nmos { 0.067 } else { 0.025 });
-        values.noia.apply_default(if nmos { 1e20 } else { 9.9e18 });
-        values.noib.apply_default(if nmos { 5e4 } else { 2.4e3 });
+        values.vth0.apply_literal(if nmos { 0.7 } else { -0.7 });
+        values.u0.apply_literal(if nmos { 0.067 } else { 0.025 });
+        values.noia.apply_literal(if nmos { 1e20 } else { 9.9e18 });
+        values.noib.apply_literal(if nmos { 5e4 } else { 2.4e3 });
         values
             .noic
-            .apply_default(if nmos { -1.4e-12 } else { 1.4e-12 });
+            .apply_literal(if nmos { -1.4e-12 } else { 1.4e-12 });
         let mobility_three = values.mobmod.value == 3;
         values
             .uc
-            .apply_default(if mobility_three { -0.0465 } else { -0.0465e-9 });
+            .apply_literal(if mobility_three { -0.0465 } else { -0.0465e-9 });
         values
             .uc1
-            .apply_default(if mobility_three { -0.056 } else { -0.056e-9 });
+            .apply_literal(if mobility_three { -0.056 } else { -0.056e-9 });
         values.tnom.apply_default(nominal_temperature_k);
 
         values.toxm.apply_default(values.tox.value);
@@ -489,11 +540,11 @@ impl ModelDefaults {
         // A nonpositive TOX/TOXM or negative IJTH is reported by
         // `b3check.c` in the instance phase, with C's own message.
         let tox = self.values.tox.value;
-        self.oxide_capacitance = EPS_OXIDE / tox;
+        self.oxide_capacitance = S::constant(EPS_OXIDE) / tox;
         if !self.values.cf.given {
-            let fringe_ratio = 0.4e-6 / tox;
-            let fringe_argument = 1. + fringe_ratio;
-            let fringe = 2. * EPS_OXIDE / SETUP_PI * fringe_argument.ln();
+            let fringe_ratio = S::constant(0.4e-6) / tox;
+            let fringe_argument = fringe_ratio.offset(1.);
+            let fringe = fringe_argument.ln().scale(2. * EPS_OXIDE / SETUP_PI);
             self.values.cf.value = fringe;
         }
         let overlap_length = self.values.dlc.value;
@@ -503,23 +554,118 @@ impl ModelDefaults {
             (&mut self.values.cgso, self.values.cgsl.value),
         ] {
             if !overlap.given {
-                let value = if self.values.dlc.given && overlap_length > 0. {
+                let value = if self.values.dlc.given
+                    && overlap_length.compare(0.) == Some(Ordering::Greater)
+                {
                     let overlap_capacitance = overlap_length * cox;
                     overlap_capacitance - fringe
                 } else {
-                    0.6 * self.values.xj.value * cox
+                    self.values.xj.value.scale(0.6) * cox
                 };
                 overlap.value = match policy {
                     OverlapDefaults::Berkeley => value,
-                    OverlapDefaults::ZeroBulkNonnegative => value.max(0.),
+                    OverlapDefaults::ZeroBulkNonnegative => {
+                        if value.compare(0.) == Some(Ordering::Less) {
+                            S::constant(0.)
+                        } else {
+                            value
+                        }
+                    }
                 };
             }
         }
         if !self.values.cgbo.given {
             self.values.cgbo.value = match policy {
-                OverlapDefaults::Berkeley => 2. * self.values.dwc.value * cox,
-                OverlapDefaults::ZeroBulkNonnegative => 0.,
+                OverlapDefaults::Berkeley => self.values.dwc.value.scale(2.) * cox,
+                OverlapDefaults::ZeroBulkNonnegative => S::constant(0.),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use crate::ParameterType;
+    use model_kernel_api::taylor::arithmetic::Tangent;
+
+    #[test]
+    fn every_real_model_slot_accepts_a_source_tangent()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let baseline = BoundParameters::bind(ModelVariant::Bsim3V33, ParameterScope::Model, [])?;
+        let defaults = ModelDefaults::prepare(
+            &baseline,
+            MosPolarity::Nmos,
+            300.15,
+            SelectedVersion::select(None)?,
+        )?;
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in ModelVariant::Bsim3V33.parameters(ParameterScope::Model) {
+            if spec.kind != ParameterType::Real || !seen.insert(spec.slot) {
+                continue;
+            }
+            let raw = match spec.name {
+                "tnom" => 27.,
+                "nch" | "lnch" | "wnch" | "pnch" => 1.7e23,
+                "ngate" | "lngate" | "wngate" | "pngate" => 2e25,
+                name => defaults.get(name).ok_or("missing numeric default")?,
+            };
+            let source = BoundParameters::bind(
+                ModelVariant::Bsim3V33,
+                ParameterScope::Model,
+                [(spec.name, ParameterValue::Real(raw))],
+            )?;
+            let germ = Tangent::from_coefficients([raw, 1.])?;
+            let model = ModelDefaults::prepare_revision_with(
+                &source,
+                MosPolarity::Nmos,
+                Tangent::constant(300.15),
+                Bsim3Revision::V33,
+                OverlapDefaults::Berkeley,
+                |_, _| germ,
+            )?;
+            let scalar = ModelDefaults::prepare(
+                &source,
+                MosPolarity::Nmos,
+                300.15,
+                SelectedVersion::select(None)?,
+            )?;
+            let actual = model.get(spec.name).ok_or("missing germ")?;
+            assert_eq!(
+                actual.value().to_bits(),
+                scalar.get(spec.name).ok_or("missing scalar")?.to_bits(),
+                "{}",
+                spec.name
+            );
+            let slope: f64 = if matches!(
+                spec.name,
+                "nch" | "lnch" | "wnch" | "pnch" | "ngate" | "lngate" | "wngate" | "pngate"
+            ) {
+                1e-6
+            } else {
+                1.
+            };
+            assert_eq!(
+                actual.coefficient(1).to_bits(),
+                slope.to_bits(),
+                "{}",
+                spec.name
+            );
+        }
+        assert!(seen.len() > 400, "{}", seen.len());
+        Ok(())
+    }
+
+    #[test]
+    fn unit_conversion_discontinuity_is_not_a_derivative()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let upward = Tangent::from_coefficients([1e20, 1.])?;
+        assert!(native_real("nch", upward).is_err());
+        let downward = Tangent::from_coefficients([1e20, -1.])?;
+        assert_eq!(
+            native_real("nch", downward)?.coefficient(1).to_bits(),
+            (-1_f64).to_bits()
+        );
+        Ok(())
     }
 }

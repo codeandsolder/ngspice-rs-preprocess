@@ -1,15 +1,83 @@
 //! Shared coefficient-wise BSIM terminal stamping.
 use super::branch;
-use model_kernel_api::taylor::{TaylorPoint, arithmetic::Series};
+use model_kernel_api::{
+    Error, Result,
+    taylor::{TaylorInput, TaylorPoint, arithmetic::Series},
+};
 
-// Borrow the already evaluated germ rather than introduce another by-value
-// return frame around the large constitutive series in a debug build.
-pub fn stamp_taylor_output(
+use model_compact_intrinsic::bsim3v33::{NqsPoint, TerminalPoint, TerminalStorage};
+
+/// Bind the four intrinsic voltage germs and check the caller's
+/// coefficient-major output layout before scattering physical equations.
+pub fn terminal_germ(
+    input: TaylorInput<'_>,
+    out: &TaylorPoint<'_>,
+    width: usize,
+    [drain, gate, source, bulk]: [usize; 4],
+) -> Result<[Series; 4]> {
+    let voltage = [
+        input.coordinate(width, drain)?,
+        input.coordinate(width, gate)?,
+        input.coordinate(width, source)?,
+        input.coordinate(width, bulk)?,
+    ];
+    let vectors = width
+        .checked_mul(input.order + 1)
+        .ok_or(Error::Shape("BSIM3 Taylor point"))?;
+    let matrices = vectors
+        .checked_mul(width)
+        .ok_or(Error::Shape("BSIM3 Taylor point"))?;
+    if out.current.len() != vectors
+        || out.charge.len() != vectors
+        || out.conductance.len() != matrices
+        || out.capacitance.len() != matrices
+    {
+        return Err(Error::Shape("BSIM3 Taylor point"));
+    }
+    Ok(voltage)
+}
+
+/// Borrow the exact-width physical equations, without padding/copying a
+/// four-terminal series into an augmented NQS point.
+#[derive(Clone, Copy)]
+pub struct PhysicalTaylor<'a, const N: usize> {
+    current: &'a [Series; N],
+    charge: &'a [Series; N],
+    conductance: &'a [[Series; N]; N],
+    capacitance: &'a [[Series; N]; N],
+}
+
+impl<'a> From<&'a NqsPoint<Series>> for PhysicalTaylor<'a, 5> {
+    fn from(point: &'a NqsPoint<Series>) -> Self {
+        Self {
+            current: &point.current,
+            charge: &point.charge,
+            conductance: &point.conductance,
+            capacitance: &point.capacitance,
+        }
+    }
+}
+
+impl<'a> PhysicalTaylor<'a, 4> {
+    pub const fn terminal(
+        point: &'a TerminalPoint<Series>,
+        storage: &'a TerminalStorage<Series>,
+    ) -> Self {
+        Self {
+            current: &point.current,
+            charge: &storage.charge,
+            conductance: &point.conductance,
+            capacitance: &storage.capacitance,
+        }
+    }
+}
+
+pub fn stamp_taylor_output<const N: usize>(
     out: &mut TaylorPoint<'_>,
-    rows: &[usize],
+    rows: [usize; N],
     width: usize,
     order: usize,
-    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
+    physical: PhysicalTaylor<'_, N>,
     series: &[(usize, usize, Series, f64)],
 ) {
     out.current.fill(0.);

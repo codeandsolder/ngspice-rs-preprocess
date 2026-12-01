@@ -11,7 +11,12 @@
 //! select a complete model revision or resolve source-specific defaults.
 
 use crate::ModelError;
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
+
+use std::cmp::Ordering;
 
 mod berkeley;
 mod bsim4;
@@ -116,17 +121,17 @@ pub struct MosDiffusionDimensions {
 }
 
 /// Bottom junction density must use the corresponding dimensional unit.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MosBottomMeasure {
-    AreaM2(f64),
-    WidthM(f64),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MosBottomMeasure<P = f64> {
+    AreaM2(P),
+    WidthM(P),
 }
 
 /// Prepared geometry for one drain or source. No multiplicity is folded in.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosDiffusionGeometry {
-    pub bottom: MosBottomMeasure,
-    pub perimeter_m: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosDiffusionGeometry<P = f64> {
+    pub bottom: MosBottomMeasure<P>,
+    pub perimeter_m: P,
 }
 
 /// The relationship between the sidewall and gate-edge capacitance measures.
@@ -141,22 +146,22 @@ pub enum MosSidewallRule {
 }
 
 /// Separate length weights for independent sidewall and gate-edge densities.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosSidewallLengths {
-    pub sidewall_m: f64,
-    pub gate_edge_m: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosSidewallLengths<P = f64> {
+    pub sidewall_m: P,
+    pub gate_edge_m: P,
 }
 
-fn nonnegative(value: f64, name: &'static str) -> Result<f64, ModelError> {
-    if value.is_finite() && value >= 0. {
+fn nonnegative<P: Scalar>(value: P, name: &'static str) -> Result<P, ModelError> {
+    if value.is_finite() && matches!(value.compare(0.), Some(Ordering::Equal | Ordering::Greater)) {
         Ok(value)
     } else {
         Err(ModelError::InvalidPhysicalParameter(name))
     }
 }
 
-fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
-    if value.is_finite() && value > 0. {
+fn positive<P: Scalar>(value: P, name: &'static str) -> Result<P, ModelError> {
+    if value.is_finite() && value.value() > 0. {
         Ok(value)
     } else {
         Err(ModelError::InvalidPhysicalParameter(name))
@@ -255,7 +260,7 @@ pub fn prepare_mos_diffusion(
     })
 }
 
-impl MosDiffusionGeometry {
+impl<P: Scalar> MosDiffusionGeometry<P> {
     /// Resolve separate sidewall lengths using the gate width appropriate to
     /// the selected charge law (which can differ from the diffusion width).
     ///
@@ -264,13 +269,18 @@ impl MosDiffusionGeometry {
     pub fn sidewall_lengths(
         self,
         rule: MosSidewallRule,
-        gate_width_m: f64,
-    ) -> Result<MosSidewallLengths, ModelError> {
+        gate_width_m: P,
+    ) -> Result<MosSidewallLengths<P>, ModelError> {
         let perimeter = nonnegative(self.perimeter_m, "MOS junction perimeter")?;
         let (sidewall, gate) = match rule {
-            MosSidewallRule::EntirePerimeter => (perimeter, 0.),
+            MosSidewallRule::EntirePerimeter => (perimeter, P::constant(0.)),
             MosSidewallRule::SplitPerimeter => {
-                let gate = nonnegative(gate_width_m, "MOS junction gate width")?.min(perimeter);
+                let width = nonnegative(gate_width_m, "MOS junction gate width")?;
+                let gate = if width.compare_to(perimeter) == Some(Ordering::Greater) {
+                    perimeter
+                } else {
+                    width
+                };
                 (perimeter - gate, gate)
             }
             MosSidewallRule::AdditionalGateEdge => (
@@ -437,11 +447,11 @@ impl PreparedMosJunction {
 /// below zero bias and its tangent continuation above zero bias.
 ///
 /// Geometry and temperature correction are applied before construction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosDepletionComponent {
-    capacitance_f: f64,
-    potential_v: f64,
-    grading: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosDepletionComponent<P = f64> {
+    capacitance_f: P,
+    potential_v: P,
+    grading: P,
 }
 
 /// Stored depletion charge and its voltage derivative, relative to zero bias.
@@ -477,9 +487,9 @@ fn nonnegative_law<S: Scalar>(value: S, name: &'static str) -> Result<S, ModelEr
 
 /// The prepared depletion contributions share a single physical zero-bias
 /// surface. Emit it once per terminal, not once for every geometric component.
-pub fn depletion_law<S: Scalar>(
+pub fn depletion_law<S: Scalar + Lift<P>, P: Scalar>(
     voltage: S,
-    components: &[MosDepletionComponent],
+    components: &[MosDepletionComponent<P>],
     mut result: MosDepletionPoint<S>,
     site: u16,
     guards: &mut GuardRecorder<'_>,
@@ -491,7 +501,7 @@ pub fn depletion_law<S: Scalar>(
         S::constant(0.),
         components
             .iter()
-            .any(|c| c.capacitance_f != 0. && c.grading != 0.),
+            .any(|c| !c.capacitance_f.is_zero() && !c.grading.is_zero()),
     );
     for component in components {
         let point = component.evaluate_law(voltage, reverse)?;
@@ -501,12 +511,12 @@ pub fn depletion_law<S: Scalar>(
     Ok(result)
 }
 
-impl MosDepletionComponent {
+impl<P: Scalar> MosDepletionComponent<P> {
     /// Prepare a single bottom, sidewall, or gate-edge depletion contribution.
     ///
     /// # Errors
     /// Nonphysical capacitance, potential, or grading.
-    pub fn new(capacitance_f: f64, potential_v: f64, grading: f64) -> Result<Self, ModelError> {
+    pub fn new(capacitance_f: P, potential_v: P, grading: P) -> Result<Self, ModelError> {
         Ok(Self {
             capacitance_f: nonnegative(capacitance_f, "MOS depletion capacitance")?,
             potential_v: positive(potential_v, "MOS depletion potential")?,
@@ -514,6 +524,47 @@ impl MosDepletionComponent {
         })
     }
 
+    fn evaluate_law<S: Scalar + Lift<P>>(
+        self,
+        voltage_v: S,
+        reverse: bool,
+    ) -> Result<MosDepletionPoint<S>, ModelError> {
+        let c0 = S::lift(self.capacitance_f);
+        if c0.is_zero() {
+            return Ok(MosDepletionPoint {
+                charge_c: S::constant(0.),
+                capacitance_f: S::constant(0.),
+            });
+        }
+        let potential = S::lift(self.potential_v);
+        let grading = S::lift(self.grading);
+        let (charge, capacitance) = if reverse {
+            let log = (-voltage_v / potential).ln_1p();
+            let exponent = S::constant(1.) - grading;
+            let scaled = log * exponent;
+            let integral = if exponent.is_zero() || scaled.is_zero() {
+                log
+            } else if exponent.value() == 0. {
+                log * scaled.exprel()
+            } else {
+                scaled.exp_m1() / exponent
+            };
+            (integral * (-c0 * potential), (log * -grading).exp() * c0)
+        } else {
+            let delta = (voltage_v / potential) * grading;
+            (
+                (voltage_v * c0) * S::constant(0.5).mul_add(delta, S::constant(1.)),
+                delta.offset(1.) * c0,
+            )
+        };
+        Ok(MosDepletionPoint {
+            charge_c: finite_law(charge, "MOS depletion charge")?,
+            capacitance_f: nonnegative_law(capacitance, "MOS depletion capacitance")?,
+        })
+    }
+}
+
+impl MosDepletionComponent {
     /// Integrate the depletion C-V law analytically. The logarithmic grading=1
     /// limit is continuous, including for nearly unity grading and tiny bias.
     ///
@@ -522,44 +573,6 @@ impl MosDepletionComponent {
     pub fn evaluate(self, voltage_v: f64) -> Result<MosDepletionPoint, ModelError> {
         finite(voltage_v, "MOS depletion voltage")?;
         self.evaluate_law(voltage_v, voltage_v < 0.)
-    }
-
-    fn evaluate_law<S: Scalar>(
-        self,
-        voltage_v: S,
-        reverse: bool,
-    ) -> Result<MosDepletionPoint<S>, ModelError> {
-        let c0 = self.capacitance_f;
-        if c0 == 0. {
-            return Ok(MosDepletionPoint {
-                charge_c: S::constant(0.),
-                capacitance_f: S::constant(0.),
-            });
-        }
-        let (charge, capacitance) = if reverse {
-            let log = (-voltage_v / S::constant(self.potential_v)).ln_1p();
-            let exponent = 1. - self.grading;
-            let scaled = log.scale(exponent);
-            let integral = if exponent == 0. || scaled.is_zero() {
-                log
-            } else {
-                scaled.exp_m1() / S::constant(exponent)
-            };
-            (
-                integral.scale(-c0 * self.potential_v),
-                log.scale(-self.grading).exp().scale(c0),
-            )
-        } else {
-            let delta = (voltage_v / S::constant(self.potential_v)).scale(self.grading);
-            (
-                voltage_v.scale(c0) * S::constant(0.5).mul_add(delta, S::constant(1.)),
-                delta.offset(1.).scale(c0),
-            )
-        };
-        Ok(MosDepletionPoint {
-            charge_c: finite_law(charge, "MOS depletion charge")?,
-            capacitance_f: nonnegative_law(capacitance, "MOS depletion capacitance")?,
-        })
     }
 }
 
@@ -717,18 +730,18 @@ impl MosLinearReverseJunction {
 
 /// Bottom junction density in the dimensional unit selected by the geometry.
 /// The quantity may be saturation current or zero-bias capacitance.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MosBottomDensity {
-    PerSquareMetre(f64),
-    PerMetre(f64),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MosBottomDensity<P = f64> {
+    PerSquareMetre(P),
+    PerMetre(P),
 }
 
-impl MosBottomDensity {
+impl<P: Scalar> MosBottomDensity<P> {
     /// Resolve a current/capacitance density to a single-device quantity.
     ///
     /// # Errors
     /// Incompatible dimensional units, negative values, or overflow.
-    pub fn weight(self, extent: MosBottomMeasure) -> Result<f64, ModelError> {
+    pub fn weight(self, extent: MosBottomMeasure<P>) -> Result<P, ModelError> {
         let ((Self::PerSquareMetre(density), MosBottomMeasure::AreaM2(extent))
         | (Self::PerMetre(density), MosBottomMeasure::WidthM(extent))) = (self, extent)
         else {
@@ -743,30 +756,30 @@ impl MosBottomDensity {
 }
 
 /// Explicit choice of the direct saturation-current law when density terms vanish.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MosSaturationFallback {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MosSaturationFallback<P = f64> {
     None,
     /// Only missing/zero geometric measures invoke the direct current.
-    ZeroGeometry(f64),
+    ZeroGeometry(P),
     /// A zero weighted saturation current invokes the direct current, even with geometry.
-    ZeroCurrent(f64),
+    ZeroCurrent(P),
 }
 
 /// Per-device saturation current preparation, after temperature correction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosJunctionSaturation {
-    pub bottom: MosBottomDensity,
-    pub sidewall_a_per_m: f64,
-    pub fallback: MosSaturationFallback,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosJunctionSaturation<P = f64> {
+    pub bottom: MosBottomDensity<P>,
+    pub sidewall_a_per_m: P,
+    pub fallback: MosSaturationFallback<P>,
 }
 
-impl MosJunctionSaturation {
+impl<P: Scalar> MosJunctionSaturation<P> {
     /// Weight the bottom and sidewall densities and apply the explicitly
     /// selected direct-current rule. No multiplicity is applied here.
     ///
     /// # Errors
     /// Invalid geometry, units or nonrepresentable saturation current.
-    pub fn prepare(self, geometry: MosDiffusionGeometry) -> Result<f64, ModelError> {
+    pub fn prepare(self, geometry: MosDiffusionGeometry<P>) -> Result<P, ModelError> {
         let bottom = self.bottom.weight(geometry.bottom)?;
         let perimeter = nonnegative(geometry.perimeter_m, "MOS junction perimeter")?;
         let sidewall = nonnegative(self.sidewall_a_per_m, "MOS sidewall saturation density")?;
@@ -778,10 +791,29 @@ impl MosJunctionSaturation {
             MosBottomMeasure::AreaM2(value) | MosBottomMeasure::WidthM(value) => value,
         };
         let direct = match self.fallback {
-            MosSaturationFallback::ZeroGeometry(value) if extent == 0. && perimeter == 0. => {
+            MosSaturationFallback::ZeroGeometry(value)
+                if extent.value() == 0.
+                    && perimeter.value() == 0.
+                    && !(extent.is_zero() && perimeter.is_zero())
+                    && value.value().partial_cmp(&total.value()) != Some(Ordering::Equal) =>
+            {
+                return Err(ModelError::InvalidPhysicalParameter(
+                    "MOS zero-geometry saturation discontinuity",
+                ));
+            }
+            MosSaturationFallback::ZeroCurrent(value)
+                if total.value() == 0. && !total.is_zero() && value.value() != 0. =>
+            {
+                return Err(ModelError::InvalidPhysicalParameter(
+                    "MOS zero-current saturation discontinuity",
+                ));
+            }
+            MosSaturationFallback::ZeroGeometry(value)
+                if extent.is_zero() && perimeter.is_zero() =>
+            {
                 Some(value)
             }
-            MosSaturationFallback::ZeroCurrent(value) if total == 0. => Some(value),
+            MosSaturationFallback::ZeroCurrent(value) if total.is_zero() => Some(value),
             _ => None,
         };
         direct.map_or(Ok(total), |value| {
@@ -791,31 +823,31 @@ impl MosJunctionSaturation {
 }
 
 /// Voltage shape of a depletion contribution, at device temperature.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosDepletionShape {
-    pub potential_v: f64,
-    pub grading: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosDepletionShape<P = f64> {
+    pub potential_v: P,
+    pub grading: P,
 }
 
-impl MosDepletionShape {
-    fn component(self, capacitance_f: f64) -> Result<MosDepletionComponent, ModelError> {
+impl<P: Scalar> MosDepletionShape<P> {
+    fn component(self, capacitance_f: P) -> Result<MosDepletionComponent<P>, ModelError> {
         MosDepletionComponent::new(capacitance_f, self.potential_v, self.grading)
     }
 }
 
 /// Zero-bias junction capacitance densities and their voltage dependence.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MosJunctionDepletion {
-    pub bottom: MosBottomDensity,
-    pub bottom_shape: MosDepletionShape,
-    pub sidewall_f_per_m: f64,
-    pub sidewall_shape: MosDepletionShape,
-    pub gate_edge_f_per_m: f64,
-    pub gate_edge_shape: MosDepletionShape,
-    pub fallback_f: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MosJunctionDepletion<P = f64> {
+    pub bottom: MosBottomDensity<P>,
+    pub bottom_shape: MosDepletionShape<P>,
+    pub sidewall_f_per_m: P,
+    pub sidewall_shape: MosDepletionShape<P>,
+    pub gate_edge_f_per_m: P,
+    pub gate_edge_shape: MosDepletionShape<P>,
+    pub fallback_f: P,
 }
 
-impl MosJunctionDepletion {
+impl<P: Scalar> MosJunctionDepletion<P> {
     /// Convert density/geometry into three physical depletion contributions.
     /// A nonzero direct capacitance is a fallback only for zero geometric
     /// capacitance, and follows the bottom voltage law.
@@ -824,10 +856,10 @@ impl MosJunctionDepletion {
     /// Invalid density, geometry, voltage law or nonrepresentable capacitance.
     pub fn prepare(
         self,
-        geometry: MosDiffusionGeometry,
+        geometry: MosDiffusionGeometry<P>,
         sidewall: MosSidewallRule,
-        gate_width_m: f64,
-    ) -> Result<[MosDepletionComponent; 3], ModelError> {
+        gate_width_m: P,
+    ) -> Result<[MosDepletionComponent<P>; 3], ModelError> {
         let lengths = geometry.sidewall_lengths(sidewall, gate_width_m)?;
         let bottom = self.bottom.weight(geometry.bottom)?;
         let side = nonnegative(self.sidewall_f_per_m, "MOS sidewall capacitance density")?
@@ -835,7 +867,12 @@ impl MosJunctionDepletion {
         let gate = nonnegative(self.gate_edge_f_per_m, "MOS gate-edge capacitance density")?
             * lengths.gate_edge_m;
         let total = nonnegative(bottom + side + gate, "MOS zero-bias junction capacitance")?;
-        let bottom = if total > 0. {
+        let bottom = if total.compare(0.) == Some(Ordering::Greater) {
+            if total.value() == 0. && self.fallback_f.value() != 0. {
+                return Err(ModelError::InvalidPhysicalParameter(
+                    "MOS zero-capacitance fallback discontinuity",
+                ));
+            }
             bottom
         } else {
             nonnegative(self.fallback_f, "MOS fallback junction capacitance")?
@@ -1076,6 +1113,144 @@ mod taylor_tests {
         assert_eq!(
             trace.records().iter().map(|g| g.site).collect::<Vec<_>>(),
             [160, 162, 164, 166]
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use model_kernel_api::taylor::arithmetic::Tangent;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn junction<P: Scalar>(parameters: [P; 10]) -> Result<PreparedBsim3Junction<P>, ModelError> {
+        let [
+            area,
+            perimeter,
+            width,
+            js,
+            jsw,
+            cj,
+            cjsw,
+            grading,
+            thermal,
+            limit,
+        ] = parameters;
+        let geometry = MosDiffusionGeometry {
+            bottom: MosBottomMeasure::AreaM2(area),
+            perimeter_m: perimeter,
+        };
+        let saturation = MosJunctionSaturation {
+            bottom: MosBottomDensity::PerSquareMetre(js),
+            sidewall_a_per_m: jsw,
+            fallback: MosSaturationFallback::ZeroGeometry(P::constant(1e-14)),
+        }
+        .prepare(geometry)?;
+        let shape = MosDepletionShape {
+            potential_v: P::constant(0.8),
+            grading,
+        };
+        let depletion = MosJunctionDepletion {
+            bottom: MosBottomDensity::PerSquareMetre(cj),
+            bottom_shape: shape,
+            sidewall_f_per_m: cjsw,
+            sidewall_shape: shape,
+            gate_edge_f_per_m: cjsw.scale(2.),
+            gate_edge_shape: shape,
+            fallback_f: P::constant(0.),
+        }
+        .prepare(geometry, MosSidewallRule::SplitPerimeter, width)?;
+        let law = Bsim3BerkeleyJunction::new(saturation, thermal, limit, saturation)?;
+        PreparedBsim3Junction::from_coefficients(law, depletion, P::constant(0.))
+    }
+
+    fn values<S: Scalar>(point: MosJunctionPoint<S>) -> [S; 4] {
+        [
+            point.current_a,
+            point.conductance_s,
+            point.charge_c,
+            point.capacitance_f,
+        ]
+    }
+
+    #[test]
+    fn junction_parameter_germs_reconstruct_independent_cards() -> TestResult {
+        let parameters = [
+            2e-12, 8e-6, 3e-6, 1e-4, 2e-10, 0.001, 1e-10, 1., 0.026, 1e-4,
+        ];
+        let h = 2e-5;
+        for index in 0..parameters.len() {
+            let mut germ = parameters.map(Tangent::constant);
+            germ[index] = Tangent::from_coefficients([parameters[index], parameters[index]])?;
+            let physical = junction(germ)?;
+            let mut plus = parameters;
+            let mut minus = parameters;
+            plus[index] *= 1. + h;
+            minus[index] *= 1. - h;
+            for voltage in [-1., -0.02, 0., 0.001, 0.5, 0.9] {
+                let actual = values(physical.evaluate_law(
+                    Tangent::constant(voltage),
+                    0,
+                    &mut GuardRecorder::disabled(),
+                )?);
+                let plus = values(junction(plus)?.evaluate(voltage)?);
+                let minus = values(junction(minus)?.evaluate(voltage)?);
+                let base = values(junction(parameters)?.evaluate(voltage)?);
+                for (i, (((germ, base), plus), minus)) in actual
+                    .into_iter()
+                    .zip(base)
+                    .zip(plus)
+                    .zip(minus)
+                    .enumerate()
+                {
+                    let actual = germ.coefficient(1);
+                    let expected = (plus - minus) / (2. * h);
+                    let scale = base.abs().max(plus.abs()).max(minus.abs());
+                    assert!(
+                        (germ.value() - base).abs() <= 16. * f64::EPSILON * scale,
+                        "junction base {index} {i} {voltage}"
+                    );
+                    let tolerance =
+                        2e-6 * actual.abs().max(expected.abs()) + 64. * f64::EPSILON * scale / h;
+                    assert!(
+                        (actual - expected).abs() <= tolerance,
+                        "{index} {i} {voltage}: {actual:.17e} != {expected:.17e} tol={tolerance:.3e}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_saturation_and_capacitance_have_nonzero_parameter_derivatives() -> TestResult {
+        let saturation = Tangent::from_coefficients([0., 1e-18])?;
+        let thermal = Tangent::constant(0.026);
+        let law =
+            Bsim3BerkeleyJunction::new(saturation, thermal, Tangent::constant(1e-3), saturation)?;
+        let component = MosDepletionComponent::new(
+            Tangent::from_coefficients([0., 1e-12])?,
+            Tangent::constant(0.8),
+            Tangent::constant(1.),
+        )?;
+        let physical =
+            PreparedBsim3Junction::from_coefficients(law, [component; 3], Tangent::constant(0.))?;
+        let voltage = -0.2_f64;
+        let result = physical.evaluate_law(
+            Tangent::constant(voltage),
+            0,
+            &mut GuardRecorder::disabled(),
+        )?;
+        let expected = 1e-18 * (voltage / 0.026).exp_m1();
+        assert!(
+            (result.current_a.coefficient(1) - expected).abs()
+                <= 4. * f64::EPSILON * expected.abs()
+        );
+        let expected = -3e-12 * 0.8 * (-voltage / 0.8).ln_1p();
+        assert!(
+            (result.charge_c.coefficient(1) - expected).abs() <= 4. * f64::EPSILON * expected.abs()
         );
         Ok(())
     }

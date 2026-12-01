@@ -3,7 +3,7 @@
 use super::{
     Layout, SeriesNodes, domain,
     noise::emit,
-    taylor::{complete_terminal_storage, stamp_taylor_output},
+    taylor::{PhysicalTaylor, complete_terminal_storage, stamp_taylor_output},
 };
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
@@ -397,49 +397,7 @@ impl Kernel for Bsim3V0Kernel {
         let width = self.width();
         let [drain, gate, source, bulk] = self.rows();
         let deficit = self.deficit_row();
-        let rows = [drain, gate, source, bulk, deficit.unwrap_or(0)];
-        let rows = &rows[..4 + usize::from(deficit.is_some())];
-        let voltage = [
-            input.coordinate(width, drain)?,
-            input.coordinate(width, gate)?,
-            input.coordinate(width, source)?,
-            input.coordinate(width, bulk)?,
-        ];
-        let vectors = width * (input.order + 1);
-        let matrices = vectors * width;
-        if out.current.len() != vectors
-            || out.charge.len() != vectors
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
-        {
-            return Err(Error::Shape("BSIM3v0 Taylor point"));
-        }
-        let mut guards = GuardRecorder::new(out.guards);
-        let physical = if let Some(deficit) = deficit {
-            prepared
-                .physical
-                .nqs_taylor(&voltage, &input.coordinate(width, deficit)?, &mut guards)
-                .map_err(|error| domain(&error))?
-        } else {
-            let terminal = prepared
-                .physical
-                .terminal_taylor(&voltage, &mut guards)
-                .map_err(|error| domain(&error))?;
-            let storage = terminal
-                .storage
-                .ok_or(Error::Unsupported("BSIM3v0 storage"))?;
-            let pad =
-                |v: [Series; 4]| std::array::from_fn(|i| v.get(i).copied().unwrap_or_default());
-            let pad_matrix = |v: [[Series; 4]; 4]| {
-                std::array::from_fn(|i| v.get(i).copied().map_or_else(Default::default, pad))
-            };
-            model_compact_intrinsic::bsim3v0::NqsPoint {
-                current: pad(terminal.current),
-                charge: pad(storage.charge),
-                conductance: pad_matrix(terminal.conductance),
-                capacitance: pad_matrix(storage.capacitance),
-            }
-        };
+        let voltage = super::taylor::terminal_germ(input, out, width, [drain, gate, source, bulk])?;
         let m = prepared.physical.multiplier;
         let series_branch = |a, b, conductance| -> Result<(usize, usize, Series, f64)> {
             let g = m * conductance;
@@ -456,7 +414,38 @@ impl Kernel for Bsim3V0Kernel {
             series_branch(3, drain, prepared.gmin)?,
             series_branch(3, source, prepared.gmin)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &branches);
+        let mut guards = GuardRecorder::new(out.guards);
+        if let Some(deficit) = deficit {
+            let physical = prepared
+                .physical
+                .nqs_taylor(&voltage, &input.coordinate(width, deficit)?, &mut guards)
+                .map_err(|error| domain(&error))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk, deficit],
+                width,
+                input.order,
+                (&physical).into(),
+                &branches,
+            );
+        } else {
+            let terminal = prepared
+                .physical
+                .terminal_taylor(&voltage, &mut guards)
+                .map_err(|error| domain(&error))?;
+            let storage = terminal
+                .storage
+                .as_ref()
+                .ok_or(Error::Unsupported("BSIM3 physical Taylor storage"))?;
+            stamp_taylor_output(
+                out,
+                [drain, gate, source, bulk],
+                width,
+                input.order,
+                PhysicalTaylor::terminal(&terminal, storage),
+                &branches,
+            );
+        }
         for degree in 0..=input.order {
             let square = width * width;
             complete_terminal_storage(

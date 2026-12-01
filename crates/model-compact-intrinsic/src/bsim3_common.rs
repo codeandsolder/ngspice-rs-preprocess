@@ -4,31 +4,28 @@ pub mod nqs;
 pub mod terminal;
 
 #[derive(Clone, Copy)]
-pub struct BinningFactors {
-    length: f64,
-    width: f64,
-    area: f64,
+pub struct BinningFactors<S = f64> {
+    length: S,
+    width: S,
+    area: S,
 }
 
-impl BinningFactors {
-    pub const fn new(length: f64, width: f64, bin_unit: i32) -> Self {
+impl<S: Scalar> BinningFactors<S> {
+    pub fn new(length: S, width: S, bin_unit: i32) -> Self {
         let (scale, area_scale) = if bin_unit == 1 {
             (1e-6, 1e-12)
         } else {
             (1., 1.)
         };
         Self {
-            length: scale / length,
-            width: scale / width,
-            area: area_scale / (length * width),
+            length: S::constant(scale) / length,
+            width: S::constant(scale) / width,
+            area: S::constant(area_scale) / (length * width),
         }
     }
 
-    #[expect(
-        clippy::suboptimal_flops,
-        reason = "Native BSIM3 binning uses separately rounded products and left-associated sums"
-    )]
-    pub const fn apply(self, base: f64, length: f64, width: f64, area: f64) -> f64 {
+    // Native BSIM3 binning retains separately rounded products and left-associated sums.
+    pub fn apply(self, base: S, length: S, width: S, area: S) -> S {
         base + length * self.length + width * self.width + area * self.area
     }
 }
