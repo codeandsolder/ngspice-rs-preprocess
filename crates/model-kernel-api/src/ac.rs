@@ -74,17 +74,24 @@ impl<K: AcKernel> Artifact<K> {
         out: &mut AcPoint<'_>,
     ) -> Result<()> {
         self.check(prepared)?;
-        self.evaluate_ac_data(&prepared.data, coordinates, omega, out)
+        self.evaluate_ac_data(
+            &prepared.data,
+            prepared.reference_kelvin,
+            coordinates,
+            omega,
+            out,
+        )
     }
 
     pub(super) fn evaluate_ac_data(
         &self,
         data: &K::Prepared,
+        reference_kelvin: f64,
         coordinates: &[f64],
         omega: f64,
         out: &mut AcPoint<'_>,
     ) -> Result<()> {
-        self.check_coordinates(coordinates)?;
+        self.check_coordinates(reference_kelvin, coordinates)?;
         let capability = self.ac_capability();
         if capability == Capability::Unavailable {
             return Err(Error::Unsupported("frequency-domain admittance"));

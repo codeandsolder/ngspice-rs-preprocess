@@ -55,16 +55,21 @@ impl OperatingTemperature {
     ///
     /// # Errors
     /// Nonpositive or nonfinite ambient or resolved temperature.
-    pub fn resolve(self, ambient: f64) -> Result<f64> {
-        let local = match self {
-            Self::Ambient => ambient,
-            Self::AbsoluteKelvin(value) => value,
-            Self::RelativeKelvin(offset) => ambient + offset,
+    pub fn resolve(
+        self,
+        mut temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<model_kernel_api::TemperatureContext> {
+        let ambient = temperature.ambient_kelvin();
+        temperature.ambient_rise = match self {
+            Self::Ambient => temperature.ambient_rise,
+            Self::AbsoluteKelvin(value) => value - temperature.reference_kelvin,
+            Self::RelativeKelvin(offset) => temperature.ambient_rise + offset,
         };
+        let local = temperature.ambient_kelvin();
         if !ambient.is_finite() || ambient <= 0. || !local.is_finite() || local <= 0. {
             return Err(Error::Domain("invalid 504.12.1 operating ambient".into()));
         }
-        Ok(local)
+        Ok(temperature)
     }
 }
 
@@ -91,7 +96,7 @@ pub fn artifact(
     };
     kernel.prepare(
         &[occurrence.multiplicity, occurrence.gmin],
-        model.temperature.tref + 273.15,
+        model_kernel_api::TemperatureContext::uniform(model.temperature.tref + 273.15),
     )?;
     let equations = (0..layout.count())
         .map(|index| {
@@ -202,13 +207,15 @@ fn limit(device: &Device, previous: &[f64], coordinates: &mut [f64]) -> Result<(
     let thermal = layout.node(Node::Thermal);
     let temperature = if let Some(row) = thermal {
         let old = previous[row];
-        if old <= 0. {
+        let origin = device.reference_kelvin();
+        let old_absolute = origin + old;
+        if old_absolute <= 0. {
             return Err(Error::Domain("invalid 504.12.1 thermal reference".into()));
         }
         let proposed = limit_temperature(coordinates[row], old, 10.);
-        coordinates[row] = proposed.max(old * 0.5);
+        coordinates[row] = proposed.max(old.mul_add(0.5, -origin * 0.5));
         // Use the colder state to limit forward exponential slopes.
-        old.min(coordinates[row])
+        origin + old.min(coordinates[row])
     } else {
         prepared.ambient()
     };
@@ -273,13 +280,17 @@ fn limit(device: &Device, previous: &[f64], coordinates: &mut [f64]) -> Result<(
 impl Kernel for DeviceKernel {
     type Prepared = Device;
 
-    fn prepare(&self, values: &[f64], ambient: f64) -> Result<Device> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Device> {
         let &[multiplicity, gmin] = values else {
             return Err(Error::Shape("504.12.1 occurrence parameters"));
         };
         Device::new(
             &self.model,
-            self.occurrence.temperature.resolve(ambient)?,
+            self.occurrence.temperature.resolve(temperature)?,
             multiplicity,
             self.occurrence.substrate,
             self.occurrence.thermal,
@@ -294,7 +305,7 @@ impl Kernel for DeviceKernel {
     fn initialize_trial(&self, device: &Device, coordinates: &mut [f64]) -> Result<()> {
         check_shape(device, coordinates)?;
         if let Some(row) = device.layout().node(Node::Thermal) {
-            coordinates[row] = device.prepared().ambient();
+            coordinates[row] = device.ambient_rise();
         }
         Ok(())
     }

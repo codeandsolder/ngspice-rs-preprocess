@@ -49,11 +49,12 @@ fn backtrack(reference: f64, mut next: f64, valid: impl Fn(f64) -> bool) -> f64 
 }
 
 impl VdmosKernel {
-    fn limit_thermal(&self, reference: &[f64], coordinates: &mut [f64]) -> Result<()> {
+    fn limit_thermal(&self, origin: f64, reference: &[f64], coordinates: &mut [f64]) -> Result<()> {
         let Some([junction, case]) = self.layout.thermal else {
             return Ok(());
         };
-        let valid_junction = |temperature: f64| {
+        let valid_junction = |rise: f64| {
+            let temperature = origin + rise;
             if temperature <= 0. || !temperature.is_finite() {
                 return false;
             }
@@ -61,7 +62,7 @@ impl VdmosKernel {
             potential > 0. && potential.is_finite()
         };
         let previous = reference[junction];
-        if !valid_junction(previous) || reference[case] <= 0. {
+        if !valid_junction(previous) || reference[case] + origin <= 0. {
             return Err(Error::Domain(
                 "invalid VDMOS thermal trial reference".into(),
             ));
@@ -74,12 +75,12 @@ impl VdmosKernel {
             return Err(Error::Domain("nonfinite VDMOS thermal trial step".into()));
         }
         coordinates[junction] = backtrack(previous, next, valid_junction);
-        if coordinates[case] <= 0. {
+        if coordinates[case] + origin <= 0. {
             let next = limit_temperature(coordinates[case], reference[case], THERMAL_STEP);
             if !next.is_finite() {
                 return Err(Error::Domain("nonfinite VDMOS case trial step".into()));
             }
-            coordinates[case] = backtrack(reference[case], next, |temperature| temperature > 0.);
+            coordinates[case] = backtrack(reference[case], next, |rise| rise + origin > 0.);
         }
         Ok(())
     }
@@ -137,7 +138,11 @@ impl VdmosKernel {
         reference: &[f64],
         coordinates: &mut [f64],
     ) -> Result<()> {
-        self.limit_thermal(reference, coordinates)?;
+        self.limit_thermal(
+            prepared.temperature.reference_kelvin,
+            reference,
+            coordinates,
+        )?;
         let raw = self.operating_point(prepared, coordinates)?.bias;
         let previous = self.operating_point(prepared, reference)?.bias;
         if [

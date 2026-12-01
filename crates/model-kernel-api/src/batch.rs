@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, allocate,
-    allocate_tolerances, noise, residual,
+    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, TemperatureContext,
+    allocate, allocate_tolerances, noise, residual,
 };
 
 /// Persistent contiguous output buffers for a homogeneous tile.
@@ -140,6 +140,7 @@ impl BatchOutput {
 pub struct PreparedTile<K: Kernel> {
     artifact: Arc<Artifact<K>>,
     data: Vec<K::Prepared>,
+    references: Vec<f64>,
 }
 
 /// Recipe for one changed lane. Parameter order and ambient units are
@@ -148,7 +149,7 @@ pub struct PreparedTile<K: Kernel> {
 pub struct LaneUpdate<'a> {
     pub lane: usize,
     pub values: &'a [f64],
-    pub ambient_kelvin: f64,
+    pub temperature: TemperatureContext,
 }
 
 /// Validated replacements holding exclusive access to the target tile.
@@ -158,15 +159,16 @@ pub struct LaneUpdate<'a> {
 #[must_use = "commit the validated replacements or explicitly discard them"]
 pub struct LaneTransaction<'a, K: Kernel> {
     tile: &'a mut PreparedTile<K>,
-    prepared: Vec<(usize, K::Prepared)>,
+    prepared: Vec<(usize, K::Prepared, f64)>,
 }
 
 impl<K: Kernel> LaneTransaction<'_, K> {
     /// Install the already prepared lanes. Cannot fail a domain or shape
     /// check: all checks and allocation completed during staging.
     pub fn commit(self) {
-        for (lane, data) in self.prepared {
+        for (lane, data, reference) in self.prepared {
             self.tile.data[lane] = data;
+            self.tile.references[lane] = reference;
         }
     }
 }
@@ -176,19 +178,28 @@ impl<K: Kernel> PreparedTile<K> {
     ///
     /// # Errors
     /// Invalid model inputs or allocation.
-    pub fn new(artifact: &Arc<Artifact<K>>, candidates: &[(&[f64], f64)]) -> Result<Self> {
+    pub fn new(
+        artifact: &Arc<Artifact<K>>,
+        candidates: &[(&[f64], TemperatureContext)],
+    ) -> Result<Self> {
         if candidates.is_empty() {
             return Err(Error::Shape("empty prepared tile"));
         }
         let mut data = Vec::new();
         data.try_reserve_exact(candidates.len())
             .map_err(|_| Error::Allocation)?;
+        let mut references = Vec::new();
+        references
+            .try_reserve_exact(candidates.len())
+            .map_err(|_| Error::Allocation)?;
         for &(values, temperature) in candidates {
             data.push(artifact.prepare_data(values, temperature)?);
+            references.push(temperature.reference_kelvin);
         }
         Ok(Self {
             artifact: Arc::clone(artifact),
             data,
+            references,
         })
     }
 
@@ -209,10 +220,18 @@ impl<K: Kernel> PreparedTile<K> {
         let mut data = Vec::new();
         data.try_reserve_exact(instances.len())
             .map_err(|_| Error::Allocation)?;
-        data.extend(instances.into_iter().map(|instance| instance.data));
+        let mut references = Vec::new();
+        references
+            .try_reserve_exact(instances.len())
+            .map_err(|_| Error::Allocation)?;
+        for instance in instances {
+            data.push(instance.data);
+            references.push(instance.reference_kelvin);
+        }
         Ok(Self {
             artifact: Arc::clone(artifact),
             data,
+            references,
         })
     }
 
@@ -265,8 +284,8 @@ impl<K: Kernel> PreparedTile<K> {
         for update in ordered {
             let data = self
                 .artifact
-                .prepare_data(update.values, update.ambient_kelvin)?;
-            prepared.push((update.lane, data));
+                .prepare_data(update.values, update.temperature)?;
+            prepared.push((update.lane, data, update.temperature.reference_kelvin));
         }
         Ok(LaneTransaction {
             tile: self,
@@ -286,7 +305,8 @@ impl<K: Kernel> PreparedTile<K> {
         out: &mut Point<'_>,
     ) -> Result<()> {
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
-        self.artifact.evaluate_data(data, coordinates, out)
+        self.artifact
+            .evaluate_data(data, self.references[lane], coordinates, out)
     }
 
     /// Evaluate the exact physical Taylor germ from an existing prepared lane.
@@ -301,7 +321,8 @@ impl<K: Kernel> PreparedTile<K> {
     ) -> Result<()> {
         out.guards.reset();
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
-        self.artifact.evaluate_taylor_data(data, input, out)
+        self.artifact
+            .evaluate_taylor_data(data, self.references[lane], input, out)
     }
 
     /// Evaluate source noise directly from the existing prepared lane.
@@ -317,7 +338,7 @@ impl<K: Kernel> PreparedTile<K> {
     ) -> Result<()> {
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
         self.artifact
-            .evaluate_noise_data(data, coordinates, frequency, sink)
+            .evaluate_noise_data(data, self.references[lane], coordinates, frequency, sink)
     }
 
     /// Linearize one existing prepared lane without copying or repreparing it.
@@ -331,7 +352,13 @@ impl<K: Kernel> PreparedTile<K> {
         coordinates: &mut [f64],
     ) -> Result<crate::trial::TrialOutcome> {
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
-        crate::trial::linearize(&self.artifact, data, input, coordinates)
+        crate::trial::linearize(
+            &self.artifact,
+            data,
+            self.references[lane],
+            input,
+            coordinates,
+        )
     }
 
     /// Check the additional convergence condition for one existing lane.
@@ -344,7 +371,7 @@ impl<K: Kernel> PreparedTile<K> {
         input: crate::trial::ConvergenceInput<'_>,
     ) -> Result<crate::trial::Convergence> {
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
-        crate::trial::convergence(&self.artifact, data, input)
+        crate::trial::convergence(&self.artifact, data, self.references[lane], input)
     }
 
     /// Linearize each lane independently using exactly the scalar trial contract.
@@ -365,14 +392,15 @@ impl<K: Kernel> PreparedTile<K> {
         {
             return Err(Error::Shape("trial tile input"));
         }
-        for (((prepared, input), point), outcome) in self
+        for ((((prepared, &reference), input), point), outcome) in self
             .data
             .iter()
+            .zip(&self.references)
             .zip(inputs)
             .zip(coordinates.chunks_exact_mut(width))
             .zip(outcomes)
         {
-            *outcome = crate::trial::linearize(&self.artifact, prepared, *input, point)?;
+            *outcome = crate::trial::linearize(&self.artifact, prepared, reference, *input, point)?;
         }
         Ok(())
     }
@@ -390,8 +418,14 @@ impl<K: Kernel> PreparedTile<K> {
         if inputs.len() != self.data.len() || results.len() != self.data.len() {
             return Err(Error::Shape("convergence tile input"));
         }
-        for ((prepared, input), result) in self.data.iter().zip(inputs).zip(results) {
-            *result = crate::trial::convergence(&self.artifact, prepared, *input)?;
+        for (((prepared, &reference), input), result) in self
+            .data
+            .iter()
+            .zip(&self.references)
+            .zip(inputs)
+            .zip(results)
+        {
+            *result = crate::trial::convergence(&self.artifact, prepared, reference, *input)?;
         }
         Ok(())
     }
@@ -409,8 +443,12 @@ impl<K: Kernel> PreparedTile<K> {
         {
             return Err(Error::Shape("tile input"));
         }
-        if coordinates.iter().any(|value| !value.is_finite()) {
-            return Err(Error::Domain("nonfinite tile coordinates".into()));
+        for (&reference, lane) in self
+            .references
+            .iter()
+            .zip(coordinates.chunks_exact(out.width))
+        {
+            self.artifact.check_coordinates(reference, lane)?;
         }
         out.reset(descriptor.charge)?;
         self.artifact
@@ -457,6 +495,6 @@ impl<K: crate::ac::AcKernel> PreparedTile<K> {
     ) -> Result<()> {
         let data = self.data.get(lane).ok_or(Error::Shape("prepared lane"))?;
         self.artifact
-            .evaluate_ac_data(data, coordinates, omega, out)
+            .evaluate_ac_data(data, self.references[lane], coordinates, omega, out)
     }
 }

@@ -1,4 +1,5 @@
 //! Independent `LTspice` numeric witnesses, with resolved numeric parameters.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_diode::{
     compile_ltspice,
     ltspice_semiconductor::{Instance, PreparedInstance, SourceModel},
@@ -180,7 +181,7 @@ impl Circuit {
             .iter()
             .map(|p| p.default)
             .collect::<Vec<_>>();
-        let candidate = artifact.prepare(&values, 300.15)?;
+        let candidate = artifact.prepare(&values, Temp::uniform(300.15))?;
         let width = artifact.descriptor().equations.len();
         let point = PointBuffer::new(artifact.descriptor())?;
         Ok(Self {

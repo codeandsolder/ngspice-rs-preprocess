@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Result,
     noise::{Sink, Source},
@@ -81,11 +82,12 @@ fn independent_spectral_matrix_projections() -> std::result::Result<(), Box<dyn 
         };
         let layout = Layout::new(&model, true, ThermalMode::External)?;
         let artifact = artifact(&model, occurrence, [7; 16])?;
-        let instance = artifact.prepare(&[multiplicity, occurrence.gmin], ambient)?;
+        let instance =
+            artifact.prepare(&[multiplicity, occurrence.gmin], Temp::uniform(ambient))?;
         let mut coordinates = vec![0.; layout.count()];
         for bias in biases.iter().filter(|bias| bias[0] == row[0]) {
             coordinates[node(layout, bias[1]).ok_or("missing bias coordinate")?] =
-                bias[2].parse()?;
+                bias[2].parse::<f64>()? - if bias[1] == "dt" { ambient } else { 0. };
         }
         let mut measurement = Measurement {
             first: node(layout, row[6]).ok_or("missing primary probe")?,

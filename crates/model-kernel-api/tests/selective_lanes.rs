@@ -1,5 +1,6 @@
 //! Independent instrumentation of preparation, ownership and lane evaluation.
 
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, PointBuffer, Result,
@@ -31,7 +32,12 @@ impl Kernel for CountingKernel {
     // Deliberately not Clone: a selective update cannot copy the old tile.
     type Prepared = Witness;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Witness> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Witness> {
+        let ambient_kelvin = temperature.ambient_kelvin();
         self.0.preparations.fetch_add(1, Ordering::Relaxed);
         if values[0] < 0. {
             return Err(Error::Domain("negative conductance".into()));
@@ -157,7 +163,7 @@ const fn update(lane: usize, values: &[f64], ambient_kelvin: f64) -> LaneUpdate<
     LaneUpdate {
         lane,
         values,
-        ambient_kelvin,
+        temperature: Temp::uniform(ambient_kelvin),
     }
 }
 
@@ -179,7 +185,10 @@ fn one_changed_lane_prepares_once_and_preserves_all_other_bits() -> Result<()> {
     let counts = Arc::new(Counts::default());
     let artifact = artifact(&counts)?;
     let values: Vec<[f64; 2]> = (1..=257_u32).map(|i| [f64::from(i), 0.]).collect();
-    let recipes: Vec<_> = values.iter().map(|v| (v.as_slice(), 300.)).collect();
+    let recipes: Vec<_> = values
+        .iter()
+        .map(|v| (v.as_slice(), Temp::uniform(300.)))
+        .collect();
     let mut tile = PreparedTile::new(&artifact, &recipes)?;
     assert_eq!(counts.preparations.load(Ordering::Relaxed), LANES);
     let x = [0.75, -0.25];
@@ -242,8 +251,14 @@ fn validation_and_abort_leave_every_lane_and_tile_unchanged() -> Result<()> {
         artifact.descriptor().clone(),
         CountingKernel(Arc::clone(&counts)),
     )?;
-    let mut first = PreparedTile::new(&artifact, &[(&[1., 0.], 300.), (&[2., 0.], 300.)])?;
-    let mut second = PreparedTile::new(&artifact, &[(&[3., 0.], 300.)])?;
+    let mut first = PreparedTile::new(
+        &artifact,
+        &[
+            (&[1., 0.], Temp::uniform(300.)),
+            (&[2., 0.], Temp::uniform(300.)),
+        ],
+    )?;
+    let mut second = PreparedTile::new(&artifact, &[(&[3., 0.], Temp::uniform(300.))])?;
     let x = [1., 0.];
     let before = snapshot(&first, &x)?;
     let other = snapshot(&second, &x)?;
@@ -310,7 +325,7 @@ fn moved_prepared_instances_share_scalar_and_noise_without_repreparing() -> Resu
         CountingKernel(Arc::clone(&counts)),
     )?;
     let x = [0.5, 0.];
-    let instance = artifact.prepare(&[7., 0.], 350.)?;
+    let instance = artifact.prepare(&[7., 0.], Temp::uniform(350.))?;
     let mut buffer = PointBuffer::new(artifact.descriptor())?;
     artifact.evaluate(&instance, &x, &mut buffer.point())?;
     let expected = bits(&buffer.point());
@@ -342,7 +357,7 @@ fn moved_prepared_instances_share_scalar_and_noise_without_repreparing() -> Resu
             .is_err()
     );
     assert_eq!(counts.preparations.load(Ordering::Relaxed), 1);
-    let invalid = foreign.prepare(&[7., 0.], 350.)?;
+    let invalid = foreign.prepare(&[7., 0.], Temp::uniform(350.))?;
     assert!(matches!(
         PreparedTile::from_prepared(&artifact, vec![invalid]),
         Err(Error::ForeignArtifact)

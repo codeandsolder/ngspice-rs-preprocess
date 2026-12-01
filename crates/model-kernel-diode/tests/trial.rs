@@ -1,4 +1,5 @@
 //! Exercise the prepared ABI with caller-owned Newton and accepted histories.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Artifact, PointBuffer, Prepared,
     batch::{BatchOutput, PreparedTile},
@@ -36,7 +37,7 @@ fn forward_reverse_topology_and_rejected_trials() -> Result<()> {
             ("NBVL", 2.2),
         ])?;
         let compiled = artifact(model, Instance::default(), [7; 16])?;
-        let candidate = compiled.prepare(&PARAMS, 300.15)?;
+        let candidate = compiled.prepare(&PARAMS, Temp::uniform(300.15))?;
         let width = compiled.descriptor().equations.len();
         let intrinsic = if width == 3 { 2 } else { 0 };
         let mut raw = vec![12.; width];
@@ -136,9 +137,15 @@ fn tile_policy_and_physical_evaluation_agree_with_scalar() -> Result<()> {
         [3; 16],
     )?;
     let params = [2., 3., 0., 0.];
-    let first = compiled.prepare(&PARAMS, 300.15)?;
-    let second = compiled.prepare(&params, 340.)?;
-    let tile = PreparedTile::new(&compiled, &[(&PARAMS, 300.15), (&params, 340.)])?;
+    let first = compiled.prepare(&PARAMS, Temp::uniform(300.15))?;
+    let second = compiled.prepare(&params, Temp::uniform(340.))?;
+    let tile = PreparedTile::new(
+        &compiled,
+        &[
+            (&PARAMS, Temp::uniform(300.15)),
+            (&params, Temp::uniform(340.)),
+        ],
+    )?;
     let inputs = [
         TrialInput {
             proposed: &[1000., 0.],
@@ -205,7 +212,7 @@ fn additional_convergence_tests_the_exact_nonlinear_residual() -> Result<()> {
         Instance::default(),
         [2; 16],
     )?;
-    let prepared = compiled.prepare(&PARAMS, 300.15)?;
+    let prepared = compiled.prepare(&PARAMS, Temp::uniform(300.15))?;
     let mut old = PointBuffer::new(compiled.descriptor())?;
     let mut new = PointBuffer::new(compiled.descriptor())?;
     let x = [0.6, 0.];
@@ -343,7 +350,7 @@ fn difficult_bias_and_transient_against_independent_load_line() -> Result<()> {
         Instance::default(),
         [4; 16],
     )?;
-    let prepared = compiled.prepare(&PARAMS, 300.15)?;
+    let prepared = compiled.prepare(&PARAMS, Temp::uniform(300.15))?;
     let mut limited = 0;
     for source in [-2., 0., 1., 1000.] {
         let load = LoadLine {
@@ -415,7 +422,7 @@ fn difficult_load_line_and_ramp_against_ngspice() -> Result<()> {
         Instance::default(),
         [5; 16],
     )?;
-    let prepared = compiled.prepare(&PARAMS, 300.15)?;
+    let prepared = compiled.prepare(&PARAMS, Temp::uniform(300.15))?;
     let dc = LoadLine {
         artifact: &compiled,
         prepared: &prepared,
@@ -478,7 +485,13 @@ fn selective_trial_lane_uses_committed_candidate_and_retains_rejected_state() ->
         Instance::default(),
         [9; 16],
     )?;
-    let mut tile = PreparedTile::new(&compiled, &[(&PARAMS, 300.15), (&PARAMS, 320.)])?;
+    let mut tile = PreparedTile::new(
+        &compiled,
+        &[
+            (&PARAMS, Temp::uniform(300.15)),
+            (&PARAMS, Temp::uniform(320.)),
+        ],
+    )?;
     let proposed = [1000., 0.];
     let accepted = [0.6, 0.];
     let trial = TrialInput {
@@ -498,7 +511,7 @@ fn selective_trial_lane_uses_committed_candidate_and_retains_rejected_state() ->
     let update = LaneUpdate {
         lane: 1,
         values: &params,
-        ambient_kelvin: 380.,
+        temperature: Temp::uniform(380.),
     };
     drop(tile.stage_replacements(&compiled, &[update])?);
     let mut point = [0.; 2];
@@ -518,7 +531,7 @@ fn selective_trial_lane_uses_committed_candidate_and_retains_rejected_state() ->
         TrialOutcome::Limited
     );
     assert_ne!(point, before[1]);
-    let scalar = compiled.prepare(&params, 380.)?;
+    let scalar = compiled.prepare(&params, Temp::uniform(380.))?;
     let mut expected = [0.; 2];
     assert_eq!(
         compiled.linearize_trial(&scalar, trial, &mut expected)?,
