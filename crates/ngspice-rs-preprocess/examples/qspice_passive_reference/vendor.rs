@@ -1,0 +1,147 @@
+//! Measured source-network witnesses. Noise analysis is requested natively
+//! after source preparation; this deliberately does not qualify QSPICE's
+//! analysis-card grammar, output naming, or frequency-grid endpoint policy.
+use super::{Sample, Trace, distance, raw, run};
+use anyhow::{Context, Result, ensure};
+use ngspice_rs_preprocess::{
+    Cancellation, InputFormat, ModelTarget, Options, Request, SourceInput, prepare,
+};
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    deck: String,
+    rows: Trace,
+}
+
+fn prepare_case(case: &Case, dir: &Path) -> Result<(String, bool)> {
+    let noise = case.deck.lines().find(|line| line.starts_with(".noise "));
+    let deck = noise.map_or_else(|| case.deck.clone(), |card| case.deck.replace(card, ".op"));
+    let source = dir.join("source.cir");
+    fs::write(&source, deck)?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::QspiceDeck,
+            input: SourceInput::File(source),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    for artifact in bundle.artifacts() {
+        fs::write(dir.join(&artifact.filename), &artifact.bytes)?;
+    }
+    let primary = bundle.primary.filename.clone();
+    if let Some(card) = noise {
+        let path = dir.join(&primary);
+        let deck = fs::read_to_string(&path)?;
+        ensure!(
+            deck.lines().any(|line| line == ".op"),
+            "missing native analysis anchor"
+        );
+        fs::write(path, deck.replace("\n.op\n", &format!("\n{card}\n")))?;
+    }
+    Ok((primary, noise.is_some()))
+}
+
+fn selected_row<'a>(
+    rows: &'a Trace,
+    index: usize,
+    expected: &BTreeMap<String, Sample>,
+) -> Result<&'a BTreeMap<String, Sample>> {
+    let Some([frequency, _]) = expected.get("frequency") else {
+        return rows.get(index).context("missing DC/OP point");
+    };
+    rows.iter()
+        .find(|row| {
+            row.get("frequency")
+                .is_some_and(|[actual, _]| (actual - frequency).abs() <= 1e-8 * frequency.abs())
+        })
+        .context("missing common frequency")
+}
+
+fn compare_row(
+    actual: &BTreeMap<String, Sample>,
+    expected: &BTreeMap<String, Sample>,
+    noise: bool,
+) -> Result<usize> {
+    let mut count = 0;
+    for (name, value) in expected {
+        if name == "frequency" {
+            continue;
+        }
+        let native_name = if noise {
+            name.strip_prefix("v(")
+                .and_then(|s| s.strip_suffix(')'))
+                .context("invalid noise output name")?
+        } else {
+            name
+        };
+        let mut sample = *actual
+            .get(name)
+            .or_else(|| actual.get(native_name))
+            .with_context(|| format!("missing {name}"))?;
+        if noise {
+            ensure!(sample[1] == 0., "complex noise spectrum");
+            sample[0] *= sample[0];
+        }
+        let tolerance = if noise {
+            2e-5 * value[0].abs().max(1e-30)
+        } else {
+            2e-7 * value[0].hypot(value[1]).max(1e-10)
+        };
+        ensure!(
+            distance(sample, *value) <= tolerance,
+            "{name}: {sample:?} != {value:?}"
+        );
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn check_case(case: &Case, solver: &Path) -> Result<usize> {
+    let dir = tempfile::tempdir()?;
+    let (primary, noise) = prepare_case(case, dir.path())?;
+    run(Command::new(solver).current_dir(dir.path()).args([
+        "simulate",
+        "--format",
+        "ascii",
+        "--output",
+        "actual.raw",
+        &primary,
+    ]))?;
+    let rows = raw(&dir.path().join("actual.raw"))?;
+    ensure!(
+        !rows.is_empty() && !case.rows.is_empty(),
+        "empty reference trace"
+    );
+    case.rows
+        .iter()
+        .enumerate()
+        .try_fold(0, |count, (index, expected)| {
+            let actual = selected_row(&rows, index, expected)?;
+            Ok(count
+                + compare_row(actual, expected, noise).with_context(|| format!("point {index}"))?)
+        })
+}
+
+pub(super) fn check(solver: &Path) -> Result<()> {
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/qspice-passive/static.json"
+    ))?;
+    let mut comparisons = 0;
+    for case in &cases {
+        comparisons += check_case(case, solver).with_context(|| case.name.clone())?;
+    }
+    println!(
+        "QSPICE64 measured static/noise networks: {} cases, {comparisons} comparisons",
+        cases.len()
+    );
+    Ok(())
+}

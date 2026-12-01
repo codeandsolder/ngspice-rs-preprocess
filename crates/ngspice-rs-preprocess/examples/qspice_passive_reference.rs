@@ -1,10 +1,13 @@
 //! Compare actual prepared QSPICE decks with independently constructed
-//! native discrete networks. This is not a QSPICE binary parity test.
+//! native discrete networks and measured QSPICE physical-network witnesses.
 use anyhow::{Context, Result, ensure};
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, ModelTarget, Options, Request, SourceInput, prepare,
 };
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+#[path = "qspice_passive_reference/vendor.rs"]
+mod vendor;
 
 type Sample = [f64; 2];
 type Trace = Vec<BTreeMap<String, Sample>>;
@@ -35,6 +38,10 @@ fn raw(path: &Path) -> Result<Trace> {
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(!names.is_empty(), "empty vector table");
+    let values = values
+        .split("\nTitle:")
+        .next()
+        .context("missing first plot")?;
     let fields = values.split_whitespace().collect::<Vec<_>>();
     let rows = fields.chunks_exact(names.len() + 1);
     ensure!(rows.remainder().is_empty(), "incomplete raw row");
@@ -305,5 +312,6 @@ fn main() -> Result<()> {
         &solver,
         &reference,
     )?;
-    transient(&solver, &reference)
+    transient(&solver, &reference)?;
+    vendor::check(&solver)
 }

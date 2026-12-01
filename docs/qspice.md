@@ -50,9 +50,13 @@ Do not run the placeholder deck as a stand-alone reference.
   A zero-copy occurrence contributes no loading or current. NOISELESS
   suppresses thermal generators without changing loading; a numeric setter
   enables suppression only above 0.5. VERBOSE on windings is informational.
-  Symbolic or conflicting LFT, Q/Qser/Frequency-derived losses, explicit
-  storage initial conditions, and deck-wide LFT in standalone libraries
-  remain diagnostic. Do not equate LFT=0 with a zero-ohm shunt. In
+  Q and Qser adjust the parallel or series loss respectively using nominal
+  reactance at positive Frequency. The last of those setters selects the
+  adjustable loss; an unattainable request leaves the original losses
+  unchanged. The generated equations retain occurrence parameter binding,
+  and positive-Q/Frequency constraints are enforced at evaluation. Symbolic
+  or conflicting LFT, explicit storage initial conditions, and deck-wide LFT
+  in standalone libraries remain diagnostic. Do not equate LFT=0 with a zero-ohm shunt. In
   particular, R=, C=, Q= and Flux= are not interchangeable with static
   positional values.
 - Idealized diode and smooth switch laws require their own model binding.

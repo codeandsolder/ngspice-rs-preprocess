@@ -40,6 +40,10 @@ fn inner_scalar(raw: &str) -> &str {
         .unwrap_or(raw)
 }
 
+#[path = "passive/loss.rs"]
+mod loss;
+use loss::{QualityMode, WindingLoss};
+
 struct Card<'a> {
     statement: &'a Statement,
     origin: &'a SourceOrigin,
@@ -53,6 +57,7 @@ struct Card<'a> {
     physical: bool,
     thermal: [Option<String>; 2],
     vector: Option<Vec<String>>,
+    loss: WindingLoss,
 }
 
 impl Card<'_> {
@@ -146,6 +151,30 @@ impl Card<'_> {
             return Err(self.error("duplicate physical passive setter"));
         }
         match key {
+            b"rpar" | b"rser" if self.inductor => {
+                let value = self.take_scalar(index)?;
+                self.physical |= literal(value.as_bytes()) != Some(0.);
+                if key == b"rpar" {
+                    self.loss.parallel = Some(value);
+                } else {
+                    self.loss.series = Some(value);
+                }
+            }
+            b"q" | b"qser" | b"frequency" if self.inductor => {
+                let value = self.take_scalar(index)?;
+                match key {
+                    b"q" => {
+                        self.loss.quality = Some(value);
+                        self.loss.mode = Some(QualityMode::Parallel);
+                    }
+                    b"qser" => {
+                        self.loss.quality_series = Some(value);
+                        self.loss.mode = Some(QualityMode::Series);
+                    }
+                    _ => self.loss.frequency = Some(value),
+                }
+                self.physical = true;
+            }
             b"rpar" | b"rser" | b"cpar" => {
                 let target = match key {
                     b"rpar" if !self.inductor => "pn_rstorage_shunt",
@@ -230,6 +259,17 @@ impl Card<'_> {
         Ok(index + 3)
     }
 
+    fn take_scalar(&mut self, index: usize) -> Result<String> {
+        let value = self.value(index)?;
+        let projected = scalar(
+            &self.statement.text[value.clone()],
+            self.origin,
+            self.budget,
+        )?;
+        self.remove(self.fields[index].start..value.end);
+        Ok(projected)
+    }
+
     fn noiseless(&mut self, index: usize) -> Result<usize> {
         let count = if self.assignment(index) {
             let value = self.value(index)?;
@@ -251,41 +291,15 @@ impl Card<'_> {
     }
 
     fn inductor_damping(&mut self, lft: Option<f64>, main: &Range<usize>) -> Result<()> {
-        if !self.inductor || self.seen.contains(b"rpar".as_slice()) || lft == Some(0.) {
+        if !self.inductor {
             return Ok(());
         }
         let raw = std::str::from_utf8(&self.statement.text[main.clone()])?;
-        let expression = inner_scalar(raw);
-        SpiceExpression::parse_with_budget(expression, self.budget).map_err(|error| {
-            self.error(&format!(
-                "invalid nominal inductance for damping: {error:#}"
-            ))
-        })?;
-        let inverse_tau = std::f64::consts::TAU.recip();
-        let laws = match lft {
-            Some(frequency) => [inverse_tau / frequency; 4],
-            None => [
-                10. * inverse_tau,
-                inverse_tau,
-                10. * inverse_tau,
-                10. * inverse_tau,
-            ],
-        };
-        let suffix = if lft.is_none() { "_gmin" } else { "" };
-        for (phase, coefficient) in ["dc", "ac", "tran", "noise"].into_iter().zip(laws) {
-            // The conditional is lazy: zero/negative inductance has no
-            // implicit shunt, including in an occurrence parameter sweep.
-            let value = format!("{{({expression})>0?{coefficient:e}/({expression}):0}}");
-            let suffix = if phase == "noise" && suffix.is_empty() {
-                "_g"
-            } else {
-                suffix
-            };
-            self.additions
-                .push(format!("pn_gterminal_{phase}{suffix}={value}"));
-        }
-        self.additions.push("pn_gterminal_noise=1".to_owned());
-        self.physical = true;
+        let mut fields = self
+            .loss
+            .resolve(inner_scalar(raw), lft, self.origin, self.budget)?;
+        self.physical |= !fields.is_empty();
+        self.additions.append(&mut fields);
         Ok(())
     }
 
@@ -330,6 +344,9 @@ impl Card<'_> {
                         | b"tc1"
                         | b"tc2"
                         | b"noiseless"
+                        | b"q"
+                        | b"qser"
+                        | b"frequency"
                 )
             }) {
                 return Err(self.error("unqualified setter on a physical storage network"));
@@ -351,6 +368,10 @@ impl Card<'_> {
                 .replacements
                 .iter()
                 .any(|(_, value)| value == b"pn_rseries")
+                && !self
+                    .additions
+                    .iter()
+                    .any(|field| field.starts_with("pn_rseries="))
             {
                 self.additions.push("pn_rseries=0".to_owned());
             }
@@ -432,6 +453,7 @@ pub(super) fn rewrite(
         physical: false,
         thermal: [None, None],
         vector: None,
+        loss: WindingLoss::default(),
     };
     if named_primary {
         let expected = if card.inductor {
