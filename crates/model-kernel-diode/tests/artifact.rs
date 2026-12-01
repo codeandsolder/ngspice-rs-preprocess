@@ -493,11 +493,14 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
                     order: 3,
                     coefficients: &x,
                 };
-                let verify = |out: &mut TaylorBuffer| {
+                let verify = |out: &mut TaylorBuffer| -> Result<()> {
                     let point = out.point();
                     let guards = point.guards.records();
                     assert_eq!(guards.len(), 2);
-                    let guard = guards.iter().find(|guard| guard.site == site).unwrap();
+                    let guard = guards
+                        .iter()
+                        .find(|guard| guard.site == site)
+                        .ok_or("missing physical guard")?;
                     let predicate = if site == 0 {
                         GuardPredicate::Greater
                     } else {
@@ -510,11 +513,12 @@ fn physical_guards_follow_intrinsic_voltage_and_selected_charge_germ() -> Result
                     );
                     assert_eq!(guard.surface.coefficient(0).to_bits(), 0_f64.to_bits());
                     assert_eq!(guard.surface.coefficient(1).to_bits(), slope.to_bits());
+                    Ok(())
                 };
                 a.evaluate_taylor(&p, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify(&mut buffer)?;
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify(&mut buffer)?;
             }
         }
     }

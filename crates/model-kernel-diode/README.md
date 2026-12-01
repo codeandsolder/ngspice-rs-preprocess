@@ -74,3 +74,15 @@ independently authored numerical witnesses. Fixture hashes are recorded
 in tests/fixtures/SHA256SUMS.
 
 The prepared ABI 4 diode also declares cold-start, logarithmic trial limiting and additional static convergence hooks; see [trial policy](../../docs/prepared-trial-policy.md). The caller owns all accepted history and integration.
+
+## LTspice semiconductor dynamic recovery
+
+The `ltspice_semiconductor_diode` artifact selects a separate conservative
+current-coordinate DAE when VP > 0 and TT > 0. The source-neutral ABI exposes
+two hidden internal equations, their stored quantities and both Jacobians;
+it does not emulate recovery by changing an ordinary memoryless diode's
+capacitance. Noise sources retain their physical correlation and injection
+locations. The independently measured AC, noise and nonlinear transient
+reference data are documented in
+[the LTspice witness directory](tests/fixtures/ltspice/README.md) and
+[the source dispatch contract](../../docs/ltspice-diode-dispatch.md).

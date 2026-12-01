@@ -211,6 +211,39 @@ impl JunctionState {
         self.model.depletion
     }
 
+    /// Reapply the source model setup defaults in native setter order.
+    /// The new resolved source supplies nominal temperature and all other
+    /// model coefficients; only unchanged explicitly given densities can
+    /// retain accepted temperature mutations. The omitted gate edge follows
+    /// the *current* sidewall density, not its original card value.
+    pub(crate) fn next_setup(
+        mut self,
+        previous: Self,
+        previous_defaults: &crate::bsim3v33::ModelDefaults,
+        defaults: &crate::bsim3v33::ModelDefaults,
+    ) -> Self {
+        let retain = |name| {
+            defaults.is_given(name)
+                && previous_defaults.is_given(name)
+                && defaults.get(name).map(f64::to_bits)
+                    == previous_defaults.get(name).map(f64::to_bits)
+        };
+        let stored = previous.stored();
+        let depletion = &mut self.model.depletion;
+        if retain("cj") {
+            depletion.bottom = stored.bottom;
+        }
+        if retain("cjsw") {
+            depletion.sidewall_f_per_m = stored.sidewall_f_per_m;
+        }
+        if retain("cjswg") {
+            depletion.gate_edge_f_per_m = stored.gate_edge_f_per_m;
+        } else if !defaults.is_given("cjswg") {
+            depletion.gate_edge_f_per_m = depletion.sidewall_f_per_m;
+        }
+        self
+    }
+
     /// Compute operating junction coefficients using the common Berkeley
     /// depletion law. Older releases advance only the three stored densities.
     ///

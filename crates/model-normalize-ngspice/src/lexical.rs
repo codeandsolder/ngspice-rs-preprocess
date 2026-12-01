@@ -468,6 +468,115 @@ const fn identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'.') || !byte.is_ascii()
 }
 
+/// Parameter groups at every parenthesis depth, including nested groups.
+pub fn parameter_groups(
+    text: &[u8],
+    span: Range<usize>,
+    budget: &model_preprocess_command::WorkBudget,
+) -> Result<Vec<Range<usize>>> {
+    use model_preprocess_command::Resource;
+    budget.charge(Resource::ScannedBytes, span.len())?;
+    let mut context = Context::default();
+    let mut braces = Vec::new();
+    let mut apostrophe = None;
+    let mut groups = Vec::new();
+    for (offset, &byte) in text[span.clone()].iter().enumerate() {
+        let index = span.start + offset;
+        match (context.quote, byte) {
+            (None, b'{') => {
+                budget.check_depth(braces.len() + 1)?;
+                braces.push(index);
+            }
+            (None, b'}') => {
+                let start = braces
+                    .pop()
+                    .ok_or_else(|| anyhow::anyhow!("unmatched parameter brace"))?;
+                groups.push(start..index + 1);
+            }
+            (None, b'\'') => apostrophe = Some(index),
+            (Some(b'\''), b'\'') if !context.escaped => {
+                let start = apostrophe
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("unmatched parameter quote"))?;
+                groups.push(start..index + 1);
+            }
+            _ => {}
+        }
+        context.advance(byte);
+    }
+    ensure!(
+        braces.is_empty() && context.quote.is_none(),
+        "unterminated parameter group"
+    );
+    budget.charge(Resource::GeneratedNodes, groups.len())?;
+    groups.sort_unstable_by_key(|range| range.start);
+    Ok(groups)
+}
+
+/// Find the complete balanced call associated with a function identifier.
+pub fn call_span(
+    text: &[u8],
+    name: Range<usize>,
+    budget: &model_preprocess_command::WorkBudget,
+) -> Result<Range<usize>> {
+    use model_preprocess_command::Resource;
+    let open = text.len() - text[name.end..].trim_ascii_start().len();
+    ensure!(text.get(open) == Some(&b'('), "missing function arguments");
+    let mut balanced = Balanced::default();
+    let mut charged = 0;
+    for (offset, &byte) in text[open..].iter().enumerate() {
+        if offset - charged == 4096 {
+            budget.charge(Resource::ScannedBytes, offset - charged)?;
+            charged = offset;
+        }
+        balanced.advance(byte)?;
+        if balanced.top_level() {
+            budget.charge(Resource::ScannedBytes, offset + 1 - charged)?;
+            return Ok(name.start..open + offset + 1);
+        }
+    }
+    budget.charge(Resource::ScannedBytes, text.len() - open - charged)?;
+    anyhow::bail!("unclosed function arguments")
+}
+
+/// Split a balanced function body into top-level scalar argument ranges.
+pub fn call_arguments(
+    text: &[u8],
+    name: Range<usize>,
+    budget: &model_preprocess_command::WorkBudget,
+) -> Result<(Range<usize>, Vec<Range<usize>>)> {
+    use model_preprocess_command::Resource;
+    let open = text.len() - text[name.end..].trim_ascii_start().len();
+    let span = call_span(text, name, budget)?;
+    let end = span.end - 1;
+    budget.charge(Resource::ScannedBytes, end - open)?;
+    let mut balanced = Balanced::default();
+    let mut arguments = Vec::new();
+    let begin = open + 1;
+    let mut start = begin;
+    for (offset, &byte) in text[begin..end].iter().enumerate() {
+        let index = begin + offset;
+        if byte == b',' && balanced.top_level() {
+            ensure!(
+                !text[start..index].trim_ascii().is_empty(),
+                "empty function argument"
+            );
+            arguments.push(start..index);
+            start = index + 1;
+        } else {
+            balanced.advance(byte)?;
+        }
+    }
+    balanced.finish()?;
+    if text[start..end].trim_ascii().is_empty() {
+        ensure!(arguments.is_empty(), "empty final function argument");
+    } else {
+        arguments.push(start..end);
+    }
+    budget.charge(Resource::GeneratedNodes, arguments.len())?;
+    Ok((span, arguments))
+}
+
 /// Locate all function-like identifiers outside quoted literal text.
 pub fn function_calls(text: &[u8], start: usize) -> Vec<Range<usize>> {
     let mut context = Context::default();

@@ -4,7 +4,7 @@
 use super::{HELPERS, table};
 use crate::{
     lexical,
-    param_expression::{SpiceExpression, SpiceExpressionContext, lower_ltspice},
+    param_expression::{LtspicePhase, SpiceExpression, SpiceExpressionContext, lower_ltspice},
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -13,8 +13,17 @@ use std::collections::BTreeMap;
 const PREFIX: &str = "__lt_constant_";
 
 fn lower(raw: &str, runtime_literal: bool, budget: &WorkBudget) -> Result<SpiceExpression> {
-    let lowered = lower_ltspice(raw, runtime_literal, budget)?;
-    let bytes = lowered.as_bytes();
+    let phase = if runtime_literal {
+        LtspicePhase::BoundScalar
+    } else {
+        LtspicePhase::Static
+    };
+    let lowered = lower_ltspice(raw, phase, budget)?;
+    lower_native(&lowered, budget)
+}
+
+fn lower_native(raw: &str, budget: &WorkBudget) -> Result<SpiceExpression> {
+    let bytes = raw.as_bytes();
     let mut edits = Vec::new();
     for span in lexical::function_calls(bytes, 0) {
         let name = &bytes[span.clone()];
@@ -113,7 +122,14 @@ pub(super) fn try_evaluate(
     runtime_literal: bool,
     budget: &WorkBudget,
 ) -> Result<Option<f64>> {
-    let expression = lower(raw, runtime_literal, budget)?;
+    evaluate_expression(&lower(raw, runtime_literal, budget)?, budget)
+}
+
+pub(super) fn try_evaluate_native(raw: &str, budget: &WorkBudget) -> Result<Option<f64>> {
+    evaluate_expression(&lower_native(raw, budget)?, budget)
+}
+
+fn evaluate_expression(expression: &SpiceExpression, budget: &WorkBudget) -> Result<Option<f64>> {
     let mut context = Constants {
         frames: Vec::new(),
         budget: budget.clone(),

@@ -649,7 +649,7 @@ impl MappingTable {
                 .context("missing BSIM3 source defaults")?;
             let junction = model.hspice_mos_junction()?;
             prepared_bsim3 = target == ModelTarget::PreparedSolverV1
-                && selection.effective_version.as_deref() == Some("3.3");
+                && matches!(selection.effective_version.as_deref(), Some("3.24" | "3.3"));
             ensure!(
                 prepared_bsim3,
                 "HSPICE BSIM3 level {} VERSION={} (junction {:?}, default ACM={}, CAPMOD={}) has no qualified native lowering",

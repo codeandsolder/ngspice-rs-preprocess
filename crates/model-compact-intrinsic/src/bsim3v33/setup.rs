@@ -22,6 +22,7 @@
 use super::defaults::{ModelDefaults, ModelValues};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
+use crate::bsim3_common::BinningFactors;
 use crate::{
     BoundParameters, Bsim3BerkeleyJunction, Bsim3JunctionRules, Bsim3KneeReference, Bsim3Revision,
     ModelError, MosBottomDensity, MosBottomMeasure, MosDepletionShape, MosDiffusionDimensions,
@@ -177,13 +178,9 @@ macro_rules! define_binned_parameters {
         }
 
         impl BinnedParameters {
-            #[expect(clippy::suboptimal_flops, reason = "C binning uses separately rounded products and left-associated additions")]
-const fn new(model: &ModelValues, inv_l: f64, inv_w: f64, inv_lw: f64) -> Self {
+            const fn new(model: &ModelValues, factors: BinningFactors) -> Self {
                 Self {
-                    $($base: model.$base.value
-                        + model.$l.value * inv_l
-                        + model.$w.value * inv_w
-                        + model.$area.value * inv_lw,)*
+                    $($base: factors.apply(model.$base.value, model.$l.value, model.$w.value, model.$area.value),)*
                 }
             }
 
@@ -270,13 +267,8 @@ impl Geometry {
         })
     }
 
-    const fn binning_factors(self, bin_unit: i32) -> (f64, f64, f64) {
-        let (leff, weff) = (self.leff, self.weff);
-        if bin_unit == 1 {
-            (1.0e-6 / leff, 1.0e-6 / weff, 1.0e-12 / (leff * weff))
-        } else {
-            (1.0 / leff, 1.0 / weff, 1.0 / (leff * weff))
-        }
+    const fn binning_factors(self, bin_unit: i32) -> BinningFactors {
+        BinningFactors::new(self.leff, self.weff, bin_unit)
     }
 }
 
@@ -323,8 +315,8 @@ struct AdjustedSize {
 
 impl AdjustedSize {
     fn new(model: &ModelDefaults, temperature: &TemperatureModel, geometry: Geometry) -> Self {
-        let (inv_l, inv_w, inv_lw) = geometry.binning_factors(model.values.binunit.value);
-        let mut binned = BinnedParameters::new(&model.values, inv_l, inv_w, inv_lw);
+        let factors = geometry.binning_factors(model.values.binunit.value);
+        let mut binned = BinnedParameters::new(&model.values, factors);
         let abulkcvfactor = 1.0 + (binned.clc / geometry.leff_cv).powf(binned.cle);
         let ratio = temperature.temp / temperature.tnom;
         let t0 = ratio - 1.0;
@@ -1306,15 +1298,83 @@ impl ModelSetup {
             .junction_state()
             .map(|state| state.prepare(temperature_k))
             .transpose()?;
+        Self::from_defaults(defaults, temperature_k, v32_junction.as_ref())
+    }
+
+    /// Prepare the channel for a separately supplied occurrence policy.
+    /// Geometry is already resolved in physical units; native v3.2
+    /// mutable junction and LMLT setup history must not be applied.
+    ///
+    /// # Errors
+    /// Invalid operating temperature or channel quantities.
+    pub fn new_with_policy(defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
+        Self::from_defaults(defaults, temperature_k, None)
+    }
+
+    fn from_defaults(
+        defaults: ModelDefaults,
+        temperature_k: f64,
+        v32_junction: Option<&JunctionPreparation>,
+    ) -> Result<Self> {
         let mut temperature = defaults.at_temperature(temperature_k)?;
         if let Some(junction) = v32_junction {
             temperature.set_v32_depletion(junction.operating.depletion())?;
         }
         Ok(Self {
-            v32_junction,
+            v32_junction: v32_junction.copied(),
             checks: ModelChecks::new(&defaults),
             defaults: Arc::new(defaults),
             temperature: Arc::new(temperature),
+        })
+    }
+
+    /// Stage an actual native v3.2 model setup, followed by its temperature
+    /// pass. Supply newly resolved source defaults (including circuit TNOM).
+    /// Unlike a temperature-only event, setup reruns every omitted setter.
+    /// Unchanged explicit source fields retain native model mutations.
+    /// Candidate preparation must not call this method.
+    ///
+    /// # Errors
+    /// Incompatible physical family or invalid temperature/model state.
+    pub fn next_v32_setup(&self, defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
+        if self.defaults.revision() != defaults.revision()
+            || self.defaults.polarity != defaults.polarity
+        {
+            return Err(ModelError::MismatchedPreparedContext.into());
+        }
+        let previous = self
+            .v32_junction
+            .ok_or(ModelError::MismatchedPreparedContext)?;
+        let junction = defaults
+            .junction_state()
+            .ok_or(ModelError::MismatchedPreparedContext)?
+            .next_setup(previous.next, &self.defaults, &defaults)
+            .prepare(temperature_k)?;
+        let retain = |name| {
+            defaults.is_given(name)
+                && self.defaults.is_given(name)
+                && defaults.get(name).map(f64::to_bits) == self.defaults.get(name).map(f64::to_bits)
+        };
+        let mut checks = ModelChecks::new(&defaults);
+        if retain("cgdo") {
+            checks.cgdo = self.checks.cgdo;
+        }
+        if retain("cgso") {
+            checks.cgso = self.checks.cgso;
+        }
+        if retain("cgbo") {
+            checks.cgbo = self.checks.cgbo;
+        }
+        if retain("calcacm") {
+            checks.calcacm = self.checks.calcacm;
+        }
+        let mut temperature = defaults.at_temperature(temperature_k)?;
+        temperature.set_v32_depletion(junction.operating.depletion())?;
+        Ok(Self {
+            defaults: Arc::new(defaults),
+            temperature: Arc::new(temperature),
+            checks,
+            v32_junction: Some(junction),
         })
     }
 
@@ -1443,25 +1503,25 @@ impl ModelSetup {
                 ModelError::UnsupportedInstanceParameter("unexpanded BSIM3 IC vector").into(),
             );
         }
-        let v32 = match (self.v32_junction, effective_length) {
-            (Some(junction), Some(length)) => Some(NativeV32Occurrence {
-                junction: junction.operating,
-                length,
-            }),
-            (None, None) => None,
+        let v32 = match (
+            self.defaults.revision(),
+            self.v32_junction,
+            effective_length,
+            prepare.is_some(),
+        ) {
+            (Bsim3Revision::V32(_), Some(junction), Some(length), false) => {
+                Some(NativeV32Occurrence {
+                    junction: junction.operating,
+                    length,
+                })
+            }
+            (Bsim3Revision::V33, None, None, _) | (Bsim3Revision::V32(_), None, None, true) => None,
             _ => {
-                return Err(Error::unsupported(
-                    "BSIM3 v3.2 requires explicit occurrence setup history",
-                    "src/spicelib/devices/bsim3v32/b3v32set.c (LMLT)",
+                return Err(Error::Domain(
+                    "BSIM3 occurrence preparation does not match model setup policy".into(),
                 ));
             }
         };
-        if self.v32_junction.is_some() && prepare.is_some() {
-            return Err(Error::unsupported(
-                "external occurrence policies for BSIM3 v3.2 are not qualified",
-                "BSIM3 v3.2 native occurrence preparation",
-            ));
-        }
         let modifiers = prepare.map_or(
             OccurrenceModifiers::IDENTITY,
             OccurrencePreparation::modifiers,

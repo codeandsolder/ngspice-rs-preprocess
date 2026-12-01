@@ -27,27 +27,27 @@ use model_kernel_api::{
     trial::TrialCapabilities,
 };
 
-use super::{Layout, SeriesNodes, branch, noise::emit};
+use super::{Layout, SeriesNodes, branch, noise::emit, taylor::stamp_taylor_output};
 
-/// Native occurrence source and accepted geometry setup. v3.3 has no
-/// mutable LMLT setup state; v3.2 uses an explicitly staged occurrence.
+/// Physical occurrence inputs and native setup history. Direct inputs
+/// have already resolved geometry; native v3.2 has an explicit setup pass.
 #[derive(Clone, Debug)]
 enum OccurrenceTemplate {
-    V33(BoundParameters),
+    Direct(BoundParameters),
     V32(OccurrenceState),
 }
 
 impl OccurrenceTemplate {
     fn source(&self) -> &BoundParameters {
         match self {
-            Self::V33(source) => source,
+            Self::Direct(source) => source,
             Self::V32(state) => state.source(),
         }
     }
 
     fn with_candidate(&self, source: BoundParameters) -> Result<Self> {
         match self {
-            Self::V33(_) => Ok(Self::V33(source)),
+            Self::Direct(_) => Ok(Self::Direct(source)),
             Self::V32(state) => state
                 .with_candidate_source(source)
                 .map(Self::V32)
@@ -61,7 +61,7 @@ impl OccurrenceTemplate {
         junctions: Option<&dyn OccurrencePreparation>,
     ) -> model_compact_intrinsic::bsim3v33::Result<PreparedInstance> {
         match self {
-            Self::V33(source) => {
+            Self::Direct(source) => {
                 if let Some(policy) = junctions {
                     context.prepare_instance_with_policy(source, policy)
                 } else {
@@ -116,48 +116,6 @@ pub struct Bsim3V33Metadata {
 
 fn physical_error(error: &model_compact_intrinsic::bsim3v33::Error) -> Error {
     Error::Domain(error.to_string())
-}
-
-// Borrow the already evaluated germ rather than introduce another by-value
-// return frame around the large constitutive series in a debug build.
-fn stamp_taylor_output(
-    out: &mut TaylorPoint<'_>,
-    rows: &[usize],
-    width: usize,
-    order: usize,
-    physical: &model_compact_intrinsic::bsim3v33::NqsPoint<Series>,
-    series: &[(usize, usize, Series, f64); 2],
-) {
-    out.current.fill(0.);
-    out.conductance.fill(0.);
-    out.charge.fill(0.);
-    out.capacitance.fill(0.);
-    for degree in 0..=order {
-        let row_offset = degree * width;
-        let matrix_offset = row_offset * width;
-        let current = &mut out.current[row_offset..row_offset + width];
-        let charge = &mut out.charge[row_offset..row_offset + width];
-        let conductance = &mut out.conductance[matrix_offset..matrix_offset + width * width];
-        let capacitance = &mut out.capacitance[matrix_offset..matrix_offset + width * width];
-        for (i, &row) in rows.iter().enumerate() {
-            current[row] = physical.current[i].coefficient(degree);
-            charge[row] = physical.charge[i].coefficient(degree);
-            for (j, &column) in rows.iter().enumerate() {
-                conductance[row * width + column] = physical.conductance[i][j].coefficient(degree);
-                capacitance[row * width + column] = physical.capacitance[i][j].coefficient(degree);
-            }
-        }
-        for &(external, inner, ref value, g) in series {
-            branch(
-                current,
-                conductance,
-                external,
-                inner,
-                value.coefficient(degree),
-                if degree == 0 { g } else { 0. },
-            );
-        }
-    }
 }
 
 fn layout_for(physical: &PreparedInstance) -> Layout {
@@ -227,7 +185,7 @@ pub fn artifact(
 ) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
-        OccurrenceTemplate::V33(template.clone()),
+        OccurrenceTemplate::Direct(template.clone()),
         gmin,
         fingerprint,
         None,
@@ -261,7 +219,10 @@ pub fn artifact_v32(
     )
 }
 
-/// Compile a v3.3 channel with an independently selected junction policy.
+/// Compile an exact physical channel with an independently selected junction policy.
+///
+/// The context must be constructed for that policy, and instance geometry
+/// must already include the source-specific dimensional transforms.
 /// Both reference and edited candidates run the same preparation law.
 ///
 /// # Errors
@@ -276,7 +237,7 @@ pub fn artifact_with_policy(
 ) -> std::result::Result<Compiled, CompileError> {
     compile(
         context,
-        OccurrenceTemplate::V33(template.clone()),
+        OccurrenceTemplate::Direct(template.clone()),
         gmin,
         fingerprint,
         Some(junctions),

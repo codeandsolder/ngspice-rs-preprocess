@@ -5,6 +5,9 @@
 
 mod constants;
 mod functions;
+mod numeric;
+pub(crate) use numeric::{parse_field_literal, percent_value as numeric_percent_value};
+pub use numeric::{parse_numeric_literal, parse_parameter_literal, substitute_parameter};
 mod operators;
 pub mod output_options;
 mod sources;
@@ -19,6 +22,20 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Numeric execution contract selected by the artifact consumer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumericTarget {
+    /// Native ngspice can read lowered direct literals, but does not implement
+    /// the occurrence-bound `LTspice` substitution intrinsic.
+    #[default]
+    Portable,
+    /// The consumer implements the shared scalar substitution operation and
+    /// preserves prepared binary64 constants through expression elaboration,
+    /// including occurrence-dependent selection of static or runtime brace
+    /// alternatives after macro expansion.
+    Prepared,
+}
 
 /// Capture file-backed waveform data before specialization or replay.
 ///
@@ -94,7 +111,7 @@ pub(crate) fn closed_scalar(raw: &[u8], budget: &WorkBudget) -> Result<Option<f6
     if let Ok(value) = crate::model_card::parse_spice_constant(text) {
         return Ok(Some(value));
     }
-    constants::try_evaluate(text, true, budget)
+    constants::try_evaluate_native(text, budget)
 }
 
 fn resistor_flags(statement: &lexical::Statement, edits: &mut Vec<Edit>) -> Result<()> {
@@ -470,11 +487,12 @@ fn normalize_sources(
     input: &mut MappedNormalization,
     kind: crate::linked_source::RootKind,
     title: usize,
-    title_lines: usize,
     dialects: SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
+    target: NumericTarget,
     budget: &WorkBudget,
-) -> Result<Vec<usize>> {
+) -> Result<(Vec<usize>, BTreeSet<Vec<u8>>)> {
+    let title_lines = usize::from(title != 0);
     let artifact = if kind == crate::linked_source::RootKind::Deck {
         "deck.cir"
     } else {
@@ -486,6 +504,7 @@ fn normalize_sources(
         &input.input_lines[title_lines..],
         dialects,
         resources,
+        target,
         budget,
     )? {
         input.model.bytes.truncate(title);
@@ -498,9 +517,9 @@ fn normalize_sources(
             .model
             .passes
             .push(NormalizationPass::LtspiceSourceWaveforms);
-        return Ok(waveform_origins);
+        return Ok((waveform_origins, lowered.lowered_parameters));
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), BTreeSet::new()))
 }
 
 /// Apply documented source-specific rewrites to a linked and normalized
@@ -513,9 +532,44 @@ pub(crate) fn normalize(
     kind: crate::linked_source::RootKind,
     dialects: SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
+    target: NumericTarget,
     budget: &WorkBudget,
 ) -> Result<MappedNormalization> {
-    Ok(normalize_with_origins(input, kind, dialects, resources, budget)?.0)
+    Ok(normalize_with_origins(input, kind, dialects, resources, target, budget)?.0)
+}
+
+fn project_physical_network(
+    input: &mut MappedNormalization,
+    title: usize,
+    title_lines: usize,
+    dialects: SourceDialects<'_>,
+    budget: &WorkBudget,
+) -> Result<()> {
+    // Physical network arithmetic consumes exact native scalar fields.
+    // Running it earlier would decode derived coefficients as vendor
+    // literals a second time and substitute already evaluated values.
+    let mut inserted = Vec::new();
+    if let Some(series) = crate::series::rewrite(
+        &input.model.bytes[title..],
+        &mut inserted,
+        dialects,
+        title_lines,
+        crate::series::Phase::Ltspice,
+        Some(&input.input_lines),
+        budget,
+    )? {
+        ensure!(
+            inserted.is_empty(),
+            "LTspice physical projection changed line identity"
+        );
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&series.bytes);
+        input
+            .model
+            .passes
+            .push(NormalizationPass::LtspiceSeriesParasitics);
+    }
+    Ok(())
 }
 
 fn normalize_with_origins(
@@ -523,6 +577,7 @@ fn normalize_with_origins(
     kind: crate::linked_source::RootKind,
     dialects: SourceDialects<'_>,
     resources: Option<&mut DataResources<'_>>,
+    target: NumericTarget,
     budget: &WorkBudget,
 ) -> Result<(MappedNormalization, Vec<usize>)> {
     let title = if kind == crate::linked_source::RootKind::Deck {
@@ -537,15 +592,8 @@ fn normalize_with_origins(
         0
     };
     let title_lines = usize::from(title != 0);
-    let waveform_origins = normalize_sources(
-        &mut input,
-        kind,
-        title,
-        title_lines,
-        dialects,
-        resources,
-        budget,
-    )?;
+    let (waveform_origins, lowered_parameters) =
+        normalize_sources(&mut input, kind, title, dialects, resources, target, budget)?;
     if let Some(lowered) = output_options::rewrite(
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
@@ -559,22 +607,13 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceOutputOptions);
     }
-    if let Some(lowered) = operators::rewrite(
-        &input.model.bytes[title..],
-        &input.input_lines[title_lines..],
-        dialects,
-        budget,
-    )? {
-        input.model.bytes.truncate(title);
-        input.model.bytes.extend_from_slice(&lowered);
-        input.model.passes.push(NormalizationPass::LtspiceOperators);
-    }
     let mut static_macros = BTreeSet::new();
     if let Some(specialization) = functions::specialize(
         &input.model.bytes,
         &input.model.bytes[title..],
         &input.input_lines[title_lines..],
         dialects,
+        target,
         budget,
     )? {
         input.model.bytes.truncate(title);
@@ -587,6 +626,20 @@ fn normalize_with_origins(
             .passes
             .push(NormalizationPass::LtspiceIntrinsics);
     }
+    if let Some(lowered) = operators::rewrite(
+        &input.model.bytes[title..],
+        &input.input_lines[title_lines..],
+        dialects,
+        &static_macros,
+        &lowered_parameters,
+        target,
+        budget,
+    )? {
+        input.model.bytes.truncate(title);
+        input.model.bytes.extend_from_slice(&lowered);
+        input.model.passes.push(NormalizationPass::LtspiceOperators);
+    }
+    project_physical_network(&mut input, title, title_lines, dialects, budget)?;
     let mut input = apply_plan(input, title, title_lines, &static_macros, dialects, budget)?;
     if let Some(lowered) = operators::project_current_reads(
         &input.model.bytes[title..],
@@ -623,6 +676,7 @@ pub struct OccurrenceProjection {
 pub fn project_rows(
     bytes: &[u8],
     dialects: &[SourceDialect],
+    target: NumericTarget,
     budget: &WorkBudget,
 ) -> Result<OccurrenceProjection> {
     use crate::{NormalizedModel, linked_source::RootKind};
@@ -640,7 +694,15 @@ pub fn project_rows(
     let body = &bytes[title.len()..];
     let sources = SourceDialects::Rows(dialects);
     let mut inserted = Vec::new();
-    let series = crate::series::rewrite(body, &mut inserted, sources, 1, false, None, budget)?;
+    let series = crate::series::rewrite(
+        body,
+        &mut inserted,
+        sources,
+        1,
+        crate::series::Phase::Native,
+        None,
+        budget,
+    )?;
     let mut mapped = MappedNormalization {
         model: NormalizedModel {
             bytes: title.to_vec(),
@@ -675,7 +737,7 @@ pub fn project_rows(
             .map(|line| line + 1),
     );
     let (mut mapped, waveform_origins) =
-        normalize_with_origins(mapped, RootKind::Deck, sources, None, budget)?;
+        normalize_with_origins(mapped, RootKind::Deck, sources, None, target, budget)?;
     ensure!(
         mapped.waveforms.len() == waveform_origins.len(),
         "LTspice waveform origin mismatch"

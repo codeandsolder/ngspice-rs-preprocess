@@ -1,4 +1,4 @@
-//! Independent LTspice numeric witnesses, with resolved numeric parameters.
+//! Independent `LTspice` numeric witnesses, with resolved numeric parameters.
 use model_kernel_diode::{
     compile_ltspice,
     ltspice_semiconductor::{Instance, PreparedInstance, SourceModel},
@@ -231,20 +231,13 @@ impl Circuit {
             let junction_g = -point.conductance[row * width + 1];
             let junction_b = -point.capacitance[row * width + 1] * omega;
             let scale = coupling / x.mul_add(x, y * y);
-            g += scale * junction_g.mul_add(x, junction_b * y);
-            b += scale * junction_b.mul_add(x, -junction_g * y);
+            g = scale.mul_add(junction_g.mul_add(x, junction_b * y), g);
+            b = scale.mul_add(junction_b.mul_add(x, -junction_g * y), b);
         }
         (g, b)
     }
 
     fn noise(&mut self, frequency: f64) -> Result<[f64; 3]> {
-        // Noise witnesses have no capacitance; transfer coefficients are real.
-        let width = self.coordinates.len();
-        let point = self.point.point();
-        let mut gain = vec![1., 0.];
-        for row in 2..width {
-            gain.push(-point.conductance[row] / point.conductance[row * width + row]);
-        }
         struct Collector {
             gain: Vec<f64>,
             psd: [f64; 3],
@@ -263,9 +256,16 @@ impl Circuit {
                     .iter()
                     .map(|i| self.gain[i.row] * i.re)
                     .sum();
-                self.psd[index] += factor * factor * source.density;
+                self.psd[index] = (factor * factor).mul_add(source.density, self.psd[index]);
                 Ok(())
             }
+        }
+        // Noise witnesses have no capacitance; transfer coefficients are real.
+        let width = self.coordinates.len();
+        let point = self.point.point();
+        let mut gain = vec![1., 0.];
+        for row in 2..width {
+            gain.push(-point.conductance[row] / point.conductance[row * width + row]);
         }
         let mut collector = Collector { gain, psd: [0.; 3] };
         self.artifact.evaluate_noise(
@@ -445,7 +445,7 @@ fn sidewall_signed_emission_and_inheritance() -> Result<()> {
         for branch in [device.bulk, device.sidewall].into_iter().flatten() {
             let value = branch.evaluate(0.)?.total;
             actual_g += value.conductance;
-            actual_b += value.capacitance * std::f64::consts::TAU * 1000.;
+            actual_b = (value.capacitance * std::f64::consts::TAU).mul_add(1000., actual_b);
         }
         close(name, 0., actual_g, g, 1e-17, 3e-8)?;
         close(name, 0., actual_b, b, 1e-18, 3e-8)?;
