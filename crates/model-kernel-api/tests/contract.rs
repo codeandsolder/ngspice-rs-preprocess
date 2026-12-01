@@ -844,3 +844,150 @@ fn frequency_domain_contract_preserves_identity_capability_and_lane_ownership() 
     }
     Ok(())
 }
+
+#[derive(Clone, Copy, Debug)]
+enum MalformedPoint {
+    ScalarShape,
+    BatchShape,
+    ZeroStorage,
+    MissingZeroStorage,
+    TaylorShape,
+    AcShape,
+}
+
+impl Kernel for MalformedPoint {
+    type Prepared = f64;
+
+    fn prepare(&self, values: &[f64], temperature: Temp) -> Result<f64> {
+        Linear.prepare(values, temperature)
+    }
+
+    fn evaluate(&self, data: &f64, x: &[f64], out: &mut Point<'_>) -> Result<()> {
+        Linear.evaluate(data, x, out)?;
+        match self {
+            Self::ScalarShape => out.conductance = &mut [],
+            Self::ZeroStorage => out.capacitance[0] = f64::MIN_POSITIVE,
+            Self::MissingZeroStorage => out.capacitance[0] = f64::NAN,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn evaluate_batch(&self, data: &[f64], x: &[f64], out: &mut BatchOutput) -> Result<()> {
+        model_kernel_api::batch::evaluate_scalar_tile(self, data, x, out)?;
+        if matches!(self, Self::BatchShape) {
+            out.capacitance.pop();
+        }
+        Ok(())
+    }
+
+    fn evaluate_taylor(
+        &self,
+        _: &f64,
+        _: model_kernel_api::taylor::TaylorInput<'_>,
+        out: &mut model_kernel_api::taylor::TaylorPoint<'_>,
+    ) -> Result<()> {
+        out.conductance = &mut [];
+        Ok(())
+    }
+}
+
+impl model_kernel_api::ac::AcKernel for MalformedPoint {
+    fn ac_capability(&self) -> Capability {
+        Capability::Computed
+    }
+
+    fn evaluate_ac(
+        &self,
+        _: &f64,
+        _: &[f64],
+        _: f64,
+        out: &mut model_kernel_api::ac::AcPoint<'_>,
+    ) -> Result<()> {
+        out.real = &mut [];
+        Ok(())
+    }
+}
+
+#[test]
+fn bound_validation_rejects_mutated_shapes_and_incomplete_zero_storage() -> Result<()> {
+    use model_kernel_api::{
+        ac::AcPoint,
+        taylor::{TaylorBuffer, TaylorCapability, TaylorInput},
+    };
+    let x = [2., 1., 10.];
+    for witness in [
+        MalformedPoint::ScalarShape,
+        MalformedPoint::ZeroStorage,
+        MalformedPoint::MissingZeroStorage,
+    ] {
+        let mut d = descriptor()?;
+        if !matches!(witness, MalformedPoint::ScalarShape) {
+            d.charge = Capability::Zero;
+        }
+        let a = Artifact::new(d, witness)?;
+        let p = a.prepare(&[2.], Temp::uniform(300.))?;
+        let mut out = PointBuffer::new(a.descriptor())?;
+        let error = match witness {
+            MalformedPoint::ScalarShape => Error::Shape("point dimensions"),
+            MalformedPoint::ZeroStorage => Error::Domain("nonzero declared-zero storage".into()),
+            _ => Error::Domain("incomplete storage or Jacobian".into()),
+        };
+        assert_eq!(a.evaluate(&p, &x, &mut out.point()), Err(error));
+    }
+    let a = Artifact::new(descriptor()?, MalformedPoint::BatchShape)?;
+    let t = PreparedTile::new(&a, &[(&[2.], Temp::uniform(300.))])?;
+    let mut out = BatchOutput::new(a.descriptor(), 1)?;
+    assert_eq!(
+        t.evaluate(&x, &mut out),
+        Err(Error::Shape("batch buffer dimensions"))
+    );
+    assert!(matches!(out.point(0), Err(Error::Shape(_))));
+
+    let mut d = descriptor()?;
+    d.taylor = TaylorCapability::Computed { max_order: 1 };
+    let a = Artifact::new(d, MalformedPoint::TaylorShape)?;
+    let p = a.prepare(&[2.], Temp::uniform(300.))?;
+    let mut buffer = TaylorBuffer::new(3, 1)?;
+    assert_eq!(
+        a.evaluate_taylor(
+            &p,
+            TaylorInput {
+                order: 1,
+                coefficients: &[2., 1., 10., 0., 0., 0.]
+            },
+            &mut buffer.point()
+        ),
+        Err(Error::Shape("Taylor output dimensions"))
+    );
+    assert!(buffer.point().guards.records().is_empty());
+
+    let a = Artifact::new(descriptor()?, MalformedPoint::AcShape)?;
+    let p = a.prepare(&[2.], Temp::uniform(300.))?;
+    let mut real = [0.; 9];
+    let mut imaginary = [0.; 9];
+    assert_eq!(
+        a.evaluate_ac(
+            &p,
+            &x,
+            1.,
+            &mut AcPoint {
+                real: &mut real,
+                imaginary: &mut imaginary
+            }
+        ),
+        Err(Error::Shape("AC point dimensions"))
+    );
+
+    let mut d = descriptor()?;
+    let a = Artifact::new(d.clone(), Linear)?;
+    let p = a.prepare(&[2.], Temp::uniform(300.))?;
+    let mut buffer = PointBuffer::new(&d)?;
+    a.evaluate(&p, &x, &mut buffer.point())?;
+    d.equations[2].kind = EquationKind::Electrical;
+    assert_eq!(
+        buffer.point().validate(&d),
+        Err(Error::Schema("physical residual layout domain"))
+    );
+    Ok(())
+}

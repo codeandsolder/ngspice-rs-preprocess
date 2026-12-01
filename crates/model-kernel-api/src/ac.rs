@@ -3,9 +3,7 @@
 //! A dispersive model may have an exact small-signal response which is not
 //! its ordinary G+jωC. Analysis selection is owned by the consumer.
 
-use super::{
-    Artifact, Capability, Descriptor, EquationKind, Error, Kernel, Prepared, Result, balanced,
-};
+use super::{Artifact, Capability, Error, Kernel, Prepared, Result, residual::Layout};
 
 /// Borrowed complex row-major admittance matrices in descriptor order.
 pub struct AcPoint<'a> {
@@ -14,23 +12,19 @@ pub struct AcPoint<'a> {
 }
 
 impl AcPoint<'_> {
-    fn validate(&self, descriptor: &Descriptor) -> Result<()> {
-        let n = descriptor.equations.len();
-        let electrical = || {
-            descriptor
-                .equations
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.kind == EquationKind::Electrical)
-                .map(|(i, _)| i)
-        };
+    const fn check_shape(&self, entries: usize) -> Result<()> {
+        if self.real.len() != entries || self.imaginary.len() != entries {
+            return Err(Error::Shape("AC point dimensions"));
+        }
+        Ok(())
+    }
+
+    fn validate(&self, layout: &Layout) -> Result<()> {
         for matrix in [&*self.real, &*self.imaginary] {
             if !matrix.iter().all(|v| v.is_finite()) {
                 return Err(Error::Domain("incomplete AC admittance".into()));
             }
-            if !(0..n).all(|c| balanced(electrical().map(|r| matrix[r * n + c])))
-                || !(0..n).all(|r| balanced(electrical().map(|c| matrix[r * n + c])))
-            {
+            if !layout.balanced_matrix(matrix) {
                 return Err(Error::Conservation);
             }
         }
@@ -103,9 +97,7 @@ impl<K: AcKernel> Artifact<K> {
         let entries = n
             .checked_mul(n)
             .ok_or(Error::Shape("AC point dimensions"))?;
-        if out.real.len() != entries || out.imaginary.len() != entries {
-            return Err(Error::Shape("AC point dimensions"));
-        }
+        out.check_shape(entries)?;
         if capability == Capability::Zero {
             out.real.fill(0.);
             out.imaginary.fill(0.);
@@ -114,6 +106,7 @@ impl<K: AcKernel> Artifact<K> {
             out.imaginary.fill(f64::NAN);
             self.kernel.evaluate_ac(data, coordinates, omega, out)?;
         }
-        out.validate(&self.descriptor)
+        out.check_shape(entries)?;
+        out.validate(&self.descriptor.residual)
     }
 }
