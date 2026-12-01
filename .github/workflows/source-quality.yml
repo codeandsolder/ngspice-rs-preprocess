@@ -15,4 +15,4 @@ permissions:
 
 jobs:
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@8df34f0521c2c2e50f0853f4816eaa59b9384f53 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
