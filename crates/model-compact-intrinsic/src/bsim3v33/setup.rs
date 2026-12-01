@@ -1619,6 +1619,11 @@ impl ModelSetup {
         {
             return Err(ModelError::WrongModelScope.into());
         }
+        if instance_value(instance, "ic").is_some() {
+            return Err(
+                ModelError::UnsupportedInstanceParameter("unexpanded BSIM3 IC vector").into(),
+            );
+        }
         let source = &self.defaults.source;
         match direction {
             D::Model(slot) if !matches!(source.get_slot(slot), Some(ParameterValue::Real(_))) => {
@@ -1669,6 +1674,17 @@ impl ModelSetup {
             self.defaults.overlap_defaults,
             |name, value| seed(ParameterScope::Model, name, value),
         )?;
+        let xpart = defaults.values.xpart.value;
+        if xpart.value() == 0.5 && !xpart.offset(-0.5).is_zero() {
+            return Err(Error::Domain(
+                "BSIM3 XPART derivative crosses a discrete partition selector".into(),
+            ));
+        }
+        if xpart.value() == 0. && xpart.compare(0.) == Some(Ordering::Less) {
+            return Err(Error::Domain(
+                "BSIM3 XPART derivative changes storage capability".into(),
+            ));
+        }
         let temperature = TemperatureModel::new(
             &defaults,
             if direction == D::Temperature {
@@ -1679,6 +1695,28 @@ impl ModelSetup {
         )?;
         let mut warnings = Vec::new();
         let mut checks = ModelChecks::new(&defaults);
+        for (old, original, current) in [
+            (
+                self.checks.cgdo,
+                self.defaults.values.cgdo.value,
+                &mut checks.cgdo,
+            ),
+            (
+                self.checks.cgso,
+                self.defaults.values.cgso.value,
+                &mut checks.cgso,
+            ),
+            (
+                self.checks.cgbo,
+                self.defaults.values.cgbo.value,
+                &mut checks.cgbo,
+            ),
+        ] {
+            if old.to_bits() != original.to_bits() {
+                *current = Tangent::constant(old);
+            }
+        }
+        checks.calcacm = self.checks.calcacm;
         checks.prepare(&defaults, &mut warnings)?;
         let inputs =
             InstanceInputs::new(instance, &defaults, &mut warnings, None, |name, value| {

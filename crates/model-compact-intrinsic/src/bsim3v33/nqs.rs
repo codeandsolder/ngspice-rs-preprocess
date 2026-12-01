@@ -7,47 +7,51 @@ use super::terminal::{
     assemble_current, extrinsic_storage, intrinsic_capacitance, oriented_gradient, terminal_bias,
 };
 use super::{
-    Bias, ChargeEvaluation, DcEvaluation, Error, Point, PreparedInstance, Result, TerminalPoint,
-    TerminalStorage,
+    Bias, ChargeEvaluation, DcEvaluation, Error, ParameterInstance, Point, PreparedInstance,
+    Result, TerminalPoint, TerminalStorage,
 };
 use model_kernel_api::taylor::{
     GuardPredicate, GuardRecorder,
-    arithmetic::{Scalar, Series},
+    arithmetic::{Lift, Scalar, Series, Tangent},
 };
 
 pub use crate::bsim3_common::nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 use crate::bsim3_common::nqs::{Relaxation, ac_relaxation, augmented, response};
 
 impl<S: Scalar> Relaxation<S> {
-    fn new(
-        model: &PreparedInstance,
+    fn new<P: Scalar, J>(
+        model: &PreparedInstance<P, J>,
         charge: &ChargeEvaluation<S>,
         orientation: [usize; 2],
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        S: Lift<P>,
+    {
         let setup = model.setup();
         let sign = f64::from(setup.polarity);
         let q = charge.qinv;
         let [gate, drain, bulk] = charge.qinv_gradient;
         let gradient = oriented_gradient(orientation, drain, gate, bulk);
-        let drift = q.scale(setup.tconst);
+        let drift = q.scale_by(setup.tconst);
         let positive = guards.select(
             180,
             GuardPredicate::Greater,
             drift,
             S::constant(0.),
-            setup.tconst != 0.,
+            !setup.tconst.is_zero(),
         );
-        let rate = (if positive { drift } else { -drift })
-            .offset(16. * setup.u0temp * model.temperature.vtm / setup.leff_cv.powi(2));
+        let rate = (if positive { drift } else { -drift }).offset_by(
+            setup.u0temp.scale(16.) * model.temperature.vtm / (setup.leff_cv * setup.leff_cv),
+        );
         if !rate.is_finite() || rate.value() <= 0. {
             return Err(Error::Domain("invalid BSIM3 charge relaxation rate".into()));
         }
         let rate_gradient =
-            gradient.map(|v| (if positive { v } else { -v }).scale(sign * setup.tconst));
+            gradient.map(|v| (if positive { v } else { -v }).scale_by(setup.tconst.scale(sign)));
         let cox_wl = model.model.oxide_capacitance * setup.weff_cv * setup.leff_cv;
         let (fraction, fraction_gradient) = partition(
-            model.model.values.xpart.value,
+            model.model.values.xpart.value.value(),
             cox_wl,
             charge,
             sign,
@@ -77,9 +81,9 @@ impl<S: Scalar> Relaxation<S> {
     }
 }
 
-fn partition<S: Scalar>(
+fn partition<S: Scalar + Lift<P>, P: Scalar>(
     xpart: f64,
-    cox_wl: f64,
+    cox_wl: P,
     charge: &ChargeEvaluation<S>,
     sign: f64,
     orientation: [usize; 2],
@@ -101,7 +105,7 @@ fn partition<S: Scalar>(
         182,
         GuardPredicate::Greater,
         magnitude,
-        S::constant(1e-5 * cox_wl),
+        S::lift(cox_wl.scale(1e-5)),
         true,
     ) {
         let fraction = charge.qdrn / q;
@@ -118,6 +122,36 @@ fn partition<S: Scalar>(
 
 const fn orientation(point: &Point) -> [usize; 2] {
     if point.dc.mode >= 0 { [0, 2] } else { [2, 0] }
+}
+
+impl<P: Scalar, J> PreparedInstance<P, J> {
+    fn nqs_from_sample<S: Scalar + Lift<P>>(
+        &self,
+        bias: Bias<S>,
+        dc: &DcEvaluation<S>,
+        charge: &ChargeEvaluation<S>,
+        deficit: S,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<NqsPoint<S>> {
+        let sign = f64::from(self.setup().polarity);
+        let m = self.setup().multiplier;
+        let terminal = assemble_current(dc, sign, m, 1.);
+        let extrinsic = extrinsic_storage(charge, bias.vgs - bias.vbs, sign, m);
+        let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
+        let relaxation = Relaxation::new(self, charge, orientation, guards)?;
+        let result = augmented(&terminal, &extrinsic, relaxation, deficit, m);
+        if !result
+            .current
+            .iter()
+            .chain(&result.charge)
+            .chain(result.conductance.iter().flatten())
+            .chain(result.capacitance.iter().flatten())
+            .all(|v| v.is_finite())
+        {
+            return Err(Error::Domain("nonfinite BSIM3 augmented NQS point".into()));
+        }
+        Ok(result)
+    }
 }
 
 impl PreparedInstance {
@@ -199,34 +233,6 @@ impl PreparedInstance {
         }
         .evaluate_law::<Series, true>(&dc, bias, junctions, guards)?;
         self.nqs_from_sample(bias, &dc, &charge, *deficit, guards)
-    }
-
-    fn nqs_from_sample<S: Scalar>(
-        &self,
-        bias: Bias<S>,
-        dc: &DcEvaluation<S>,
-        charge: &ChargeEvaluation<S>,
-        deficit: S,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<NqsPoint<S>> {
-        let sign = f64::from(self.setup().polarity);
-        let m = self.setup().multiplier;
-        let terminal = assemble_current(dc, sign, m, 1.);
-        let extrinsic = extrinsic_storage(charge, bias.vgs - bias.vbs, sign, m);
-        let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
-        let relaxation = Relaxation::new(self, charge, orientation, guards)?;
-        let result = augmented(&terminal, &extrinsic, relaxation, deficit, m);
-        if !result
-            .current
-            .iter()
-            .chain(&result.charge)
-            .chain(result.conductance.iter().flatten())
-            .chain(result.capacitance.iter().flatten())
-            .all(|v| v.is_finite())
-        {
-            return Err(Error::Domain("nonfinite BSIM3 augmented NQS point".into()));
-        }
-        Ok(result)
     }
 
     /// Time-domain storage without a deficit coordinate, including ACNQS-only
@@ -346,4 +352,38 @@ fn ac_filtered(
         result.imaginary[1][j] -= bulk;
     }
     Ok(result)
+}
+
+impl ParameterInstance {
+    /// Evaluate the parameter derivative of the augmented transient NQS
+    /// equations at a fixed physical bias and fixed deficit coordinate.
+    ///
+    /// # Errors
+    /// Unavailable NQS storage or nonfinite equations.
+    pub fn nqs_parameter(
+        &self,
+        voltage: [f64; 4],
+        deficit: f64,
+        gmin: f64,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<(NqsPoint<Tangent>, Point<Tangent>)> {
+        self.charge_mode().require_dynamic()?;
+        if self.setup().nqs_mod != 1 || !deficit.is_finite() {
+            return Err(Error::Domain(
+                "BSIM3 NQS requires enabled transient state and finite deficit".into(),
+            ));
+        }
+        let bias = terminal_bias(
+            voltage.map(Tangent::constant),
+            f64::from(self.setup().polarity),
+        );
+        let point = self.parameter_sample(bias, gmin, true, guards)?;
+        let charge = point
+            .charge
+            .as_ref()
+            .ok_or_else(|| Error::Domain("missing NQS charge sample".into()))?;
+        let result =
+            self.nqs_from_sample(bias, &point.dc, charge, Tangent::constant(deficit), guards)?;
+        Ok((result, point))
+    }
 }

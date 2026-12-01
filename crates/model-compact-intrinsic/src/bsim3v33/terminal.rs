@@ -1,9 +1,11 @@
 //! Conservative intrinsic terminal equations in physical D/G/S/B order.
 
-use super::{Bias, ChargeEvaluation, DcEvaluation, Point, PreparedInstance, Result};
+use super::{
+    Bias, ChargeEvaluation, DcEvaluation, ParameterInstance, Point, PreparedInstance, Result,
+};
 use model_kernel_api::taylor::{
     GuardRecorder,
-    arithmetic::{Scalar, Series},
+    arithmetic::{Lift, Scalar, Series, Tangent},
 };
 
 use crate::bsim3_common::terminal::branch;
@@ -20,10 +22,10 @@ pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-pub(super) fn assemble_current<S: Scalar>(
+pub(super) fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
     d: &DcEvaluation<S>,
     sign: f64,
-    m: f64,
+    m: P,
     channel_scale: f64,
 ) -> TerminalPoint<S> {
     let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
@@ -45,21 +47,21 @@ pub(super) fn assemble_current<S: Scalar>(
             &mut result.conductance,
             high,
             end,
-            current.scale(sign * m),
+            current.scale_by(m.scale(sign)),
             oriented_gradient([high, low], derivative[0], derivative[1], derivative[2])
-                .map(|v| v.scale(m)),
+                .map(|v| v.scale_by(m)),
         );
     }
     for (terminal, current, conductance) in [(0, d.cbd, d.gbd), (2, d.cbs, d.gbs)] {
         let mut gradient = [S::constant(0.); 4];
-        gradient[3] = conductance.scale(m);
+        gradient[3] = conductance.scale_by(m);
         gradient[terminal] = -gradient[3];
         branch(
             &mut result.current,
             &mut result.conductance,
             3,
             terminal,
-            current.scale(sign * m),
+            current.scale_by(m.scale(sign)),
             gradient,
         );
     }
@@ -187,16 +189,16 @@ fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     Ok(())
 }
 
-fn terminal_storage<S: Scalar>(
+fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,
-    m: f64,
+    m: P,
     [high, low]: [usize; 2],
 ) -> TerminalStorage<S> {
     let mut result = extrinsic_storage(c, vgb, sign, m);
     for (row, charge) in [(high, c.qdrn), (low, c.qsrc), (3, c.qbulk)] {
-        result.charge[row] = charge.mul_add(S::constant(sign * m), result.charge[row]);
+        result.charge[row] = charge.mul_add(S::lift(m.scale(sign)), result.charge[row]);
     }
     // The gate is the dependent charge. Keep the two small mobile charges
     // and the independent bulk charge, without subtracting large gate/bulk
@@ -212,9 +214,9 @@ fn terminal_storage<S: Scalar>(
 }
 
 /// Mode-oriented intrinsic derivatives, retaining independent mobile partials.
-pub(super) fn intrinsic_capacitance<S: Scalar>(
+pub(super) fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
-    m: f64,
+    m: P,
     [high, low]: [usize; 2],
 ) -> [[S; 4]; 4] {
     let mut matrix = [[S::constant(0.); 4]; 4];
@@ -222,10 +224,20 @@ pub(super) fn intrinsic_capacitance<S: Scalar>(
         (high, c.cdgb, c.cddb, c.body_partials[1]),
         (3, c.cbgb, c.cbdb, c.body_partials[2]),
     ] {
-        matrix[row] = oriented_gradient([high, low], drain.scale(m), gate.scale(m), bulk.scale(m));
+        matrix[row] = oriented_gradient(
+            [high, low],
+            drain.scale_by(m),
+            gate.scale_by(m),
+            bulk.scale_by(m),
+        );
     }
     let [gate, drain, bulk] = c.qsrc_gradient;
-    matrix[low] = oriented_gradient([high, low], drain.scale(m), gate.scale(m), bulk.scale(m));
+    matrix[low] = oriented_gradient(
+        [high, low],
+        drain.scale_by(m),
+        gate.scale_by(m),
+        bulk.scale_by(m),
+    );
     // Form the dependent gate column entries only after the independent
     // rows have been reference-completed. Separate source-column sums of
     // algebraically equivalent gate and bulk laws lose high-order KCL.
@@ -234,11 +246,11 @@ pub(super) fn intrinsic_capacitance<S: Scalar>(
 }
 
 /// Storage of the instantaneous overlap and junction branches alone.
-pub(super) fn extrinsic_storage<S: Scalar>(
+pub(super) fn extrinsic_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,
-    m: f64,
+    m: P,
 ) -> TerminalStorage<S> {
     let qgb = c.cgbo * vgb;
     let qg = c.qgdo + c.qgso + qgb;
@@ -253,18 +265,51 @@ pub(super) fn extrinsic_storage<S: Scalar>(
         (3, 0, c.capbd),
         (3, 2, c.capbs),
     ] {
-        let derivative = cap.scale(m);
+        let derivative = cap.scale_by(m);
         capacitance[a][a] = capacitance[a][a] + derivative;
         capacitance[b][b] = capacitance[b][b] + derivative;
         capacitance[a][b] = capacitance[a][b] - derivative;
         capacitance[b][a] = capacitance[b][a] - derivative;
     }
     TerminalStorage {
-        charge: [qd, qg, qs, qb].map(|q| q.scale(sign * m)),
+        charge: [qd, qg, qs, qb].map(|q| q.scale_by(m.scale(sign))),
         capacitance,
     }
 }
 
+impl ParameterInstance {
+    /// Evaluate a fixed physical D/G/S/B bias with one seeded parameter.
+    /// Includes quasi-static storage and ACNQS-only time-domain storage when
+    /// requested; transient NQS has a separate independent state coordinate.
+    ///
+    /// # Errors
+    /// Invalid physical germ or unavailable requested storage.
+    pub fn terminal_parameter(
+        &self,
+        voltage: [f64; 4],
+        gmin: f64,
+        include_charge: bool,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<(TerminalPoint<Tangent>, Point<Tangent>)> {
+        if include_charge && self.charge_mode().transient_nqs() {
+            return Err(super::Error::Domain(
+                "BSIM3 transient NQS requires a deficit coordinate".into(),
+            ));
+        }
+        let sign = f64::from(self.setup().polarity);
+        let m = self.setup().multiplier;
+        let bias = terminal_bias(voltage.map(Tangent::constant), sign);
+        let point = self.parameter_sample(bias, gmin, include_charge, guards)?;
+        let orientation = if point.dc.mode >= 0 { [0, 2] } else { [2, 0] };
+        let mut result = assemble_current(&point.dc, sign, m, 1.);
+        result.storage = point
+            .charge
+            .as_ref()
+            .map(|charge| terminal_storage(charge, bias.vgs - bias.vbs, sign, m, orientation));
+        validate_terminal(&result)?;
+        Ok((result, point))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,7 +371,7 @@ mod tests {
         }
         .evaluate_law::<S, true>(&dc, bias, junctions, &mut guards)?;
         let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
-        Ok(terminal_storage::<S>(
+        Ok(terminal_storage::<S, _>(
             &charge,
             bias.vgs - bias.vbs,
             sign,

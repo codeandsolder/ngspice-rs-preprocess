@@ -24,7 +24,10 @@ use super::defaults::ModelDefaults;
 use super::setup::InstanceSetup;
 use super::temperature::TemperatureModel;
 use super::{Error, Result};
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 use std::cmp::Ordering;
 
 mod electrostatics;
@@ -59,13 +62,13 @@ pub struct Bias<S = f64> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CvIntermediates<S = f64> {
     /// Thermal voltage (C `model->BSIM3vtm`).
-    pub vtm: f64,
+    pub vtm: S,
     /// Oxide capacitance per area (C `model->BSIM3cox`).
-    pub cox: f64,
+    pub cox: S,
     /// Oxide thickness in metres (C `model->BSIM3tox`).
-    pub tox: f64,
+    pub tox: S,
     /// Surface potential parameter (C `pParam->BSIM3phi`).
-    pub phi: f64,
+    pub phi: S,
     /// Effective gate-source voltage after poly depletion.
     pub vgs_eff: S,
     /// Its gate derivative.
@@ -176,13 +179,13 @@ pub struct DcEvaluation<S = f64> {
 
 /// The BSIM3 DC core for one defaulted model and one set-up instance.
 #[derive(Debug, Clone, Copy)]
-pub struct DcModel<'a> {
+pub struct DcModel<'a, P = f64, J = crate::PreparedMosJunction> {
     /// The defaulted model (`b3set.c`).
-    pub model: &'a ModelDefaults,
+    pub model: &'a ModelDefaults<P>,
     /// The model-level temperature pass (`b3temp.c`).
-    pub temperature: &'a TemperatureModel,
+    pub temperature: &'a TemperatureModel<P>,
     /// This instance's effective parameters (`b3temp.c`).
-    pub setup: &'a InstanceSetup,
+    pub setup: &'a InstanceSetup<P, J>,
 }
 
 /// Bias-dependent body electrostatics. Slopes with respect to the effective
@@ -198,25 +201,23 @@ struct BodySurface<S> {
     dsqrt_phis_dvb: S,
 }
 
-fn body_surface<S: Scalar>(
+fn body_surface<S: Scalar + Lift<P>, P: Scalar>(
     vbs: S,
-    vbsc: f64,
-    phi: f64,
-    phis3: f64,
+    vbsc: P,
+    phi: P,
+    phis3: P,
     guards: &mut GuardRecorder<'_>,
 ) -> BodySurface<S> {
-    let t0 = vbs.offset(-vbsc).offset(-0.001);
-    let t1 = S::constant(0.004)
-        .mul_add(S::constant(-vbsc), t0 * t0)
-        .sqrt();
+    let t0 = vbs.offset_by(-vbsc).offset(-0.001);
+    let t1 = S::constant(0.004).mul_add(S::lift(-vbsc), t0 * t0).sqrt();
     // The reference clamps the smoothed potential to the applied body
     // voltage. At a constant zero bias take the forward derivative; a
     // nonconstant zero germ selects its actual right-hand branch.
     let (vbseff, dvbseff_dvb) =
         if guards.select(1, GuardPredicate::Less, vbs, S::constant(0.), true) {
-            let conjugate = t1 + vbs.offset(-vbsc).offset(0.001);
+            let conjugate = t1 + vbs.offset_by(-vbsc).offset(0.001);
             let value = if t0.compare(0.) == Some(Ordering::Less) {
-                S::constant(vbsc) + t0.midpoint(t1)
+                S::lift(vbsc) + t0.midpoint(t1)
             } else {
                 vbs - vbs.scale(0.002) / conjugate
             };
@@ -226,16 +227,16 @@ fn body_surface<S: Scalar>(
         };
     let (phis, dphis_dvb, sqrt_phis, dsqrt_phis_dvb) =
         if guards.select(2, GuardPredicate::Greater, vbseff, S::constant(0.), true) {
-            let t0 = S::constant(phi) / (S::constant(phi) + vbseff);
-            let sqrt_phis = S::constant(phis3) / S::constant(0.5).mul_add(vbseff, S::constant(phi));
+            let t0 = S::lift(phi) / (S::lift(phi) + vbseff);
+            let sqrt_phis = S::lift(phis3) / S::constant(0.5).mul_add(vbseff, S::lift(phi));
             (
-                t0.scale(phi),
+                t0.scale_by(phi),
                 -t0 * t0,
                 sqrt_phis,
-                sqrt_phis.scale(-0.5) * sqrt_phis / S::constant(phis3),
+                sqrt_phis.scale(-0.5) * sqrt_phis / S::lift(phis3),
             )
         } else {
-            let phis = S::constant(phi) - vbseff;
+            let phis = S::lift(phi) - vbseff;
             let root = phis.sqrt();
             (phis, S::constant(-1.), root, S::constant(-0.5) / root)
         };
@@ -249,11 +250,11 @@ fn body_surface<S: Scalar>(
     }
 }
 
-impl DcModel<'_> {
+impl<P: Scalar, J> DcModel<'_, P, J> {
     /// Shared point and exact differential-series law. PHYSICAL selects
     /// the physical one-sided derivative at joins where the native C load
     /// uses a special Newton convention. The constitutive values are shared.
-    pub(super) fn evaluate_law<S: Scalar, const PHYSICAL: bool>(
+    pub(super) fn evaluate_law<S: Scalar + Lift<P>, const PHYSICAL: bool>(
         &self,
         bias: Bias<S>,
         gmin: f64,
@@ -328,17 +329,17 @@ impl DcModel<'_> {
         let von = vth;
 
         // Saturation drain voltage.
-        let wvcox = weff * c(p.thermal.vsattemp) * c(cox);
+        let wvcox = weff * S::lift(p.thermal.vsattemp) * S::lift(cox);
         let wvcoxrds = wvcox * rds;
-        let esat = c(2. * p.thermal.vsattemp) / ueff;
-        let esatl = esat * c(leff);
+        let esat = S::lift(P::constant(2.) * p.thermal.vsattemp) / ueff;
+        let esatl = esat * S::lift(leff);
         let t0e = -esatl / ueff;
         let desatl_dvg = t0e * dueff_dvg;
         let desatl_dvd = t0e * dueff_dvd;
         let desatl_dvb = t0e * dueff_dvb;
 
-        let a1v = c(p.binned.a1);
-        let a2v = c(p.binned.a2);
+        let a1v = S::lift(p.binned.a1);
+        let a2v = S::lift(p.binned.a2);
         let (lambda, dlambda_dvg) = if a1v.is_zero() {
             (a2v, c(0.0))
         } else if a1v.value() > 0. {
@@ -355,7 +356,7 @@ impl DcModel<'_> {
             (t1.midpoint(t2), c(0.5) * a1v * (c(1.0) + t1 / t2))
         };
 
-        let vgst2vtm = c(2.0).mul_add(c(vtm), vgsteff);
+        let vgst2vtm = c(2.0).mul_add(S::lift(vtm), vgsteff);
         let abulk_over_vgst2vtm = abulk / vgst2vtm;
         let (tmp2v, tmp3v) = if rds.value() > 0. {
             (
@@ -368,7 +369,7 @@ impl DcModel<'_> {
 
         let (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, tmp1v);
         let simple = if PHYSICAL {
-            p.thermal.rds0 == 0. && p.binned.a1 == 0. && p.binned.a2 == 1.
+            p.thermal.rds0.is_zero() && p.binned.a1.is_zero() && p.binned.a2.offset(-1.).is_zero()
         } else {
             rds.is_zero() && lambda.value() == 1.
         };
@@ -438,18 +439,18 @@ impl DcModel<'_> {
 
         // Effective drain voltage.
         let (mut vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, physical_diff) = if PHYSICAL
-            && p.binned.delta == 0.
+            && p.binned.delta.is_zero()
         {
             if guards.select(19, GuardPredicate::Less, vds, vdsat, true) {
                 (vds, c(0.), c(1.), c(0.), c(0.))
             } else {
                 (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, vds - vdsat)
             }
-        } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta > 0. {
+        } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta.value() > 0. {
             // The two positive roots describe complementary voltage drops.
             // Rationalize the smaller drop, and differentiate the quadratic
             // implicitly instead of subtracting nearly equal partials.
-            let delta = c(p.binned.delta);
+            let delta = S::lift(p.binned.delta);
             let offset = vdsat - vds + delta;
             let root = (c(4.) * delta).mul_add(vds, offset * offset).sqrt();
             let diff = if offset.value() >= 0. {
@@ -472,7 +473,7 @@ impl DcModel<'_> {
                 diff,
             )
         } else {
-            let delta = c(p.binned.delta);
+            let delta = S::lift(p.binned.delta);
             let t1d = vdsat - vds - delta;
             let dt1_dvg = dvdsat_dvg;
             let dt1_dvd = dvdsat_dvd - c(1.0);
@@ -493,7 +494,8 @@ impl DcModel<'_> {
                     // Conjugate of vdsat - (t1d + t2d)/2. This retains
                     // first-order dependence on vds even far below an ulp
                     // of vdsat, in the physical positive-root region.
-                    if vdsat.compare(0.) == Some(Ordering::Greater) && p.binned.delta >= 0. {
+                    if vdsat.compare(0.) == Some(Ordering::Greater) && p.binned.delta.value() >= 0.
+                    {
                         vds * (c(2.0) * (vdsat / (vdsat + vds + delta + t2d)))
                     } else {
                         vdsat - t1d.midpoint(t2d)
@@ -554,16 +556,16 @@ impl DcModel<'_> {
             vds - vdseff
         };
 
-        let (vaclm, dvaclm_dvg, dvaclm_dvd, dvaclm_dvb) = if p.binned.pclm > 0.
+        let (vaclm, dvaclm_dvg, dvaclm_dvd, dvaclm_dvb) = if p.binned.pclm.value() > 0.
             && guards.select(20, GuardPredicate::Greater, diff_vds, c(1e-10), true)
         {
-            let t0 = c(1.0) / (c(p.binned.pclm) * abulk * c(p.derived.litl));
+            let t0 = c(1.0) / (S::lift(p.binned.pclm) * abulk * S::lift(p.derived.litl));
             let dt0_dvb = -t0 / abulk * dabulk_dvb;
             let dt0_dvg = -t0 / abulk * dabulk_dvg;
             let t2 = vgsteff / esatl;
-            let t1 = c(leff) * (abulk + t2);
-            let dt1_dvg = c(leff) * (t2.mul_add(-desatl_dvg, c(1.0)) / esatl + dabulk_dvg);
-            let dt1_dvb = c(leff) * (dabulk_dvb - t2 * desatl_dvb / esatl);
+            let t1 = S::lift(leff) * (abulk + t2);
+            let dt1_dvg = S::lift(leff) * (t2.mul_add(-desatl_dvg, c(1.0)) / esatl + dabulk_dvg);
+            let dt1_dvb = S::lift(leff) * (dabulk_dvb - t2 * desatl_dvb / esatl);
             // The LEFF factor in d(leff * t2)/dVd cancels the
             // length in EsatL; this is also the native C expression.
             let dt1_dvd = -t2 * desatl_dvd / esat;
@@ -579,7 +581,7 @@ impl DcModel<'_> {
             (c(MAX_EXP), c(0.0), c(0.0), c(0.0))
         };
 
-        let (vadibl, dvadibl_dvg, dvadibl_dvd, dvadibl_dvb) = if p.derived.thetarout > 0. {
+        let (vadibl, dvadibl_dvg, dvadibl_dvd, dvadibl_dvb) = if p.derived.thetarout.value() > 0. {
             let t8 = abulk * vdsat;
             let t0 = vgst2vtm * t8;
             let dt0_dvg =
@@ -591,30 +593,31 @@ impl DcModel<'_> {
             let dt1_dvb = dabulk_dvb.mul_add(vdsat, abulk * dvdsat_dvb);
             let dt1_dvd = abulk * dvdsat_dvd;
             let t9 = t1 * t1;
-            let t2 = c(p.derived.thetarout);
+            let t2 = S::lift(p.derived.thetarout);
             let mut vadibl = (vgst2vtm - t0 / t1) / t2;
             let mut dvadibl_dvg = (c(1.0) - dt0_dvg / t1 + t0 * dt1_dvg / t9) / t2;
             let mut dvadibl_dvb = (-dt0_dvb / t1 + t0 * dt1_dvb / t9) / t2;
             let mut dvadibl_dvd = (-dt0_dvd / t1 + t0 * dt1_dvd / t9) / t2;
-            let t7 = c(p.binned.pdiblcb) * vbseff;
+            let t7 = S::lift(p.binned.pdiblcb) * vbseff;
             if guards.select(
                 21,
                 GuardPredicate::Less,
                 t7,
                 c(-0.9),
-                p.binned.pdiblcb != 0.,
+                !p.binned.pdiblcb.is_zero(),
             ) {
                 let t4 = c(1.0) / (c(0.8) + t7);
                 let t3 = c(20.0).mul_add(t7, c(17.0)) * t4;
                 dvadibl_dvg = dvadibl_dvg * t3;
-                dvadibl_dvb = (vadibl * c(p.binned.pdiblcb) * t4).mul_add(-t4, dvadibl_dvb * t3);
+                dvadibl_dvb =
+                    (vadibl * S::lift(p.binned.pdiblcb) * t4).mul_add(-t4, dvadibl_dvb * t3);
                 dvadibl_dvd = dvadibl_dvd * t3;
                 vadibl = vadibl * t3;
             } else {
                 let t3 = c(1.0) / (c(1.0) + t7);
                 vadibl = vadibl * t3;
                 dvadibl_dvg = dvadibl_dvg * t3;
-                dvadibl_dvb = vadibl.mul_add(-c(p.binned.pdiblcb), dvadibl_dvb) * t3;
+                dvadibl_dvb = vadibl.mul_add(-S::lift(p.binned.pdiblcb), dvadibl_dvb) * t3;
                 dvadibl_dvd = dvadibl_dvd * t3;
             }
             (vadibl, dvadibl_dvg, dvadibl_dvd, dvadibl_dvb)
@@ -622,7 +625,7 @@ impl DcModel<'_> {
             (c(MAX_EXP), c(0.0), c(0.0), c(0.0))
         };
 
-        let t8a = c(p.binned.pvag) / esatl;
+        let t8a = S::lift(p.binned.pvag) / esatl;
         let t9a = t8a * vgsteff;
         let (t0a, dt0_dvg, dt0_dvd, dt0_dvb);
         if guards.select(
@@ -630,7 +633,7 @@ impl DcModel<'_> {
             GuardPredicate::Greater,
             t9a,
             c(-0.9),
-            p.binned.pvag != 0.,
+            !p.binned.pvag.is_zero(),
         ) {
             t0a = c(1.0) + t9a;
             dt0_dvg = t8a * (c(1.0) - vgsteff * desatl_dvg / esatl);
@@ -659,21 +662,21 @@ impl DcModel<'_> {
         let dva_dvd = Scalar::mul_add(t0a, dt1_dvd, Scalar::mul_add(t1a, dt0_dvd, dvasat_dvd));
         let dva_dvb = Scalar::mul_add(t0a, dt1_dvb, Scalar::mul_add(t1a, dt0_dvb, dvasat_dvb));
 
-        let scbe_exponent = if p.binned.pscbe2 > 0.
+        let scbe_exponent = if p.binned.pscbe2.value() > 0.
             && guards.select(
                 23,
                 GuardPredicate::Greater,
                 diff_vds,
-                c(p.binned.pscbe1 * p.derived.litl / EXP_THRESHOLD),
+                S::lift(p.binned.pscbe1 * p.derived.litl / P::constant(EXP_THRESHOLD)),
                 true,
             ) {
-            Some(c(p.binned.pscbe1) * c(p.derived.litl) / diff_vds)
+            Some(S::lift(p.binned.pscbe1) * S::lift(p.derived.litl) / diff_vds)
         } else {
             None
         };
 
         // Drain current and its derivatives.
-        let coxwovl = c(cox) * weff / c(leff);
+        let coxwovl = S::lift(cox) * weff / S::lift(leff);
         let beta = ueff * coxwovl;
         let dbeta_dvg = coxwovl.mul_add(dueff_dvg, beta * dweff_dvg / weff);
         let dbeta_dvd = coxwovl * dueff_dvd;
@@ -735,15 +738,15 @@ impl DcModel<'_> {
         let (t9c2, scbe_dvg, scbe_dvd, scbe_dvb, scbe_divisor) = if PHYSICAL {
             let (inverse, slope) = scbe_exponent.map_or_else(
                 || {
-                    let inverse = if p.binned.pscbe2 > 0. {
-                        c(p.binned.pscbe2 / (MAX_EXP * leff))
+                    let inverse = if p.binned.pscbe2.value() > 0. {
+                        S::lift(p.binned.pscbe2 / (P::constant(MAX_EXP) * leff))
                     } else {
                         c(1. / MAX_EXP)
                     };
                     (inverse, inverse)
                 },
                 |exponent| {
-                    let inverse = (-exponent).exp() * c(p.binned.pscbe2 / leff);
+                    let inverse = (-exponent).exp() * S::lift(p.binned.pscbe2 / leff);
                     (inverse, inverse * (c(1.) + exponent))
                 },
             );
@@ -759,14 +762,19 @@ impl DcModel<'_> {
             // ordering, including its saturated exponential branch.
             let (vascbe, dvascbe_dvg, dvascbe_dvd, dvascbe_dvb) = scbe_exponent.map_or_else(
                 || {
-                    if p.binned.pscbe2 > 0. {
-                        (c(MAX_EXP * leff / p.binned.pscbe2), c(0.), c(0.), c(0.))
+                    if p.binned.pscbe2.value() > 0. {
+                        (
+                            S::lift(P::constant(MAX_EXP) * leff / p.binned.pscbe2),
+                            c(0.),
+                            c(0.),
+                            c(0.),
+                        )
                     } else {
                         (c(MAX_EXP), c(0.), c(0.), c(0.))
                     }
                 },
                 |exponent| {
-                    let vascbe = c(leff) * exponent.exp() / c(p.binned.pscbe2);
+                    let vascbe = S::lift(leff) * exponent.exp() / S::lift(p.binned.pscbe2);
                     let t1 = exponent * vascbe / diff_vds;
                     (
                         vascbe,
@@ -797,19 +805,19 @@ impl DcModel<'_> {
         gmbs = gmbs * dvbseff_dvb;
 
         // Substrate current.
-        let tmp = c(p.binned.alpha1.mul_add(leff, p.binned.alpha0));
-        let (isub, gbgs, gbds, gbbs) = if tmp.value() <= 0. || p.binned.beta0 <= 0. {
+        let tmp = S::lift(p.binned.alpha1.mul_add(leff, p.binned.alpha0));
+        let (isub, gbgs, gbds, gbbs) = if tmp.value() <= 0. || p.binned.beta0.value() <= 0. {
             (c(0.0), c(0.0), c(0.0), c(0.0))
         } else {
-            let t2 = tmp / c(leff);
+            let t2 = tmp / S::lift(leff);
             let (t1, dt1_dvg, dt1_dvd, dt1_dvb) = if guards.select(
                 24,
                 GuardPredicate::Greater,
                 diff_vds,
-                c(p.binned.beta0 / EXP_THRESHOLD),
+                S::lift(p.binned.beta0 / P::constant(EXP_THRESHOLD)),
                 true,
             ) {
-                let t0 = -c(p.binned.beta0) / diff_vds;
+                let t0 = -S::lift(p.binned.beta0) / diff_vds;
                 let t1 = t2 * diff_vds * t0.exp();
                 let t3 = t1 / diff_vds * (t0 - c(1.0));
                 (
@@ -867,10 +875,10 @@ impl DcModel<'_> {
             thetavth,
             abulk_over_vgst2vtm,
             cv: CvIntermediates {
-                vtm,
-                cox,
-                tox,
-                phi,
+                vtm: S::lift(vtm),
+                cox: S::lift(cox),
+                tox: S::lift(tox),
+                phi: S::lift(phi),
                 vgs_eff,
                 d_vgs_eff_dvg: dvgseff_dvg,
                 vth,

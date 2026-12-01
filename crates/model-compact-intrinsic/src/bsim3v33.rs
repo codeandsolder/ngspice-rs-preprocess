@@ -34,7 +34,10 @@ pub use temperature::TemperatureModel;
 use crate::{
     BoundParameters, Bsim3Revision, ModelError, ModelVariant, ParameterScope, ParameterValue,
 };
-use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardRecorder,
+    arithmetic::{Lift, Scalar, Tangent},
+};
 use std::sync::Arc;
 
 /// Physical preparation or constitutive evaluation error, without deck
@@ -255,15 +258,86 @@ impl ChargeMode {
 
 /// One consistent DC and, when available, charge evaluation of the same intrinsic bias.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Point {
-    pub dc: DcEvaluation,
-    pub charge: Option<ChargeEvaluation>,
+pub struct Point<S = f64> {
+    pub dc: DcEvaluation<S>,
+    pub charge: Option<ChargeEvaluation<S>>,
 }
 
 impl<P, J> PreparedInstance<P, J> {
     #[must_use = "the prepared geometry and diagnostics describe this occurrence"]
     pub const fn setup(&self) -> &InstanceSetup<P, J> {
         &self.setup
+    }
+}
+
+impl<P: Scalar, J> PreparedInstance<P, J> {
+    /// Absolute temperature of this prepared occurrence, including its offset.
+    #[must_use = "the prepared occurrence temperature is required for thermal evaluation"]
+    pub fn temperature_k(&self) -> P {
+        self.temperature.temp
+    }
+
+    /// Absolute nominal model temperature in kelvin.
+    #[must_use]
+    pub fn nominal_temperature_k(&self) -> P {
+        self.temperature.tnom
+    }
+
+    /// Resolved storage-law capability, independent of the DC equations.
+    #[must_use = "the mode determines whether charge and noise can be evaluated"]
+    pub fn charge_mode(&self) -> ChargeMode {
+        let cap_mod = self.model.values.capmod.value;
+        if !(0..=3).contains(&cap_mod) {
+            ChargeMode::CapMod(cap_mod)
+        } else if self.model.values.xpart.value.value() < 0. {
+            ChargeMode::DisabledPartition
+        } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
+            ChargeMode::NonQuasiStatic {
+                nqs_mod: self.setup.nqs_mod,
+                acnqs_mod: self.setup.acnqs_mod,
+            }
+        } else {
+            ChargeMode::QuasiStatic
+        }
+    }
+}
+
+impl<P: Scalar, J: Copy> PreparedInstance<P, J> {
+    /// Common mode-selected DC and junction evaluation.
+    fn evaluate_dc_with<S: Scalar + Lift<P>, const PHYSICAL: bool>(
+        &self,
+        bias: Bias<S>,
+        gmin: f64,
+        guards: &mut GuardRecorder<'_>,
+        evaluate: impl Fn(
+            J,
+            S,
+            u16,
+            &mut GuardRecorder<'_>,
+        ) -> std::result::Result<crate::MosJunctionPoint<S>, crate::ModelError>,
+    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
+        if ![bias.vbs, bias.vgs, bias.vds]
+            .into_iter()
+            .all(Scalar::is_finite)
+            || !gmin.is_finite()
+            || gmin < 0.
+        {
+            return Err(Error::Domain(
+                "invalid BSIM3 bias or junction regularization".into(),
+            ));
+        }
+        let [drain, source] = self.setup.junctions;
+        let junctions = [
+            evaluate(drain, bias.vbs - bias.vds, 160, guards)?,
+            evaluate(source, bias.vbs, 164, guards)?,
+        ];
+        let dc = dc::DcModel {
+            model: &self.model,
+            temperature: &self.temperature,
+            setup: &self.setup,
+        }
+        .evaluate_law::<S, PHYSICAL>(bias, gmin, junctions, guards)?;
+        Ok((dc, junctions))
     }
 }
 
@@ -285,36 +359,6 @@ impl PreparedInstance {
     #[must_use = "the critical voltage is needed to limit trial junction voltages"]
     pub fn critical_voltage(&self) -> f64 {
         self.temperature.vcrit
-    }
-
-    /// Resolved storage-law capability, independent of the DC equations.
-    #[must_use = "the mode determines whether charge and noise can be evaluated"]
-    pub fn charge_mode(&self) -> ChargeMode {
-        let cap_mod = self.model.values.capmod.value;
-        if !(0..=3).contains(&cap_mod) {
-            ChargeMode::CapMod(cap_mod)
-        } else if self.model.values.xpart.value < 0. {
-            ChargeMode::DisabledPartition
-        } else if self.setup.nqs_mod != 0 || self.setup.acnqs_mod != 0 {
-            ChargeMode::NonQuasiStatic {
-                nqs_mod: self.setup.nqs_mod,
-                acnqs_mod: self.setup.acnqs_mod,
-            }
-        } else {
-            ChargeMode::QuasiStatic
-        }
-    }
-
-    /// Absolute temperature of this prepared occurrence, including its offset.
-    #[must_use = "the prepared occurrence temperature is required for thermal evaluation"]
-    pub fn temperature_k(&self) -> f64 {
-        self.temperature.temp
-    }
-
-    /// Absolute nominal model temperature in kelvin.
-    #[must_use]
-    pub fn nominal_temperature_k(&self) -> f64 {
-        self.temperature.tnom
     }
 
     /// The selected model supplies a known channel/flicker noise law.
@@ -364,35 +408,18 @@ impl PreparedInstance {
         Ok(Point { dc, charge })
     }
 
-    /// Common mode-selected DC and junction evaluation.
     fn evaluate_dc<S: Scalar, const PHYSICAL: bool>(
         &self,
         bias: Bias<S>,
         gmin: f64,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
-        if ![bias.vbs, bias.vgs, bias.vds]
-            .into_iter()
-            .all(Scalar::is_finite)
-            || !gmin.is_finite()
-            || gmin < 0.
-        {
-            return Err(Error::Domain(
-                "invalid BSIM3 bias or junction regularization".into(),
-            ));
-        }
-        let [drain, source] = self.setup.junctions;
-        let junctions = [
-            drain.evaluate_law(bias.vbs - bias.vds, 160, guards)?,
-            source.evaluate_law(bias.vbs, 164, guards)?,
-        ];
-        let dc = dc::DcModel {
-            model: &self.model,
-            temperature: &self.temperature,
-            setup: &self.setup,
-        }
-        .evaluate_law::<S, PHYSICAL>(bias, gmin, junctions, guards)?;
-        Ok((dc, junctions))
+        self.evaluate_dc_with::<S, PHYSICAL>(
+            bias,
+            gmin,
+            guards,
+            |junction, voltage, site, guards| junction.evaluate_law(voltage, site, guards),
+        )
     }
 
     /// Evaluate native noise generators consistently with the same bias and
@@ -418,5 +445,41 @@ impl PreparedInstance {
             setup: &self.setup,
         }
         .densities(&point.dc, &charge, self.temperature.temp)
+    }
+}
+
+impl ParameterInstance {
+    /// Evaluate a prepared parameter germ with fixed intrinsic terminal bias.
+    /// The caller selects storage admission, and the same constitutive law
+    /// provides both charge and current observations.
+    ///
+    /// # Errors
+    /// Invalid germ, bias or unsupported requested storage law.
+    pub fn parameter_sample(
+        &self,
+        bias: Bias<Tangent>,
+        gmin: f64,
+        include_charge: bool,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<Point<Tangent>> {
+        let (dc, junctions) = self.evaluate_dc_with::<Tangent, true>(
+            bias,
+            gmin,
+            guards,
+            |junction, voltage, site, guards| junction.evaluate_law(voltage, site, guards),
+        )?;
+        let charge = if include_charge {
+            self.charge_mode().require_dynamic()?;
+            Some(
+                charges::ChargeModel {
+                    model: &self.model,
+                    setup: &self.setup,
+                }
+                .evaluate_law::<Tangent, true>(&dc, bias, junctions, guards)?,
+            )
+        } else {
+            None
+        };
+        Ok(Point { dc, charge })
     }
 }
