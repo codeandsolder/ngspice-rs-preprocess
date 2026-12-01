@@ -26,7 +26,7 @@ pub use hierarchy::{
     preprocess_netlist_file, preprocess_netlist_linked, preprocess_netlist_linked_at,
     preprocess_netlist_linked_file, project_resource, project_simetrix_source, project_source,
     project_spice_resource, render_projection, rewrite_bound_symbols, rewrite_parameter_symbols,
-    source_include_target,
+    source_include_target, subcircuit_port_count,
 };
 
 fn decode_simplis_text(input: &[u8]) -> Result<String> {

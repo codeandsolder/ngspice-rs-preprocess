@@ -727,6 +727,13 @@ fn source_pin_positions_survive_aliased_external_nodes() -> Result<()> {
             }
         );
         assert!(binding.scope.is_none());
+        let mut invalid = bundle.clone();
+        invalid.device_identities[declaration]
+            .simetrix
+            .as_mut()
+            .context("missing pin metadata")?
+            .subcircuit_pins = Some(SubcircuitPins::Ordinal { count: 2 });
+        assert!(validate(&invalid).is_err());
     }
     Ok(())
 }
@@ -799,5 +806,64 @@ R3 out 0 1k
             ],
         }
     );
+    Ok(())
+}
+
+#[test]
+fn mos_source_ports_retain_series_and_charge_current_cuts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("mos-aliased-ports.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        include_bytes!("fixtures/retention/mos-aliased-ports.net"),
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    for (name, series) in [("series", true), ("bare", false)] {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|id| id.displayed == name)
+            .context("missing MOS source identity")?;
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing MOS binding")?;
+        let native = &bundle.device_identities[declaration].linked;
+        let generated = |suffix: &str| {
+            binding
+                .cards
+                .iter()
+                .find(|card| card.ends_with(suffix))
+                .context("missing generated electrical element")
+        };
+        let (drain, gate) = if series {
+            (port(generated("_RD")?, 0), port(generated("_RG")?, 0))
+        } else {
+            let charge = generated("_CGD")?;
+            (
+                PortCurrent::Electrical {
+                    terms: vec![
+                        NativeTerminal::new(native, 0),
+                        NativeTerminal::new(charge, 1),
+                    ],
+                },
+                PortCurrent::Electrical {
+                    terms: vec![
+                        NativeTerminal::new(native, 1),
+                        NativeTerminal::new(charge, 0),
+                    ],
+                },
+            )
+        };
+        assert_eq!(
+            binding.terminal_currents,
+            TerminalCurrents::Explicit {
+                ports: vec![drain, gate, port(native, 2), port(native, 3)],
+            }
+        );
+    }
     Ok(())
 }
