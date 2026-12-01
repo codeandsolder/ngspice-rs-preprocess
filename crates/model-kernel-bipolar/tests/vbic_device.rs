@@ -1,5 +1,6 @@
 //! Independent local Newton solve and source-coordinate Jacobian checks.
 use model_kernel_api::PointBuffer;
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_bipolar::{
     Temperature,
     vbic::{
@@ -17,7 +18,7 @@ fn close(a: f64, b: f64, rel: f64, abs: f64) {
         "{a:.15e} != {b:.15e} (limit {limit:.4e})"
     );
 }
-fn scalar(name: &str, value: f64) -> Assignment<'_> {
+const fn scalar(name: &str, value: f64) -> Assignment<'_> {
     Assignment {
         name,
         value: Value::Scalar(value),
@@ -110,19 +111,19 @@ fn initial(layout: Layout, sign: f64, bias: [f64; 4]) -> Vec<f64> {
     values
 }
 
-fn check_jacobian(p: &Prepared, x: &[f64], context: &str) -> TestResult {
-    let layout = p.layout();
-    let n = layout.count();
-    let mut buf = p.layout().point_buffer()?;
-    let mut above = p.layout().point_buffer()?;
-    let mut below = p.layout().point_buffer()?;
+fn check_jacobian(prepared: &Prepared, coordinates: &[f64], context: &str) -> TestResult {
+    let layout = prepared.layout();
+    let width = layout.count();
+    let mut buf = prepared.layout().point_buffer()?;
+    let mut above = prepared.layout().point_buffer()?;
+    let mut below = prepared.layout().point_buffer()?;
     let mut expected = buf.point();
-    let _ = p.evaluate(x, &mut expected)?;
+    let _ = prepared.evaluate(coordinates, &mut expected)?;
     let electrical =
-        n - layout.phase_rows().map_or(0, |_| 2) - usize::from(layout.thermal_row().is_some());
+        width - layout.phase_rows().map_or(0, |_| 2) - usize::from(layout.thermal_row().is_some());
     close(expected.current[..electrical].iter().sum(), 0., 0., 1e-12);
     close(expected.charge[..electrical].iter().sum(), 0., 0., 1e-22);
-    for col in 0..n {
+    for col in 0..width {
         // Richardson extrapolation controls truncation in the strongly
         // nonlinear epitaxial resistance around its velocity-saturation knee.
         let step = if Some(col) == layout.thermal_row() {
@@ -130,20 +131,20 @@ fn check_jacobian(p: &Prepared, x: &[f64], context: &str) -> TestResult {
         } else {
             1e-6
         };
-        let mut coarse_i = vec![0.; n];
-        let mut coarse_q = vec![0.; n];
+        let mut coarse_i = vec![0.; width];
+        let mut coarse_q = vec![0.; width];
         for (iteration, h) in [step, step * 0.5].into_iter().enumerate() {
-            let mut up = x.to_vec();
+            let mut up = coordinates.to_vec();
             up[col] += h;
-            let mut down = x.to_vec();
+            let mut down = coordinates.to_vec();
             down[col] -= h;
-            let mut u = above.point();
-            let mut d = below.point();
-            let _ = p.evaluate(&up, &mut u)?;
-            let _ = p.evaluate(&down, &mut d)?;
-            for row in 0..n {
-                let numeric_i = (u.current[row] - d.current[row]) / (2. * h);
-                let numeric_q = (u.charge[row] - d.charge[row]) / (2. * h);
+            let mut upper = above.point();
+            let mut lower = below.point();
+            let _ = prepared.evaluate(&up, &mut upper)?;
+            let _ = prepared.evaluate(&down, &mut lower)?;
+            for row in 0..width {
+                let numeric_i = (upper.current[row] - lower.current[row]) / (2. * h);
+                let numeric_q = (upper.charge[row] - lower.charge[row]) / (2. * h);
                 if iteration == 0 {
                     coarse_i[row] = numeric_i;
                     coarse_q[row] = numeric_q;
@@ -152,13 +153,13 @@ fn check_jacobian(p: &Prepared, x: &[f64], context: &str) -> TestResult {
                 for (quantity, exact, numeric, absolute) in [
                     (
                         "G",
-                        expected.conductance[row * n + col],
+                        expected.conductance[row * width + col],
                         4.0_f64.mul_add(numeric_i, -coarse_i[row]) / 3.0,
                         1e-8,
                     ),
                     (
                         "C",
-                        expected.capacitance[row * n + col],
+                        expected.capacitance[row * width + col],
                         4.0_f64.mul_add(numeric_q, -coarse_q[row]) / 3.0,
                         1e-18,
                     ),
@@ -166,7 +167,7 @@ fn check_jacobian(p: &Prepared, x: &[f64], context: &str) -> TestResult {
                     let limit = 3e-5_f64.mul_add(exact.abs().max(numeric.abs()), absolute);
                     assert!(
                         (exact - numeric).abs() <= limit,
-                        "{context} row={row} col={col} x={x:?} {quantity}={exact:.15e} finite_difference={numeric:.15e} limit={limit:.4e}"
+                        "{context} row={row} col={col} coordinates={coordinates:?} {quantity}={exact:.15e} finite_difference={numeric:.15e} limit={limit:.4e}"
                     );
                 }
             }
@@ -182,7 +183,11 @@ fn every_electrical_topology_and_phase_jacobian() -> TestResult {
             for phase in [false, true] {
                 for heat in [false, true] {
                     let m = model(polarity, mask, phase, heat)?;
-                    let p = Prepared::new(&m, instance()?, Temperature::new(300.15)?)?;
+                    let p = Prepared::new(
+                        &m,
+                        instance()?,
+                        Temp::uniform(Temperature::new(300.15)?.kelvin()),
+                    )?;
                     let layout = p.layout();
                     assert_eq!(
                         layout.count(),
@@ -195,14 +200,14 @@ fn every_electrical_topology_and_phase_jacobian() -> TestResult {
                     ] {
                         let mut x = initial(layout, sign, bias);
                         for (i, v) in x.iter_mut().enumerate().skip(4) {
-                            *v += sign * (i as f64 - 6.) * 0.0001;
+                            *v = (sign * (f64::from(u32::try_from(i)?) - 6.)).mul_add(0.0001, *v);
                         }
                         if let Some([a, b]) = layout.phase_rows() {
                             x[a] = 1e-4;
                             x[b] = 2e-4;
                         }
                         if let Some(row) = layout.thermal_row() {
-                            x[row] = 343.15;
+                            x[row] = 343.15 - 300.15;
                         }
                         check_jacobian(
                             &p,
@@ -319,7 +324,11 @@ fn solve_local(
 #[test]
 fn native_ngspice_operating_point() -> TestResult {
     let m = model("npn", 15, false, false)?;
-    let p = Prepared::new(&m, instance()?, Temperature::new(300.15)?)?;
+    let p = Prepared::new(
+        &m,
+        instance()?,
+        Temp::uniform(Temperature::new(300.15)?.kelvin()),
+    )?;
     let x = solve(&p, initial(p.layout(), 1., [1.2, 0.78, 0., -0.1]))?;
     let mut buffer = p.layout().point_buffer()?;
     let mut point = buffer.point();
@@ -327,16 +336,16 @@ fn native_ngspice_operating_point() -> TestResult {
     // ngspice-47 independently solved synthetic card with native .options
     // gmin=1e-18 reltol=1e-9 abstol=1e-15 vntol=1e-12.
     for (actual, expected) in point.current.iter().zip([
-        4.7612894236328529e-3,
-        4.5271076887098971e-4,
-        -5.21400019250319643e-3,
-        -1.63757896132210590e-15,
+        4.761_289_423_632_853e-3,
+        4.527_107_688_709_897e-4,
+        -5.214_000_192_503_196e-3,
+        -1.637_578_961_322_105_9e-15,
     ]) {
         close(*actual, expected, 1e-6, 2e-13);
     }
     close(
         x[p.layout().node(Node::Ci)],
-        1.19603224056957669,
+        1.196_032_240_569_576_7,
         1e-8,
         1e-10,
     );
@@ -432,15 +441,19 @@ fn ihp_sg13g2_resolved_card_matches_independent_dc_and_ac() -> TestResult {
             ie,
             is,
             ci,
-            ac_ic_real,
-            ac_ic_imag,
-            ac_ib_real,
-            ac_ib_imag,
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
         ] = values.as_slice()
         else {
             return Err("invalid IHP oracle row".into());
         };
-        let p = Prepared::new(&model, instance, Temperature::new(temperature + 273.15)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            Temp::uniform(Temperature::new(temperature + 273.15)?.kelvin()),
+        )?;
         let x = solve(
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
@@ -454,11 +467,12 @@ fn ihp_sg13g2_resolved_card_matches_independent_dc_and_ac() -> TestResult {
         }
         close(x[p.layout().node(Node::Ci)], *ci, 2e-7, 1e-10);
         let ac = ac_currents(&p, &x, 1e9, 1)?;
-        for (actual, expected) in ac[0]
-            .into_iter()
-            .chain(ac[1])
-            .zip([ac_ic_real, ac_ic_imag, ac_ib_real, ac_ib_imag])
-        {
+        for (actual, expected) in ac[0].into_iter().chain(ac[1]).zip([
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
+        ]) {
             close(actual, *expected, 1e-4, 1e-10);
         }
     }
@@ -495,10 +509,10 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
             is,
             heat,
             ci,
-            ac_ic_real,
-            ac_ic_imag,
-            ac_ib_real,
-            ac_ib_imag,
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
             ac_heat_real,
             ac_heat_imag,
             dc_heat_slope,
@@ -507,10 +521,14 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
             return Err("invalid IHP thermal oracle row".into());
         };
         let ambient = temperature + 273.15;
-        let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            Temp::uniform(Temperature::new(ambient)?.kelvin()),
+        )?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
-        x[thermal] = ambient + rise;
+        x[thermal] = *rise;
         let x = solve_local(&p, x, true)?;
         let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
@@ -522,11 +540,12 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
         close(point.current[thermal], *heat, 1e-5, 3e-12);
         close(x[p.layout().node(Node::Ci)], *ci, 2e-7, 1e-10);
         let ac = ac_currents(&p, &x, 1e9, thermal)?;
-        for (actual, expected) in ac[0]
-            .into_iter()
-            .chain(ac[1])
-            .zip([ac_ic_real, ac_ic_imag, ac_ib_real, ac_ib_imag])
-        {
+        for (actual, expected) in ac[0].into_iter().chain(ac[1]).zip([
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
+        ]) {
             close(actual, *expected, 2e-4, 1e-10);
         }
         // ngspice 47 stamps the heat-generation derivatives with reversed
@@ -565,62 +584,33 @@ impl model_kernel_api::noise::Sink for Spectra {
 
 #[test]
 fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
-    use model_kernel_api::{
-        Binding, EquationKind,
-        batch::{BatchOutput, PreparedTile},
-    };
+    use model_kernel_api::batch::{BatchOutput, PreparedTile};
     use model_kernel_bipolar::vbic::shared;
     for heat in [false, true] {
         let model = model("pnp", 11, true, heat)?;
         let ambient = Temperature::new(300.15)?;
         let reference = binding::instance(&[])?;
         let artifact = shared::artifact(&model, ambient, reference)?;
-        let template = Prepared::new(&model, reference, ambient)?;
+        let template = Prepared::new(&model, reference, Temp::uniform(ambient.kelvin()))?;
         let layout = template.layout();
         let width = layout.count();
-        let descriptor = artifact.descriptor();
-        assert_eq!(descriptor.equations.len(), width);
-        assert_eq!(descriptor.parameters.len(), 3);
-        for (index, equation) in descriptor.equations.iter().enumerate() {
-            let thermal = Some(index) == layout.thermal_row();
-            assert_eq!(
-                equation.binding,
-                if index < 4 || thermal {
-                    Binding::Terminal
-                } else {
-                    Binding::Hidden
-                }
-            );
-            assert_eq!(
-                equation.kind,
-                if thermal {
-                    EquationKind::Thermal
-                } else if layout
-                    .phase_rows()
-                    .is_some_and(|rows| rows.contains(&index))
-                {
-                    EquationKind::Internal
-                } else {
-                    EquationKind::Electrical
-                }
-            );
-        }
-        let candidates: [(&[f64], f64); 3] = [
-            (&[1., 1., 0.], 300.15),
-            (&[2., 3., 5.], 330.15),
-            (&[0.4, 0.5, -3.], 273.15),
+        check_shared_descriptor(artifact.descriptor(), layout);
+        let candidates: [(&[f64], model_kernel_api::TemperatureContext); 3] = [
+            (&[1., 1., 0.], Temp::uniform(300.15)),
+            (&[2., 3., 5.], Temp::uniform(330.15)),
+            (&[0.4, 0.5, -3.], Temp::uniform(273.15)),
         ];
         let tile = PreparedTile::new(&artifact, &candidates)?;
         let mut points = BatchOutput::new(artifact.descriptor(), candidates.len())?;
         let mut coordinates = Vec::new();
-        for (values, temp) in candidates {
+        for (values, _) in candidates {
             let mut local = initial(layout, -1., [1.2, 0.75, 0., -0.1]);
             if let Some([first, second]) = layout.phase_rows() {
                 local[first] = 0.001 * values[0];
                 local[second] = 0.002 * values[1];
             }
             if let Some(row) = layout.thermal_row() {
-                local[row] = temp + values[2] + 10.;
+                local[row] = values[2] + 10.;
             }
             coordinates.extend(local);
         }
@@ -631,7 +621,7 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
             let direct = Prepared::new(
                 &model,
                 binding::Instance::new(values[0], values[1], None, values[2])?,
-                Temperature::new(temp)?,
+                temp,
             )?;
             let mut expected = direct.layout().point_buffer()?;
             let mut actual = PointBuffer::new(artifact.descriptor())?;
@@ -695,15 +685,19 @@ fn ihp_sg13g2_excess_phase_matches_native_ac() -> TestResult {
             ie,
             is,
             ci,
-            ic_real,
-            ic_imag,
-            ib_real,
-            ib_imag,
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
         ] = values.as_slice()
         else {
             return Err("invalid IHP phase oracle row".into());
         };
-        let p = Prepared::new(&model, instance, Temperature::new(temperature + 273.15)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            Temp::uniform(Temperature::new(temperature + 273.15)?.kelvin()),
+        )?;
         assert!(p.layout().phase_rows().is_some());
         let x = solve(
             &p,
@@ -718,11 +712,12 @@ fn ihp_sg13g2_excess_phase_matches_native_ac() -> TestResult {
         close(x[p.layout().node(Node::Ci)], *ci, 2e-7, 1e-10);
         let ac = ac_currents(&p, &x, *frequency, 1)?;
         eprintln!("IHP excess phase: {line}");
-        for (actual, expected) in ac[0]
-            .into_iter()
-            .chain(ac[1])
-            .zip([ic_real, ic_imag, ib_real, ib_imag])
-        {
+        for (actual, expected) in ac[0].into_iter().chain(ac[1]).zip([
+            collector_real,
+            collector_imag,
+            base_real,
+            base_imag,
+        ]) {
             close(actual, *expected, 2e-4, 1e-10);
         }
     }
@@ -763,10 +758,14 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
             return Err("invalid IHP equilibrium oracle row".into());
         };
         let ambient = temperature + 273.15;
-        let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            Temp::uniform(Temperature::new(ambient)?.kelvin()),
+        )?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
-        x[thermal] = ambient;
+        x[thermal] = 0.;
         let x = solve(&p, x)?;
         let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
@@ -776,8 +775,83 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
             close(*actual, *expected, 1e-5, 3e-13);
         }
         close(x[p.layout().node(Node::Ci)], *ci, 2e-7, 1e-10);
-        close(x[thermal] - ambient, *rise, 1e-5, 1e-8);
+        close(x[thermal], *rise, 1e-5, 1e-8);
         close(point.current[thermal], 0., 0., 2e-14);
+    }
+    Ok(())
+}
+
+fn check_shared_descriptor(descriptor: &model_kernel_api::Descriptor, layout: Layout) {
+    use model_kernel_api::{Binding, EquationKind};
+    let width = layout.count();
+    assert_eq!(descriptor.equations.len(), width);
+    assert_eq!(descriptor.parameters.len(), 3);
+    for (index, equation) in descriptor.equations.iter().enumerate() {
+        let thermal = Some(index) == layout.thermal_row();
+        assert_eq!(
+            equation.binding,
+            if index < 4 || thermal {
+                Binding::Terminal
+            } else {
+                Binding::Hidden
+            }
+        );
+        assert_eq!(
+            equation.kind,
+            if thermal {
+                EquationKind::Thermal
+            } else if layout
+                .phase_rows()
+                .is_some_and(|rows| rows.contains(&index))
+            {
+                EquationKind::Internal
+            } else {
+                EquationKind::Electrical
+            }
+        );
+    }
+}
+
+#[test]
+fn sub_ulp_ambient_and_model_offsets_preserve_heat_balance() -> TestResult {
+    // Binary-exact offsets isolate the coordinate precision from rounding of the test data.
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    use model_kernel_bipolar::vbic::shared;
+    let model = binding::model(
+        "npn",
+        9.,
+        &[
+            scalar("rth", 200.),
+            scalar("cth", 2e-10),
+            scalar("dtemp", STEP),
+        ],
+    )?;
+    let ambient = Temperature::new(300.15)?;
+    let reference = binding::instance(&[])?;
+    let artifact = shared::artifact(&model, ambient, reference)?;
+    let temperature = Temp {
+        reference_kelvin: ambient.kelvin(),
+        ambient_rise: -3. * STEP,
+    };
+    let prepared = artifact.prepare(&[1., 1., STEP], temperature)?;
+    let row = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .position(|row| row.kind == model_kernel_api::EquationKind::Thermal)
+        .ok_or("thermal row")?;
+    let mut x = vec![0.; artifact.descriptor().equations.len()];
+    let mut out = PointBuffer::new(artifact.descriptor())?;
+    for rise in [-STEP, 0., STEP] {
+        x[row] = rise;
+        assert_eq!(
+            (ambient.kelvin() + rise).to_bits(),
+            ambient.kelvin().to_bits()
+        );
+        artifact.evaluate(&prepared, &x, &mut out.point())?;
+        let relative = rise + STEP;
+        close(out.point().current[row], relative / 200., 1e-14, 0.);
+        close(out.point().charge[row], relative * 2e-10, 1e-14, 0.);
     }
     Ok(())
 }

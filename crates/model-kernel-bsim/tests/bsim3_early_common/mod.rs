@@ -149,7 +149,10 @@ pub fn check_hidden_trajectory<M: EarlyModel>(
     state_scale: f64,
 ) -> TestResult {
     for (diffusion, fixture) in fixtures {
-        for ramp in reference_rows(fixture)?.chunks_exact(7) {
+        let rows = reference_rows(fixture)?;
+        let (ramps, remainder) = rows.as_chunks::<7>();
+        assert_eq!(remainder.len(), 0);
+        for ramp in ramps {
             let first = &ramp[0];
             if first[2] == 0. {
                 continue;
@@ -166,8 +169,10 @@ pub fn check_hidden_trajectory<M: EarlyModel>(
             let mut previous_q = initial.q[4];
             let mut previous_f = initial.f[4];
             for row in ramp {
-                while time < row[5] {
-                    let next = (time + 0.25e-12_f64).min(row[5]);
+                for next in std::iter::successors(
+                    (time < row[5]).then(|| (time + 0.25e-12_f64).min(row[5])),
+                    |&t| (t < row[5]).then(|| (t + 0.25e-12_f64).min(row[5])),
+                ) {
                     for (i, v) in voltage[..4].iter_mut().enumerate() {
                         *v = row[10 + i].mul_add(next - row[5], row[6 + i]);
                     }
@@ -176,8 +181,8 @@ pub fn check_hidden_trajectory<M: EarlyModel>(
                     let half_step = (next - time) * 0.5;
                     let g = point.df[24];
                     let c = point.dq[24];
-                    state =
-                        (previous_q - point.q[4] - half_step * previous_f) / (c + half_step * g);
+                    state = half_step.mul_add(-previous_f, previous_q - point.q[4])
+                        / half_step.mul_add(g, c);
                     previous_q = c.mul_add(state, point.q[4]);
                     previous_f = g * state;
                     time = next;

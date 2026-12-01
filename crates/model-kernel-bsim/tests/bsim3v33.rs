@@ -2,6 +2,7 @@ use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
     bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
 };
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Artifact, Capability, Error, PointBuffer, Prepared,
     noise::{Sink, Source},
@@ -177,7 +178,11 @@ fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
     let expected = sample(&artifact, &a, &bias)?;
     assert_eq!(
         expected,
-        sample(&artifact, &artifact.prepare(&initial, 300.15)?, &bias)?
+        sample(
+            &artifact,
+            &artifact.prepare(&initial, Temp::uniform(300.15))?,
+            &bias
+        )?
     );
     let (foreign, _) = model_kernel_bsim::bsim3v33::artifact(
         &mut context,
@@ -193,14 +198,14 @@ fn candidate_shape_and_temperature_preserve_earlier_points() -> TestResult {
     let mut candidate = initial.clone();
     edit(&artifact, &mut candidate, "w", 7e-6)?;
     edit(&artifact, &mut candidate, "nrd", 5.)?;
-    let b = artifact.prepare(&candidate, 360.)?;
+    let b = artifact.prepare(&candidate, Temp::uniform(360.))?;
     assert_ne!(sample(&artifact, &b, &bias)?, expected);
     assert_eq!(sample(&artifact, &a, &bias)?, expected);
-    let repeated = artifact.prepare(&initial, 300.15)?;
+    let repeated = artifact.prepare(&initial, Temp::uniform(300.15))?;
     assert_eq!(sample(&artifact, &repeated, &bias)?, expected);
     edit(&artifact, &mut candidate, "nrd", 0.)?;
     assert!(matches!(
-        artifact.prepare(&candidate, 300.15),
+        artifact.prepare(&candidate, Temp::uniform(300.15)),
         Err(Error::Unsupported(_))
     ));
     assert_eq!(sample(&artifact, &a, &bias)?, expected);
@@ -312,7 +317,7 @@ fn all_series_layouts_both_polarities_and_modes() -> TestResult {
                     [5; 16],
                     ChargeRequirement::QuasiStatic,
                 )?;
-                let candidate = artifact.prepare(&values(&artifact), 340.)?;
+                let candidate = artifact.prepare(&values(&artifact), Temp::uniform(340.))?;
                 for drain in [0.8f64, -0.8] {
                     let mut bias = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
                     if squares[0] > 0. {
@@ -465,7 +470,7 @@ fn exact_taylor_abi_covers_all_storage_selectors_layouts_and_candidate_temperatu
                     edit(&artifact, &mut slots, "m", 3.)?;
                     edit(&artifact, &mut slots, "gmin", 2e-12)?;
                     for temperature in [300.15, 350.] {
-                        let prepared = artifact.prepare(&slots, temperature)?;
+                        let prepared = artifact.prepare(&slots, Temp::uniform(temperature))?;
                         for drain in [0.8_f64, -0.8] {
                             let mut voltage = vec![drain, 1.6, 0., drain.min(0.) - 0.3];
                             if squares[0] > 0. {
@@ -693,7 +698,7 @@ fn dynamic_taylor_covers_nqs_and_ac_only_layouts_and_state_histories() -> TestRe
                         edit(&artifact, &mut slots, "m", 3.)?;
                         edit(&artifact, &mut slots, "l", 0.8e-6)?;
                         for temperature in [273.15, 350.] {
-                            let candidate = artifact.prepare(&slots, temperature)?;
+                            let candidate = artifact.prepare(&slots, Temp::uniform(temperature))?;
                             for drain in [-0.8_f64, 0.8] {
                                 for (gate, deficit) in [(-0.2, 0.), (1.8, -1.8e-6), (0.4, 2.3e-6)] {
                                     let mut voltage = vec![drain, gate, 0., drain.min(0.) - 0.35];
@@ -762,7 +767,7 @@ fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
                     [58; 16],
                     ChargeRequirement::Dynamic,
                 )?;
-                let prepared = artifact.prepare(&values(&artifact), 330.)?;
+                let prepared = artifact.prepare(&values(&artifact), Temp::uniform(330.))?;
                 let width = artifact.descriptor().equations.len();
                 let state = artifact
                     .metadata(&prepared)?
@@ -893,7 +898,7 @@ fn taylor_abi_selects_the_right_hand_channel_orientation_at_zero_drain_bias() ->
                 [57; 16],
                 ChargeRequirement::QuasiStatic,
             )?;
-            let prepared = artifact.prepare(&values(&artifact), 325.)?;
+            let prepared = artifact.prepare(&values(&artifact), Temp::uniform(325.))?;
             let point = [0., sign * 1.6, 0., -sign * 0.3];
             for direction in [-1., 1.] {
                 let mut coefficients = [0.; 4 * (ORDER + 1)];
@@ -985,8 +990,8 @@ fn noise_scaling_and_injection_nodes_for_all_six_native_modes() -> TestResult {
         let initial = values(&artifact);
         let mut doubled = initial.clone();
         edit(&artifact, &mut doubled, "m", 2.)?;
-        let a = artifact.prepare(&initial, 320.)?;
-        let b = artifact.prepare(&doubled, 320.)?;
+        let a = artifact.prepare(&initial, Temp::uniform(320.))?;
+        let b = artifact.prepare(&doubled, Temp::uniform(320.))?;
         let coordinates = [0.8, 1.8, 0., -0.3, 0.79, 0.01];
         let mut low = Sources::default();
         let mut high = Sources::default();
@@ -1288,7 +1293,8 @@ fn native_dc_ac_series_terminal_witnesses() -> TestResult {
                 [7; 16],
                 ChargeRequirement::QuasiStatic,
             )?;
-            let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
+            let prepared =
+                artifact.prepare(&values(&artifact), Temp::uniform(native.temperature))?;
             let (coordinates, ac) = native.coordinates();
             let point = sample(&artifact, &prepared, &coordinates)?;
             check_native_ac(&native, &capacitance, &point, &ac);
@@ -1400,7 +1406,7 @@ fn check_noise(case: ChargeCase, fields: &[f64]) -> TestResult {
         .find(|m| f64::from(*m).to_bits() == mode.to_bits())
         .ok_or("invalid NOIMOD")?;
     let artifact = case.compile(polarity, mode, [0.; 2])?;
-    let prepared = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+    let prepared = artifact.prepare(&values(&artifact), Temp::uniform(temperature + 273.15))?;
     let coordinates = [drain, gate, source, bulk];
     let mut sources = Sources::default();
     artifact.evaluate_noise(&prepared, &coordinates, frequency, &mut sources)?;
@@ -1460,7 +1466,7 @@ fn check_transient(case: ChargeCase, fields: &[f64]) -> TestResult {
         MosPolarity::Pmos
     };
     let artifact = case.compile(polarity, 1, [0.; 2])?;
-    let candidate = artifact.prepare(&values(&artifact), temperature + 273.15)?;
+    let candidate = artifact.prepare(&values(&artifact), Temp::uniform(temperature + 273.15))?;
     let coordinates = [drain, gate, source, bulk];
     let rate = [drain_rate, gate_rate, source_rate, bulk_rate];
     let point = sample(&artifact, &candidate, &coordinates)?;
@@ -1513,7 +1519,7 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
                 [22; 16],
                 ChargeRequirement::QuasiStatic,
             )?;
-            let candidate = model.prepare(&values(&model), 300.15)?;
+            let candidate = model.prepare(&values(&model), Temp::uniform(300.15))?;
             let meta = model.metadata(&candidate)?;
             assert_eq!(meta.polarity, physical.setup().polarity);
             assert_eq!(
@@ -1594,7 +1600,7 @@ fn check_static_bias(
             );
         }
     }
-    let hot = static_model.prepare(initial, 360.)?;
+    let hot = static_model.prepare(initial, Temp::uniform(360.))?;
     let changed = static_model.evaluate_observed(&hot, &x, &mut reference.point())?;
     assert_ne!(changed.dc, point.dc);
     assert_eq!(
@@ -1619,7 +1625,7 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
             [23; 16],
             ChargeRequirement::QuasiStatic,
         )?;
-        let qs_candidate = qs.prepare(&values(&qs), 330.)?;
+        let qs_candidate = qs.prepare(&values(&qs), Temp::uniform(330.))?;
         for (cap_mod, nqs, acnqs) in [
             (-1, 0, 0),
             (4, 0, 0),
@@ -1668,7 +1674,7 @@ fn static_only_modes_preserve_dc_without_claiming_storage_or_noise() -> TestResu
                 TaylorCapability::Unavailable
             );
             let initial = values(&static_model);
-            let prepared = static_model.prepare(&initial, 330.)?;
+            let prepared = static_model.prepare(&initial, Temp::uniform(330.))?;
             let metadata = static_model.metadata(&prepared)?;
             assert!(!metadata.charge_mode.available());
             assert!(metadata.charge_mode.require().is_err());
@@ -1742,7 +1748,8 @@ fn earlier_charge_models_differentiate_all_partition_and_overlap_branches() -> T
                 )?;
                 assert_eq!(artifact.descriptor().charge, Capability::Computed);
                 for temperature in [273.15, 358.15] {
-                    let candidate = artifact.prepare(&values(&artifact), temperature)?;
+                    let candidate =
+                        artifact.prepare(&values(&artifact), Temp::uniform(temperature))?;
                     for drain in [-0.8f64, -0.05, 0.05, 0.8] {
                         for gate in [-1.6, -0.35, 0.4, 1.3, 1.8] {
                             for body in [-3., -0.3, 0.16] {
@@ -1783,7 +1790,7 @@ fn negative_partition_disables_storage_and_noise() -> TestResult {
     assert_eq!(artifact.descriptor().charge, Capability::Unavailable);
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().taylor, TaylorCapability::Unavailable);
-    let prepared = artifact.prepare(&values(&artifact), 300.15)?;
+    let prepared = artifact.prepare(&values(&artifact), Temp::uniform(300.15))?;
     let mut buffer = TaylorBuffer::new(4, 0)?;
     assert!(matches!(
         artifact.evaluate_taylor(
@@ -1854,7 +1861,7 @@ impl EarlierChargeRow {
     fn verify(&self) -> TestResult {
         let native = &self.native[0];
         let artifact = self.case.compile(native.polarity, 1, native.squares)?;
-        let prepared = artifact.prepare(&values(&artifact), native.temperature)?;
+        let prepared = artifact.prepare(&values(&artifact), Temp::uniform(native.temperature))?;
         let (coordinates, _) = native.coordinates();
         let point = sample(&artifact, &prepared, &coordinates)?;
         let label = format!(
@@ -2781,7 +2788,7 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
                 }
                 let original_values = values(&compiled);
                 let original_sample = sample(&compiled, &candidate, &voltage)?;
-                let repeated = compiled.prepare(&original_values, 350.15)?;
+                let repeated = compiled.prepare(&original_values, Temp::uniform(350.15))?;
                 assert_eq!(original_sample, sample(&compiled, &repeated, &voltage)?);
                 let physical = before.clone().prepare_v32_instance(&accepted)?;
                 compare_nqs_abi_ac(&compiled, &candidate, &voltage, &physical, 1e10)?;
@@ -2789,7 +2796,7 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
 
                 let mut edited = original_values.clone();
                 edit(&compiled, &mut edited, "l", 1.5e-6)?;
-                let modified = compiled.prepare(&edited, 375.15)?;
+                let modified = compiled.prepare(&edited, Temp::uniform(375.15))?;
                 let edited_state = accepted.with_candidate_source(source(1.5e-6, 2.)?)?;
                 close(
                     "candidate geometry",
@@ -2803,11 +2810,11 @@ fn v32_artifacts_preserve_accepted_geometry_and_temperature() -> TestResult {
                     .prepare_v32_instance(&edited_state)?;
                 compare_nqs_abi_ac(&compiled, &modified, &voltage, &edited_physical, 1e10)?;
                 assert_ne!(original_sample, sample(&compiled, &modified, &voltage)?);
-                let repeated = compiled.prepare(&original_values, 350.15)?;
+                let repeated = compiled.prepare(&original_values, Temp::uniform(350.15))?;
                 assert_eq!(original_sample, sample(&compiled, &repeated, &voltage)?);
                 edit(&compiled, &mut edited, "nrd", 0.)?;
                 assert!(matches!(
-                    compiled.prepare(&edited, 350.15),
+                    compiled.prepare(&edited, Temp::uniform(350.15)),
                     Err(Error::Unsupported(_))
                 ));
             }

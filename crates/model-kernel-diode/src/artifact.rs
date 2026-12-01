@@ -205,7 +205,12 @@ fn noise_branch(
 impl Kernel for DiodeKernel {
     type Prepared = PreparedInstance;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        context: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
+        let ambient_kelvin = context.ambient_kelvin();
         let (base, absolute_temperature) = match (self.absolute_temperature, values) {
             (false, [area, multiplier, gmin, relative]) => {
                 ([*area, *multiplier, *gmin, *relative], None)

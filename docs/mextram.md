@@ -5,7 +5,7 @@ The shared `model-kernel-mextram` artifact implements the June 30, 2017
 nodal static currents, stored charge and their analytic Jacobians, thermal and
 electrical noise generators (including complex correlated transfer), and trial
 limiting. Circuit integration and accepted state remain engine-owned.
-The thermal coordinate is absolute kelvin. The substrate and thermal topology
+The thermal coordinate is temperature rise in kelvin above the shared circuit reference. The substrate and thermal topology
 are explicit; zero buried-layer resistances collapse exactly.
 
 ## Source binding

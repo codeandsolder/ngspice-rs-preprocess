@@ -113,8 +113,8 @@ intrinsic back-gate charge is zero; the back-gate overlap is separate.
 native F/Q kernels, with independent electrical current and thermal-power
 contributions for physical residual scaling, conserved charge and Jacobians,
 series-resistance prime nodes and the source's zero-to-five-stage thermal
-ladder. Thermal coordinates are absolute kelvin in the artifact; the original
-source thermal potential is relative to circuit ambient. The disabled ladder
+ladder. Thermal coordinates are rises in kelvin above the shared circuit
+reference, matching the native thermal potential. The disabled ladder
 uses a hidden heat-flow constraint, not a conductance approximation. Noise
 includes independent drain/source resistance, channel and all three source
 flicker selectors. Scalar and homogeneous batch evaluation share the physical

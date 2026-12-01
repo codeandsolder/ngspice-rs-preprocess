@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{PointBuffer, Result};
 use model_kernel_mextram::{
     Device, DeviceKernel, MAX_ROWS, Model, Node, Occurrence, Polarity, ThermalMode, artifact,
@@ -118,7 +119,10 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
         .collect::<Vec<_>>();
     for case in CASES {
         let artifact = case.artifact()?;
-        let instance = artifact.prepare(&[case.multiplicity, 1e-13], case.ambient + 273.15)?;
+        let instance = artifact.prepare(
+            &[case.multiplicity, 1e-13],
+            Temp::uniform(case.ambient + 273.15),
+        )?;
         let layout =
             model_kernel_mextram::Layout::new(&case.model(), case.substrate, case.thermal)?;
         let width = layout.count();
@@ -137,7 +141,12 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                 node.name()
             };
             assert_eq!(reference[row][2], name);
-            coordinates[row] = reference[row][3].parse()?;
+            coordinates[row] = reference[row][3].parse::<f64>()?
+                - if node == Node::Thermal {
+                    case.ambient + 273.15
+                } else {
+                    0.
+                };
         }
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut point = buffer.point();
@@ -210,7 +219,8 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     let mut model = Model::default();
                     model.resistances.rcblx = outer;
                     model.resistances.rcbli = inner;
-                    let device = Device::new(&model, 300., 1., substrate, thermal, 1e-13)?;
+                    let device =
+                        Device::new(&model, Temp::uniform(300.), 1., substrate, thermal, 1e-13)?;
                     let layout = device.layout();
                     assert_eq!(
                         layout.count(),
@@ -226,15 +236,64 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     assert_eq!(layout.node(Node::C3) == layout.node(Node::C4), outer == 0.);
                     assert_eq!(layout.node(Node::C4) == layout.node(Node::C1), inner == 0.);
                     assert_eq!(layout.node(Node::S).is_some(), substrate);
-                    let mut coordinates = [0.; MAX_ROWS];
-                    if let Some(row) = layout.node(Node::Thermal) {
-                        coordinates[row] = 300.;
-                    }
+                    let coordinates = [0.; MAX_ROWS];
                     let point = device.evaluate(&coordinates[..layout.count()])?;
                     assert!(point.current().iter().all(|value| value.abs() < 1e-12));
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn sub_ulp_ambient_and_model_offsets_preserve_heat_balance() -> Result<()> {
+    // Binary-exact offsets isolate the coordinate precision from rounding of the test data.
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    let mut model = Model::default();
+    model.thermal.rth = 200.;
+    model.thermal.cth = 2e-9;
+    model.thermal.ath = 0.;
+    model.temperature.dta = STEP;
+    let occurrence = Occurrence {
+        thermal: ThermalMode::External,
+        ..Occurrence::default()
+    };
+    let artifact = artifact(&model, occurrence, [29; 16])?;
+    let temperature = Temp {
+        reference_kelvin: 300.15,
+        ambient_rise: -2. * STEP,
+    };
+    let prepared = artifact.prepare(&[1., occurrence.gmin], temperature)?;
+    let row = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .position(|row| row.kind == model_kernel_api::EquationKind::Thermal)
+        .ok_or(model_kernel_api::Error::Shape("thermal row"))?;
+    let mut x = vec![0.; artifact.descriptor().equations.len()];
+    let mut out = PointBuffer::new(artifact.descriptor())?;
+    for rise in [-STEP, 0., STEP] {
+        x[row] = rise;
+        assert_eq!(
+            (temperature.reference_kelvin + rise).to_bits(),
+            temperature.reference_kelvin.to_bits()
+        );
+        artifact.evaluate(&prepared, &x, &mut out.point())?;
+        let relative = rise + STEP;
+        let expected = relative / 200.;
+        let expected_charge = relative * 2e-9;
+        let point = out.point();
+        assert!(
+            (point.current[row] - expected).abs() <= 1e-14 * expected.abs(),
+            "rise {rise:e}, current {:e}, expected {expected:e}",
+            point.current[row]
+        );
+        assert!(
+            (point.charge[row] - expected_charge).abs() <= 1e-14 * expected_charge.abs(),
+            "rise {rise:e}, charge {:e}, expected {expected_charge:e}",
+            point.charge[row]
+        );
     }
     Ok(())
 }

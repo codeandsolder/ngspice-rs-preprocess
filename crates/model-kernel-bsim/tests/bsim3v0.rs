@@ -2,6 +2,7 @@ use model_compact_intrinsic::{
     MosPolarity,
     ParameterValue::{Integer, Real, RealVector, Text},
 };
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{Capability, EquationKind, ac::AcPoint};
 use model_kernel_bsim::bsim3v0::{artifact, source_model};
 mod bsim3_early_common;
@@ -42,9 +43,7 @@ fn native_revision_dispatch_and_ordered_source_binding() -> TestResult {
         );
     }
     for version in [None, Some("3.1"), Some("3.2"), Some("3.3"), Some("default")] {
-        let assignments = version
-            .map(|v| vec![("version", Text(v.into()))])
-            .unwrap_or_default();
+        let assignments = version.map_or_else(Vec::new, |v| vec![("version", Text(v.into()))]);
         assert!(source_model(8, MosPolarity::Nmos, 300.15, &assignments).is_err());
     }
     assert!(
@@ -135,11 +134,11 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
                     .ok_or("parameter slot")
             };
             values[slot("l")?] *= 1.2;
-            let candidate = artifact.prepare(&values, 330.15)?;
+            let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
             assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
             assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);
             values[slot("nrd")?] = if squares[0] > 0. { 0. } else { 2. };
-            assert!(artifact.prepare(&values, 330.15).is_err());
+            assert!(artifact.prepare(&values, Temp::uniform(330.15)).is_err());
         }
     }
     Ok(())
@@ -227,7 +226,9 @@ fn native_ac_terminal_admittance() -> TestResult {
             },
         )?;
         let col = (0..4)
-            .find(|&col| f64::from(u32::try_from(col).unwrap_or_default()) == row[9])
+            .find(|&col| {
+                f64::from(u32::try_from(col).unwrap_or_default()).to_bits() == row[9].to_bits()
+            })
             .ok_or("column")?;
         for out in 0..4 {
             let at = out * n + col;
@@ -236,10 +237,10 @@ fn native_ac_terminal_admittance() -> TestResult {
                 let (ar, ai) = (r[out * n + h], i[out * n + h]);
                 let (br, bi) = (r[h * n + col], i[h * n + col]);
                 let (cr, ci) = (r[h * n + h], i[h * n + h]);
-                let norm = cr * cr + ci * ci;
-                let (pr, pi) = (ar * br - ai * bi, ar * bi + ai * br);
-                real -= (pr * cr + pi * ci) / norm;
-                imag -= (pi * cr - pr * ci) / norm;
+                let norm = ci.mul_add(ci, cr * cr);
+                let (pr, pi) = (ai.mul_add(-bi, ar * br), ai.mul_add(br, ar * bi));
+                real -= pi.mul_add(ci, pr * cr) / norm;
+                imag -= pr.mul_add(-ci, pi * cr) / norm;
             }
             close(real, -row[11 + 2 * out], 2e-9, 1e-14);
             close(imag, -row[12 + 2 * out], 2e-9, 1e-14);

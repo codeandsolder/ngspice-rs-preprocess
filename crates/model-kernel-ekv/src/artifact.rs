@@ -132,7 +132,12 @@ fn bias(values: &[f64]) -> Result<[f64; 4]> {
 impl Kernel for IntrinsicKernel {
     type Prepared = Instance;
 
-    fn prepare(&self, values: &[f64], temperature: f64) -> Result<Instance> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        context: model_kernel_api::TemperatureContext,
+    ) -> Result<Instance> {
+        let temperature = context.ambient_kelvin();
         let [length, width, parallel, series] = values else {
             return Err(Error::Shape("EKV intrinsic geometry parameters"));
         };

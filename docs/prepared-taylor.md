@@ -11,7 +11,7 @@ The circuit engine supplies a right-hand local state germ around an exact
 physical point. With dimensionless local time `u = (t-t0)/scale`, coefficient
 `k` is the kth physical time derivative multiplied by `scale^k/k!`.
 Coefficients use the descriptor's coordinate order and physical units,
-including absolute kelvin for thermal rows. Parameters and ambient temperature
+including temperature rise above the shared reference for thermal rows. Parameters and ambient temperature
 are immutable over evaluation. Hidden physical coordinates are supplied in the
 same order as public terminals. No limiting or timestep integration occurs.
 

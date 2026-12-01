@@ -1,4 +1,5 @@
 //! Independent `LTspice` reference measurements and analytic range witnesses.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_diode::fowler_nordheim::{Instance, Model, PreparedInstance};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -323,7 +324,7 @@ fn current_driven_trials_recover_independent_operating_points() -> Result<()> {
                 instance.multiplier,
                 instance.series,
             ],
-            300.15,
+            Temp::uniform(300.15),
         )?;
         let target: f64 = current.parse()?;
         let mut previous = [0.; 2];
@@ -394,7 +395,7 @@ fn trial_policy_preserves_exact_zero_and_voltage_driven_loads() -> Result<()> {
     use model_kernel_diode::artifact::fowler_nordheim::artifact;
     let kernel = artifact(Model::default(), [42; 16])?;
     for multiplier in [-3., 1.] {
-        let prepared = kernel.prepare(&[0., 0., multiplier, 1.], 300.15)?;
+        let prepared = kernel.prepare(&[0., 0., multiplier, 1.], Temp::uniform(300.15))?;
         let mut previous = [0.; 2];
         assert_eq!(
             kernel.linearize_trial(
