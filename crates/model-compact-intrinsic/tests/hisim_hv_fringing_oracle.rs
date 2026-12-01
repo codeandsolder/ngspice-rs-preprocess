@@ -1,12 +1,7 @@
 //! Verbatim source-C oracle for both HiSIM-HV physical fringing capacitors.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvFringing,
@@ -15,7 +10,7 @@ use model_compact_intrinsic::{
 };
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn original_expressions(
     root: &PinnedNativeSource,
@@ -111,79 +106,6 @@ fn prepare(
     Ok((prepare_hisim_hv_fringing(&model, &instance)?, instance))
 }
 
-fn run_original_c(
-    program: &str,
-    cases: &[[f64; 7]],
-) -> Result<Vec<[f64; 6]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("original-hisim-fringe.c");
-    let binary = dir.path().join("original-hisim-fringe");
-    fs::write(&source, program)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-O2", "-std=c11"])
-        .arg(&source)
-        .args(["-lm", "-o"])
-        .arg(&binary)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "upstream C fringing test compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&binary)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or("missing original C stdin")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "upstream C fringing evaluator failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    let values = String::from_utf8(output.stdout)?
-        .lines()
-        .map(|line| {
-            let value = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            value.try_into().map_err(|v: Vec<f64>| {
-                format!(
-                    "fringing original C emitted {} fields (expected six)",
-                    v.len()
-                )
-                .into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 6]>, Box<dyn std::error::Error>>>()?;
-    if values.len() != cases.len() {
-        return Err(format!(
-            "original C emitted {} rows for {} cases",
-            values.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(values)
-}
-
 fn compare_original_values(variant: ModelVariant, native: &[[f64; 6]], rust: &[[f64; 6]]) {
     for (row, (actual, expected)) in native.iter().zip(rust).enumerate() {
         for (column, (c, r)) in actual.iter().zip(expected).enumerate() {
@@ -234,7 +156,7 @@ fn hv1_and_hv2_original_fringing_charge_and_stamping_match_rust()
                 }
             }
         }
-        let native = run_original_c(&source, &cases)?;
+        let native = run_native(&source, &cases)?;
         compare_original_values(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original fringing C cases × six outputs match",

@@ -2,12 +2,7 @@
 //! junction-diode temperature prelude and diode `I/G/dI_dT` equations.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvJunctionBias, ModelVariant, ParameterScope, ParameterValue,
@@ -82,7 +77,7 @@ const TEMPERATURE_VARIABLES: &[&str] = &[
 ];
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn source_blocks(
     family: ModelVariant,
@@ -365,79 +360,6 @@ fn native_input(
     Ok(result)
 }
 
-fn native_run(
-    source: &str,
-    inputs: &[Vec<f64>],
-) -> Result<Vec<[f64; 6]>, Box<dyn std::error::Error>> {
-    let temporary = tempfile::tempdir()?;
-    let native_c = temporary.path().join("original-diode.c");
-    let executable = temporary.path().join("original-diode");
-    fs::write(&native_c, source)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&native_c)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "compiling original ngspice C diode expressions failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or("native original C stdin unavailable")?;
-    for data in inputs {
-        writeln!(
-            input,
-            "{}",
-            data.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(input);
-    let result = child.wait_with_output()?;
-    if !result.status.success() {
-        return Err(format!(
-            "original C diode evaluation failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        )
-        .into());
-    }
-    let output = String::from_utf8(result.stdout)?;
-    let rows = output
-        .lines()
-        .map(|line| {
-            line.split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?
-                .try_into()
-                .map_err(|v: Vec<f64>| {
-                    format!("native C returned {} scalar values, expected 6", v.len()).into()
-                })
-        })
-        .collect::<Result<Vec<[f64; 6]>, Box<dyn std::error::Error>>>()?;
-    if rows.len() != inputs.len() {
-        return Err(format!(
-            "native source diode oracle produced {} rows for {} cases",
-            rows.len(),
-            inputs.len()
-        )
-        .into());
-    }
-    Ok(rows)
-}
-
 fn physical_model_fields(variant: ModelVariant, flavor: u8) -> Vec<(&'static str, ParameterValue)> {
     let magnifier = 1.0 + f64::from(flavor);
     let mut fields = vec![
@@ -554,7 +476,7 @@ fn hv1_and_hv2_original_diode_temperature_and_iv_match_rust()
                 }
             }
         }
-        let native = native_run(&native_source, &inputs)?;
+        let native = run_native(&native_source, &inputs)?;
         check_native(family, &native, &expected);
         eprintln!(
             "{family:?}: {} verbatim ngspice C diode cases × six fields match",

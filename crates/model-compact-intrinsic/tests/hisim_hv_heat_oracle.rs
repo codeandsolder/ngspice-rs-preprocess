@@ -6,12 +6,7 @@
 //! Rust implementation, avoiding a hand-translated C formula fixture.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvDrainBias, HiSimHvDrainCurrent, HiSimHvElectricalGradient,
@@ -20,7 +15,7 @@ use model_compact_intrinsic::{
 };
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn extract_native_source(version: u8, checkout: &PinnedNativeSource) -> Result<String, String> {
     let family = if version == 1 { "hisimhv1" } else { "hisimhv2" };
@@ -187,78 +182,6 @@ fn prepare(
         )?,
     )?;
     Ok(prepare_hisim_hv_transport(&model, &instance, 311.15, rise)?)
-}
-
-fn run_native(
-    source: &str,
-    cases: &[[f64; 17]],
-) -> Result<Vec<[f64; 23]>, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let source_file = temp.path().join("thermal-source.c");
-    let executable = temp.path().join("thermal-source");
-    fs::write(&source_file, source)?;
-    let status = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&source_file)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !status.status.success() {
-        return Err(format!(
-            "native ngspice C extraction failed to compile: {}",
-            String::from_utf8_lossy(&status.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or("no native oracle input pipe")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let native = child.wait_with_output()?;
-    if !native.status.success() {
-        return Err(format!(
-            "native C source oracle failed: {}",
-            String::from_utf8_lossy(&native.stderr)
-        )
-        .into());
-    }
-    let output = String::from_utf8(native.stdout)?;
-    let mut results = Vec::with_capacity(cases.len());
-    for line in output.lines() {
-        let fields = line
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<Result<Vec<_>, _>>()?;
-        let actual: [f64; 23] = fields.try_into().map_err(|fields: Vec<f64>| {
-            format!(
-                "C source oracle yielded {} fields rather than 23",
-                fields.len()
-            )
-        })?;
-        results.push(actual);
-    }
-    if results.len() != cases.len() {
-        return Err(format!(
-            "C source oracle emitted {} rows for {} inputs",
-            results.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(results)
 }
 
 /// Case coordinates are explicit, because the two voltage partitions and the

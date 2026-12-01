@@ -2,12 +2,7 @@
 //! Q, dQ/dV and dQ/dT source/drain branches, run through managed sccache.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvJunctionBias, ModelVariant, ParameterScope, ParameterValue,
@@ -27,7 +22,7 @@ const HV2_MODEL: &[&str] = &[
 ];
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn compiled_c_source(
     checkout: &PinnedNativeSource,
@@ -205,79 +200,6 @@ fn native_input(
     Ok(values)
 }
 
-fn execute_native(
-    source: &str,
-    cases: &[Vec<f64>],
-) -> Result<Vec<[f64; 6]>, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("original-junction.c");
-    let executable = temp.path().join("original-junction");
-    fs::write(&path, source)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&path)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "compilation of original C junction formulas failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut process = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = process
-        .stdin
-        .take()
-        .ok_or("original C process stdin missing")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let result = process.wait_with_output()?;
-    if !result.status.success() {
-        return Err(format!(
-            "original C junction process failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        )
-        .into());
-    }
-    let lines = String::from_utf8(result.stdout)?;
-    let native = lines
-        .lines()
-        .map(|line| {
-            line.split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?
-                .try_into()
-                .map_err(|v: Vec<f64>| {
-                    format!("C returned {} values instead of six", v.len()).into()
-                })
-        })
-        .collect::<Result<Vec<[f64; 6]>, Box<dyn std::error::Error>>>()?;
-    if native.len() != cases.len() {
-        return Err(format!(
-            "C returned {} rows for {} input cases",
-            native.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(native)
-}
-
 fn assert_native_matches(family: ModelVariant, native: &[[f64; 6]], expected: &[[f64; 6]]) {
     for (row, (c, rust)) in native.iter().zip(expected).enumerate() {
         for (column, (c_value, rust_value)) in c.iter().zip(rust).enumerate() {
@@ -369,7 +291,7 @@ fn original_hv1_hv2_junction_depletion_c_matches_rust() -> Result<(), Box<dyn st
                 }
             }
         }
-        let native = execute_native(&original, &input_cases)?;
+        let native = run_native(&original, &input_cases)?;
         assert_native_matches(family, &native, &expected);
         eprintln!(
             "{family:?}: {} native-C junction cases × 6 charge/capacitance/thermal fields agree",

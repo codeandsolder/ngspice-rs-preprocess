@@ -1,12 +1,7 @@
 //! Executable verbatim original C for the independently additive XQY1 body-Q.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, prepare_hisim_hv_instance,
@@ -14,7 +9,7 @@ use model_compact_intrinsic::{
 };
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn extract_original(
     root: &PinnedNativeSource,
@@ -153,79 +148,6 @@ fn prepared(
     ))
 }
 
-fn run_original(
-    source: &str,
-    cases: &[[f64; 7]],
-) -> Result<Vec<[f64; 7]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let original = dir.path().join("original-lateral-field.c");
-    let executable = dir.path().join("original-lateral-field");
-    fs::write(&original, source)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&original)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "original ngspice C lateral-field compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or("original C lateral-field stdin absent")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let finished = child.wait_with_output()?;
-    if !finished.status.success() {
-        return Err(format!(
-            "original C lateral-field output failed: {}",
-            String::from_utf8_lossy(&finished.stderr)
-        )
-        .into());
-    }
-    let text = String::from_utf8(finished.stdout)?;
-    let rows = text
-        .lines()
-        .map(|line| {
-            let values = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            values.try_into().map_err(|v: Vec<f64>| {
-                format!("original C returned {} values instead of seven", v.len()).into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 7]>, Box<dyn std::error::Error>>>()?;
-    if rows.len() != cases.len() {
-        return Err(format!(
-            "original C gave {} rows for {} input cases",
-            rows.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(rows)
-}
-
 #[test]
 #[ignore = "requires pinned original ngspice 47 source and managed sccache C compiler"]
 fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
@@ -268,7 +190,7 @@ fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
                 }
             }
         }
-        let native = run_original(&native_c, &cases)?;
+        let native = run_native(&native_c, &cases)?;
         for (row, (c, rust)) in native.iter().zip(&expected).enumerate() {
             for (field, (&cv, &rv)) in c.iter().zip(rust).enumerate() {
                 let tolerance = 4e-12f64.mul_add(cv.abs().max(rv.abs()), 1e-23);

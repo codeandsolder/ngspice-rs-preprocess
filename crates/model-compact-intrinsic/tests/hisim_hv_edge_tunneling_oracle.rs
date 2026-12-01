@@ -2,12 +2,7 @@
 //! leakage, extracted directly from pinned ngspice 47 C conversion/eval paths.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvEdgeTunneling,
@@ -16,7 +11,7 @@ use model_compact_intrinsic::{
 };
 
 mod hisim_hv_native_common;
-use hisim_hv_native_common::PinnedNativeSource;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn original_program(
     source_root: &PinnedNativeSource,
@@ -175,86 +170,6 @@ fn raw_native_parameters(
     ])
 }
 
-fn run_original_c(
-    original: &str,
-    cases: &[[f64; 9]],
-) -> Result<Vec<[f64; 10]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("original-edge-tunneling.c");
-    let binary = dir.path().join("original-edge-tunneling");
-    fs::write(&source, original)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&source)
-        .args(["-lm", "-o"])
-        .arg(&binary)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "native HiSIM-HV C edge tunneling compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&binary)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().ok_or("native C stdin unavailable")?;
-    // Drain stdout concurrently while streaming the entire case matrix.
-    // Writing all inputs first can deadlock when both OS pipes fill.
-    let output = std::thread::scope(|scope| -> Result<_, Box<dyn std::error::Error>> {
-        let writer = scope.spawn(move || -> std::io::Result<()> {
-            for case in cases {
-                writeln!(
-                    input,
-                    "{}",
-                    case.iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )?;
-            }
-            Ok(())
-        });
-        let output = child.wait_with_output()?;
-        writer
-            .join()
-            .map_err(|_| "native C input writer panicked")??;
-        Ok(output)
-    })?;
-    if !output.status.success() {
-        return Err(format!(
-            "native HiSIM-HV C edge tunneling failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    let text = String::from_utf8(output.stdout)?;
-    let rows = text
-        .lines()
-        .map(|line| {
-            let vals = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            vals.try_into().map_err(|v: Vec<f64>| {
-                format!("native C returned {} scalars instead of ten", v.len()).into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 10]>, Box<dyn std::error::Error>>>()?;
-    if rows.len() != cases.len() {
-        return Err(format!(
-            "native C emitted {} rows for {} test cases",
-            rows.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(rows)
-}
-
 fn check_native_match(variant: ModelVariant, c_rows: &[[f64; 10]], rust_rows: &[[f64; 10]]) {
     for (index, (c, r)) in c_rows.iter().zip(rust_rows).enumerate() {
         for (column, (&c_value, &rust_value)) in c.iter().zip(r).enumerate() {
@@ -325,7 +240,7 @@ fn original_hv1_hv2_direct_gate_edge_tunneling_matches_rust()
                 }
             }
         }
-        let native = run_original_c(&source, &inputs)?;
+        let native = run_native(&source, &inputs)?;
         check_native_match(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original C gate edge tunneling cases × 10 fields agree",
