@@ -415,7 +415,7 @@ impl<'a> Builder<'a> {
         } else {
             name.to_ascii_lowercase()
         };
-        if frame == 0 || name == "0" || self.source.globals.contains(&name) {
+        if frame == 0 || self.source.is_global_node(&name) {
             Node::Global(name)
         } else if let Some(bound) = self.result.frames[frame].ports.get(&name) {
             bound.clone()

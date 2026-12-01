@@ -842,16 +842,70 @@ R3 report 0 1k
 set wr_singlescale
 set wr_vecnames
 op
-wrdata response.dat i(v1) i(v2) v(out) v(out2) v(report)
+wrdata response.dat i(v1) i(v2) v(out2) v(report)
 quit
 .endc
 .end
 ";
     fs::write(&path, source)?;
-    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let request = Request {
+        format: InputFormat::PspiceDeck,
+        input: SourceInput::File(path),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let error = prepare(&request, &Options::default(), &Cancellation::default())
+        .expect_err("C reference does not implement the source short-transition contract");
+    assert!(format!("{error:#}").contains("prepared solver target"));
+    let prepared = prepare(
+        &request,
+        &Options {
+            model_target: ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let threshold = prepared
+        .device_identities
+        .iter()
+        .find(|identity| identity.declared.eq_ignore_ascii_case("S1"))
+        .context("missing short-transition switch identity")?;
+    let cards = model_normalize_ngspice::model_card::parse_model_cards(&prepared.primary.bytes)?;
+    let card = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("THRESHOLD"))
+        .context("missing short-transition switch model")?;
+    assert_eq!(card.family, "preprocess_timed_switch");
+    assert!(
+        text.contains(&format!(
+            "{} %vd(a 0) %gd(supply out) THRESHOLD",
+            threshold.linked
+        )),
+        "{text}"
+    );
+    assert!(text.contains("G__ps_S1 a 0 a 0 1e-9"), "{text}");
+    // C ngspice does not implement the qualified native instantaneous
+    // descriptor. Isolate the actual emitted control shunt and continuous
+    // switch for independent numerical checking; the native solver suite
+    // exercises the abrupt conducting branch and threshold equality.
+    let c_witness = text
+        .lines()
+        .filter(|line| {
+            let first = line.split_ascii_whitespace().next().unwrap_or_default();
+            !(first.eq_ignore_ascii_case(&threshold.linked)
+                || (first.eq_ignore_ascii_case(".model")
+                    && line
+                        .split_ascii_whitespace()
+                        .nth(1)
+                        .is_some_and(|name| name.eq_ignore_ascii_case("THRESHOLD"))))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     if let Some(values) = rows(
         &directory.path().join("native"),
-        &prepared.primary.bytes,
+        c_witness.as_bytes(),
         false,
     )? {
         assert_eq!(values.len(), 1);
@@ -859,9 +913,143 @@ quit
         close(row[1] * 1e9, -1.);
         close(row[2] * 1e9, -1.);
         close(row[3], 100. / 110.);
-        close(row[4], 100. / 110.);
-        close(row[5], 1.);
+        close(row[4], 1.);
     }
+    Ok(())
+}
+
+fn threshold_field<'a>(
+    card: &'a model_normalize_ngspice::model_card::ModelCard,
+    name: &str,
+) -> Result<&'a str> {
+    card.parameters
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+        .and_then(|field| field.expression.as_deref())
+        .with_context(|| format!("missing {}.{name}", card.name))
+}
+fn check_threshold_aliases(
+    prepared: &PreparedBundle,
+    child: &model_normalize_ngspice::model_card::ModelCard,
+    text: &str,
+) -> Result<()> {
+    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
+        anyhow::bail!("missing short-transition source map");
+    };
+    for (name, expression) in [("vt", "threshold"), ("td_on", "delay")] {
+        let alias = threshold_field(child, name)?
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+            .context("expected scoped inherited alias")?;
+        assert_ne!(alias, expression);
+        let expected = format!(".param {alias}={{{expression}}}");
+        let (_, origin) = text
+            .lines()
+            .zip(lines)
+            .find(|(line, _)| line.eq_ignore_ascii_case(&expected))
+            .with_context(|| format!("missing inherited setter alias {expected}: {text}"))?;
+        assert_eq!(
+            origin.line, 3,
+            "alias must be emitted at the original model declaration"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn short_transition_switches_bind_scoped_setters_and_transport_policy() -> Result<()> {
+    use model_normalize_ngspice::model_card::parse_model_cards;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    let source = br"Lexical short-transition switches
+.param threshold=-1 delay=0
+.model BASE VSWITCH(VT={threshold} VH=.25 TD={delay} RON=10)
+.subckt CELL p n cp cn PARAMS: threshold=99 delay=2n local_r=20
+.model CHILD AKO:BASE VSWITCH(RON={local_r})
+S1 p n cp cn CHILD
+.ends CELL
+X1 supply 0 control 0 CELL PARAMS: local_r=30
+X2 supply 0 control 0 CELL PARAMS: local_r=50
+Vsense sense 0 0
+W1 supply 0 Vsense CURRENT
+.model CURRENT ISWITCH(IT=-1m IH=.25m TD=2n)
+.end
+";
+    fs::write(&path, source)?;
+    let request = Request {
+        format: InputFormat::PspiceDeck,
+        input: SourceInput::File(path),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let error = prepare(&request, &Options::default(), &Cancellation::default())
+        .expect_err("C reference does not implement the source short-transition contract");
+    assert!(format!("{error:#}").contains("prepared solver target"));
+    let prepared = prepare(
+        &request,
+        &Options {
+            model_target: ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&prepared.primary.bytes)?;
+    let cards = parse_model_cards(&prepared.primary.bytes)?;
+    let child = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("CHILD"))
+        .context("missing inherited short-transition model")?;
+    let base = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("BASE"))
+        .context("missing base short-transition model")?;
+    let current = cards
+        .iter()
+        .find(|card| card.name.eq_ignore_ascii_case("CURRENT"))
+        .context("missing current-controlled short-transition model")?;
+    for card in [child, base, current] {
+        assert_eq!(card.family, "preprocess_timed_switch");
+        assert_eq!(threshold_field(card, "instantaneous")?, "1");
+        assert_eq!(threshold_field(card, "threshold_policy")?, "1");
+        assert_eq!(threshold_field(card, "delay_policy")?, "2");
+        assert!(
+            card.parameters
+                .iter()
+                .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
+        );
+        assert_eq!(
+            threshold_field(card, "td_on")?,
+            threshold_field(card, "td_off")?
+        );
+        assert!(card.parameters.iter().all(|field| {
+            !["td", "it", "ih"]
+                .iter()
+                .any(|name| field.name.eq_ignore_ascii_case(name))
+        }));
+    }
+    assert_eq!(threshold_field(base, "vt")?, "{threshold}");
+    assert_eq!(threshold_field(base, "td_on")?, "{delay}");
+    assert_eq!(threshold_field(child, "ron")?, "{local_r}");
+    assert_eq!(threshold_field(child, "vh")?, ".25");
+    assert_eq!(threshold_field(current, "vt")?, "-1m");
+    assert_eq!(threshold_field(current, "vh")?, ".25m");
+    assert_eq!(threshold_field(current, "td_on")?, "2n");
+    check_threshold_aliases(&prepared, child, text)?;
+    for (name, ports) in [
+        ("S1", "%vd(cp cn) %gd(p n) CHILD"),
+        ("W1", "%vnam(Vsense) %gd(supply 0) CURRENT"),
+    ] {
+        let identity = prepared
+            .device_identities
+            .iter()
+            .find(|identity| identity.declared.eq_ignore_ascii_case(name))
+            .with_context(|| format!("missing source switch identity {name}"))?;
+        assert!(
+            text.contains(&format!("{} {ports}", identity.linked)),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("H__ps_W1"), "{text}");
     Ok(())
 }
 
@@ -1009,4 +1197,376 @@ fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
     assert!(text.contains("Q1 c b e base area=2"), "{text}");
     assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
     Ok(())
+}
+
+#[test]
+fn optional_ports_preserve_root_nodes_through_nested_calls() -> Result<()> {
+    // Independent PSpice 9.1 .OP witness:
+    // outtop = outnest = 3.3333 V, outexp = 4 V; Xnested.foo = 9 V.
+    // Implicit global references are also used from within the definition.
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    fs::write(
+        &path,
+        br"Optional root node binding
+Vfoo foo 0 3
+Vbar bar 0 5
+Vglob $G_DEMO 0 7
+.subckt inner y OPTIONAL: p=foo q=$g_demo r=0 PARAMS: rval=1k
+R1 y p {rval}
+R2 y q {rval}
+R3 y r {rval}
+.ends
+.subckt middle y
+Vlocal foo 0 9
+X1 y inner
+.ends
+.subckt outer y local
+Xmiddle y middle
+Rlocal local foo 1k
+Vouter foo 0 11
+.ends
+Xtop outtop inner
+Xnested outnest outlocal outer
+Xexplicit outexp bar inner
+Xfull outfull bar foo 0 inner PARAMS: rval=2k
+Rload outlocal 0 1k
+.OP
+.END
+",
+    )?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let native = String::from_utf8(prepared.primary.bytes)?;
+    assert!(
+        !native.to_ascii_uppercase().contains("OPTIONAL:"),
+        "{native}"
+    );
+    assert!(!native.to_ascii_uppercase().contains("$G_DEMO"), "{native}");
+    assert!(native.contains(".global "), "{native}");
+    // A native control script is a verification harness, not a source
+    // analysis rewrite. No helper voltage source aliases the local foo.
+    let mut deck = native
+        .lines()
+        .filter(|line| !line.trim().eq_ignore_ascii_case(".end"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    deck.push_str("\n.control\nset wr_singlescale\nset wr_vecnames\nop\nwrdata response.dat v(outtop) v(outnest) v(outexp) v(outfull) v(outlocal) v(xnested.foo) v(xnested.xmiddle.foo)\nquit\n.endc\n.end\n");
+    if let Some(observations) = rows(&directory.path().join("native"), deck.as_bytes(), false)? {
+        assert_eq!(observations.len(), 1);
+        let row = &observations[0];
+        assert_eq!(row.len(), 8, "{row:?}");
+        for (&value, expected) in
+            row[1..]
+                .iter()
+                .zip([10. / 3., 10. / 3., 4., 8. / 3., 5.5, 11., 9.])
+        {
+            close(value, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_port_count_is_checked_before_occurrence_expansion() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    for call in ["X1 cell", "X1 a b c cell"] {
+        fs::write(
+            &path,
+            format!(
+                "optional counts\n.subckt cell a OPTIONAL: b=0\nR1 a b 1k\n.ends\n{call}\n.end\n"
+            ),
+        )?;
+        let error = prepare_source(&path, InputFormat::PspiceDeck)
+            .expect_err("invalid optional terminal count");
+        assert!(
+            format!("{error:#}").contains("incorrect PSpice subcircuit port count"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_digital_event_rows_are_admitted_only_for_native_event_consumer() -> Result<()> {
+    use ngspice_rs_preprocess::{CodeModelRuntime, ModelTarget};
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("digital.cir");
+    fs::write(
+        &path,
+        b"digital emission
+V1 a 0 1
+R1 a 0 1k
+.model t UGATE(TPLHTY=1n TPHLTY=2n)
+.model io UIO()
+.subckt cell p y
+U1 BUF $G_DPWR $G_DGND p y t io
+.ends
+X1 $D_HI q cell
+U2 INV $G_DPWR $G_DGND q z t io
+.tran 1n 10n
+.end
+",
+    )?;
+    let request = Request {
+        format: InputFormat::PspiceDeck,
+        input: SourceInput::File(path),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    assert!(prepare(&request, &Options::default(), &Cancellation::default()).is_err());
+    let bundle = prepare(
+        &request,
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(bundle.required_code_models(), [CodeModelRuntime::Logic]);
+    assert_eq!(text.matches("preprocess_logic_constant(").count(), 1);
+    assert_eq!(text.matches("preprocess_logic_event(").count(), 2);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with('a') && line.contains(" %d q "))
+    );
+    assert!(!text.contains("$D_HI"));
+    ngspice_rs_preprocess::bundle::validate(&bundle)?;
+    Ok(())
+}
+
+#[test]
+fn explicit_interface_only_deck_selects_occurrence_binding() -> Result<()> {
+    use ngspice_rs_preprocess::ModelTarget;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("interface.cir");
+    fs::write(&path, br#"Explicit interface only
+.model recv DOUTPUT(S0NAME="0" S0VLO=-1 S0VHI=1 S1NAME="1" S1VLO=2 S1VHI=6 SXNAME="X" RLOAD=10k CLOAD=2p)
+.model drv DINPUT(S0NAME="0" S0RLO=10 S0RHI=1Meg S0TSW=1n S1NAME="1" S1RLO=1Meg S1RHI=10 S1TSW=2n S2NAME="X" S2RLO=100 S2RHI=100 S2TSW=3n CLO=4p CHI=5p)
+.model io UIO()
+V1 a 0 1
+V2 vcc 0 5
+O1 a 0 recv DGTLNET=d io
+N1 out 0 vcc drv DGTLNET=d io
+R1 out 0 1k
+.tran 1n 10n
+.end
+"#)?;
+    let request = Request {
+        format: InputFormat::PspiceDeck,
+        input: SourceInput::File(path),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let error = prepare(&request, &Options::default(), &Cancellation::default())
+        .expect_err("event execution needs the prepared solver");
+    assert!(
+        format!("{error:#}").contains("prepared solver target"),
+        "{error:#}"
+    );
+    let bundle = prepare(
+        &request,
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert_eq!(text.matches("preprocess_logic_range(").count(), 1);
+    assert_eq!(text.matches("preprocess_logic_conductance(").count(), 2);
+    assert!(text.contains("%vd(a 0) %d d"), "{text}");
+    ngspice_rs_preprocess::bundle::validate(&bundle)?;
+    Ok(())
+}
+
+mod measured_threshold_switch {
+    use super::{
+        Cancellation, Context, InputFormat, Options, Path, Request, Result, SourceInput, fs,
+        prepare,
+    };
+    use model_normalize_ngspice::{
+        linked_source::{LinkLimits, RootKind, SourceDialect, SourceLinker},
+        model_card::parse_spice_constant,
+        pspice::{
+            digital_source::capture_linked,
+            switch_source::{ControlConnection, ResolvedThresholdLaw},
+        },
+    };
+    use model_preprocess_command::{SourceSession, WorkBudget};
+
+    #[derive(serde::Deserialize)]
+    struct Model {
+        control: String,
+        threshold: f64,
+        hysteresis: f64,
+        delay: f64,
+        ron: f64,
+        roff: f64,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Witness {
+        name: String,
+        deck: String,
+        model: Model,
+        rejected: Option<String>,
+    }
+
+    fn check_prepared(path: &Path, model: &Model, name: &str) -> Result<()> {
+        let bundle = prepare(
+            &Request {
+                format: InputFormat::PspiceDeck,
+                input: SourceInput::File(path.to_owned()),
+                libraries: Vec::new(),
+                search_paths: Vec::new(),
+            },
+            &Options {
+                model_target: ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+                ..Options::default()
+            },
+            &Cancellation::default(),
+        )
+        .with_context(|| name.to_owned())?;
+        ngspice_rs_preprocess::bundle::validate(&bundle)?;
+        let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
+        let card = cards
+            .iter()
+            .find(|card| card.family == "preprocess_timed_switch")
+            .with_context(|| format!("{name}: missing prepared threshold law"))?;
+        for (field_name, expected) in [
+            ("vt", model.threshold),
+            ("vh", model.hysteresis),
+            ("td_on", model.delay),
+            ("td_off", model.delay),
+            ("ron", model.ron),
+            ("roff", model.roff),
+            ("instantaneous", 1.),
+            ("delay_policy", 2.),
+            ("threshold_policy", 1.),
+        ] {
+            let raw = card
+                .parameters
+                .iter()
+                .find(|field| field.name.eq_ignore_ascii_case(field_name))
+                .and_then(|field| field.expression.as_deref())
+                .with_context(|| format!("{name}: missing prepared {field_name}"))?;
+            let actual = parse_spice_constant(raw)?;
+            assert!(
+                (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
+                "{name}: prepared {field_name}: {actual} != {expected}"
+            );
+        }
+        assert!(
+            card.parameters
+                .iter()
+                .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
+        );
+        Ok(())
+    }
+    fn check_law(
+        bound: model_normalize_ngspice::pspice::switch_source::BoundThreshold,
+        model: &Model,
+        name: &str,
+    ) -> Result<()> {
+        let (actual_off, actual_on) = match bound.law()? {
+            ResolvedThresholdLaw::Transport {
+                lower,
+                upper,
+                delay,
+            } => {
+                assert!(model.hysteresis >= 0.);
+                assert!((delay - model.delay).abs() <= 4. * f64::EPSILON * model.delay.abs());
+                (lower, upper)
+            }
+            ResolvedThresholdLaw::Continuous { off, on } => {
+                assert!(model.hysteresis < 0.);
+                assert_eq!(model.control, "voltage");
+                (off, on)
+            }
+        };
+        for (actual, expected) in [
+            (bound.threshold, model.threshold),
+            (bound.hysteresis, model.hysteresis),
+            (bound.delay, model.delay),
+            (bound.ron, model.ron),
+            (bound.roff, model.roff),
+            (actual_off, model.threshold - model.hysteresis.abs()),
+            (actual_on, model.threshold + model.hysteresis.abs()),
+        ] {
+            assert!(
+                (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
+                "{name}: {actual} != {expected}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("witness.cir");
+        let records = include_str!(
+            "../../model-normalize-ngspice/tests/fixtures/pspice-digital/threshold-switch-witness.jsonl"
+        );
+        for line in records.lines() {
+            let witness: Witness = serde_json::from_str(line)?;
+            fs::write(&path, &witness.deck)?;
+            let mut session = SourceSession::default();
+            let admitted = session.load(&path)?;
+            let linked = SourceLinker {
+                dialect: SourceDialect::Pspice,
+                ..SourceLinker::default()
+            }
+            .link_admitted(
+                &admitted,
+                RootKind::Deck,
+                LinkLimits::default(),
+                &mut session,
+            )?;
+            let budget = WorkBudget::default();
+            let captured = capture_linked(&linked, RootKind::Deck, &budget)?;
+            let [switch] = captured.threshold_switches.as_slice() else {
+                anyhow::bail!("{}: expected one threshold switch", witness.name);
+            };
+            let model = witness.model;
+            match &switch.control {
+                ControlConnection::Voltage { positive, negative } => {
+                    assert_eq!(model.control, "voltage");
+                    assert_eq!(positive, "3");
+                    assert_eq!(negative, "0");
+                }
+                ControlConnection::Current { branch } => {
+                    assert_eq!(model.control, "current");
+                    assert!(branch.eq_ignore_ascii_case("vsense"));
+                }
+            }
+            assert_eq!(switch.terminals, ["1", "2"]);
+            assert_eq!(switch.has_nonzero_or_symbolic_delay(), model.delay != 0.);
+            check_prepared(&path, &model, &witness.name)?;
+            let bound = switch.bind(
+                |_, field| {
+                    parse_spice_constant(field.expression.as_deref().context("missing field")?)
+                },
+                &budget,
+            );
+            if let Some(reason) = witness.rejected {
+                let expected = match reason.as_str() {
+                    "negative TD" | "negative TD and IH" => "negative PSpice switch delay",
+                    "negative IH" => "negative PSpice current-switch hysteresis",
+                    _ => anyhow::bail!("unknown reference rejection {reason}"),
+                };
+                let error = bound.expect_err("the measured invalid model must be rejected");
+                assert!(error.to_string().contains(expected), "{error:#}");
+                continue;
+            }
+            check_law(
+                bound.with_context(|| witness.name.clone())?,
+                &model,
+                &witness.name,
+            )?;
+        }
+        Ok(())
+    }
 }
