@@ -245,6 +245,25 @@ pub fn artifact_with_policy(
     )
 }
 
+fn residual_layout(layout: Layout, equations: &[Equation], nqs: bool) -> Result<ResidualLayout> {
+    let mut terms = vec![
+        Incidence::branch(layout.drain, layout.source),
+        Incidence::branch(layout.drain, 3),
+        Incidence::branch(layout.source, 3),
+        Incidence::branch(3, layout.drain),
+        Incidence::branch(3, layout.source),
+    ];
+    if nqs {
+        terms.extend([
+            Incidence::Owned { row: layout.width },
+            Incidence::branch(layout.drain, 1),
+            Incidence::branch(layout.source, 1),
+        ]);
+    }
+    layout.append_series(&mut terms);
+    ResidualLayout::new(equations, terms)
+}
+
 fn compile(
     context: &mut ModelSetup,
     template: OccurrenceTemplate,
@@ -295,22 +314,7 @@ fn compile(
             binding: Binding::Hidden,
         });
     }
-    let mut terms = vec![
-        Incidence::branch(layout.drain, layout.source),
-        Incidence::branch(layout.drain, 3),
-        Incidence::branch(layout.source, 3),
-        Incidence::branch(3, layout.drain),
-        Incidence::branch(3, layout.source),
-    ];
-    if dynamic && charge_mode.transient_nqs() {
-        terms.extend([
-            Incidence::Owned { row: layout.width },
-            Incidence::branch(layout.drain, 1),
-            Incidence::branch(layout.source, 1),
-        ]);
-    }
-    layout.append_series(&mut terms);
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual = residual_layout(layout, &equations, dynamic && charge_mode.transient_nqs())?;
     let descriptor = Descriptor {
         family: reference.revision().artifact_family().into(),
         fingerprint,
