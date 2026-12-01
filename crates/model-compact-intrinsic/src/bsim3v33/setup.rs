@@ -1310,6 +1310,56 @@ impl ModelSetup {
         })
     }
 
+    /// Stage an actual native v3.2 model setup, followed by its temperature
+    /// pass. Supply newly resolved source defaults (including circuit TNOM).
+    /// Unlike a temperature-only event, setup reruns every omitted setter.
+    /// Unchanged explicit source fields retain native model mutations.
+    /// Candidate preparation must not call this method.
+    ///
+    /// # Errors
+    /// Incompatible physical family or invalid temperature/model state.
+    pub fn next_v32_setup(&self, defaults: ModelDefaults, temperature_k: f64) -> Result<Self> {
+        if self.defaults.revision() != defaults.revision()
+            || self.defaults.polarity != defaults.polarity
+        {
+            return Err(ModelError::MismatchedPreparedContext.into());
+        }
+        let previous = self
+            .v32_junction
+            .ok_or(ModelError::MismatchedPreparedContext)?;
+        let junction = defaults
+            .junction_state()
+            .ok_or(ModelError::MismatchedPreparedContext)?
+            .next_setup(previous.next, &self.defaults, &defaults)
+            .prepare(temperature_k)?;
+        let retain = |name| {
+            defaults.is_given(name)
+                && self.defaults.is_given(name)
+                && defaults.get(name).map(f64::to_bits) == self.defaults.get(name).map(f64::to_bits)
+        };
+        let mut checks = ModelChecks::new(&defaults);
+        if retain("cgdo") {
+            checks.cgdo = self.checks.cgdo;
+        }
+        if retain("cgso") {
+            checks.cgso = self.checks.cgso;
+        }
+        if retain("cgbo") {
+            checks.cgbo = self.checks.cgbo;
+        }
+        if retain("calcacm") {
+            checks.calcacm = self.checks.calcacm;
+        }
+        let mut temperature = defaults.at_temperature(temperature_k)?;
+        temperature.set_v32_depletion(junction.operating.depletion())?;
+        Ok(Self {
+            defaults: Arc::new(defaults),
+            temperature: Arc::new(temperature),
+            checks,
+            v32_junction: Some(junction),
+        })
+    }
+
     /// Reprepare model temperature without editing another candidate.
     ///
     /// The occurrence-order model checks already resolved by this context
