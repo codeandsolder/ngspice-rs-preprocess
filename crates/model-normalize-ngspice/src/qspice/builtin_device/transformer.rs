@@ -85,6 +85,195 @@ pub struct BoundTransformer<'a> {
     pub parameters: BTreeMap<TransformerParameter, f64>,
 }
 
+/// Finite core and the independently qualified passive transformer topology.
+///
+/// All coefficients are source-resolved physical values, not global solver
+/// tolerances. The positive terminal of each non-reference winding has an
+/// insulation conductance to the positive terminal of winding zero. The
+/// capacitance is across the external primary. The series branch precedes
+/// the core and its magnetizing shunt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhysicalTransformer<'a> {
+    /// Effective signed turns, including coupling polarity.
+    pub windings: Vec<BoundTransformerWinding<'a>>,
+    /// Adjacent normalized-voltage constraint resistance, in ohms.
+    pub edge_resistance: f64,
+    /// Differential shunt conductance of each core winding.
+    pub winding_shunt_conductance: f64,
+    /// External primary shunt capacitance in farads.
+    pub capacitance: f64,
+    /// Insulation conductance from each secondary positive to primary positive.
+    pub insulation_conductance: f64,
+    /// Series primary branch, absent for a direct connection.
+    pub series: Option<SeriesWinding>,
+    /// Magnetizing branch across the internal primary, absent for infinite L.
+    pub magnetization: Option<Magnetization>,
+}
+
+/// Series primary R-L branch with a conductance across the entire branch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeriesWinding {
+    /// Series resistance in ohms.
+    pub resistance: f64,
+    /// Leakage inductance in henries.
+    pub inductance: f64,
+    /// Conductance in parallel with both series elements.
+    pub parallel_conductance: f64,
+}
+
+/// Magnetizing flux law and its parallel conductance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Magnetization {
+    /// Zero-current differential inductance.
+    pub inductance: f64,
+    /// Explicit nonlinear saturation, absent for a linear inductor.
+    pub saturation: Option<Saturation>,
+    /// Conductance across the magnetizing branch (may be signed).
+    pub parallel_conductance: f64,
+}
+
+/// Parameters of a smooth monotonic flux law.
+///
+/// With zero-current inductance `L` and current `i`, the flux is
+/// `Lsat*i + (L-Lsat)*I0*atan(i/I0)`. Its differential inductance is
+/// `Lsat + (L-Lsat)/(1+(i/I0)^2)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Saturation {
+    /// Asymptotic positive differential inductance, Lsat.
+    pub inductance: f64,
+    /// Positive current scale, I0, derived from ISAT and SATFRAC.
+    pub knee_current: f64,
+}
+
+fn conductance(resistance: f64) -> Result<f64> {
+    if resistance == 0. {
+        return Ok(0.);
+    }
+    let value = resistance.recip();
+    ensure!(
+        value.is_finite() && value != 0.,
+        "unrepresentable transformer conductance"
+    );
+    Ok(value)
+}
+
+impl BoundTransformer<'_> {
+    fn parameter(&self, parameter: TransformerParameter) -> f64 {
+        self.parameters.get(&parameter).copied().unwrap_or(0.)
+    }
+
+    fn saturation(&self, inductance: f64) -> Result<Option<Saturation>> {
+        use TransformerParameter as P;
+        let isat = self.parameter(P::SaturationCurrent);
+        if isat <= 0. {
+            return Ok(None);
+        }
+        let lsat = self.parameter(P::SaturatedInductance);
+        let lsat = if lsat > 0. { lsat } else { 0.1 * inductance };
+        let fraction = self.parameter(P::SaturationFraction);
+        let fraction = if fraction > 0. { fraction } else { 0.7 };
+        // SATFRAC >= 1 can yield a nonfinite or singular differential law.
+        // Do not admit it as a different, silently clamped physical model.
+        let relative = lsat / inductance;
+        ensure!(
+            lsat.is_finite() && lsat > 0. && relative < fraction && fraction < 1.,
+            "transformer saturation requires 0 < LSAT/L < SATFRAC < 1"
+        );
+        let knee_current = isat * ((fraction - relative).sqrt() / (1. - fraction).sqrt());
+        ensure!(
+            knee_current.is_finite() && knee_current > 0.,
+            "unrepresentable transformer saturation current scale"
+        );
+        Ok(Some(Saturation {
+            inductance: lsat,
+            knee_current,
+        }))
+    }
+
+    fn series(&self, inductance: f64, coupling: f64) -> Result<Option<SeriesWinding>> {
+        use TransformerParameter as P;
+        let mut leakage = self.parameter(P::Leakage).max(0.);
+        let magnitude = coupling.abs();
+        if magnitude > 0. && magnitude < 1. {
+            ensure!(leakage == 0., "specify leakage with LEAK or K, not both");
+            ensure!(
+                inductance > 0.,
+                "non-unit coupling requires positive magnetizing L"
+            );
+            leakage = inductance * (1. - magnitude) * (1. + magnitude);
+            ensure!(
+                leakage.is_finite() && leakage > 0.,
+                "unrepresentable transformer leakage inductance"
+            );
+        }
+        let resistance = if inductance > 0. {
+            self.parameter(P::SeriesResistance).max(0.)
+        } else {
+            0.
+        };
+        if resistance == 0. && leakage == 0. {
+            return Ok(None);
+        }
+        let parallel_resistance = self.parameter(P::LeakageParallelResistance);
+        let parallel_conductance = if parallel_resistance > 0. {
+            conductance(parallel_resistance)?
+        } else if leakage > 0. {
+            // Independent terminal measurements establish this constant
+            // default damping, including across different AC sweep limits.
+            (1e-12 / std::f64::consts::TAU) / leakage
+        } else {
+            0.
+        };
+        ensure!(
+            parallel_conductance.is_finite() && (leakage == 0. || parallel_conductance > 0.),
+            "unrepresentable transformer leakage damping"
+        );
+        Ok(Some(SeriesWinding {
+            resistance,
+            inductance: leakage,
+            parallel_conductance,
+        }))
+    }
+}
+
+impl<'a> BoundTransformer<'a> {
+    fn prepare(mut self) -> Result<PhysicalTransformer<'a>> {
+        use TransformerParameter as P;
+        let inductance = self.parameter(P::Inductance);
+        let coupling = self.parameter(P::Coupling);
+        let series = self.series(inductance, coupling)?;
+        let magnetization = if inductance > 0. {
+            Some(Magnetization {
+                inductance,
+                saturation: self.saturation(inductance)?,
+                parallel_conductance: conductance(self.parameter(P::ParallelResistance))?,
+            })
+        } else {
+            None
+        };
+        let capacitance = self.parameter(P::Capacitance).max(0.);
+        let insulation_conductance = conductance(self.parameter(P::HipotResistance).max(0.))?;
+        // Negative coupling reverses the relative polarity of all secondary
+        // windings, including when |K| >= 1 and there is no derived leakage.
+        // Reversing the primary alone is electrically equivalent to reversing
+        // all secondaries because the core law is invariant to global sign.
+        if coupling < 0. {
+            self.windings[0].turns = -self.windings[0].turns;
+        }
+        let edges = u32::try_from(self.windings.len() - 1)
+            .context("transformer winding count exceeds qualified dimensions")?;
+        Ok(PhysicalTransformer {
+            windings: self.windings,
+            edge_resistance: 1e-9 / f64::from(edges),
+            winding_shunt_conductance: 1e-9,
+            capacitance,
+            insulation_conductance,
+            series,
+            magnetization,
+        })
+    }
+}
+
 impl<'a> TransformerRecipe<'a> {
     /// Original source identity and provenance.
     #[must_use = "source identity and provenance are needed to bind this recipe"]
@@ -101,6 +290,20 @@ impl<'a> TransformerRecipe<'a> {
         budget: &WorkBudget,
     ) -> Result<BoundTransformer<'a>> {
         self.evaluate(context, budget)
+            .map_err(|error| source_error(self.declaration, &error))
+    }
+
+    /// Bind source parameters to the qualified finite core and passive topology.
+    /// # Errors
+    /// Invalid occurrence expression or nonrepresentable physical parameters;
+    /// saturation laws outside the qualified monotonic domain.
+    pub fn resolve_physical(
+        &self,
+        context: &mut impl SpiceExpressionContext,
+        budget: &WorkBudget,
+    ) -> Result<PhysicalTransformer<'a>> {
+        self.evaluate(context, budget)
+            .and_then(BoundTransformer::prepare)
             .map_err(|error| source_error(self.declaration, &error))
     }
 
