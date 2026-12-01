@@ -1842,7 +1842,7 @@ fn foreign_resources_cannot_override_root_analysis_policy() -> Result<()> {
     let library = compile(&child, InputFormat::HspiceLibrary)?;
     let cached = ParsedLibrary::from_json(&library.primary.bytes)?;
     for library in [
-        LibraryInput::Source(SourceInput::File(child.clone())),
+        LibraryInput::Source(SourceInput::File(child)),
         LibraryInput::Parsed(cached),
     ] {
         let request = Request {
@@ -3277,7 +3277,7 @@ M1 d g 0 0 global L=2u W=3u
             .context("missing model sweep recipe")?;
         assert_eq!(recipe.bindings().len(), 1);
         let selection = &nominal.model_selections[recipe.bindings()[0].selection];
-        assert!(selection.scope.is_empty());
+        assert_eq!(selection.scope, [] as [std::string::String; 0]);
         assert_eq!(selection.card.name, "global");
         assert_eq!(nominal.model_bindings.len(), 2);
         let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;

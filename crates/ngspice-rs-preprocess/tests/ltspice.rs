@@ -346,7 +346,7 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     let row = rows.first().context("missing AC row")?;
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
-    for (actual, expected) in row[1..].chunks_exact(2).zip([
+    for (actual, expected) in row[1..].as_chunks::<2>().0.iter().zip([
         1.,
         -2.,
         0.606_530_659_712_633_4,
@@ -1781,7 +1781,7 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
         .find(|line| line.starts_with("Iignored "))
         .context("missing current source")?;
     assert!(!line.to_ascii_lowercase().contains("ac"), "{line}");
-    assert!(!line.contains("7"), "{line}");
+    assert!(!line.contains('7'), "{line}");
     let line = native
         .lines()
         .find(|line| line.starts_with("Irepeat "))

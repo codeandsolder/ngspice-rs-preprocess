@@ -478,7 +478,7 @@ mod tests {
                                 let vbs = germ(vbs, rates[2])?;
                                 let mut trace = GuardTrace::default();
                                 let e = model.electrostatics(
-                                    Bias { vgs, vds, vbs },
+                                    Bias { vbs, vgs, vds },
                                     &mut GuardRecorder::new(&mut trace),
                                 );
                                 let g = model.transport_geometry::<_, true>(
