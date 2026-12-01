@@ -63,6 +63,7 @@ struct Functions {
     scopes: Scopes,
     scope: usize,
     ground: String,
+    global_nodes: BTreeMap<String, (String, usize)>,
     identifiers: crate::IdentifierAllocator,
     passives: passive::PassiveModels,
     temperature: Option<usize>,
@@ -102,6 +103,7 @@ impl Functions {
             scopes,
             scope: 0,
             ground,
+            global_nodes: BTreeMap::new(),
             identifiers,
             passives,
             temperature: None,
@@ -165,6 +167,20 @@ impl Functions {
         Ok(String::from_utf8(self.identifiers.fresh(base.as_bytes())?)?)
     }
 
+    fn global_node(&mut self, node: &str) -> Result<String> {
+        let key = node.to_ascii_lowercase();
+        if let Some((alias, _)) = self.global_nodes.get(&key) {
+            return Ok(alias.clone());
+        }
+        let alias = self.allocate("__ps_global")?;
+        self.scopes.budget().charge(Resource::GeneratedNodes, 1)?;
+        self.scopes
+            .budget()
+            .charge(Resource::EmittedBytes, key.len())?;
+        self.global_nodes.insert(key, (alias.clone(), self.line));
+        Ok(alias)
+    }
+
     fn temperature_parameters(&self) -> String {
         format!(
             ".param {}='temper'\n.param {}='(temper+273.15)*8.6173303e-5'",
@@ -175,6 +191,10 @@ impl Functions {
     fn definitions(&self) -> Result<(String, Vec<usize>)> {
         let mut result = String::new();
         let mut origins = Vec::new();
+        for (alias, line) in self.global_nodes.values() {
+            writeln!(result, ".global {alias}")?;
+            origins.push(*line);
+        }
         for (name, body) in FUNCTIONS {
             if let Some(&line) = self.used.get(*name) {
                 let generated = self.names.get(*name).context("missing PSpice helper")?;
@@ -703,6 +723,7 @@ struct LoweredBody {
     renamed: Vec<RenamedDevice>,
     physical_models: BTreeMap<usize, PhysicalProjection>,
     transfers: BTreeMap<usize, ControlledTransfer>,
+    optional_ports: BTreeMap<usize, optional_ports::OptionalPorts>,
 }
 
 fn rewrite_statements(
@@ -710,6 +731,7 @@ fn rewrite_statements(
     functions: &mut Functions,
     origins: &[usize],
     dialects: SourceDialects<'_>,
+    optional_ports: &mut BTreeMap<usize, optional_ports::OptionalPorts>,
 ) -> Result<Vec<String>> {
     let mut rewritten_statements = Vec::with_capacity(statements.len());
     let mut in_control = false;
@@ -731,6 +753,30 @@ fn rewrite_statements(
             continue;
         }
         let source = dialects.at_mapped(origins, statement.line)?;
+        let expanded;
+        let globals;
+        let text = if source.is_pspice() {
+            let origin = *origins
+                .get(statement.line - 1)
+                .context("missing PSpice optional port origin")?;
+            let text = if let Some(signature) = optional_ports.get_mut(&origin)
+                && first.eq_ignore_ascii_case(".subckt")
+            {
+                expanded = signature.expanded_header(text)?;
+                for port in &mut signature.optional {
+                    if nodes::implicit_global(&port.default.name) {
+                        port.default.name = functions.global_node(&port.default.name)?;
+                    }
+                }
+                expanded.as_str()
+            } else {
+                text
+            };
+            globals = nodes::rewrite_globals(text, in_control, |node| functions.global_node(node))?;
+            globals.as_str()
+        } else {
+            text
+        };
         let rewritten = if !source.is_pspice() {
             if in_control {
                 text.to_owned()
@@ -830,7 +876,7 @@ fn lower_body(
             declaration.instance.location
         );
     }
-    if let Some(signature) = declarations.optional_ports.first() {
+    if !defer_transfers && let Some(signature) = declarations.optional_ports.first() {
         bail!(
             "PSpice OPTIONAL: ports require occurrence binding: {} at {:?}",
             signature.declaration.name,
@@ -839,7 +885,18 @@ fn lower_body(
     }
     let options = options::GlobalOptions::collect(&statements)?;
     let mut functions = Functions::new(body, scopes, options, defer_transfers)?;
-    let rewritten_statements = rewrite_statements(&statements, &mut functions, origins, dialects)?;
+    let mut optional_ports = declarations
+        .optional_ports
+        .into_iter()
+        .map(|located| (*located.location.input_lines.start(), located.declaration))
+        .collect();
+    let rewritten_statements = rewrite_statements(
+        &statements,
+        &mut functions,
+        origins,
+        dialects,
+        &mut optional_ports,
+    )?;
     let mut edits: Vec<Edit> = Vec::new();
     let mut inserted = BTreeMap::<usize, usize>::new();
     for (statement, mut rewritten) in statements.iter().zip(rewritten_statements) {
@@ -906,6 +963,7 @@ fn lower_body(
         renamed: functions.renamed,
         physical_models: functions.physical_models,
         transfers: functions.transfers.unwrap_or_default(),
+        optional_ports,
     })
 }
 
@@ -1018,6 +1076,7 @@ fn project_mapped(
         mut renamed,
         physical_models,
         transfers,
+        optional_ports,
     } = lower_body(
         &shared.model.bytes[title_end..],
         &shared.input_lines[first..],
@@ -1080,5 +1139,6 @@ fn project_mapped(
         data_sources: Vec::new(),
         pspice_models: physical_models,
         pspice_transfers: transfers,
+        pspice_optional_ports: optional_ports,
     })
 }

@@ -560,6 +560,37 @@ fn native(
     )
 }
 
+fn requires_optional_binding(
+    linked: &LinkedSource,
+    kind: RootKind,
+    budget: &WorkBudget,
+) -> Result<bool> {
+    if kind != RootKind::Deck
+        || !linked
+            .visits
+            .iter()
+            .any(|visit| visit.dialect == SourceDialect::Pspice)
+    {
+        return Ok(false);
+    }
+    for row in linked.logical_statements(kind, budget)?.into_iter().skip(1) {
+        if linked.dialect_at(row.first_line) != Some(SourceDialect::Pspice) {
+            continue;
+        }
+        let text = std::str::from_utf8(&row.text)?;
+        if text
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(".subckt"))
+            && model_normalize_ngspice::pspice::optional_ports::OptionalPorts::parse(text, budget)?
+                .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn prepare_native_linked(
     mut linked: LinkedSource,
     kind: RootKind,
@@ -577,12 +608,12 @@ fn prepare_native_linked(
                 SourceDialect::Pspice | SourceDialect::Ltspice
             )
         })
-        && linked.visits.iter().any(|visit| {
+        && (linked.visits.iter().any(|visit| {
             matches!(
                 visit.dialect,
                 SourceDialect::Hspice | SourceDialect::Simetrix
             )
-        })
+        }) || requires_optional_binding(&linked, kind, budget)?)
     {
         return dialect::hspice::prepare_foreign_root(
             &origin, format, linked, origins, options, session,

@@ -873,6 +873,7 @@ struct LoweredExpansion {
     /// Keys index the emitted logical source rows before occurrence binding.
     selections: SelectedModels,
     transfers: BTreeMap<usize, ControlledTransfer>,
+    optional_ports: BTreeMap<usize, model_normalize_ngspice::pspice::optional_ports::OptionalPorts>,
     waveforms: BTreeMap<usize, PreparedWaveform>,
     native_functions: BTreeSet<String>,
     device_identities: Vec<DeviceIdentity>,
@@ -1086,6 +1087,7 @@ fn lower_expansion(
             contexts: Vec::new(),
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
+            optional_ports: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             native_functions: BTreeSet::new(),
             device_identities: Vec::new(),

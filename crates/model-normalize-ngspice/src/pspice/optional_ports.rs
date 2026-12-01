@@ -67,6 +67,38 @@ fn formal(name: &str, seen: &mut BTreeSet<String>) -> Result<String> {
     Ok(node.name)
 }
 
+fn optional_range(text: &str) -> Result<Option<std::ops::Range<usize>>> {
+    let spans = lexical::waveform_tokens(text.as_bytes())?;
+    let Some(marker) = spans.iter().find(|span| {
+        ["OPTIONAL:", "PARAMS:", "TEXT:"].iter().any(|marker| {
+            text[span.start..]
+                .get(..marker.len())
+                .is_some_and(|word| word.eq_ignore_ascii_case(marker))
+        })
+    }) else {
+        return Ok(None);
+    };
+    if !text[marker.start..]
+        .get(..9)
+        .is_some_and(|word| word.eq_ignore_ascii_case("OPTIONAL:"))
+    {
+        return Ok(None);
+    }
+    let start = marker.start;
+    let end = spans
+        .iter()
+        .find(|span| {
+            span.start > start
+                && ["PARAMS:", "TEXT:"].iter().any(|marker| {
+                    text[span.start..]
+                        .get(..marker.len())
+                        .is_some_and(|word| word.eq_ignore_ascii_case(marker))
+                })
+        })
+        .map_or(text.len(), |span| span.start);
+    Ok(Some(start..end))
+}
+
 impl OptionalPorts {
     /// Parse only the optional electrical signature of a logical header.
     /// A declaration without `OPTIONAL:` is owned by the ordinary hierarchy
@@ -76,23 +108,10 @@ impl OptionalPorts {
     /// Malformed optional pin declaration, missing defaults or repeated formals.
     pub fn parse(text: &str, budget: &WorkBudget) -> Result<Option<Self>> {
         budget.charge(Resource::ScannedBytes, text.len())?;
-        let spans = lexical::waveform_tokens(text.as_bytes())?;
-        let Some(marker) = spans.iter().find(|span| {
-            ["OPTIONAL:", "PARAMS:", "TEXT:"].iter().any(|marker| {
-                text[span.start..]
-                    .get(..marker.len())
-                    .is_some_and(|word| word.eq_ignore_ascii_case(marker))
-            })
-        }) else {
+        let Some(range) = optional_range(text)? else {
             return Ok(None);
         };
-        if !text[marker.start..]
-            .get(..9)
-            .is_some_and(|word| word.eq_ignore_ascii_case("OPTIONAL:"))
-        {
-            return Ok(None);
-        }
-        let start = marker.start;
+        let start = range.start;
         let (prefix, rest) = positional_prefix(&text[..start]);
         let [(command, _), (name, _), required @ ..] = prefix.as_slice() else {
             anyhow::bail!("missing PSpice subcircuit header");
@@ -101,18 +120,7 @@ impl OptionalPorts {
             command.eq_ignore_ascii_case(".subckt") && rest.trim().is_empty(),
             "invalid PSpice OPTIONAL: header"
         );
-        let end = spans
-            .iter()
-            .find(|span| {
-                span.start > start
-                    && ["PARAMS:", "TEXT:"].iter().any(|marker| {
-                        text[span.start..]
-                            .get(..marker.len())
-                            .is_some_and(|word| word.eq_ignore_ascii_case(marker))
-                    })
-            })
-            .map_or(text.len(), |span| span.start);
-        let assignments = parse_assignments(&text[start + 9..end])?;
+        let assignments = parse_assignments(&text[start + 9..range.end])?;
         ensure!(
             !assignments.is_empty(),
             "empty PSpice OPTIONAL: declaration"
@@ -145,6 +153,27 @@ impl OptionalPorts {
             required,
             optional,
         }))
+    }
+
+    /// Expose all formal terminals to the ordinary hierarchy compiler while
+    /// retaining node defaults in this typed signature. Numerical parameter
+    /// declarations remain unchanged.
+    ///
+    /// # Errors
+    /// The original optional-port clause is missing or malformed.
+    pub fn expanded_header(&self, text: &str) -> Result<String> {
+        let range = optional_range(text)?.context("missing PSpice OPTIONAL: clause")?;
+        let ports = self
+            .optional
+            .iter()
+            .map(|port| port.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(format!(
+            "{}{ports} {}",
+            &text[..range.start],
+            &text[range.end..]
+        ))
     }
 
     /// Bind a prefix of actual ports without losing the source of defaults.

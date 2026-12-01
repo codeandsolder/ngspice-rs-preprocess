@@ -12,6 +12,10 @@ use model_normalize_ngspice::{
     linked_source::RootKind,
     model_card::{parse_assignments, parse_model_card, positional_prefix},
     parameter_scope::{ModelLibrary, SubcircuitIndex},
+    pspice::{
+        nodes::{NodeKind, NodeReference},
+        optional_ports::{OptionalPorts, PortArgument},
+    },
     statement_token_spans,
     waveform::{PreparedWaveform, WaveformSpec},
 };
@@ -344,6 +348,8 @@ struct Binder<'a> {
     model_bindings: Vec<ModelBinding>,
     instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
+    optional_ports: &'a BTreeMap<usize, OptionalPorts>,
+    root_ports: Vec<BTreeMap<String, String>>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
     bound_waveforms: Vec<PreparedWaveform>,
     native_scopes: Vec<String>,
@@ -814,6 +820,64 @@ impl<'a> Binder<'a> {
             .collect())
     }
 
+    // A PSpice omitted node resolves in the root electrical context,
+    // even inside a caller with a same-named local node. Thread only
+    // actually needed root terminals through specialized definitions.
+    fn root_node(&mut self, node: &str) -> Result<String> {
+        let Some(frame) = self.root_ports.last() else {
+            return Ok(node.to_owned());
+        };
+        let key = node.to_ascii_lowercase();
+        if let Some(alias) = frame.get(&key) {
+            return Ok(alias.clone());
+        }
+        let alias = self.fresh('n')?;
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(Resource::EmittedBytes, key.len())?;
+        self.root_ports
+            .last_mut()
+            .context("missing root-terminal frame")?
+            .insert(key, alias.clone());
+        Ok(alias)
+    }
+
+    fn call_nodes(&mut self, scope: usize, nodes: &[(&str, usize)]) -> Result<Vec<String>> {
+        let opening = self.source.scopes[scope].source_line - 1;
+        let Some(signature) = self.optional_ports.get(&opening) else {
+            ensure!(
+                nodes.len() == self.source.scopes[scope].ports.len(),
+                "HSPICE subcircuit {:?} expects {} terminals, got {}",
+                self.source.scopes[scope].name,
+                self.source.scopes[scope].ports.len(),
+                nodes.len()
+            );
+            return Ok(nodes.iter().map(|(node, _)| (*node).to_owned()).collect());
+        };
+        let actual = nodes
+            .iter()
+            .map(|(node, _)| NodeReference::parse(node))
+            .collect::<Result<Vec<_>>>()?;
+        let mut bound = Vec::new();
+        for port in signature.bind(&actual)? {
+            let node = match port.argument {
+                PortArgument::Actual(node) => node.name.clone(),
+                PortArgument::Default(node) => match node.kind {
+                    NodeKind::Named if node.name.eq_ignore_ascii_case("gnd") => "0".to_owned(),
+                    NodeKind::Named => self.root_node(&node.name)?,
+                    NodeKind::Global => node.name.clone(),
+                    _ => anyhow::bail!(
+                        "PSpice digital optional node {} requires digital occurrence binding",
+                        node.name
+                    ),
+                },
+            };
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            self.budget.charge(Resource::EmittedBytes, node.len())?;
+            bound.push(node);
+        }
+        Ok(bound)
+    }
+
     fn call(
         &mut self,
         owner: usize,
@@ -831,13 +895,7 @@ impl<'a> Binder<'a> {
             .index
             .resolve(self.source, owner, target.0)
             .with_context(|| format!("unknown HSPICE subcircuit {}", target.0))?;
-        ensure!(
-            nodes.len() == self.source.scopes[scope].ports.len(),
-            "HSPICE subcircuit {} expects {} terminals, got {}",
-            target.0,
-            self.source.scopes[scope].ports.len(),
-            nodes.len()
-        );
+        let mut actual_nodes = self.call_nodes(scope, nodes)?;
         ensure!(
             !self.active.contains(&scope),
             "recursive HSPICE subcircuit {}",
@@ -875,6 +933,7 @@ impl<'a> Binder<'a> {
         let visible = self.visible(scope, parent, root, actuals)?;
         let native_name = self.fresh('s')?;
         self.active.push(scope);
+        self.root_ports.push(BTreeMap::new());
         self.native_scopes.push(native_name.clone());
         self.budget
             .charge(Resource::EmittedBytes, instance.0.len())?;
@@ -886,7 +945,7 @@ impl<'a> Binder<'a> {
         }
         let opening = self.source.scopes[scope].source_line - 1;
         let closing = self.source.scopes[scope].end_line - 1;
-        let mut body = vec![self.account(header, opening)?];
+        let mut body = Vec::new();
         self.budget
             .charge(Resource::GeneratedNodes, self.definitions[scope].body.len())?;
         for card in self.definitions[scope].body.clone() {
@@ -900,6 +959,15 @@ impl<'a> Binder<'a> {
             let text = self.card(scope, card, &visible, root, multiplier.as_deref())?;
             body.push(self.account(text, card)?);
         }
+        let root_ports = self
+            .root_ports
+            .pop()
+            .context("missing root-terminal frame")?;
+        for (node, formal) in root_ports {
+            write!(header, " {formal}")?;
+            actual_nodes.push(self.root_node(&node)?);
+        }
+        body.insert(0, self.account(header, opening)?);
         body.push(self.account(format!(".ends {native_name}"), closing)?);
         self.active.pop();
         self.native_scopes.pop();
@@ -907,7 +975,7 @@ impl<'a> Binder<'a> {
         self.model_frames.pop();
         self.emitted_definitions.extend(body);
         let mut call = instance.0.to_owned();
-        for (node, _) in nodes {
+        for node in actual_nodes {
             write!(call, " {node}")?;
         }
         write!(call, " {native_name}")?;
@@ -1148,6 +1216,7 @@ pub(super) fn bind(
         contexts,
         selections,
         transfers,
+        optional_ports,
         waveforms,
         native_functions,
         state,
@@ -1202,6 +1271,8 @@ pub(super) fn bind(
         model_bindings: Vec::new(),
         instance_path: Vec::new(),
         transfers,
+        optional_ports,
+        root_ports: Vec::new(),
         waveforms,
         bound_waveforms: Vec::new(),
         native_scopes: Vec::new(),

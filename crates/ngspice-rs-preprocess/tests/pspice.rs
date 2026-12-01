@@ -1010,3 +1010,91 @@ fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
     assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
     Ok(())
 }
+
+#[test]
+fn optional_ports_preserve_root_nodes_through_nested_calls() -> Result<()> {
+    // Independent PSpice 9.1 .OP witness:
+    // outtop = outnest = 3.3333 V, outexp = 4 V; Xnested.foo = 9 V.
+    // Implicit global references are also used from within the definition.
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    fs::write(
+        &path,
+        br"Optional root node binding
+Vfoo foo 0 3
+Vbar bar 0 5
+Vglob $G_DEMO 0 7
+.subckt inner y OPTIONAL: p=foo q=$g_demo r=0 PARAMS: rval=1k
+R1 y p {rval}
+R2 y q {rval}
+R3 y r {rval}
+.ends
+.subckt middle y
+Vlocal foo 0 9
+X1 y inner
+.ends
+.subckt outer y local
+Xmiddle y middle
+Rlocal local foo 1k
+Vouter foo 0 11
+.ends
+Xtop outtop inner
+Xnested outnest outlocal outer
+Xexplicit outexp bar inner
+Xfull outfull bar foo 0 inner PARAMS: rval=2k
+Rload outlocal 0 1k
+.OP
+.END
+",
+    )?;
+    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+    let native = String::from_utf8(prepared.primary.bytes)?;
+    assert!(
+        !native.to_ascii_uppercase().contains("OPTIONAL:"),
+        "{native}"
+    );
+    assert!(!native.to_ascii_uppercase().contains("$G_DEMO"), "{native}");
+    assert!(native.contains(".global "), "{native}");
+    // A native control script is a verification harness, not a source
+    // analysis rewrite. No helper voltage source aliases the local foo.
+    let mut deck = native
+        .lines()
+        .filter(|line| !line.trim().eq_ignore_ascii_case(".end"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    deck.push_str("\n.control\nset wr_singlescale\nset wr_vecnames\nop\nwrdata response.dat v(outtop) v(outnest) v(outexp) v(outfull) v(outlocal) v(xnested.foo) v(xnested.xmiddle.foo)\nquit\n.endc\n.end\n");
+    if let Some(observations) = rows(&directory.path().join("native"), deck.as_bytes(), false)? {
+        assert_eq!(observations.len(), 1);
+        let row = &observations[0];
+        assert_eq!(row.len(), 8, "{row:?}");
+        for (&value, expected) in
+            row[1..]
+                .iter()
+                .zip([10. / 3., 10. / 3., 4., 8. / 3., 5.5, 11., 9.])
+        {
+            close(value, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_port_count_is_checked_before_occurrence_expansion() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("source.cir");
+    for call in ["X1 cell", "X1 a b c cell"] {
+        fs::write(
+            &path,
+            format!(
+                "optional counts\n.subckt cell a OPTIONAL: b=0\nR1 a b 1k\n.ends\n{call}\n.end\n"
+            ),
+        )?;
+        let error = prepare_source(&path, InputFormat::PspiceDeck)
+            .expect_err("invalid optional terminal count");
+        assert!(
+            format!("{error:#}").contains("incorrect PSpice subcircuit port count"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}

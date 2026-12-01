@@ -777,6 +777,8 @@ pub struct NativeNormalization {
     pub pspice_models: std::collections::BTreeMap<usize, pspice::PhysicalProjection>,
     /// Source transfers retained for occurrence binding instead of native emission.
     pub pspice_transfers: BTreeMap<usize, controlled_transfer::ControlledTransfer>,
+    /// Optional electrical signatures retained for native occurrence binding.
+    pub pspice_optional_ports: BTreeMap<usize, pspice::optional_ports::OptionalPorts>,
 }
 
 /// A declaration whose designator changed during native lowering.
@@ -871,6 +873,7 @@ pub fn normalize_linked(
                 data_sources: Vec::new(),
                 pspice_models: BTreeMap::new(),
                 pspice_transfers: BTreeMap::new(),
+                pspice_optional_ports: BTreeMap::new(),
             }
         };
     result.data_sources = resources.visits;

@@ -195,6 +195,55 @@ fn probe_nodes(text: &str) -> Vec<Range<usize>> {
     result
 }
 
+pub(super) fn implicit_global(node: &str) -> bool {
+    node.get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("$G_"))
+}
+
+/// Rewrite only electrical node operands; reserved global names never become
+/// native dollar comments or accidental local subcircuit nodes.
+pub(super) fn rewrite_globals(
+    text: &str,
+    control: bool,
+    mut resolve: impl FnMut(&str) -> Result<String>,
+) -> Result<String> {
+    if !text
+        .as_bytes()
+        .windows(3)
+        .any(|w| w.eq_ignore_ascii_case(b"$G_"))
+    {
+        return Ok(text.to_owned());
+    }
+    let first = text.split_ascii_whitespace().next().unwrap_or_default();
+    let mut spans = if control {
+        Vec::new()
+    } else if first.eq_ignore_ascii_case(".global") {
+        positional_prefix(text)
+            .0
+            .iter()
+            .skip(1)
+            .map(|(word, end)| end - word.len()..*end)
+            .collect()
+    } else {
+        positional_nodes(text)?
+    };
+    spans.extend(probe_nodes(text));
+    // Both the positional and voltage-probe scanners can identify the
+    // same operand in generated expression syntax.
+    spans.sort_unstable_by_key(|span| (span.start, span.end));
+    spans.dedup();
+    let mut edits = Vec::new();
+    for span in spans {
+        let node = &text[span.clone()];
+        if implicit_global(node) {
+            edits.push((span, resolve(node)?.into_bytes()));
+        }
+    }
+    Ok(String::from_utf8(
+        lexical::apply_edits(text.as_bytes(), edits).unwrap_or_else(|| text.as_bytes().to_vec()),
+    )?)
+}
+
 pub(super) fn rewrite(
     text: &str,
     local: bool,
