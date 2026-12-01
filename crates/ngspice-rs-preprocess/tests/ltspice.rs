@@ -2814,3 +2814,82 @@ fn prepared_bsim3_bin_lookup_matches_source_declaration_precedence() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn prepared_bsim3_retains_native_mixed_model_occurrences() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, parameter_scope::ModelLibrary, statement_token_spans,
+    };
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("mixed.cir");
+    fs::write(&root, b"* mixed LTspice model families\n.subckt cell d g s params: copies=2\n.model n nmos level=7 tox=10n vth0=.5 u0=400 nch=1e17\n.model v vdmos Nchan VTO=.5 KP=1m\n.model q npn IS=1e-14 BF=100\n.model j njf VTO=-2 BETA=1m\n.model classic nmos level=1 VTO=.5 KP=1m\nM1 d g s s n L=1u W=10u\nM2 d g s v M={copies}\nQ1 d g s q\nJ1 d g s j\nM3 d g s s classic L=1u W=10u\n.ends cell\nX1 d g 0 cell copies=3\nVd d 0 1\nVg g 0 1.2\n.op\n.end\n")?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::LtspiceDeck,
+            input: SourceInput::File(root),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    let native = bundle
+        .model_bindings
+        .iter()
+        .filter(|binding| binding.kind == ModelBindingKind::Native)
+        .collect::<Vec<_>>();
+    assert_eq!(native.len(), 4);
+    let output = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (model, instance, index) in [
+        ("v", "M2", 4),
+        ("q", "Q1", 4),
+        ("j", "J1", 4),
+        ("classic", "M3", 5),
+    ] {
+        let binding = native
+            .iter()
+            .find(|binding| {
+                bundle.model_selections[binding.selection]
+                    .card
+                    .name
+                    .eq_ignore_ascii_case(model)
+            })
+            .context("missing native binding")?;
+        let row = output
+            .lines()
+            .find(|row| {
+                row.split_whitespace()
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(instance))
+            })
+            .context("missing native occurrence")?;
+        let spans = statement_token_spans(row)?;
+        assert_eq!(&row[spans[index].clone()], binding.alias);
+        let card = library
+            .models
+            .iter()
+            .find(|card| card.card.name.eq_ignore_ascii_case(&binding.alias))
+            .context("missing native declaration")?;
+        assert_eq!(
+            card.card.family.to_ascii_lowercase(),
+            bundle.model_selections[binding.selection]
+                .card
+                .family
+                .to_ascii_lowercase()
+        );
+        if model == "v" {
+            let raw = model_translate_simplis::syntax::simple_assignment_value(row, "M")?
+                .context("missing multiplicity")?;
+            let value = library.evaluate_scalar(0, &raw, &[])?;
+            assert!((value - 3.).abs() < 1e-14);
+        }
+    }
+    Ok(())
+}

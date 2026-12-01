@@ -731,6 +731,27 @@ impl<'a> Binder<'a> {
         selected.context("missing or unknown BJT model reference")
     }
 
+    fn ltspice_mos_reference(
+        &self,
+        scope: usize,
+        text: &str,
+        spans: &[std::ops::Range<usize>],
+    ) -> Result<std::ops::Range<usize>> {
+        // A visible three-terminal VDMOS declaration takes precedence over
+        // interpreting its name as the bulk node of a four-terminal MOS.
+        if let Some(range) = spans.get(4)
+            && self
+                .candidates(scope, &text[range.clone()].to_ascii_uppercase(), false)?
+                .first()
+                .is_some_and(|candidate| {
+                    candidate.model.selection.mapping.device == Device::NativeVdmos
+                })
+        {
+            return Ok(range.clone());
+        }
+        spans.get(5).cloned().context("missing device model")
+    }
+
     fn model_reference(
         &mut self,
         scope: usize,
@@ -760,6 +781,9 @@ impl<'a> Binder<'a> {
                 spans.last().context("missing switch model")?.clone()
             }
             b'Q' => self.bjt_reference(scope, text)?,
+            b'M' if language == SourceDialect::Ltspice => {
+                self.ltspice_mos_reference(scope, text, &spans)?
+            }
             b'A' => anyhow::bail!("unqualified code model occurrence {text}"),
             _ => spans
                 .get(match kind {
@@ -812,7 +836,11 @@ impl<'a> Binder<'a> {
             model.alias.clone()
         };
         let mut output = text.to_owned();
-        let value_start = (kind == b'Q').then_some(range.start + replacement.len());
+        let value_start = (kind == b'Q'
+            || (kind == b'M'
+                && language == SourceDialect::Ltspice
+                && spans.get(4) == Some(&range)))
+        .then_some(range.start + replacement.len());
         output.replace_range(range, &replacement);
         if let Some(temperature) = instance_temperature
             && model_translate_simplis::syntax::simple_assignment_value(text, "TEMP")?.is_none()

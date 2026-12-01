@@ -1006,10 +1006,16 @@ pub(super) fn finish(
         let command = super::analysis_plan::command(row);
         if command.starts_with('M') {
             let ranges = statement_token_spans(row)?;
-            let range = ranges.get(5).context("missing HSPICE MOS model")?;
-            let pending = requests
-                .get(&row[range.clone()])
-                .context("unbound HSPICE MOS occurrence")?;
+            let (range, pending) = ranges
+                .iter()
+                .skip(4)
+                .take(2)
+                .find_map(|range| {
+                    requests
+                        .get(&row[range.clone()])
+                        .map(|pending| (range, pending))
+                })
+                .context("unbound MOS occurrence")?;
             match pending {
                 Pending::Hspice(binding) => {
                     if binding

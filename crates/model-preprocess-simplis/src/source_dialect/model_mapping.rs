@@ -41,6 +41,7 @@ pub enum ModelTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum Device {
     NativeDiode,
+    NativeVdmos,
     Jfet1,
     LtspiceDiode,
     LtspiceBsim3,
@@ -153,6 +154,7 @@ impl Device {
             | Self::LtspiceDiode
             | Self::LtspiceVoltageSwitch
             | Self::Psp103P
+            | Self::NativeVdmos
             | Self::NativeCapacitor
             | Self::NativeInductor
             | Self::PspiceNonlinearCapacitor
@@ -1029,14 +1031,19 @@ impl ModelSelection {
                 }
             }
         } else {
-            match ModelKind::classify(&card.family)
-                .context("unqualified LTspice physical model family")?
-            {
-                ModelKind::Diode => Device::LtspiceDiode,
-                ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
-                ModelKind::Resistor => Device::Resistor,
-                ModelKind::Capacitor => Device::NativeCapacitor,
-                ModelKind::Inductor => Device::NativeInductor,
+            match card.family.to_ascii_lowercase().as_str() {
+                "vdmos" | "vdmosn" | "vdmosp" => Device::NativeVdmos,
+                "npn" | "pnp" => Device::GummelPoonNative,
+                "njf" | "pjf" => Device::Jfet1,
+                _ => match ModelKind::classify(&card.family)
+                    .context("unqualified LTspice physical model family")?
+                {
+                    ModelKind::Diode => Device::LtspiceDiode,
+                    ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
+                    ModelKind::Resistor => Device::Resistor,
+                    ModelKind::Capacitor => Device::NativeCapacitor,
+                    ModelKind::Inductor => Device::NativeInductor,
+                },
             }
         };
         let declared_level = if mos {
