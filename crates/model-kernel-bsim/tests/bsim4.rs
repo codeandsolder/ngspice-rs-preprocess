@@ -1,3 +1,6 @@
+#[path = "bsim4/transient.rs"]
+mod transient;
+
 use std::sync::Arc;
 
 use model_compact_intrinsic::{

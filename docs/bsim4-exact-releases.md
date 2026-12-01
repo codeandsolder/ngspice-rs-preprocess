@@ -553,6 +553,15 @@ The three release families remain distinct.
   its known nonphysical AC derivative is not substituted for the exact
   constitutive derivative. Later releases are checked using the complete
   native internal-node AC vector, external source currents and hidden KCL.
+- A live full-topology transient witness checks backward-Euler residuals
+  at every accepted native time point of 48 circuits across the three
+  releases, both polarities and directions, all four gate/body/series
+  configurations and both transient NQS selections. All 1,630,055
+  residual components passed. All four terminal currents and hidden
+  electrical KCL use the native terminal measurements; the deficit row
+  uses independently observed QDEF, QG, QB and GTAU to compare exact
+  constitutive F/Q and their integrated residual. This preserves native
+  Newton acceptance error rather than declaring it a physical law.
 - Cold-start initialization and the native forward/reverse gate, drain,
   series and junction limiter sequence are explicit numerical trial policies.
   They use the actual previous evaluated coordinates, preserve aliased rows,
