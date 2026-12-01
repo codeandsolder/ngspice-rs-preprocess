@@ -221,6 +221,10 @@ fn invalid_inputs_and_given_aliases_are_not_silently_reinterpreted() -> TestResu
             Err(ModelError::InvalidPhysicalParameter("tox"))
         );
         assert_eq!(
+            prepare(variant, &[("tox", ParameterValue::Real(f64::from_bits(1)))]),
+            Err(ModelError::NonFinite("cf".to_owned()))
+        );
+        assert_eq!(
             prepare(variant, &[("tnom", ParameterValue::Real(-274.0))]),
             Err(ModelError::InvalidNominalTemperature)
         );

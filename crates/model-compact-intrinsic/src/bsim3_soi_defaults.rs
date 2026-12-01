@@ -1,5 +1,5 @@
 //! Model-card setup for the distinct BSIM3SOI level 55/56/57 implementations.
-//! Reference: ngspice 47, bsim3soi_fd/dd/pd setup and model setters.
+//! Reference: ngspice 47, `bsim3soi_fd/dd/pd` setup and model setters.
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
 mod rules;
 
@@ -80,6 +80,9 @@ impl Setup<'_> {
         let slot = self.slot(name)?;
         let dst = &mut self.prepared.values[usize::from(slot)];
         if dst.is_none() {
+            if !value.finite() {
+                return Err(ModelError::NonFinite(name.to_owned()));
+            }
             *dst = Some(value);
         }
         Ok(())
@@ -113,15 +116,19 @@ impl Setup<'_> {
         for (name, threshold) in [("nch", 1e20), ("ngate", 1e23)] {
             let slot = self.slot(name)?;
             if let Some(ParameterValue::Real(value)) = &mut self.prepared.values[usize::from(slot)]
+                && *value > threshold
             {
-                if *value > threshold {
-                    *value *= 1e-6;
-                }
+                *value *= 1e-6;
             }
         }
         Ok(())
     }
 
+    #[expect(
+        clippy::imprecise_flops,
+        clippy::suboptimal_flops,
+        reason = "Native setup uses rounded log arguments and separately rounded overlap products; preserve the reference arithmetic and cancellation boundaries"
+    )]
     fn dependent(&mut self, polarity: MosPolarity, pd: bool) -> Result<f64, ModelError> {
         let nmos = polarity == MosPolarity::Nmos;
         let mobility_three = matches!(self.get("mobmod")?, Some(ParameterValue::Integer(3)));
@@ -172,12 +179,14 @@ impl Setup<'_> {
 }
 
 /// Apply the registered model-card defaults for the exact FD, DD or PD variant.
+///
 /// No instance size, temperature-dependent physical laws or terminal equations
 /// are evaluated here. Parameters defaulted only in later stages remain absent.
 ///
 /// # Errors
 /// Rejects a wrong family/scope, conflicting polarity flags, invalid temperature,
-/// invalid oxide thickness, unsupported `DDMOD`, and missing dependencies.
+/// invalid oxide thickness, unsupported `DDMOD`, nonfinite derived coefficients,
+/// and missing dependencies.
 pub fn prepare_bsim3_soi_model(
     source: &BoundParameters,
     nominal_temperature_kelvin: f64,
