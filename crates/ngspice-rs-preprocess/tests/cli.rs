@@ -312,7 +312,14 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
     assert_eq!(manifest["version"], 20);
-    let recipe: ModelSweepRecipe = serde_json::from_value(manifest["model_sweep_recipe"].clone())?;
+    fs::remove_file(&root)?;
+    fs::remove_file(&child)?;
+    let recipe = ngspice_rs_preprocess::bundle::read_bundle(
+        &output,
+        &ngspice_rs_preprocess::WorkBudget::default(),
+    )?
+    .model_sweep_recipe
+    .context("missing model sweep recipe")?;
     assert_eq!(recipe.bindings().len(), 2);
     let target = |parameter: &str| SweepTarget::ModelParameter {
         family: Some("d".into()),
@@ -325,8 +332,6 @@ fn mixed_model_sweep_manifest_is_a_self_contained_candidate_recipe() -> Result<(
     let n = recipe
         .binding_index(&target("n"))
         .context("missing N binding")?;
-    fs::remove_file(root)?;
-    fs::remove_file(child)?;
     let coordinates = [
         ModelSweepCoordinate {
             binding: n,

@@ -154,7 +154,7 @@ use anyhow::{Context, Result, bail, ensure};
 use linked_source::SourceDialect;
 use model_preprocess_command::{Cancellation, ProcessLimits, Resource, WorkBudget, capture};
 use regex::bytes::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -182,7 +182,7 @@ static SIMPLIS_PREPROCESSOR_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// One deterministic compatibility rewrite applied to a plaintext model.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NormalizationPass {
     /// Replace Latin-1 or UTF-8 non-breaking spaces with ordinary spaces.
