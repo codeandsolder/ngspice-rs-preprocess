@@ -36,19 +36,25 @@ Do not run the placeholder deck as a stand-alone reference.
 - Explicit linear capacitor/inductor parasitics are lowered to physical
   network contracts: capacitor Rpar shunts primary storage inside Rser;
   inductor Rpar and Cpar span external terminals. Occurrence parameters,
-  multiplicity, TC/TC1/TC2 and TNOM/TREF remain scalar-bound. Capacitor
-  current identifies the external terminal. Native discrete-network checks
-  verify electrical loading, not simulator-release parity. Inductor current
-  conventions, noise policy, initial conditions and omitted or frequency-derived
-  damping still need direct reference qualification. Explicit root `.option LFT=0` disables the
-  omitted inductor shunt (equivalent to explicit `Rpar=0` only when no
-  shunt was written). Constant zero expressions are equivalent. Positive LFT
-  is admissible only when every inductor has an explicit supported shunt
-  setting; otherwise frequency-derived damping requires qualification.
-  Symbolic LFT, conflicting values, Q/Qser/Frequency-derived losses, and
-  deck-wide LFT in standalone libraries are diagnosed. Do not equate LFT=0 with a
-  zero-ohm shunt. In particular, `R=`, `C=`, `Q=` and `Flux=` are not
-  interchangeable with static positional values.
+  multiplicity, ordered TC/TC1/TC2 and TNOM/TREF remain scalar-bound.
+  Ordinary reported current includes the terminal shunts. Electrical
+  winding controls use the intrinsic branch, not the terminal current;
+  capacitor electrical controls are not qualified.
+- Direct measurements against QSPICE64 build Nov 29 2026 12:14:05 establish
+  the omitted inductor damping law per copy for positive nominal inductance:
+  configured GMIN divided by 2πL in AC, and ten times this conductance in
+  OP/DC/transient/noise. The shunt generates thermal noise. Positive LFT
+  instead gives 1/(2π LFT L) in every phase. LFT=0 and nonpositive nominal
+  inductance disable implicit damping. Explicit Rpar (including zero)
+  overrides LFT. Temperature does not change the nominal denominator.
+  A zero-copy occurrence contributes no loading or current. NOISELESS
+  suppresses thermal generators without changing loading; a numeric setter
+  enables suppression only above 0.5. VERBOSE on windings is informational.
+  Symbolic or conflicting LFT, Q/Qser/Frequency-derived losses, explicit
+  storage initial conditions, and deck-wide LFT in standalone libraries
+  remain diagnostic. Do not equate LFT=0 with a zero-ohm shunt. In
+  particular, R=, C=, Q= and Flux= are not interchangeable with static
+  positional values.
 - Idealized diode and smooth switch laws require their own model binding.
   QSPICE's nonzero default soft-recovery parameter VP changes the diffusion
   charge law when TT is nonzero. Explicit literal `VP=0` opts into the
@@ -168,9 +174,10 @@ cargo run -p ngspice-rs-preprocess --example qspice_passive_reference -- /path/t
 
 The example prepares the actual source decks, compares DC and AC terminal
 solutions with independently written discrete circuits, verifies original
-capacitor reporting and controlling-current identities, includes coupled
+capacitor reporting and winding controlling-current identities, includes coupled
 windings and exact zero-copy removal, and checks both transient solutions
 against an analytic RC law. Temporary decks and rawfiles are scoped to
 temporary directories. This is native electrical qualification only, not
-QSPICE binary parity. Source `.noise` admission and release-specific noise,
-damping, startup and inductor-current conventions remain unqualified.
+QSPICE binary parity. Source `.noise` admission and source-specific startup conventions remain
+unqualified. The separate vendor replay checks the prepared physical
+networks at measured frequencies; it does not claim output-grid parity.

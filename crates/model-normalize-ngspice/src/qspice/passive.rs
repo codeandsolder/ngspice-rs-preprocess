@@ -30,6 +30,16 @@ fn scalar(raw: &[u8], origin: &SourceOrigin, budget: &WorkBudget) -> Result<Stri
     }
 }
 
+fn inner_scalar(raw: &str) -> &str {
+    raw.strip_prefix('{')
+        .and_then(|tail| tail.strip_suffix('}'))
+        .or_else(|| {
+            raw.strip_prefix('\'')
+                .and_then(|tail| tail.strip_suffix('\''))
+        })
+        .unwrap_or(raw)
+}
+
 struct Card<'a> {
     statement: &'a Statement,
     origin: &'a SourceOrigin,
@@ -173,14 +183,39 @@ impl Card<'_> {
                     self.origin,
                     self.budget,
                 )?;
-                self.thermal[usize::from(key == b"tc2")] = Some(projected);
+                let coefficient = usize::from(key == b"tc2");
+                if let Some(vector) = &mut self.vector {
+                    if vector.len() <= coefficient {
+                        vector.resize(coefficient + 1, "0".to_owned());
+                    }
+                    vector[coefficient] = projected;
+                } else {
+                    self.thermal[coefficient] = Some(projected);
+                }
                 self.remove(self.fields[index].start..value.end);
                 self.physical = true;
+            }
+            b"noiseless" => return self.noiseless(index),
+            b"verbose" if self.inductor => {
+                let span = if self.assignment(index) {
+                    let value = self.value(index)?;
+                    scalar(
+                        &self.statement.text[value.clone()],
+                        self.origin,
+                        self.budget,
+                    )?;
+                    (self.fields[index].start..value.end, 3)
+                } else {
+                    (self.fields[index].clone(), 1)
+                };
+                self.seen.remove(key);
+                self.remove(span.0);
+                return Ok(index + span.1);
             }
             b"capacitance" | b"inductance" => {
                 return Err(self.error("duplicate or misplaced primary storage assignment"));
             }
-            b"ic" | b"lser" | b"q" | b"qser" | b"frequency" | b"noiseless" | b"noisy" => {
+            b"ic" | b"lser" | b"q" | b"qser" | b"frequency" | b"noisy" => {
                 return Err(self.error("source-specific initial condition, frequency-derived loss or noise policy requires a qualified physical law"));
             }
             b"isat" | b"lsat" | b"satfrac" | b"vsat" | b"csat" | b"vsatoffset" | b"satasym" => {
@@ -195,20 +230,78 @@ impl Card<'_> {
         Ok(index + 3)
     }
 
+    fn noiseless(&mut self, index: usize) -> Result<usize> {
+        let count = if self.assignment(index) {
+            let value = self.value(index)?;
+            let raw = &self.statement.text[value.clone()];
+            let expression = scalar(raw, self.origin, self.budget)?;
+            self.remove(self.fields[index].start..value.end);
+            self.additions.push(format!(
+                "pn_noiseless={{({})>0.5}}",
+                inner_scalar(&expression)
+            ));
+            3
+        } else {
+            self.remove(self.fields[index].clone());
+            self.additions.push("pn_noiseless=1".to_owned());
+            1
+        };
+        self.physical = true;
+        Ok(index + count)
+    }
+
+    fn inductor_damping(&mut self, lft: Option<f64>, main: &Range<usize>) -> Result<()> {
+        if !self.inductor || self.seen.contains(b"rpar".as_slice()) || lft == Some(0.) {
+            return Ok(());
+        }
+        let raw = std::str::from_utf8(&self.statement.text[main.clone()])?;
+        let expression = inner_scalar(raw);
+        SpiceExpression::parse_with_budget(expression, self.budget).map_err(|error| {
+            self.error(&format!(
+                "invalid nominal inductance for damping: {error:#}"
+            ))
+        })?;
+        let inverse_tau = std::f64::consts::TAU.recip();
+        let laws = match lft {
+            Some(frequency) => [inverse_tau / frequency; 4],
+            None => [
+                10. * inverse_tau,
+                inverse_tau,
+                10. * inverse_tau,
+                10. * inverse_tau,
+            ],
+        };
+        let suffix = if lft.is_none() { "_gmin" } else { "" };
+        for (phase, coefficient) in ["dc", "ac", "tran", "noise"].into_iter().zip(laws) {
+            // The conditional is lazy: zero/negative inductance has no
+            // implicit shunt, including in an occurrence parameter sweep.
+            let value = format!("{{({expression})>0?{coefficient:e}/({expression}):0}}");
+            let suffix = if phase == "noise" && suffix.is_empty() {
+                "_g"
+            } else {
+                suffix
+            };
+            self.additions
+                .push(format!("pn_gterminal_{phase}{suffix}={value}"));
+        }
+        self.additions.push("pn_gterminal_noise=1".to_owned());
+        self.physical = true;
+        Ok(())
+    }
+
     fn finish(
         mut self,
         declarations: &Declarations,
-        damping_disabled: bool,
+        lft: Option<f64>,
         input: &[u8],
         edits: &mut Vec<Edit>,
     ) -> Result<()> {
-        if self.inductor && !self.seen.contains(b"rpar".as_slice()) && !damping_disabled {
-            return Err(self.error("implicit inductor Rpar depends on analysis and simulator release; specify Rpar=0 or .option LFT=0 for an ideal inductor"));
-        }
         let main = self
             .fields
             .get(self.primary_index)
+            .cloned()
             .context("missing primary storage value")?;
+        self.inductor_damping(lft, &main)?;
         if self.physical {
             if self.primary_index == 3
                 && bindings::passive_model(
@@ -236,12 +329,10 @@ impl Card<'_> {
                         | b"tc"
                         | b"tc1"
                         | b"tc2"
+                        | b"noiseless"
                 )
             }) {
                 return Err(self.error("unqualified setter on a physical storage network"));
-            }
-            if self.vector.is_some() && self.thermal.iter().any(Option::is_some) {
-                return Err(self.error("mixed TC list and TC1/TC2 precedence is not qualified"));
             }
             let coefficients = self.vector.take().or_else(|| {
                 self.thermal.iter().any(Option::is_some).then(|| {
@@ -263,10 +354,11 @@ impl Card<'_> {
             {
                 self.additions.push("pn_rseries=0".to_owned());
             }
-            if !self.inductor {
-                // The documented capacitor current is the external port current.
-                self.additions.push("pn_report_dc=1".to_owned());
-                self.additions.push("pn_control=1".to_owned());
+            // The original output current includes the physical shunts.
+            // Electrical winding controls instead use the intrinsic branch.
+            self.additions.push("pn_report_dc=1".to_owned());
+            if self.inductor {
+                self.additions.push("pn_control=0".to_owned());
             }
         }
         if !self.additions.is_empty() {
@@ -303,7 +395,7 @@ pub(super) fn rewrite(
     origin: &SourceOrigin,
     fields: &[Range<usize>],
     declarations: &Declarations,
-    damping_disabled: bool,
+    lft: Option<f64>,
     input: &[u8],
     edits: &mut Vec<Edit>,
 ) -> Result<()> {
@@ -359,5 +451,5 @@ pub(super) fn rewrite(
         let key = text[fields[index].clone()].to_ascii_lowercase();
         index = card.add_field(index, &key)?;
     }
-    card.finish(declarations, damping_disabled, input, edits)
+    card.finish(declarations, lft, input, edits)
 }

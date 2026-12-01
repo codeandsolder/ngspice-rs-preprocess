@@ -69,7 +69,6 @@ fn diagnostics_preserve_original_resource_and_line() -> Result<()> {
     let part = dir.path().join("part.lib");
     fs::write(&root, b"Title\n.lib part.lib\n.end\n")?;
     for (content, feature) in [
-        (&b"* comment\nL1 a b 1u\n"[..], Feature::PassiveParasitics),
         (
             &b"* comment\nL1 a b 1u Rpar=1k Rser=\n"[..],
             Feature::PassiveParasitics,
@@ -235,12 +234,7 @@ fn explicit_global_ideal_inductor_damping_preserves_scope_and_options() -> Resul
 fn damping_option_does_not_override_written_shunt_or_timing_scope() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("source.cir");
-    for options in [
-        ".option LFT=1k",
-        ".option LFT={frequency}",
-        ".option LFT",
-        ".option LFT=-1",
-    ] {
+    for options in [".option LFT={frequency}", ".option LFT", ".option LFT=-1"] {
         fs::write(&root, format!("Title\nL1 a 0 1m\n{options}\n.end\n"))?;
         let error = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())
             .err()
@@ -979,7 +973,7 @@ fn explicit_passive_networks_preserve_topology_and_occurrence_scalars() -> Resul
         let card = std::str::from_utf8(&card.text)?;
         if name.starts_with('C') {
             ensure!(
-                card.contains("pn_report_dc=1") && card.contains("pn_control=1"),
+                card.contains("pn_report_dc=1") && !card.contains("pn_control="),
                 "missing capacitor terminal-current identity: {card}"
             );
             ensure!(
@@ -1011,8 +1005,7 @@ fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<(
         "C1 a 0 Capacitance=1u Capacitance=2u",
         "C1 a 0 1u Rpar=3 RPAR=4",
         "C1 a 0 1u TC= Rpar=2",
-        "L1 a 0 1m Rpar=0 TC=1m noiseless",
-        "C1 a 0 1u TC=1m TC1=.02",
+        "L1 a 0 1m Rpar=0 TC=1m noisy",
         "L1 a 0 1m Rpar=0 IC=1",
         "C1 a 0 1u Rpar=2 W=1u",
         "L1 a 0 1m Rpar=0 Q=10",
@@ -1026,6 +1019,121 @@ fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<(
             .with_context(|| format!("{card}: {error:#}"))?;
         assert_eq!(diagnostic.feature, Feature::PassiveParasitics, "{card}");
         assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn winding_damping_uses_nominal_occurrence_value_and_independent_phases() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    for (option, phases) in [
+        (
+            "",
+            [
+                ("pn_gterminal_dc_gmin", 10.),
+                ("pn_gterminal_ac_gmin", 1.),
+                ("pn_gterminal_tran_gmin", 10.),
+                ("pn_gterminal_noise_gmin", 10.),
+            ],
+        ),
+        (
+            ".option LFT=37",
+            [
+                ("pn_gterminal_dc", 1. / 37.),
+                ("pn_gterminal_ac", 1. / 37.),
+                ("pn_gterminal_tran", 1. / 37.),
+                ("pn_gterminal_noise_g", 1. / 37.),
+            ],
+        ),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "Title\n.param winding=1m\nL1 a 0 {{winding}} M=2 TC1=.01 TEMP=77\nL2 b 0 1m Rpar=0\nL3 c 0 1m Rpar=113\n{option}\n.end\n"
+            ),
+        )?;
+        let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        let library = ModelLibrary::parse_source(
+            &bundle.primary.bytes,
+            model_normalize_ngspice::linked_source::RootKind::Deck,
+        )?;
+        let winding = text
+            .lines()
+            .find(|line| line.starts_with("L1 "))
+            .context("missing winding")?;
+        let fields = statement_token_spans(winding)?;
+        for (key, factor) in phases {
+            let index = fields
+                .iter()
+                .position(|span| &winding[span.clone()] == key)
+                .with_context(|| format!("missing {key}: {winding}"))?;
+            let scalar = &winding[fields[index + 2].clone()];
+            for nominal in [-1e-3, 0., 3e-6, 2e-3] {
+                let expected = if nominal > 0. {
+                    factor / (std::f64::consts::TAU * nominal)
+                } else {
+                    0.
+                };
+                let actual = library.evaluate_scalar(0, scalar, &[(0, "winding", nominal)])?;
+                ensure!(
+                    (actual - expected).abs() <= 1e-12 * expected.abs(),
+                    "{key} nominal={nominal}: {actual} != {expected}"
+                );
+            }
+        }
+        ensure!(
+            winding.contains("pn_control=0")
+                && winding.contains("pn_report_dc=1")
+                && winding.contains("pn_gterminal_noise=1"),
+            "{winding}"
+        );
+        for line in text
+            .lines()
+            .filter(|line| line.starts_with("L2 ") || line.starts_with("L3 "))
+        {
+            ensure!(
+                !line.contains("pn_gterminal_"),
+                "explicit Rpar overridden: {line}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn passive_noise_and_temperature_setters_preserve_source_order() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param noiseoff=.5\nC1 a 0 1u Rpar=113 TC=0.01,0.0001 TC1=.02 NOISELESS\nL1 b 0 1m Rser=11 TC1=.02 TC=.01,.0001 NOISELESS={noiseoff} VERBOSE=1\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(text.contains("pn_storage_tc=(.02 0.0001)"), "{text}");
+    assert!(text.contains("pn_storage_tc=(.01 .0001)"), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("verbose"), "{text}");
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    let winding = text
+        .lines()
+        .find(|line| line.starts_with("L1 "))
+        .context("missing winding")?;
+    let fields = statement_token_spans(winding)?;
+    let index = fields
+        .iter()
+        .position(|span| &winding[span.clone()] == "pn_noiseless")
+        .context("missing noise selector")?;
+    let scalar = &winding[fields[index + 2].clone()];
+    for (value, expected) in [(-1., 0.), (0., 0.), (0.5, 0.), (0.51, 1.), (2., 1.)] {
+        let actual = library.evaluate_scalar(0, scalar, &[(0, "noiseoff", value)])?;
+        assert_eq!(actual, expected);
     }
     Ok(())
 }
