@@ -15,12 +15,13 @@ mod digital_output;
 use digital_output::{OutputDrive, OutputPins, OutputSignal, OutputStage, emit_logic_voltage};
 mod whole;
 pub use whole::{
-    Level17Mos, PspiceMosSeriesResistance, SplitDeckTranslation, WholeModelTranslation,
-    capture_artifact_initial_conditions, capture_artifact_waveforms, capture_linked_waveforms,
-    capture_passive_initial_conditions, lower_simetrix_linked_runtime, project_simetrix_mos_card,
-    project_simetrix_occurrence_rows, translate_simplis_deck, translate_simplis_deck_split,
-    translate_simplis_deck_with_budget, translate_simplis_expanded_library,
-    translate_simplis_expanded_library_with_budget, translate_simplis_linked_netlist,
+    DeviceEmission, Level17Mos, PspiceMosSeriesResistance, SplitDeckTranslation,
+    WholeModelTranslation, capture_artifact_initial_conditions, capture_artifact_waveforms,
+    capture_linked_waveforms, capture_passive_initial_conditions, lower_simetrix_linked_runtime,
+    project_simetrix_mos_card, project_simetrix_occurrence_rows, translate_simplis_deck,
+    translate_simplis_deck_split, translate_simplis_deck_with_budget,
+    translate_simplis_expanded_library, translate_simplis_expanded_library_with_budget,
+    translate_simplis_linked_netlist,
 };
 
 /// One numeric point on a piecewise-linear characteristic.

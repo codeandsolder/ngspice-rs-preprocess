@@ -47,6 +47,7 @@ struct Manifest<'a> {
     #[serde(deserialize_with = "required")]
     root_program_id: Cow<'a, Option<String>>,
     scope_bindings: Cow<'a, [model_preprocess_simplis::LinkedScopeBinding]>,
+    device_bindings: Cow<'a, [crate::SourceDeviceBinding]>,
     model_selections: Cow<'a, [ModelSelection]>,
     model_bindings: Cow<'a, [ModelBinding]>,
     #[serde(deserialize_with = "required")]
@@ -90,6 +91,7 @@ impl<'a> Manifest<'a> {
             device_identities: Cow::Borrowed(&bundle.device_identities),
             root_program_id: Cow::Borrowed(&bundle.root_program_id),
             scope_bindings: Cow::Borrowed(&bundle.scope_bindings),
+            device_bindings: Cow::Borrowed(&bundle.device_bindings),
             model_selections: Cow::Borrowed(&bundle.model_selections),
             model_bindings: Cow::Borrowed(&bundle.model_bindings),
             model_sweep_recipe: Cow::Borrowed(&bundle.model_sweep_recipe),
@@ -121,6 +123,7 @@ impl<'a> Manifest<'a> {
             device_identities: self.device_identities.into_owned(),
             root_program_id: self.root_program_id.into_owned(),
             scope_bindings: self.scope_bindings.into_owned(),
+            device_bindings: self.device_bindings.into_owned(),
             model_selections: self.model_selections.into_owned(),
             model_bindings: self.model_bindings.into_owned(),
             model_sweep_recipe: self.model_sweep_recipe.into_owned(),
@@ -420,7 +423,7 @@ pub fn validate(bundle: &PreparedBundle) -> Result<()> {
     for artifact in bundle.artifacts() {
         validate_provenance(artifact)?;
     }
-    Ok(())
+    crate::retention_binding::validate(bundle, &WorkBudget::default())
 }
 
 /// Write the current typed manifest without cloning large preparation recipes.
