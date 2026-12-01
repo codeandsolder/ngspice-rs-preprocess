@@ -94,13 +94,14 @@ pub fn artifact(
         changes_topology: false,
     })
     .collect();
-    let residual = Layout::new(
+    let residual = Layout::dense(
         &equations,
         vec![
             Incidence::branch(0, 2),
             Incidence::branch(0, 3),
             Incidence::branch(2, 3),
         ],
+        false,
     )?;
     Artifact::new(
         Descriptor {

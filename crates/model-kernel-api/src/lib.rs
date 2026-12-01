@@ -281,7 +281,7 @@ impl EquationOutput<'_> {
         self.capacitance.fill(initial);
     }
 
-    fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
+    const fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
         let n = descriptor.equations.len();
         if self.current.len() != n
             || self.charge.len() != n
