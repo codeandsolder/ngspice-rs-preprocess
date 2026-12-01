@@ -317,18 +317,7 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                         let mut x = vec![0.; width];
                         // Assign terminals last so each ideal short has one physical voltage.
                         for node in Node::ALL.into_iter().rev() {
-                            x[layout.node(node)] = sign
-                                * match node {
-                                    Node::B => vbe,
-                                    Node::Bp => vbe - 0.001,
-                                    Node::Bi => vbe - 0.002,
-                                    Node::C => vce,
-                                    Node::Ci => vce - 0.003,
-                                    Node::E => 0.,
-                                    Node::Ei => 0.001,
-                                    Node::S => -0.1,
-                                    Node::Si => -0.099,
-                                };
+                            x[layout.node(node)] = sign * thermal_electrical_bias(node, vbe, vce);
                         }
                         for (index, value) in [2e-5, 3e-5, 2e-15].into_iter().enumerate() {
                             if let Some(row) = layout.nqs_slot(index) {
@@ -389,7 +378,7 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
     Ok(())
 }
 
-fn dynamic_model(mode: u8, correlated: bool) -> Nominal {
+const fn dynamic_model(mode: u8, correlated: bool) -> Nominal {
     let mut nominal = Nominal::source_defaults();
     nominal.transport.flcomp = 2.3;
     nominal.transport.t0 = 5e-12;
@@ -434,7 +423,8 @@ fn native_ngspice47_hot_collector_noise() -> TestResult {
             .sum::<f64>();
         let expected = number(5)?;
         assert!(
-            (spectrum - expected).abs() <= 5e-4 * spectrum.abs().max(expected.abs()) + 1e-32,
+            (spectrum - expected).abs()
+                <= 5e-4_f64.mul_add(spectrum.abs().max(expected.abs()), 1e-32),
             "hot collector PSD: {spectrum:e} vs {expected:e}; {line}"
         );
         count += 1;
@@ -453,7 +443,9 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         .filter(|line| !line.starts_with('#'))
         .collect();
     assert_eq!(rows.len(), 3006);
-    for series in rows.chunks_exact(501) {
+    let (series_rows, remainder) = rows.as_chunks::<501>();
+    assert_eq!(remainder.len(), 0);
+    for series in series_rows {
         let first: Vec<_> = series[0].split(',').collect();
         let ambient = Temperature::new(first[1].parse::<f64>()? + 273.15)?;
         let model = Model::new(&dynamic_model(first[0].parse()?, false), None)?;
@@ -506,7 +498,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
             let rise = x[4];
             let expected = number(4)?;
             assert!(
-                (rise - expected).abs() <= 2e-4 * rise.abs().max(expected.abs()) + 2e-7,
+                (rise - expected).abs() <= 2e-4_f64.mul_add(rise.abs().max(expected.abs()), 2e-7),
                 "thermal transient rise: {rise:e} vs {expected:e}; {line}"
             );
             // Away from the driven ramp, terminal current is DC plus
@@ -518,12 +510,76 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                 let actual_ic = point.current[0];
                 assert!(
                     (actual_ic - expected_ic).abs()
-                        <= 5e-4 * actual_ic.abs().max(expected_ic.abs()) + 2e-10,
+                        <= 5e-4_f64.mul_add(actual_ic.abs().max(expected_ic.abs()), 2e-10),
                     "transient collector current: {actual_ic:e} vs {expected_ic:e}; {line}"
                 );
             }
             previous_time = time;
         }
+    }
+    Ok(())
+}
+
+const fn thermal_electrical_bias(node: Node, vbe: f64, vce: f64) -> f64 {
+    match node {
+        Node::B => vbe,
+        Node::Bp => vbe - 0.001,
+        Node::Bi => vbe - 0.002,
+        Node::C => vce,
+        Node::Ci => vce - 0.003,
+        Node::E => 0.,
+        Node::Ei => 0.001,
+        Node::S => -0.1,
+        Node::Si => -0.099,
+    }
+}
+
+#[test]
+fn sub_ulp_ambient_and_model_offsets_preserve_heat_balance() -> TestResult {
+    // Binary-exact offsets isolate the coordinate precision from rounding of the test data.
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    let mut nominal = Nominal::source_defaults();
+    nominal.auxiliary.flsh = 2;
+    nominal.auxiliary.rth = 200.;
+    nominal.auxiliary.cth = 2e-9;
+    nominal.coefficients.dt = STEP;
+    let model = Model::new(&nominal, None)?;
+    let ambient = Temperature::new(300.15)?;
+    let artifact = shared::artifact(&model, ambient, Options::default())?;
+    let temperature = Temp {
+        reference_kelvin: ambient.kelvin(),
+        ambient_rise: -3. * STEP,
+    };
+    let prepared = artifact.prepare(&[1., 1., STEP], temperature)?;
+    let row = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .position(|row| row.kind == EquationKind::Thermal)
+        .ok_or("thermal row")?;
+    let mut x = vec![0.; artifact.descriptor().equations.len()];
+    let mut out = PointBuffer::new(artifact.descriptor())?;
+    for rise in [-STEP, 0., STEP] {
+        x[row] = rise;
+        assert_eq!(
+            (ambient.kelvin() + rise).to_bits(),
+            ambient.kelvin().to_bits()
+        );
+        artifact.evaluate(&prepared, &x, &mut out.point())?;
+        let relative = rise + STEP;
+        let expected = relative / 200.;
+        let expected_charge = relative * 2e-9;
+        let point = out.point();
+        assert!(
+            (point.current[row] - expected).abs() <= 1e-14 * expected.abs(),
+            "rise {rise:e}, current {:e}, expected {expected:e}",
+            point.current[row]
+        );
+        assert!(
+            (point.charge[row] - expected_charge).abs() <= 1e-14 * expected_charge.abs(),
+            "rise {rise:e}, charge {:e}, expected {expected_charge:e}",
+            point.charge[row]
+        );
     }
     Ok(())
 }

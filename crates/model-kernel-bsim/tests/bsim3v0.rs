@@ -471,7 +471,7 @@ fn native_transient_hidden_state_trajectory() -> TestResult {
     ] {
         let rows = reference_rows(fixture)?;
         let (ramps, remainder) = rows.as_chunks::<7>();
-        assert_eq!(remainder, []);
+        assert_eq!(remainder.len(), 0);
         for ramp in ramps {
             let first = &ramp[0];
             if first[2] == 0. {

@@ -293,7 +293,7 @@ fn borrowed_batch_reuses_output_slots_and_never_owns_accepted_state() -> TestRes
         Trial { unknowns: &second },
         Trial { unknowns: &third },
     ];
-    let mut outputs = [None; 3];
+    let mut outputs = vec![None; 3];
     assert!(matches!(
         prepared.evaluate_batch(&inputs, &mut outputs[..2]),
         Err(EvaluationError::LengthMismatch)
@@ -323,7 +323,7 @@ fn borrowed_batch_reuses_output_slots_and_never_owns_accepted_state() -> TestRes
     let mut failed = third.clone();
     failed[0] = f64::NAN;
     let inputs = [Trial { unknowns: &first }, Trial { unknowns: &failed }];
-    let mut output = [None; 2];
+    let mut output = vec![None; 2];
     assert!(matches!(
         prepared.evaluate_batch(&inputs, &mut output),
         Err(EvaluationError::NonFiniteBias)

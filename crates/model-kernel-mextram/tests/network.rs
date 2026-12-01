@@ -245,3 +245,55 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn sub_ulp_ambient_and_model_offsets_preserve_heat_balance() -> Result<()> {
+    // Binary-exact offsets isolate the coordinate precision from rounding of the test data.
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    let mut model = Model::default();
+    model.thermal.rth = 200.;
+    model.thermal.cth = 2e-9;
+    model.thermal.ath = 0.;
+    model.temperature.dta = STEP;
+    let occurrence = Occurrence {
+        thermal: ThermalMode::External,
+        ..Occurrence::default()
+    };
+    let artifact = artifact(&model, occurrence, [29; 16])?;
+    let temperature = Temp {
+        reference_kelvin: 300.15,
+        ambient_rise: -2. * STEP,
+    };
+    let prepared = artifact.prepare(&[1., occurrence.gmin], temperature)?;
+    let row = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .position(|row| row.kind == model_kernel_api::EquationKind::Thermal)
+        .ok_or(model_kernel_api::Error::Shape("thermal row"))?;
+    let mut x = vec![0.; artifact.descriptor().equations.len()];
+    let mut out = PointBuffer::new(artifact.descriptor())?;
+    for rise in [-STEP, 0., STEP] {
+        x[row] = rise;
+        assert_eq!(
+            (temperature.reference_kelvin + rise).to_bits(),
+            temperature.reference_kelvin.to_bits()
+        );
+        artifact.evaluate(&prepared, &x, &mut out.point())?;
+        let relative = rise + STEP;
+        let expected = relative / 200.;
+        let expected_charge = relative * 2e-9;
+        let point = out.point();
+        assert!(
+            (point.current[row] - expected).abs() <= 1e-14 * expected.abs(),
+            "rise {rise:e}, current {:e}, expected {expected:e}",
+            point.current[row]
+        );
+        assert!(
+            (point.charge[row] - expected_charge).abs() <= 1e-14 * expected_charge.abs(),
+            "rise {rise:e}, charge {:e}, expected {expected_charge:e}",
+            point.charge[row]
+        );
+    }
+    Ok(())
+}

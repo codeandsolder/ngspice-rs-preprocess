@@ -5,7 +5,7 @@ use model_kernel_bipolar::{
         temperature::{Coefficient, Nominal},
     },
 };
-fn scalar(name: &str, value: f64) -> Assignment<'_> {
+const fn scalar(name: &str, value: f64) -> Assignment<'_> {
     Assignment {
         name,
         value: Value::Scalar(value),
