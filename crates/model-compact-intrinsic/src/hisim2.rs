@@ -19,6 +19,10 @@ mod poisson;
 pub use poisson::{
     HiSim2ChannelPoisson, HiSim2PoissonInput, HiSim2SurfacePoint, HiSim2SurfaceZone,
 };
+mod post_gate;
+pub use post_gate::{
+    HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2PolyDepletion,
+};
 mod rules;
 mod temperature;
 mod transport;
