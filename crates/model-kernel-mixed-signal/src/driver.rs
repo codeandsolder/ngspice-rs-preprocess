@@ -169,19 +169,15 @@ impl RailBranch {
         }
     }
 
-    fn branch(
+    fn tangent(
         self,
-        command: f64,
+        amplitude: Amplitude,
+        compliance: Wide,
+        slope: Wide,
         drop: f64,
-        powered: bool,
         linearization: Linearization,
-    ) -> Result<BranchResponse> {
-        let amplitude = self.amplitude(command, powered)?;
-        let (compliance, slope) = self.compliance(drop);
-        let response = BranchResponse {
-            current: amplitude
-                .current
-                .multiply_add(compliance, self.material.leakage * drop),
+    ) -> Result<BranchTangent> {
+        let response = BranchTangent {
             command_derivative: if linearization.clamp_negative_gain && drop < 0. {
                 0.
             } else {
@@ -189,20 +185,44 @@ impl RailBranch {
             },
             drop_derivative: amplitude.current.product(slope).multiply_add(
                 Wide::new(linearization.compliance_slope_scale),
-                self.material.leakage,
+                Wide::new(self.material.leakage),
             ),
         };
         require(
-            [
-                response.current,
-                response.command_derivative,
-                response.drop_derivative,
-            ]
-            .iter()
-            .all(|v| v.is_finite()),
-            "nonrepresentable complementary driver response",
+            response.command_derivative.is_finite() && response.drop_derivative.is_finite(),
+            "nonrepresentable complementary driver tangent",
         )?;
         Ok(response)
+    }
+
+    fn branch(self, command: f64, drop: f64, powered: bool) -> Result<BranchResponse> {
+        let amplitude = self.amplitude(command, powered)?;
+        let (compliance, slope) = self.compliance(drop);
+        let tangent = self.tangent(amplitude, compliance, slope, drop, Linearization::EXACT)?;
+        let current = amplitude
+            .current
+            .multiply_add(compliance, Wide::new(self.material.leakage).times(drop));
+        require(
+            current.is_finite(),
+            "nonrepresentable complementary driver current",
+        )?;
+        Ok(BranchResponse {
+            current,
+            command_derivative: tangent.command_derivative,
+            drop_derivative: tangent.drop_derivative,
+        })
+    }
+
+    fn small_signal(
+        self,
+        command: f64,
+        drop: f64,
+        powered: bool,
+        linearization: Linearization,
+    ) -> Result<BranchTangent> {
+        let amplitude = self.amplitude(command, powered)?;
+        let (compliance, slope) = self.compliance(drop);
+        self.tangent(amplitude, compliance, slope, drop, linearization)
     }
 
     fn affine(
@@ -233,10 +253,11 @@ impl RailBranch {
         };
         let corrected = amplitude.current.sum(correction);
         let response = AffineBranchResponse {
-            current: corrected.multiply_add(compliance, self.material.leakage * drop),
+            current: corrected
+                .multiply_add(compliance, Wide::new(self.material.leakage).times(drop)),
             selector_derivative: selector_gain.value(),
             affine_derivative: affine_gain.value(),
-            drop_derivative: corrected.multiply_add(slope, self.material.leakage),
+            drop_derivative: corrected.multiply_add(slope, Wide::new(self.material.leakage)),
         };
         require(
             [
@@ -413,13 +434,11 @@ impl ComplementaryDriver {
         sink_drop: f64,
         powered: bool,
     ) -> Result<DriverResponse> {
-        self.evaluate_with_policy(
-            command,
-            source_drop,
-            sink_drop,
-            powered,
-            Linearization::EXACT,
-        )
+        Self::validate_coordinates(command, source_drop, sink_drop, Linearization::EXACT)?;
+        Ok(DriverResponse {
+            source: self.source.branch(command, source_drop, powered)?,
+            sink: self.sink.branch(-command, sink_drop, powered)?,
+        })
     }
 
     /// Evaluate only the rail tangents for an explicitly selected
@@ -435,29 +454,23 @@ impl ComplementaryDriver {
         powered: bool,
         linearization: Linearization,
     ) -> Result<DriverTangents> {
-        let response =
-            self.evaluate_with_policy(command, source_drop, sink_drop, powered, linearization)?;
+        Self::validate_coordinates(command, source_drop, sink_drop, linearization)?;
         Ok(DriverTangents {
-            source: response.source.into(),
-            sink: response.sink.into(),
+            source: self
+                .source
+                .small_signal(command, source_drop, powered, linearization)?,
+            sink: self
+                .sink
+                .small_signal(-command, sink_drop, powered, linearization)?,
         })
     }
 
-    /// Evaluate both complementary rail branches.
-    ///
-    /// `command` uses the constructor's physical coordinates.
-    /// Drops are positive supply minus output, and output minus negative
-    /// supply. The sink branch's local command is the negative of command.
-    /// # Errors
-    /// Nonfinite input, invalid derivative policy or unrepresentable response.
-    fn evaluate_with_policy(
-        self,
+    fn validate_coordinates(
         command: f64,
         source_drop: f64,
         sink_drop: f64,
-        powered: bool,
         linearization: Linearization,
-    ) -> Result<DriverResponse> {
+    ) -> Result<()> {
         require(
             [
                 command,
@@ -469,14 +482,6 @@ impl ComplementaryDriver {
             .all(|v| v.is_finite())
                 && linearization.compliance_slope_scale >= 0.,
             "invalid complementary driver evaluation",
-        )?;
-        Ok(DriverResponse {
-            source: self
-                .source
-                .branch(command, source_drop, powered, linearization)?,
-            sink: self
-                .sink
-                .branch(-command, sink_drop, powered, linearization)?,
-        })
+        )
     }
 }

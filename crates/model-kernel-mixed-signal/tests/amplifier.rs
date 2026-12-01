@@ -97,7 +97,12 @@ fn independent_amplifier_dc() -> TestResult {
     Ok(())
 }
 
-fn static_ac(fixture: &str, count_expected: usize, double_crossover_slope: bool) -> TestResult {
+fn static_ac(
+    fixture: &str,
+    count_expected: usize,
+    double_crossover_slope: bool,
+    tolerance: f64,
+) -> TestResult {
     let mut count = 0;
     for row in fixture.lines().skip(1) {
         let fields = row.split('\t').collect::<Vec<_>>();
@@ -148,7 +153,7 @@ fn static_ac(fixture: &str, count_expected: usize, double_crossover_slope: bool)
             .zip([source.parse::<f64>()?, sink.parse()?])
         {
             assert!(
-                (actual - expected).abs() <= 1e-10,
+                (actual - expected).abs() <= tolerance,
                 "{case}: actual={actual:.17e} expected={expected:.17e}; {row}"
             );
         }
@@ -160,12 +165,17 @@ fn static_ac(fixture: &str, count_expected: usize, double_crossover_slope: bool)
 
 #[test]
 fn independent_amplifier_static_ac() -> TestResult {
-    static_ac(include_str!("fixtures/amplifier_ac.tsv"), 160, true)
+    static_ac(include_str!("fixtures/amplifier_ac.tsv"), 160, true, 1e-10)
 }
 
 #[test]
 fn independent_boundary_ac() -> TestResult {
-    static_ac(include_str!("fixtures/amplifier_boundary_ac.tsv"), 78, true)
+    static_ac(
+        include_str!("fixtures/amplifier_boundary_ac.tsv"),
+        78,
+        true,
+        1e-15,
+    )
 }
 
 #[test]
@@ -209,7 +219,12 @@ fn independent_affine_dc_and_ac() -> TestResult {
         count += 1;
     }
     assert_eq!(count, 734);
-    static_ac(include_str!("fixtures/amplifier_affine_ac.tsv"), 72, false)
+    static_ac(
+        include_str!("fixtures/amplifier_affine_ac.tsv"),
+        72,
+        false,
+        1e-14,
+    )
 }
 
 #[test]
@@ -373,5 +388,32 @@ fn current_limit_retains_knee_smaller_than_one_ulp_of_maximum() -> TestResult {
     let result = driver.evaluate(1e100, 1., 1., true)?;
     assert_eq!(result.source.current, 1e100);
     assert_eq!(result.source.command_derivative, 0.25);
+    Ok(())
+}
+
+#[test]
+fn tangent_does_not_require_representable_dc_current() -> TestResult {
+    let source = rail(1., 1e308, None);
+    let sink = rail(1., 0., None);
+    let driver = ComplementaryDriver::from_current_command(0., source, sink)?;
+    assert!(driver.evaluate(0., 2., 0., false).is_err());
+    let tangent = driver.small_signal(0., 2., 0., false, Linearization::EXACT)?;
+    assert_eq!(tangent.source.drop_derivative, 1e308);
+    assert_eq!(tangent.source.command_derivative, 0.);
+    Ok(())
+}
+
+#[test]
+fn opposing_unrepresentable_current_terms_cancel_before_rounding() -> TestResult {
+    let source = rail(2., -1e308, None);
+    let sink = rail(1., 0., None);
+    let driver = ComplementaryDriver::from_current_command(0., source, sink)?;
+    let result = driver.evaluate(1e308, -2., 0., true)?;
+    assert_eq!(result.source.current, 0.);
+    assert_eq!(result.source.command_derivative, -2.);
+    assert_eq!(result.source.drop_derivative, 0.);
+    let affine = driver.evaluate_affine(1e308, 1e308, -2., 0., true)?;
+    assert_eq!(affine.source.current, 0.);
+    assert_eq!(affine.source.drop_derivative, 0.);
     Ok(())
 }

@@ -147,11 +147,11 @@ impl Wide {
         )
     }
 
-    pub fn multiply_add(self, other: Self, addend: f64) -> f64 {
-        if self.exponent == 0 && other.exponent == 0 {
-            self.value.mul_add(other.value, addend)
+    pub fn multiply_add(self, other: Self, addend: Self) -> f64 {
+        if self.exponent == 0 && other.exponent == 0 && addend.exponent == 0 {
+            self.value.mul_add(other.value, addend.value)
         } else {
-            self.product(other).sum(Self::new(addend)).value()
+            self.product(other).sum(addend).value()
         }
     }
 }
