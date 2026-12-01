@@ -906,7 +906,7 @@ impl SourcePass<'_, '_> {
     fn source(&mut self, statement: &lexical::Statement, linked_line: usize) -> Result<()> {
         let (fields, end) = source_fields(&statement.text)?;
         let text = &statement.text[..end];
-        let mut replacements = (end < statement.text.len())
+        let replacements = (end < statement.text.len())
             .then(|| {
                 (
                     text.trim_ascii_end().len()..statement.text.len(),
