@@ -1,6 +1,6 @@
 //! Source-selected v3.2.4 witnesses, using independently generated native data
 //! only where explicit source and native physical policies coincide.
-use super::{HspiceBsim3Artifact, HspiceBsim3Model, close, compile, model, options, sample};
+use super::{HspiceBsim3Artifact, SourceBsim3Model, close, compile, model, options, sample};
 use anyhow::{Context, Result};
 use model_kernel_api::{PointBuffer, ac::AcPoint};
 
@@ -61,7 +61,7 @@ fn v324_source_matches_independent_native_dc_witnesses() -> Result<()> {
     Ok(())
 }
 
-fn v324_charge_card(sign: f64, capmod: i32, xpart: f64, nqs: i32) -> Result<HspiceBsim3Model> {
+fn v324_charge_card(sign: f64, capmod: i32, xpart: f64, nqs: i32) -> Result<SourceBsim3Model> {
     let polarity = if sign > 0. { "NMOS" } else { "PMOS" };
     model(&format!(
         ".model m {polarity} LEVEL=53 VERSION=3.24 ACM=10 TNOM=27 VTH0={} K1=0.5 K2=-0.02 TOX=8n CAPMOD={capmod} XPART={xpart} NQSMOD={nqs} ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 CGSL=1e-10 CGDL=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10",

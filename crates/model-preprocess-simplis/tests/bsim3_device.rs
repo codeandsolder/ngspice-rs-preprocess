@@ -3,8 +3,8 @@ use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
 use model_kernel_api::{Capability, PointBuffer, TemperatureContext};
 use model_normalize_ngspice::model_card::parse_spice_constant;
 use model_prepare_mos::{
-    HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model, HspiceBsim3OccurrenceOptions,
-    HspiceJunctionSourceOptions,
+    HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3OccurrenceOptions,
+    HspiceJunctionSourceOptions, SourceBsim3Model,
 };
 use model_preprocess_command::WorkBudget;
 use model_preprocess_simplis::source_dialect::{
@@ -58,14 +58,14 @@ const fn options(scale: f64, temperature: f64) -> HspiceBsim3CompileOptions {
     }
 }
 
-fn model(card: &str) -> Result<HspiceBsim3Model> {
+fn model(card: &str) -> Result<SourceBsim3Model> {
     selection(card)?
         .hspice_mos_model()?
         .bind_hspice_bsim3_model(source_options(), parse_spice_constant)
 }
 
 fn compile(
-    model: &mut HspiceBsim3Model,
+    model: &mut SourceBsim3Model,
     fields: &str,
     options: HspiceBsim3CompileOptions,
 ) -> Result<HspiceBsim3Artifact> {
@@ -326,7 +326,7 @@ fn model_and_instance_evaluators_do_not_share_scope_or_repeat_coefficients() -> 
 // The explicitly matched Berkeley ACM=10 card has native v3.3 channel and
 // junction physics, without native ACM geometry or knee-reference quirks.
 // Compare against the independently generated native ngspice 47 witnesses.
-fn reference_model(sign: f64) -> Result<HspiceBsim3Model> {
+fn reference_model(sign: f64) -> Result<SourceBsim3Model> {
     let family = if sign > 0. { "NMOS" } else { "PMOS" };
     model(&format!(
         ".model m {family} LEVEL=53 VERSION=3.3 ACM=10 TNOM=27 RSH=25 VTH0={} K1=0.5 K2=-0.02 TOX=8n ALPHA0=1e-8 BETA0=0.1 CGSO=3e-10 CGDO=2e-10 JS=1e-4 CJ=5e-4 CJSW=1e-10 CJSWG=2e-10",

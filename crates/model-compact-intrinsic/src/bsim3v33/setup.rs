@@ -19,7 +19,7 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
-use super::defaults::{ModelDefaults, ModelValues};
+use super::defaults::{ExplicitSeriesResistance, ModelDefaults, ModelValues, NqsDriftGeometry};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
 use crate::bsim3_common::BinningFactors;
@@ -143,7 +143,7 @@ pub struct InstanceSetup {
     pub vfbzb: f64,
     /// Temperature-adjusted mobility times `mulu0`.
     pub u0temp: f64,
-    /// C's recomputed `tconst` (see `InstanceSetup::new` for its quirk).
+    /// Source-selected drift coefficient of the NQS relaxation law.
     pub tconst: f64,
     /// Gate-source overlap capacitance (F).
     pub cgso: f64,
@@ -1622,6 +1622,7 @@ fn native_junction(
     area: f64,
     perimeter: f64,
     squares: f64,
+    terminal_resistance: f64,
 ) -> Result<PreparedMosJunction> {
     let geometry = MosDiffusionGeometry {
         bottom: MosBottomMeasure::AreaM2(area),
@@ -1658,12 +1659,28 @@ fn native_junction(
         model.values.ijth.value,
         saturation,
     )?;
-    Ok(PreparedMosJunction::BerkeleyBsim3(
-        PreparedBsim3Junction::from_coefficients(
-            conduction,
-            depletion,
-            (model.values.rsh.value * squares).max(0.),
+    let resistance = match model.explicit_resistance {
+        ExplicitSeriesResistance::SheetOnly => (model.values.rsh.value * squares).max(0.),
+        ExplicitSeriesResistance::SheetOrTerminal => MosSeriesResistance {
+            terminal_resistance,
+            sheet_resistance_ohm_per_square: model.values.rsh.value,
+            contact_resistance_ohm: 0.,
+            squares: Some(squares),
+            default_squares: 0.,
+            light_path_m: 0.,
+        }
+        .prepare(
+            MosSeriesResistanceRule::Explicit,
+            MosDiffusionDimensions {
+                width_m: effective_width_m,
+                width_multiplier: 1.,
+                width_offset_m: 0.,
+                heavy_diffusion_m: 0.,
+            },
         )?,
+    };
+    Ok(PreparedMosJunction::BerkeleyBsim3(
+        PreparedBsim3Junction::from_coefficients(conduction, depletion, resistance)?,
     ))
 }
 
@@ -1887,9 +1904,20 @@ impl InstanceSetup {
         let vfb = f64::mul_add(polarity, delvto, binned.vfb);
         let vfbzb = f64::mul_add(polarity, delvto, derived.vfbzb);
         let u0temp_instance = thermal.u0temp * mulu0;
-        // C recomputes `tconst` here with `T0 = sqrt(1 + nlx/leff)` from above.
-        let tconst_quirk = u0temp_instance * binned.elm
-            / (model.oxide_capacitance * weff_cv * leff_cv * sqrt_length_factor);
+        // The native implementation historically recomputes tconst with
+        // T0 = sqrt(1 + nlx/leff). Other source policies preserve the
+        // size-law factor L_cv² (independently observable in the NQS pole).
+        let drift_factor = match model.nqs_drift_geometry {
+            NqsDriftGeometry::NativeRecomputed => sqrt_length_factor,
+            NqsDriftGeometry::EffectiveCvLengthSquared => leff_cv.powi(2),
+        };
+        let tconst = u0temp_instance * binned.elm
+            / (model.oxide_capacitance * weff_cv * leff_cv * drift_factor);
+        if !tconst.is_finite() {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 NQS drift coefficient".into(),
+            ));
+        }
 
         let junctions = if let Some(prepare) = prepare {
             prepare.prepare_junctions(
@@ -1911,6 +1939,7 @@ impl InstanceSetup {
                     drain_area,
                     drain_perimeter,
                     drain_squares,
+                    model.values.rd.value,
                 )?,
                 native_junction(
                     model,
@@ -1919,6 +1948,7 @@ impl InstanceSetup {
                     source_area,
                     source_perimeter,
                     source_squares,
+                    model.values.rs.value,
                 )?,
             ]
         };
@@ -1957,7 +1987,7 @@ impl InstanceSetup {
             vfb,
             vfbzb,
             u0temp: u0temp_instance,
-            tconst: tconst_quirk,
+            tconst,
             cgso,
             cgdo,
             drain_conductance,
