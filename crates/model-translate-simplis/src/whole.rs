@@ -15,13 +15,13 @@ mod simetrix_runtime;
 use super::{
     CodeModelRuntime, DigitalBufferKind, DigitalBufferSpec, LogicGateKind, LogicGateMode,
     LogicGateSpec, LogicIo, LogicOperation, LogicPolarity, LogicReceiver, LogicThresholds,
-    LogicTiming, OutputDrive, OutputPins, OutputSignal, OutputStage, Point, Translation,
-    TranslationKind, emit_digital_buffer, emit_logic_event, emit_logic_gate,
-    emit_logic_input_loads, emit_logic_voltage, indexed_points, integer_parameter,
-    normalized_statement, numeric_parameter, parse_assignments, read_indexed_points,
-    resistor_binding, resistor_knots, sanitized_name, statement_tokens, translate_charge_capacitor,
-    translate_flux_inductor, translate_pwl_resistor, validate_node, validate_resistor_end_slopes,
-    write_number,
+    LogicTiming, NativeTerminal, OutputDrive, OutputPins, OutputSignal, OutputStage, Point,
+    PortCurrent, TerminalCurrents, Translation, TranslationKind, emit_digital_buffer,
+    emit_logic_event, emit_logic_gate, emit_logic_input_loads, emit_logic_voltage, indexed_points,
+    integer_parameter, normalized_statement, numeric_parameter, parse_assignments,
+    read_indexed_points, resistor_binding, resistor_knots, sanitized_name, statement_tokens,
+    terminal_currents, translate_charge_capacitor, translate_flux_inductor, translate_pwl_resistor,
+    validate_node, validate_resistor_end_slopes, write_number,
 };
 use crate::syntax::{
     Item, Subcircuit, electrical_statements, file_boundary, matching_behavioral_delimiter,
@@ -623,6 +623,9 @@ fn translate_adc_schmitt_device(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::Comparator,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: vec![PortCurrent::zero(), PortCurrent::NonElectrical],
+        },
     }))
 }
 
@@ -1343,6 +1346,7 @@ struct StateElementSpec<'a> {
     output_polarity: LogicPolarity,
     timing: LogicTiming,
     kind: TranslationKind,
+    return_first: bool,
 }
 
 fn emit_state_element(io: LogicIo, spec: &StateElementSpec<'_>) -> Result<Translation> {
@@ -1355,6 +1359,7 @@ fn emit_state_element(io: LogicIo, spec: &StateElementSpec<'_>) -> Result<Transl
         output_polarity,
         timing,
         kind,
+        return_first,
     } = *spec;
     for node in outputs
         .iter()
@@ -1365,7 +1370,7 @@ fn emit_state_element(io: LogicIo, spec: &StateElementSpec<'_>) -> Result<Transl
         validate_node(node)?;
     }
     let mut output = String::new();
-    emit_logic_input_loads(&mut output, stem, rtn, inputs, io.rin)?;
+    let input_cards = emit_logic_input_loads(&mut output, stem, rtn, inputs, io.rin)?;
     let state = emit_logic_event(
         &mut output,
         stem,
@@ -1375,7 +1380,7 @@ fn emit_state_element(io: LogicIo, spec: &StateElementSpec<'_>) -> Result<Transl
         io.thresholds(),
         timing,
     )?;
-    OutputStage {
+    let output_cards = OutputStage {
         stem,
         rtn,
         pins: outputs,
@@ -1387,6 +1392,7 @@ fn emit_state_element(io: LogicIo, spec: &StateElementSpec<'_>) -> Result<Transl
     Ok(Translation {
         bytes: output.into_bytes(),
         kind,
+        terminal_currents: terminal_currents::logic_ports(output_cards, input_cards, return_first),
     })
 }
 
@@ -1442,6 +1448,7 @@ fn emit_raw_sr_latch(
                 initial: initial == 1,
             },
             kind: TranslationKind::SrLatch,
+            return_first: true,
         },
     )
 }
@@ -2089,6 +2096,14 @@ fn translate_device_voltage_controlled_source(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::DeviceVoltageControlledSource,
+        terminal_currents: TerminalCurrents::with_ideal_controls(
+            format!("B__{stem}"),
+            if parenthesized_node_pair(&tokens[3]).is_some() {
+                2
+            } else {
+                0
+            },
+        ),
     }))
 }
 
@@ -2207,6 +2222,10 @@ fn translate_legacy_voltage_poly_source(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::DeviceVoltageControlledSource,
+        terminal_currents: TerminalCurrents::with_ideal_controls(
+            format!("B__{stem}"),
+            control_tokens,
+        ),
     }))
 }
 
@@ -2325,6 +2344,7 @@ fn translate_current_controlled_source(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::CurrentControlledSource,
+        terminal_currents: TerminalCurrents::pair(format!("B__{stem}")),
     }))
 }
 
@@ -2461,10 +2481,11 @@ fn translate_raw_comp_device(
     let state = format!("__{stem}_STATE");
     let hyst_model = format!("__{stem}_HYST_M");
     let mut output = String::new();
-    write!(output, "R__{stem}_RINP {input_p} {rtn} ")?;
+    let input_cards = [format!("R__{stem}_RINP"), format!("R__{stem}_RINN")];
+    write!(output, "{} {input_p} {rtn} ", input_cards[0])?;
     write_number(&mut output, model.rin)?;
     output.push('\n');
-    write!(output, "R__{stem}_RINN {input_n} {rtn} ")?;
+    write!(output, "{} {input_n} {rtn} ", input_cards[1])?;
     write_number(&mut output, model.rin)?;
     output.push('\n');
     writeln!(output, "E__{stem}_DIFF {diff} 0 {input_p} {input_n} 1")?;
@@ -2483,7 +2504,7 @@ fn translate_raw_comp_device(
     write!(output, ".model {hyst_model} hyst(in_low=0 in_high=0 hyst=")?;
     write_number(&mut output, model.hystwd / 2.0)?;
     output.push_str(" out_lower_limit=0 out_upper_limit=1 input_domain=0 fraction=false)\n");
-    OutputStage {
+    let output_cards = OutputStage {
         stem: &stem,
         rtn,
         pins: OutputPins {
@@ -2505,6 +2526,7 @@ fn translate_raw_comp_device(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::Comparator,
+        terminal_currents: terminal_currents::logic_ports(output_cards, input_cards, false),
     }))
 }
 
@@ -2653,6 +2675,7 @@ fn emit_qswitch(
     tokens: &[String],
     control: &str,
     closed: bool,
+    control_ports: usize,
 ) -> Result<Translation> {
     let stem = sanitized_name(&tokens[0]);
     let mut output = String::new();
@@ -2676,6 +2699,10 @@ fn emit_qswitch(
     )?;
     Ok(Translation {
         bytes: output.into_bytes(),
+        terminal_currents: TerminalCurrents::with_ideal_controls(
+            format!("B__{stem}_BRANCH"),
+            control_ports,
+        ),
         kind: if model.level == 1 {
             TranslationKind::TransistorSwitchLevel1
         } else {
@@ -2733,7 +2760,14 @@ fn translate_raw_vcq_device(
     }
     let closed = switch_closed_hint(parameters.get("IC").map(String::as_str))?;
     let control = q_control_expression(model, &tokens, model_index, scope)?;
-    emit_qswitch(model, &tokens, &control, closed).map(Some)
+    let control_ports = if matches!(model.control, SwitchControl::Voltage)
+        && switch_control_and_model(&tokens).is_some_and(|(_, _, index)| index == model_index)
+    {
+        2
+    } else {
+        0
+    };
+    emit_qswitch(model, &tokens, &control, closed, control_ports).map(Some)
 }
 
 fn switch_control_and_model(tokens: &[String]) -> Option<(String, String, usize)> {
@@ -2799,6 +2833,14 @@ fn emit_pspice_vswitch(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::VoltageControlledSwitch,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: vec![
+                PortCurrent::at(format!("A__{stem}"), 2),
+                PortCurrent::at(format!("A__{stem}"), 3),
+                PortCurrent::zero(),
+                PortCurrent::zero(),
+            ],
+        },
     })
 }
 
@@ -2862,6 +2904,14 @@ fn emit_simetrix_timed_vswitch(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::TimedVoltageControlledSwitch,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: vec![
+                PortCurrent::at(format!("A__{stem}_TIMED"), 2),
+                PortCurrent::at(format!("A__{stem}_TIMED"), 3),
+                PortCurrent::at(format!("G__{stem}_TIMED_GIN"), 0),
+                PortCurrent::at(format!("G__{stem}_TIMED_GIN"), 1),
+            ],
+        },
     })
 }
 
@@ -2870,6 +2920,7 @@ fn emit_simplis_switch(
     parameters: &std::collections::BTreeMap<String, String>,
     control: &str,
     transfer: &VcswTransfer,
+    control_ports: usize,
 ) -> Result<Translation> {
     let VcswTransfer::ShortTransition {
         ron,
@@ -2913,6 +2964,10 @@ fn emit_simplis_switch(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::HystereticSwitch,
+        terminal_currents: TerminalCurrents::with_ideal_controls(
+            format!("B__{stem}_BRANCH"),
+            control_ports,
+        ),
     })
 }
 
@@ -2955,7 +3010,21 @@ fn translate_raw_vcsw_device(
         validate_node(&tokens[1])?;
         validate_node(&tokens[2])?;
         let parameters = parse_assignments(&tokens[model_index + 1..])?;
-        return emit_simplis_switch(&tokens, &parameters, &control, &model.transfer).map(Some);
+        let control_ports = if matches!(model.control, SwitchControl::Voltage)
+            && switch_control_and_model(&tokens).is_some_and(|(_, _, index)| index == model_index)
+        {
+            2
+        } else {
+            0
+        };
+        return emit_simplis_switch(
+            &tokens,
+            &parameters,
+            &control,
+            &model.transfer,
+            control_ports,
+        )
+        .map(Some);
     }
     let (control_p, control_n) =
         voltage_switch_control(&tokens, model_index, &scope.voltage_branches)?;
@@ -3081,6 +3150,7 @@ fn translate_raw_mutual_inductance(
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::MutualInductance,
+        terminal_currents: TerminalCurrents::NoPorts,
     }))
 }
 
@@ -3151,6 +3221,9 @@ fn translate_raw_transformer(statement: &str, budget: &WorkBudget) -> Result<Opt
     let stem = escaped_device_stem(tokens[0].trim_start_matches('!'));
     let mut output = String::new();
     budget.charge(Resource::GeneratedNodes, 4 * (winding_count - 1))?;
+    let mut primary_p = Vec::new();
+    let mut primary_n = Vec::new();
+    let mut secondary_ports = Vec::new();
     for (index, secondary) in windings.iter().enumerate().skip(1) {
         let id = index + 1;
         let ratio = secondary.turns / primary.turns;
@@ -3164,10 +3237,24 @@ fn translate_raw_transformer(statement: &str, budget: &WorkBudget) -> Result<Opt
                 secondary.p, secondary.n, primary.p, primary.n, primary.n, primary.p
             ),
         )?;
+        let primary_card = format!("F__{stem}_W{id}_PRI");
+        primary_p.push(NativeTerminal::new(primary_card.clone(), 1));
+        primary_n.push(NativeTerminal::new(primary_card, 0));
+        secondary_ports.push(PortCurrent::at(format!("V__{stem}_W{id}_SENSE"), 0));
+        secondary_ports.push(PortCurrent::at(format!("E__{stem}_W{id}"), 1));
     }
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::IdealTransformer,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: [
+                PortCurrent::Electrical { terms: primary_p },
+                PortCurrent::Electrical { terms: primary_n },
+            ]
+            .into_iter()
+            .chain(secondary_ports)
+            .collect(),
+        },
     }))
 }
 
@@ -4427,6 +4514,20 @@ fn translate_inline_totem(
     Ok(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::VoltageControlledSwitch,
+        terminal_currents: TerminalCurrents::Explicit {
+            ports: vec![
+                PortCurrent::at(format!("V__{stem}_SAT_TOP"), 0),
+                PortCurrent::Electrical {
+                    terms: vec![
+                        NativeTerminal::new(format!("S__{stem}_TOP"), 1),
+                        NativeTerminal::new(format!("S__{stem}_BOT"), 0),
+                    ],
+                },
+                PortCurrent::at(format!("V__{stem}_SAT_BOT"), 1),
+                PortCurrent::zero(),
+                PortCurrent::zero(),
+            ],
+        },
     })
 }
 
@@ -4707,10 +4808,27 @@ fn translate_pspice_mos_series_resistance(
     let Some(model) = models.get(&tokens[5].to_ascii_uppercase()) else {
         return Ok(None);
     };
-    let output = model.lower_occurrence(&normalized, &sanitized_name(&tokens[0]))?;
+    let stem = sanitized_name(&tokens[0]);
+    let output = model.lower_occurrence(&normalized, &stem)?;
+    let native = &tokens[0];
+    let ports = vec![
+        PortCurrent::at(native.clone(), 0),
+        if model.rg > 0. {
+            PortCurrent::at(format!("R__{stem}_RG"), 0)
+        } else {
+            PortCurrent::at(native.clone(), 1)
+        },
+        PortCurrent::at(native.clone(), 2),
+        if model.rb > 0. {
+            PortCurrent::at(format!("R__{stem}_RB"), 0)
+        } else {
+            PortCurrent::at(native.clone(), 3)
+        },
+    ];
     Ok(Some(Translation {
         bytes: output.into_bytes(),
         kind: TranslationKind::PspiceMosSeriesResistance,
+        terminal_currents: TerminalCurrents::Explicit { ports },
     }))
 }
 
@@ -4921,6 +5039,7 @@ struct DeckOutput {
     flattened_subcircuits: usize,
     pwl: PwlDeclarations,
     device_capture: Option<occurrence::Capture>,
+    control: bool,
 }
 
 fn emit_deck_statement(
@@ -4932,11 +5051,33 @@ fn emit_deck_statement(
 ) -> Result<()> {
     budget.charge(Resource::Statements, 1)?;
     budget.charge(Resource::ScannedBytes, statement.len())?;
+    let directive = directive_name(statement);
+    if output.control || directive.as_deref() == Some(".CONTROL") {
+        output.control = directive.as_deref() != Some(".ENDC");
+        budget.charge(Resource::EmittedBytes, statement.len().saturating_add(1))?;
+        writeln!(output.text, "{statement}")?;
+        return Ok(());
+    }
     let start = output.text.len();
     let previous = output.primitives.len();
-    emit_deck_statement_inner(statement, models, output, scope)?;
-    if let Some(capture) = &mut output.device_capture {
-        capture.record(statement, scope, start..output.text.len(), budget)?;
+    let terminal_currents = emit_deck_statement_inner(statement, models, output, scope)?;
+    if let Some(capture) = &mut output.device_capture
+        && let Some(mut terminal_currents) = terminal_currents
+    {
+        if let Some(sensor) = statement
+            .split_whitespace()
+            .next()
+            .and_then(|name| models.sensed_branches.get(&name.to_ascii_uppercase()))
+        {
+            terminal_currents.replace_first(&sensor.source)?;
+        }
+        capture.record(
+            statement,
+            scope,
+            start..output.text.len(),
+            terminal_currents,
+            budget,
+        )?;
     }
     budget.charge(Resource::EmittedBytes, output.text.len() - start)?;
     budget.charge(Resource::GeneratedNodes, output.primitives.len() - previous)
@@ -4947,7 +5088,7 @@ fn emit_deck_statement_inner(
     models: &ScopeAnalysis,
     output: &mut DeckOutput,
     scope: &[String],
-) -> Result<()> {
+) -> Result<Option<TerminalCurrents>> {
     let trimmed = statement.trim();
     if trimmed.is_empty() || trimmed.starts_with('*') {
         if magic_comment(statement) {
@@ -4955,20 +5096,20 @@ fn emit_deck_statement_inner(
         } else {
             writeln!(output.text, "{statement}")?;
         }
-        return Ok(());
+        return Ok(None);
     }
     let banner_upper = trimmed.to_ascii_uppercase();
     if banner_upper.ends_with(" SPICE MACRO-MODEL") && trimmed.split_whitespace().count() == 3 {
         writeln!(output.text, "* {trimmed}")?;
-        return Ok(());
+        return Ok(None);
     }
     if let Some(rewritten) = rewrite_simetrix_nodeset(statement)? {
         writeln!(output.text, "{rewritten}")?;
-        return Ok(());
+        return Ok(None);
     }
     if strip_directive(statement) {
         output.stripped_directives = output.stripped_directives.saturating_add(1);
-        return Ok(());
+        return Ok(None);
     }
     if unsupported_directive(statement) {
         bail!("unsupported SIMPLIS directive remains in expanded deck: {trimmed}");
@@ -4978,12 +5119,17 @@ fn emit_deck_statement_inner(
     let statement = instrumented.as_str();
     if let Some(emission) = models.model_emissions.get(&normalized_statement(statement)) {
         output.text.push_str(emission);
-        return Ok(());
+        return Ok(None);
     }
     if let Some(rewritten) = rewrite_native_bridge_instance(statement, &models.native_bridges)? {
+        let terminals = if output.device_capture.is_some() {
+            occurrence::native_currents(&rewritten, models.budget)?
+        } else {
+            None
+        };
         output.text.push_str(&rewritten);
         output.text.push('\n');
-        return Ok(());
+        return Ok(terminals);
     }
     if let Some(translation) = translate_deck_primitive(statement, models, scope, &mut output.pwl)?
     {
@@ -5016,7 +5162,7 @@ fn emit_deck_statement_inner(
         output
             .text
             .push_str(std::str::from_utf8(&translation.bytes)?);
-        return Ok(());
+        return Ok(Some(translation.terminal_currents));
     }
     let temperature_adjusted = apply_simetrix_temperature(
         statement,
@@ -5029,7 +5175,11 @@ fn emit_deck_statement_inner(
     let native = sanitize_native_passive(&area_adjusted)?;
     output.text.push_str(&native);
     output.text.push('\n');
-    Ok(())
+    if output.device_capture.is_some() {
+        occurrence::native_currents(&native, models.budget)
+    } else {
+        Ok(None)
+    }
 }
 
 fn numeric_tokens(text: &str) -> impl Iterator<Item = &str> {
@@ -5402,6 +5552,7 @@ fn translate_deck_items(
         stripped_directives: 0,
         flattened_subcircuits: 0,
         device_capture: capture_devices.then(occurrence::Capture::default),
+        control: false,
         pwl: PwlDeclarations {
             artifact: filename.to_owned(),
             values: Vec::new(),

@@ -4,7 +4,7 @@
 //! Static expressions are folded when possible, otherwise scoped parameters
 //! retain the native netlist's normal instance binding semantics.
 use super::{Item, lower_simetrix_behavioral_expression, waveforms::Parsed};
-use crate::{Translation, TranslationKind};
+use crate::{TerminalCurrents, Translation, TranslationKind};
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
     param_expression::{SpiceExpression, SpiceExpressionContext},
@@ -366,6 +366,7 @@ pub(super) fn translate(parsed: &Parsed, scope: &str, budget: &WorkBudget) -> Re
     Ok(Translation {
         bytes: params.output.into_bytes(),
         kind: TranslationKind::PulseSource,
+        terminal_currents: TerminalCurrents::pair(parsed.name.clone()),
     })
 }
 
