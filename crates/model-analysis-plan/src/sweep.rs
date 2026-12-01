@@ -68,13 +68,13 @@ pub enum CoordinateLaw {
         /// Signed increment.
         increment: String,
     },
-    /// Arithmetic range whose positive increment is a magnitude, not a direction.
+    /// Arithmetic range whose nonzero increment is a magnitude, not a direction.
     LinearMagnitude {
         /// First coordinate.
         start: String,
         /// Requested final bound.
         stop: String,
-        /// Positive increment magnitude.
+        /// Source increment; its absolute value is the magnitude.
         increment: String,
     },
     /// Uniform arithmetic grid including both endpoints, with a total point count.
@@ -480,7 +480,11 @@ impl SweepAxis {
                 let (start, stop, mut increment) =
                     (resolve(start)?, resolve(stop)?, resolve(increment)?);
                 if matches!(self.law, CoordinateLaw::LinearMagnitude { .. }) {
-                    ensure!(increment > 0., "sweep increment magnitude must be positive");
+                    ensure!(
+                        increment.is_finite() && increment != 0.,
+                        "sweep increment magnitude must be finite and nonzero"
+                    );
+                    increment = increment.abs();
                     if stop < start {
                         increment = -increment;
                     }

@@ -10,7 +10,9 @@ pub use model_analysis_plan::{
     BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind, graph,
     measurement, sweep, timing,
 };
-use model_normalize_ngspice::ltspice::transient::TransientIntent;
+use model_normalize_ngspice::{
+    ltspice::transient::TransientIntent, pspice::digital_options::DigitalOption,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::fmt::Write as _;
 use sweep::{CoordinateOrder, SweepAxis, SweepExecution};
@@ -247,6 +249,9 @@ fn option_disposition(name: &str, dialect: AnalysisDialect) -> Disposition {
     {
         return Circuit;
     }
+    if dialect == AnalysisDialect::Pspice && DigitalOption::from_name(name).is_some() {
+        return RequiresBinding;
+    }
     match (dialect, name) {
         (
             AnalysisDialect::Ltspice | AnalysisDialect::Simetrix,
@@ -314,6 +319,12 @@ fn option_fields(
             ensure!(
                 !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
                 "invalid option name {name:?}"
+            );
+            ensure!(
+                dialect != AnalysisDialect::Pspice
+                    || !name.starts_with("DIG")
+                    || DigitalOption::from_name(&name).is_some(),
+                "unsupported PSpice digital option {name}"
             );
             let disposition = option_disposition(&name, dialect);
             ensure!(
