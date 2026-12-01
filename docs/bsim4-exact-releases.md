@@ -281,3 +281,29 @@ increments confirms all 264 exponential-mode drain derivatives with
 maximum scaled error 8.13e-11. The actual scalar outputs are unchanged
 from the original native double arithmetic. The prior cubic body law
 reports its partials with the body contribution already included.
+
+## Gate tunneling currents
+
+The prepared gate-current law composes native saturation with effective
+flatband and accumulation/depletion-inversion oxide voltages. It
+preserves the local-threshold and bias-threshold IGC modes, nominal
+versus operating thermal-voltage selection, IGB accumulation/inversion
+laws and bounded exponential barriers. The 4.5.0 overlap edges share
+coefficients; 4.6.4 and 4.7.0 retain separate original-terminal edge
+coefficients. The given PIGCD is a binned constant; automatic PIGCD
+uses Bechvb times electrical oxide thickness in 4.5.0/4.6.4 and
+negative Bechvb in 4.7.0. Channel partitions are remapped on reversal;
+overlap edges never swap. All currents include finger multiplicity,
+not parallel instance multiplicity.
+
+Independent C witnesses cover 68 cases, 748 operating points and 29,240
+value and derivative comparisons across ten outputs. Scalar outputs
+retain the original double arithmetic. Perturbed activation logs use
+the same anchored log1p correction as the intrinsic current witness.
+Differentiation of each native partition factor uses its native center
+and independently differenced argument, then combines it with the
+native total-current derivative via the product rule. This avoids
+subtraction of nearly equal terminal currents and exponential terms.
+A four-scale stencil convergence check independently identifies two
+PIGCD slopes requiring larger increments, which are refined separately.
+No comparison tolerance is relaxed.
