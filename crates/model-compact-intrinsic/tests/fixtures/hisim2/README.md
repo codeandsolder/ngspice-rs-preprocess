@@ -88,3 +88,19 @@ In accumulation, the original C derivative of the bounding factor holds
 Ps0_min fixed, even when the quantum correction changes it with bias. The
 native derivative comparison holds this field fixed; the returned independent
 partial and its full chain contribution are separately finite-difference tested.
+
+### Polysilicon depletion and effective drain witnesses
+
+In an observation-only copy of the same native evaluator, immediately before
+both occurrences of `Vgp = Vgs - Vfb + dVth - dPpg ;`, record Vgsz and dPpg,
+each followed by its three internal-bias derivatives. Immediately after the
+unique `Vdseff_dVgs =      - Vds * T6_dVg   * T0 ;` statement, record Vds,
+then Vgpz, Vbsz, Cox_inv, T10 and Vdseff, each followed by its three derivatives.
+The rows begin with external normalized VBS, VDS, VGS and observation kind
+(post:poly or post:drain), followed by those fields. Five model cards cover
+disabled/enabled poly depletion, both polarities, depletion mode, quantum
+correction, reciprocal SCE iterations and alternate drain exponents. The
+native poly/drain smoothing subtracts voltage-scale quantities even when the
+result tends to zero; its comparison includes an explicit floating-point
+roundoff allowance scaled to those input voltages, in addition to relative
+error. Independent finite-difference tests check the returned Jacobians.
