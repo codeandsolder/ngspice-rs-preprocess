@@ -131,3 +131,21 @@ so both use the same tight value comparison.
 Independent finite differences check the full coupled Jacobians, including
 effective-drain feedback. The direct evaluator does not define PS0Z_SCE;
 accumulation does not define Vdseff. Neither unused observation is compared.
+
+### Enhancement channel charge and drift-diffusion
+
+At the end-of-PART-1 label record flg_zone, Vbs, Vgp, Cox, Ps0, Pds, Qb0,
+Qn0, Qbu, Qiu, Qdrat, Fdd, Idd and FD2. For independent high-precision
+reproduction also observe Xi0, Xi0p12, Xi0p32, Xilp32, cnst0, beta, fac1,
+Qn0, F10, F30, Achi, Alpha, FD2, fs01, fs02. Each row prefixes the original
+14 native observations with external normalized VBS, VDS, VGS, then appends
+eight high-precision outputs (Qb0, Qn0, Qbu, Qiu, Qdrat, Fdd, Idd, FD2).
+Re-evaluate the original moment polynomials and charge laws with 100-digit
+decimal arithmetic using the observed prepared coefficients. At exactly
+zero surface-potential drop, the exact polynomial difference F10-Xi0p12
+is zero. Native double subtraction at tiny inversion charge can produce
+a spurious saturated partition (difference up to 0.1 in the fraction);
+the mathematical zero-drain limit is 0.5. The Rust law retains this limit
+and the native transition and charge values, with full independent
+derivatives. Unused native accumulation and transition intermediates
+are not treated as physical outputs.

@@ -5,6 +5,7 @@ use super::{
     PreparedHiSim2Model,
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
+    channel_charge::{HiSim2ChannelCharge, prepare_charge},
     coupled::HiSim2Enhancement,
     electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
     integer,
@@ -69,6 +70,7 @@ pub struct PreparedHiSim2Instance {
     bias: HiSim2BiasPreparation,
     gate: HiSim2GateElectrostatics,
     poisson: Option<HiSim2ChannelPoisson>,
+    charge: Option<HiSim2ChannelCharge>,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -178,6 +180,12 @@ impl PreparedHiSim2Instance {
             poisson: self.poisson?,
             surface_symmetry: self.surface_symmetry,
         })
+    }
+
+    /// Intrinsic enhancement-mode channel charge and drift-diffusion integrals.
+    #[must_use = "depletion-mode occurrences use a different physical charge law"]
+    pub const fn channel_charge(&self) -> Option<HiSim2ChannelCharge> {
+        self.charge
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -544,6 +552,7 @@ pub fn prepare_hisim2_instance(
         None
     };
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
+    let charge = poisson.map(|_| prepare_charge(&channel.electrostatics, &temperature));
     let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
     let surface_symmetry = positive(
         real(model.parameters(), "pzadd0")?,
@@ -561,6 +570,7 @@ pub fn prepare_hisim2_instance(
         bias,
         gate,
         poisson,
+        charge,
         poly,
         drain,
         threshold,
