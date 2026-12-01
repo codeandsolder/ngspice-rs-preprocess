@@ -1,31 +1,50 @@
 #!/usr/bin/env bash
-# Verify execution against the actual reference ABI, including XSPICE.
+# Verify execution against the actual pinned runtime, including both XSPICE
+# ABIs. The installed reference tree is immutable; only probe scratch is written.
 set -euo pipefail
-[[ $# == 1 && "$1" == /* && -x "$1/bin/ngspice" ]]
-destination=$1
-# The managed Linux hosts supply the ordinary ELF runtime libraries. Fail
-# explicitly instead of silently falling back to a system ngspice binary.
+[[ $# == 0 ]]
+destination=/opt/ngspice-47
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+bash "$script_dir/verify-reference-runtime.sh" "$destination"
+bash "$script_dir/test-reference-runtime.sh"
 version=$("$destination/bin/ngspice" --version)
 printf '%s\n' "$version"
 [[ "$version" == *"ngspice-47 :"* && "$version" == *"KLU Direct Linear Solver"* ]]
-# Check loading and execution of the relocated analog XSPICE model, not
-# merely the program version. Do not depend on a host-global spinit.
-mkdir "$destination/probe"
-cat > "$destination/probe/test.cir" <<'DECK'
-* Reference ngspice XSPICE probe
+probe=$(mktemp -d)
+trap 'rm -rf -- "$probe"' EXIT
+cat > "$probe/.spiceinit" <<'INIT'
+codemodel /opt/ngspice-47/lib/ngspice/ngspice_preprocess_logic.cm
+INIT
+cat > "$probe/test.cir" <<'DECK'
+* Independent analog and supplemental logic ABI probes
 V1 in 0 1
 A1 in out gain_model
 .model gain_model gain(gain=2)
 R1 out 0 1k
+V2 hi 0 5
+V3 lo 0 0
+Ahi %v[hi hi] qhi logic_model
+Alo %v[hi lo] qlo logic_model
+.model logic_model preprocess_logic_event(operation=0)
+Abridgehi qhi loghi bridge_model
+Abridgelo qlo loglo bridge_model
+.model bridge_model preprocess_logic_voltage(out_high=5)
+Rhi loghi 0 1k
+Rlo loglo 0 1k
 .control
 op
-print v(out)
+print v(out) v(loghi) v(loglo)
 quit
 .endc
 .end
 DECK
-result=$(cd "$destination/probe" && "$destination/bin/ngspice" -b test.cir 2>&1)
+export HOME="$probe"
+export SPICE_LIB_DIR="$destination/share/ngspice"
+export SPICE_SCRIPTS="$SPICE_LIB_DIR/scripts"
+export SPICE_HELP_DIR="$SPICE_LIB_DIR/helpdir"
+result=$(cd "$probe" && "$destination/bin/ngspice" -b test.cir 2>&1)
 printf '%s\n' "$result"
-[[ "$result" == *"v(out) = 2.000000e+00"* ]]
+[[ "$result" == *"v(out) = 2.000000e+00"* &&
+   "$result" == *"v(loghi) = 5.000000e+00"* &&
+   "$result" == *"v(loglo) = 0.000000e+00"* ]]
 [[ "$result" != *"Error"* && "$result" != *"not been loaded"* ]]
-rm -rf -- "$destination/probe"

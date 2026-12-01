@@ -15,13 +15,20 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$temporary/source"
 git -C "$root" archive --format=tar HEAD | tar -xf - -C "$temporary/source"
-# Use the same configured simulator source to build supplemental code models.
-# A distro package with the same version number is not an ABI guarantee.
-bash "$temporary/source/.github/scripts/install-reference-ngspice.sh" "$temporary/reference" --source "$RUSTC_WRAPPER"
+# The digest-pinned native package declaration provisions both reference
+# packages before entering the test runtime. Verify actual installed bytes
+# and execute ABI probes there; never fall back to a host simulator.
+reference=/opt/ngspice-47
+if [[ ! -e /run/sccache-runtime-session ]] && command -v sccache-runtime >/dev/null; then
+    sccache-runtime --project-dir "$temporary/source" --host-toolchain -- \
+        bash "$temporary/source/.github/scripts/probe-reference-ngspice.sh"
+else
+    bash "$temporary/source/.github/scripts/probe-reference-ngspice.sh"
+fi
 cd "$temporary/source"
 # Cargo may reconstruct PATH when crossing into the managed runtime. Set the
 # runner there, not in the host environment, for every native test and example.
-runner=(--config "target.'cfg(unix)'.runner = [\"bash\", \"$temporary/source/.github/scripts/run-reference-test.sh\", \"$temporary/reference/bin\"]")
+runner=(--config "target.'cfg(unix)'.runner = [\"bash\", \"$temporary/source/.github/scripts/run-reference-test.sh\", \"$reference/bin\"]")
 cargo metadata --locked --format-version 1 >/dev/null
 bash .github/scripts/verify-packages.sh --metadata-only
 # Formatting and Clippy use the canonical strict CI job, including its
@@ -31,9 +38,9 @@ cargo test "${runner[@]}" --locked --workspace --all-targets
 # ordinary cargo test alone skips all of them.
 cargo test "${runner[@]}" --locked -p model-kernel-vdmos --test ngspice47 -- --ignored
 cargo run "${runner[@]}" --locked -p model-translate-simplis --example logic_ngspice -- \
-    "$temporary/reference/lib/ngspice/ngspice_preprocess_logic.cm"
+    "$reference/lib/ngspice/ngspice_preprocess_logic.cm"
 cargo run "${runner[@]}" --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
-    "$temporary/reference/lib/ngspice"
+    "$reference/lib/ngspice"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 # Production release builds use the default members; experimental crates
 # remain an explicit opt-in and are tested by the workspace-wide checks above.
