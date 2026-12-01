@@ -713,7 +713,7 @@ struct NqsTransientWitness {
 fn nqs_transient_witnesses(
     source: &'static str,
 ) -> Result<BTreeMap<&'static str, Vec<NqsTransientWitness>>> {
-    let mut cases = BTreeMap::<_, Vec<_>>::new();
+    let mut cases = BTreeMap::<_, Vec<NqsTransientWitness>>::new();
     for row in source.lines() {
         let mut fields = row.split('\t');
         let name = fields.next().context("missing NQS transient case")?;
