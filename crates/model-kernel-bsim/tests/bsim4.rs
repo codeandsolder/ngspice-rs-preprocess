@@ -914,9 +914,99 @@ fn shared_oxide_edits_are_group_coherent() -> TestResult {
     Ok(())
 }
 
+fn check_native_trial(case: Case) -> TestResult {
+    use model_kernel_api::trial::{TrialInput, TrialOutcome, TrialPhase};
+    let Case { sign, reverse, .. } = case;
+    let (artifact, prepared) = case.compile()?;
+    let metadata = artifact.metadata(&prepared)?;
+    let layout = metadata.layout;
+    let [drain, gate, source, bulk] = layout.intrinsic;
+    let old = case.coordinates(&artifact);
+    let mut output = old.clone();
+    assert_eq!(
+        artifact.linearize_trial(
+            &prepared,
+            TrialInput {
+                proposed: &old,
+                phase: TrialPhase::ColdStart,
+            },
+            &mut output
+        )?,
+        TrialOutcome::Initialized
+    );
+    close(
+        "seed VDS",
+        sign * (output[drain] - output[source]),
+        0.1,
+        0.,
+        1e-14,
+    );
+    close(
+        "seed VGS",
+        sign * (output[gate] - output[source]),
+        sign.mul_add(metadata.physical.threshold_v, 0.1),
+        0.,
+        1e-14,
+    );
+    close("seed VBS", output[bulk], output[source], 0., 1e-14);
+    if let Some(deficit) = layout.deficit {
+        assert_eq!(output[deficit].to_bits(), 0_f64.to_bits());
+    }
+
+    assert_eq!(
+        artifact.linearize_trial(
+            &prepared,
+            TrialInput {
+                proposed: &old,
+                phase: TrialPhase::Newton { previous: &old },
+            },
+            &mut output
+        )?,
+        TrialOutcome::Exact
+    );
+    assert_eq!(
+        old.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    );
+
+    let mut raw = old.clone();
+    raw[gate] = sign.mul_add(30., raw[gate]);
+    raw[drain] = sign.mul_add(if reverse { -20. } else { 20. }, raw[drain]);
+    raw[bulk] = sign.mul_add(10., raw[bulk]);
+    assert_eq!(
+        artifact.linearize_trial(
+            &prepared,
+            TrialInput {
+                proposed: &raw,
+                phase: TrialPhase::Newton { previous: &old },
+            },
+            &mut output
+        )?,
+        TrialOutcome::Limited
+    );
+    assert!(output.iter().all(|v| v.is_finite()));
+    assert!(output[gate].abs() < raw[gate].abs());
+    assert!(output[drain].abs() < raw[drain].abs());
+    assert_eq!(
+        artifact.linearize_trial(
+            &prepared,
+            TrialInput {
+                proposed: &raw,
+                phase: TrialPhase::Exact,
+            },
+            &mut output
+        )?,
+        TrialOutcome::Exact
+    );
+    assert_eq!(
+        raw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 #[test]
 fn native_trial_coordinates_preserve_topology_and_exact_loads() -> TestResult {
-    use model_kernel_api::trial::{TrialInput, TrialOutcome, TrialPhase};
     for revision in REVISIONS {
         for sign in [1., -1.] {
             for reverse in [false, true] {
@@ -932,91 +1022,7 @@ fn native_trial_coordinates_preserve_topology_and_exact_loads() -> TestResult {
                         thermal: 0,
                         reverse,
                     };
-                    let (artifact, prepared) = case.compile()?;
-                    let metadata = artifact.metadata(&prepared)?;
-                    let layout = metadata.layout;
-                    let [drain, gate, source, bulk] = layout.intrinsic;
-                    let old = case.coordinates(&artifact);
-                    let mut output = old.clone();
-                    assert_eq!(
-                        artifact.linearize_trial(
-                            &prepared,
-                            TrialInput {
-                                proposed: &old,
-                                phase: TrialPhase::ColdStart,
-                            },
-                            &mut output
-                        )?,
-                        TrialOutcome::Initialized
-                    );
-                    close(
-                        "seed VDS",
-                        sign * (output[drain] - output[source]),
-                        0.1,
-                        0.,
-                        1e-14,
-                    );
-                    close(
-                        "seed VGS",
-                        sign * (output[gate] - output[source]),
-                        sign.mul_add(metadata.physical.threshold_v, 0.1),
-                        0.,
-                        1e-14,
-                    );
-                    close("seed VBS", output[bulk], output[source], 0., 1e-14);
-                    if let Some(deficit) = layout.deficit {
-                        assert_eq!(output[deficit].to_bits(), 0_f64.to_bits());
-                    }
-
-                    assert_eq!(
-                        artifact.linearize_trial(
-                            &prepared,
-                            TrialInput {
-                                proposed: &old,
-                                phase: TrialPhase::Newton { previous: &old },
-                            },
-                            &mut output
-                        )?,
-                        TrialOutcome::Exact
-                    );
-                    assert_eq!(
-                        old.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-                    );
-
-                    let mut raw = old.clone();
-                    raw[gate] += sign * 30.;
-                    raw[drain] += sign * if reverse { -20. } else { 20. };
-                    raw[bulk] += sign * 10.;
-                    assert_eq!(
-                        artifact.linearize_trial(
-                            &prepared,
-                            TrialInput {
-                                proposed: &raw,
-                                phase: TrialPhase::Newton { previous: &old },
-                            },
-                            &mut output
-                        )?,
-                        TrialOutcome::Limited
-                    );
-                    assert!(output.iter().all(|v| v.is_finite()));
-                    assert!(output[gate].abs() < raw[gate].abs());
-                    assert!(output[drain].abs() < raw[drain].abs());
-                    assert_eq!(
-                        artifact.linearize_trial(
-                            &prepared,
-                            TrialInput {
-                                proposed: &raw,
-                                phase: TrialPhase::Exact,
-                            },
-                            &mut output
-                        )?,
-                        TrialOutcome::Exact
-                    );
-                    assert_eq!(
-                        raw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-                    );
+                    check_native_trial(case)?;
                 }
             }
         }

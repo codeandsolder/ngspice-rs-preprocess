@@ -90,10 +90,9 @@ fn check(case: Case) -> TestResult<usize> {
                     };
                     let native_f = case.sign * rate_multiplier * asks[0] * asks[3];
                     let native_q = case.sign
-                        * (multiplier
-                            * model_compact_intrinsic::PreparedBsim4NativeNqs::STATE_SCALE
-                            * asks[0]
-                            + asks[1]
+                        * ((multiplier
+                            * model_compact_intrinsic::PreparedBsim4NativeNqs::STATE_SCALE)
+                            .mul_add(asks[0], asks[1])
                             + asks[2]);
                     (native_f, native_q)
                 };

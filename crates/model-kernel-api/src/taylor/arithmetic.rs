@@ -676,6 +676,7 @@ mod tests {
 
     #[test]
     fn regular_exponential_curvature_has_exact_analytic_coefficients() -> Result<()> {
+        const SUBDIVISIONS: u32 = 16_384;
         let series = Series::from_coefficients(
             [0., 1.]
                 .into_iter()
@@ -692,7 +693,6 @@ mod tests {
             assert!((actual - expected).abs() <= 4. * f64::EPSILON * expected);
         }
         // Independent composite Simpson integral of t² exp(x*t).
-        const SUBDIVISIONS: u32 = 16_384;
         for center in [-100., -2., -1., -0.5, 0., 0.5, 1., 2., 100.] {
             let integrate = |index: u32| {
                 let t = f64::from(index) / f64::from(SUBDIVISIONS);
