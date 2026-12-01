@@ -214,18 +214,18 @@ impl HiSim2ChannelCharge {
 
     fn conducting(self, state: &IntegralState) -> [D; 6] {
         let vt = self.thermal_voltage;
-        let c = self.bulk_coefficient;
-        let m = state.source_moments;
-        let eta = state.difference / (m.square * vt);
-        let r = (eta + 1.).sqrt();
-        let reciprocal = D::constant(1.) / (r + 1.);
+        let coefficient = self.bulk_coefficient;
+        let moments = state.source_moments;
+        let eta = state.difference / (moments.square * vt);
+        let root = (eta + 1.).sqrt();
+        let reciprocal = D::constant(1.) / (root + 1.);
         // Cancel the common polynomial factors of the source's moment ratios:
-        // (r^4+r^2+1)/(r^3+1) = r+1/(r+1).
-        let f00 = reciprocal / m.root;
-        let f10 = m.root * (r + reciprocal) * (2. / 3.);
-        let f30 = m.cube * (r * (r * r + 1.) + reciprocal) * (4. * vt / 15.);
+        // (root^4+root^2+1)/(root^3+1) = root+1/(root+1).
+        let f00 = reciprocal / moments.root;
+        let f10 = moments.root * (root + reciprocal) * (2. / 3.);
+        let f30 = moments.cube * (root * (root * root + 1.) + reciprocal) * (4. * vt / 15.);
         let fdd = (state.capacitance * (state.gate - state.source - state.difference * 0.5 + vt)
-            + (f00 - f10) * c)
+            + (f00 - f10) * coefficient)
             / vt;
         let idd = state.difference * fdd;
         if state.zone == HiSim2SurfaceZone::Depletion {
@@ -247,22 +247,26 @@ impl HiSim2ChannelCharge {
         let drain_moments = bulk_moments(drain_chi, drain_bulk);
         let f11 = state.source * f10 + drain_moments.cube * (2. * vt / 3.) - f30;
         let qbnm = ((state.gate + vt) * f10 - f11) * state.capacitance
-            + (-m.square - state.difference / (2. * vt) + 0.5) * c;
-        let bulk = qbnm * c / (fdd * vt);
-        // F10 - Xi0p12 = Xi0p12 * eta*(2*r+1)/(3*(r+1)^2).
-        let delta = m.root * eta * (r * 2. + 1.) * reciprocal * reciprocal / 3.;
-        let channel_drop = state.difference + delta * (D::constant(2. * c) / state.capacitance);
-        let a = alpha(state.source_inversion / state.capacitance, channel_drop);
-        let numerator = a * (a + 1.) + 1.;
-        let denominator = a + 1.;
+            + (-moments.square - state.difference / (2. * vt) + 0.5) * coefficient;
+        let bulk = qbnm * coefficient / (fdd * vt);
+        // F10 - Xi0p12 = Xi0p12 * eta*(2*root+1)/(3*(root+1)^2).
+        let delta = moments.root * eta * (root * 2. + 1.) * reciprocal * reciprocal / 3.;
+        let channel_drop =
+            state.difference + delta * (D::constant(2. * coefficient) / state.capacitance);
+        let partition = alpha(state.source_inversion / state.capacitance, channel_drop);
+        let numerator = partition * (partition + 1.) + 1.;
+        let denominator = partition + 1.;
         let inversion = state.source_inversion * (numerator * (2. / 3.) / denominator);
         // Algebraically identical native partition, expressed around its
         // exact symmetric limit rather than subtracting 0.1 from 0.6.
-        let fraction =
-            ((a - 1.) * (a * (a + 3.) + 1.) * 0.1 / (denominator * numerator) + 0.5).min(0.5);
+        let fraction = ((partition - 1.) * (partition * (partition + 3.) + 1.) * 0.1
+            / (denominator * numerator)
+            + 0.5)
+            .min(0.5);
         if state.zone == HiSim2SurfaceZone::Transition {
-            let x = (state.chi - WEAK_ZONE_LIMIT) / (POLYNOMIAL_LIMIT - WEAK_ZONE_LIMIT);
-            let weight = x * x * x * (x * (x * 6. - 15.) + 10.);
+            let transition = (state.chi - WEAK_ZONE_LIMIT) / (POLYNOMIAL_LIMIT - WEAK_ZONE_LIMIT);
+            let weight =
+                transition * transition * transition * (transition * (transition * 6. - 15.) + 10.);
             let complement = -weight + 1.;
             [
                 (bulk * weight + state.source_bulk * complement).max(0.),
