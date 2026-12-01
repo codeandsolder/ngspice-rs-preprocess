@@ -58,6 +58,7 @@ struct Card<'a> {
     thermal: [Option<String>; 2],
     vector: Option<Vec<String>>,
     loss: WindingLoss,
+    capacitor_series: Option<String>,
 }
 
 impl Card<'_> {
@@ -187,7 +188,14 @@ impl Card<'_> {
                     }
                 };
                 let value = self.value(index)?;
-                self.physical |= literal(&self.statement.text[value]) != Some(0.);
+                self.physical |= literal(&self.statement.text[value.clone()]) != Some(0.);
+                if key == b"rser" {
+                    self.capacitor_series = Some(scalar(
+                        &self.statement.text[value],
+                        self.origin,
+                        self.budget,
+                    )?);
+                }
                 self.scalar_field(index, target, true)?;
             }
             b"m" | b"temp" => {
@@ -244,8 +252,14 @@ impl Card<'_> {
             b"capacitance" | b"inductance" => {
                 return Err(self.error("duplicate or misplaced primary storage assignment"));
             }
-            b"ic" | b"lser" | b"q" | b"qser" | b"frequency" | b"noisy" => {
-                return Err(self.error("source-specific initial condition, frequency-derived loss or noise policy requires a qualified physical law"));
+            b"ic" => {
+                self.physical = true;
+                self.scalar_field(index, "ic", false)?;
+            }
+            b"lser" | b"q" | b"qser" | b"frequency" | b"noisy" => {
+                return Err(self.error(
+                    "source-specific loss or noise policy requires a qualified physical law",
+                ));
             }
             b"isat" | b"lsat" | b"satfrac" | b"vsat" | b"csat" | b"vsatoffset" | b"satasym" => {
                 return Err(reject(
@@ -303,6 +317,30 @@ impl Card<'_> {
         Ok(())
     }
 
+    fn initial_bias(&mut self) {
+        self.additions
+            .push("pn_storage_bias_aggregate=1".to_owned());
+        let conductance = if self.inductor { "1e-7" } else { "1000" };
+        for phase in ["op", "dc", "ac", "noise", "tran"] {
+            self.additions
+                .push(format!("pn_bias_{phase}={conductance}"));
+        }
+        if self.inductor {
+            self.additions.push("pn_report_dc=1".to_owned());
+        } else {
+            self.additions.extend([
+                "pn_storage_bias_exclude_shunt=1".to_owned(),
+                "pn_report_dc=2".to_owned(),
+                "pn_report_dc_rstorage_factor=1".to_owned(),
+            ]);
+            let series = self.capacitor_series.as_deref().map_or("0", inner_scalar);
+            self.additions
+                .push(format!("pn_report_init={{1+(({series})==0)}}"));
+            self.additions
+                .push(format!("pn_report_init_rstorage_factor={{({series})==0}}"));
+        }
+    }
+
     fn finish(
         mut self,
         declarations: &Declarations,
@@ -347,6 +385,7 @@ impl Card<'_> {
                         | b"q"
                         | b"qser"
                         | b"frequency"
+                        | b"ic"
                 )
             }) {
                 return Err(self.error("unqualified setter on a physical storage network"));
@@ -377,7 +416,11 @@ impl Card<'_> {
             }
             // The original output current includes the physical shunts.
             // Electrical winding controls instead use the intrinsic branch.
-            self.additions.push("pn_report_dc=1".to_owned());
+            if self.seen.contains(b"ic".as_slice()) {
+                self.initial_bias();
+            } else {
+                self.additions.push("pn_report_dc=1".to_owned());
+            }
             if self.inductor {
                 self.additions.push("pn_control=0".to_owned());
             }
@@ -454,6 +497,7 @@ pub(super) fn rewrite(
         thermal: [None, None],
         vector: None,
         loss: WindingLoss::default(),
+        capacitor_series: None,
     };
     if named_primary {
         let expected = if card.inductor {
