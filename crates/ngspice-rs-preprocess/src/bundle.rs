@@ -138,6 +138,9 @@ impl<'a> Manifest<'a> {
             self.version
         );
         ensure!(!self.origin.is_empty(), "missing bundle source origin");
+        if let Some(plan) = self.analysis_plan.as_ref() {
+            model_analysis_plan::graph::validate(plan)?;
+        }
         let primary = self
             .artifacts
             .iter()

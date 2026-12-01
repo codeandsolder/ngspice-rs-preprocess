@@ -7,7 +7,7 @@ use measurement::MeasurementIntent;
 pub(crate) use model_analysis_plan::arguments;
 pub use model_analysis_plan::{
     AnalysisDialect, AnalysisKind, AnalysisPlan, BoundCoordinate, BoundIndependentSweeps,
-    BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind,
+    BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind, graph,
     measurement, sweep, timing,
 };
 use model_normalize_ngspice::ltspice::transient::TransientIntent;
@@ -567,6 +567,30 @@ fn classify(
         return Ok(directive);
     }
     if matches!(
+        dialect,
+        AnalysisDialect::Simetrix | AnalysisDialect::Simplis
+    ) {
+        match name {
+            ".GRAPH" => {
+                return Ok((
+                    Directive::Graph {
+                        intent: graph::GraphIntent::parse(statement)?,
+                    },
+                    Metadata,
+                ));
+            }
+            ".POST_PROCESS" => {
+                return Ok((
+                    Directive::PostProcess {
+                        intent: graph::PostProcessIntent::parse(statement)?,
+                    },
+                    Unsupported,
+                ));
+            }
+            _ => {}
+        }
+    }
+    if matches!(
         name,
         ".CONTROL"
             | ".POST_PROCESS"
@@ -1094,14 +1118,14 @@ mod typed_analysis_tests {
         let sweeps =
             plan.bind_independent_sweeps(2, |_, _, text| parse_spice_constant(text), &budget)?;
         assert_eq!(sweeps.count(), 9);
-        let mut axes = sweeps.axes();
-        let axis = axes.next().context("missing duration sweep")?;
+        let mut axis_iter = sweeps.axes();
+        let axis = axis_iter.next().context("missing duration sweep")?;
         assert_eq!(axis.entry.command, ".STEP");
         assert_eq!(
             axis.coordinates.value(0).map(f64::to_bits),
             Some(1e-3_f64.to_bits())
         );
-        let axis = axes.next().context("missing temperature sweep")?;
+        let axis = axis_iter.next().context("missing temperature sweep")?;
         assert_eq!(axis.entry.command, ".TEMP");
         assert_eq!(
             axis.coordinates.value(0).map(f64::to_bits),

@@ -338,7 +338,7 @@ fn native_and_ltspice_statements_keep_separate_laws_in_one_deck() -> Result<()> 
     let bundle = prepare(
         &Request {
             format: InputFormat::NativeDeck,
-            input: SourceInput::File(root.clone()),
+            input: SourceInput::File(root),
             libraries: Vec::new(),
             search_paths: Vec::new(),
         },

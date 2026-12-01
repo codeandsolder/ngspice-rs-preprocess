@@ -254,7 +254,7 @@ fn catalog_index_does_not_execute_root_control_programs() -> Result<()> {
 }
 
 #[test]
-fn active_include_diagnostics_use_physical_projected_source_positions() -> Result<()> {
+fn active_include_diagnostics_use_physical_projected_source_positions() {
     let libraries = [
         ("parent.lb", ".VAR A=1\n.include broken.lb\n"),
         (
@@ -273,7 +273,6 @@ fn active_include_diagnostics_use_physical_projected_source_positions() -> Resul
             .expect_err("missing active include");
         assert!(format!("{missing:#}").contains("unresolved SIMPLIS source include"));
     }
-    Ok(())
 }
 
 #[test]
