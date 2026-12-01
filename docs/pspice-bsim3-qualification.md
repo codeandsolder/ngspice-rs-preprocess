@@ -35,7 +35,7 @@ SIMetrix model table, including in mixed-language graphs.
 Run the independent diagnostic using the installed ngspice 47 binary:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/pspice_bsim3_selector_probe.py
+cargo run --locked -p model-normalize-ngspice --example pspice_bsim3_witness -- diagnose /usr/bin/ngspice
 ```
 
 It evaluates 5 native reference selectors and 26 compatibility-mode
@@ -75,7 +75,7 @@ not equivalence to the proprietary PSpice engine.
 Generate small vendor-compatible decks without ngspice control commands:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/generate_pspice_bsim3_witnesses.py /external/research/directory
+cargo run --locked -p model-normalize-ngspice --example pspice_bsim3_witness -- generate /external/research/directory
 ```
 
 The generated manifest contains 56 minimal selector admission cases
@@ -87,32 +87,65 @@ two drawn geometries. The source temperature sweep is 27 and 77 °C.
 
 ## Independent PSpice Lite 17.2 evidence
 
-The checked-in fixture `crates/model-normalize-ngspice/tests/fixtures/pspice-bsim3/lite-17.2.json`
+The checked-in fixture
+`crates/model-normalize-ngspice/tests/fixtures/pspice-bsim3/lite-17.2.json`
 contains the printed numerical tables and diagnostic outcomes from the
 independently authored decks run with Cadence PSpice Lite 17.2.0
 (March 2016), NUMDGT=8. It contains 92 cases: 68 successful simulations,
-24 license-restricted cases, 2,008 numeric rows before exact table
-deduplication and 22 unique table sets. Current signs are those of the
-terminal voltage sources.
+24 license-restricted cases, 1,816 complete sample rows and 6,816
+terminal-current scalar measurements before exact table deduplication
+(22 unique complete table sets). Current signs are those of the terminal
+voltage sources.
+
+The original PSpice printout paginates wide requests. Each AC temperature
+has four pages, with three, one, three and one current columns; each
+transient temperature has two pages with three and one columns. Capture
+assembles these pages by exact printed coordinates, without interpolation,
+rounding, or inferred currents. The complete AC columns are real and
+imaginary currents at D, G, S and B; transient includes all four terminal
+currents. DC contains the three explicitly requested terminal currents
+(D, S and B). A prior incomplete capture dropped single-vector pages;
+re-capture from the original reports restored 792 scalar values and
+preserved every previously captured numerical string.
 
 All 14 tested level-6 version spellings (including omission) give identical
 printed DC curves within each polarity. Level 7 with omitted VERSION and
-explicit 3.1 gives identical DC, complex AC and transient tables across
-all 18 matched case pairs (plus the two paired DC sweeps).
-Every remaining level-7 selector triggers ORPSIM-15669 (the licensed
-edition is required for BSIM3.2). This confirms the older model selection
-but does not distinguish newer patch implementations. In particular,
-a printed VERSION field or a common license diagnostic is not evidence
-of an exact physical release. The v3.1 tables are useful for #119.
+explicit 3.1 gives identical complete DC, complex AC and transient tables
+across all 20 matched case pairs. The vendor also prints the 3.1 version
+and ORPSIM-15454 older-model selection information. Every remaining
+level-7 selector triggers ORPSIM-15669 (the licensed edition is required
+for BSIM3.2). This confirms the older model selection but does not
+distinguish newer patch implementations. A printed VERSION field or a
+common license diagnostic is not evidence of an exact physical release.
+The v3.1 tables are useful for #119.
 
-Capture the results after running the generated decks in distinct
-directories named by deck stem, with the simulator output as probe.out:
+Capture the results after generating the independent deck manifest with
+the tool above and running those decks in distinct directories named by
+deck stem. Each run retains the executed `probe.cir`, vendor
+`probe.out` and `run.log`. For the 92-case Lite subset:
 
 ```sh
-uv run --no-project python crates/model-normalize-ngspice/tools/capture_pspice_bsim3_witnesses.py /external/research/directory/manifest.json /external/runs /external/fixture.json
+cargo run --locked -p model-normalize-ngspice --example pspice_bsim3_witness -- capture /external/research/directory/manifest.json /external/runs /external/fixture.json lite-17.2
 ```
 
-The parser preserves the printed numeric strings, temperature, table
-column identity, warnings and errors. It requires the expected row count
-and completed simulation marker for successful cases and rejects partial
-numerical results accompanied by errors.
+The `complete` capture mode requires all generated witness cases using
+the same reference simulator version, rather than silently skipping
+missing results. Capture verifies the actual deck against the authored
+deck, the report title and echoed circuit, runner version and completion
+or failure diagnostics. It preserves SHA-256 hashes of the executed
+deck, original report, runner log and complete canonical tables.
+Each print page must contain the entire requested coordinate grid (or a
+consecutive subset across repeated headers). The eight-digit decimal
+or its binary32-printed representation is accepted for the known grid;
+pages must agree exactly with each other. Missing, duplicate, nonfinite,
+malformed or unexpected data, and partial numerical results accompanied
+by a simulation error, fail capture.
+
+The Rust archive test independently verifies the complete case inventory,
+all table hashes, shapes, finite values and selector-equivalence groups.
+The Rust witness-tool parser regression tests exercise paginated data and
+negative cases without requiring a vendor executable.
+
+```sh
+cargo test --locked -p model-normalize-ngspice --example pspice_bsim3_witness --test pspice_bsim3_evidence
+```
