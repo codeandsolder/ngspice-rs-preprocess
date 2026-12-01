@@ -867,3 +867,159 @@ fn mos_source_ports_retain_series_and_charge_current_cuts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn executed_name_templates_bind_each_actual_specialization() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("expanded-names.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        br"* Expanded source occurrence witness
+*#SIMETRIX sep=:
+V1 supply 0 6
+.var I=1
+.while {I<=2} 2
+V:probe{I} p{I} 0 0
+R:load{I} supply p{I} {I*1000}
+B:out{I} out{I} 0 V=1000*I(probe{I})
+X:branch{I} supply 0 cell pinnames: Input{I} Return vars: N={I}
+.var I={I+1}
+.endwhile
+.subckt cell p n vars: N=1
+.if {N==1}
+R:part{N} p n 1000
+.else
+R:part{N-1} p n 2000
+.endif
+.ends cell
+.keep probe1#P probe2#P branch1#Input1 branch2#Input2
+.op
+.end
+",
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    for (name, template) in [
+        ("probe1", "V:probe{I}"),
+        ("probe2", "V:probe{I}"),
+        ("load1", "R:load{I}"),
+        ("load2", "R:load{I}"),
+        ("out1", "B:out{I}"),
+        ("out2", "B:out{I}"),
+        ("branch1", "X:branch{I}"),
+        ("branch2", "X:branch{I}"),
+    ] {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|id| id.displayed == name)
+            .context("missing expanded source identity")?;
+        let identity = &bundle.device_identities[declaration];
+        let metadata = identity
+            .simetrix
+            .as_ref()
+            .context("missing source provenance")?;
+        assert_eq!(metadata.source_template.as_deref(), Some(template));
+        assert!(identity.linked.contains("__src_"));
+        assert!(!identity.declared.contains('{'));
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing expanded device binding")?;
+        assert!(binding.scope.is_none());
+        if let Some(suffix) = name.strip_prefix("branch") {
+            assert_eq!(
+                metadata.subcircuit_pins,
+                Some(SubcircuitPins::Named {
+                    names: vec![format!("Input{suffix}"), "Return".into()],
+                })
+            );
+        }
+    }
+    let parts = bundle
+        .device_identities
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| id.displayed == "part1")
+        .collect::<Vec<_>>();
+    assert_eq!(parts.len(), 2);
+    let mut scopes = std::collections::BTreeSet::new();
+    let mut templates = std::collections::BTreeSet::new();
+    for (declaration, identity) in parts {
+        let metadata = identity
+            .simetrix
+            .as_ref()
+            .context("missing specialized provenance")?;
+        templates.insert(
+            metadata
+                .source_template
+                .as_deref()
+                .context("missing source template")?,
+        );
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing specialized source binding")?;
+        scopes.insert(
+            binding
+                .scope
+                .as_deref()
+                .context("missing specialized scope")?,
+        );
+        assert_eq!(binding.cards, [identity.linked.as_str()]);
+    }
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(
+        templates,
+        std::collections::BTreeSet::from(["R:part{N}", "R:part{N-1}"])
+    );
+    assert_eq!(bundle.device_identities.len(), 11);
+    assert_eq!(bundle.device_bindings.len(), 11);
+    let native = std::str::from_utf8(&bundle.primary.bytes)?;
+    for suffix in ["1", "2"] {
+        let probe = bundle
+            .device_identities
+            .iter()
+            .find(|id| id.displayed == format!("probe{suffix}"))
+            .context("missing current control")?;
+        assert!(
+            native.contains(&format!("I({})", probe.linked))
+                || native.contains(&format!("i({})", probe.linked))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn expanded_source_name_collisions_fail_before_translation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("collision.net");
+    for body in [
+        "R1 a 0 1k\n.var N=1\nR{N} a 0 2k",
+        ".var N=1\nR{N} a 0 1k\nR{N+0} a 0 2k",
+        ".var N=1\n.while {N<3} 2\nR{1} a 0 1k\n.var N={N+1}\n.endwhile",
+    ] {
+        fs::write(
+            &source,
+            format!("* generated collision\n{body}\n.op\n.end\n"),
+        )?;
+        let result = prepare(
+            &Request {
+                format: InputFormat::SimetrixDeck,
+                input: SourceInput::File(source.clone()),
+                libraries: Vec::new(),
+                search_paths: Vec::new(),
+            },
+            &Options::default(),
+            &Cancellation::default(),
+        );
+        let error = result
+            .err()
+            .context("colliding source expansion accepted")?;
+        assert!(format!("{error:#}").contains("duplicate"), "{error:#}");
+    }
+    Ok(())
+}

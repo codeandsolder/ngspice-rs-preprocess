@@ -2,6 +2,7 @@ use super::{
     Environment, GlobalBindings, Substitution, call_defaults, decode_simplis_text, eval_expression,
     find_ascii_case_insensitive, parameter_assignments, preprocess_control_flow, substitute_line,
 };
+use crate::source_dialect::{DeviceIdentity, NameExpansion, RetentionNames};
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::SourceSession;
 use model_preprocess_command::{Resource, WorkBudget};
@@ -2920,6 +2921,7 @@ struct FlatExpansion {
 
 struct OccurrenceSpecialization {
     bytes: Vec<u8>,
+    name_expansions: Vec<NameExpansion>,
     globals: GlobalBindings,
     imports: Option<std::sync::Arc<IncludeScope>>,
     source_ids: BTreeSet<IncludedSource>,
@@ -2972,6 +2974,7 @@ fn specialize_occurrence(
     let imports = IncludeScope::new(definition, captures, aliases, imports, &external.budget)?;
     Ok(OccurrenceSpecialization {
         bytes,
+        name_expansions: specialized.name_expansions,
         globals: specialized.environment.globals,
         imports,
         source_ids,
@@ -3114,6 +3117,7 @@ pub fn preprocess_netlist(
 struct RootCatalog {
     extracted: Extracted,
     statements: Vec<String>,
+    name_expansions: Vec<NameExpansion>,
     globals: GlobalBindings,
     explicit_sources: BTreeSet<IncludedSource>,
     local: SubcircuitCatalog,
@@ -3129,6 +3133,7 @@ fn prepare_root_catalog(
     let PreparedRoot {
         mut extracted,
         statements: mut root_statements,
+        name_expansions,
         globals,
         explicit_sources,
     } = prepare_root(input, external, origin)?;
@@ -3151,6 +3156,7 @@ fn prepare_root_catalog(
     Ok(RootCatalog {
         extracted,
         statements: root_statements,
+        name_expansions,
         globals,
         explicit_sources,
         local,
@@ -3494,6 +3500,7 @@ struct LinkedUnit {
     init: InitTree,
     imports: Option<std::sync::Arc<IncludeScope>>,
     included_sources: BTreeSet<IncludedSource>,
+    identities: Vec<DeviceIdentity>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3505,6 +3512,7 @@ struct LinkedLibraryBuilder {
     included_sources: BTreeSet<IncludedSource>,
     output: String,
     scope_bindings: Vec<LinkedScopeBinding>,
+    device_identities: Vec<LinkedDeviceIdentity>,
 }
 
 /// A source resource actually selected by an executed include.
@@ -3540,10 +3548,22 @@ pub struct LinkedGeneratedLibrary {
     pub bytes: Vec<u8>,
 }
 
+/// Concrete source device after compile-time expansion, associated with
+/// the actual emitted definition rather than a guessed name or node.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LinkedDeviceIdentity {
+    /// Actual emitted definition; absent for root electrical declarations.
+    pub scope: Option<String>,
+    /// Source output identity and its exact lexical provenance.
+    pub identity: DeviceIdentity,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct LinkedPreprocessedNetlist {
     pub root_program_id: Option<String>,
     pub scope_bindings: Vec<LinkedScopeBinding>,
+    /// Active source devices resolved in their actual specializations.
+    pub device_identities: Vec<LinkedDeviceIdentity>,
     pub root_bytes: Vec<u8>,
     pub included_sources: BTreeSet<IncludedSource>,
     pub libraries: Vec<LinkedGeneratedLibrary>,
@@ -3721,6 +3741,7 @@ fn definition_uses_preprocessor(definition: &Definition) -> bool {
 struct PreparedRoot {
     extracted: Extracted,
     statements: Vec<String>,
+    name_expansions: Vec<NameExpansion>,
     globals: GlobalBindings,
     explicit_sources: BTreeSet<IncludedSource>,
 }
@@ -3741,11 +3762,12 @@ fn prepare_root(
         return source_includes::prepare_root(&text, external, origin);
     }
     let extracted = extract_definitions_scoped(&text, None, &external.budget)?;
-    let (statements, globals) =
+    let (statements, globals, name_expansions) =
         preprocess_root_statements(&extracted.root_lines, &external.budget)?;
     Ok(PreparedRoot {
         extracted,
         statements,
+        name_expansions,
         globals,
         explicit_sources: BTreeSet::new(),
     })
@@ -3754,9 +3776,13 @@ fn prepare_root(
 fn preprocess_root_statements(
     root_lines: &[String],
     budget: &WorkBudget,
-) -> Result<(Vec<String>, GlobalBindings)> {
+) -> Result<(Vec<String>, GlobalBindings, Vec<NameExpansion>)> {
     if !root_lines.iter().any(|line| is_preprocessor_control(line)) {
-        return Ok((logical_statements(root_lines), GlobalBindings::default()));
+        return Ok((
+            logical_statements(root_lines),
+            GlobalBindings::default(),
+            Vec::new(),
+        ));
     }
     let processed = preprocess_control_flow(
         root_lines.join("\n").as_bytes(),
@@ -3765,13 +3791,24 @@ fn preprocess_root_statements(
     .context("preprocessing root SIMPLIS controls")?;
     let text = std::str::from_utf8(&processed.bytes)?;
     let lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
-    Ok((logical_statements(&lines), processed.environment.globals))
+    Ok((
+        logical_statements(&lines),
+        processed.environment.globals,
+        processed.name_expansions,
+    ))
+}
+
+#[derive(Clone, Copy)]
+struct LinkSources<'a> {
+    local: &'a SubcircuitCatalog,
+    external: &'a SubcircuitCatalog,
+    retention: Option<&'a RetentionNames<'a>>,
 }
 
 struct LinkedOccurrence<'a> {
     inherited: &'a Environment,
     parent_runtime: Option<&'a RuntimeScope>,
-    external: &'a SubcircuitCatalog,
+    sources: LinkSources<'a>,
     imports: Option<std::sync::Arc<IncludeScope>>,
 }
 
@@ -3808,6 +3845,7 @@ fn make_protected_pwm_unit(
         init,
         imports,
         included_sources: BTreeSet::new(),
+        identities: Vec::new(),
     })
 }
 
@@ -3821,7 +3859,11 @@ fn make_linked_unit(
     let LinkedOccurrence {
         inherited,
         parent_runtime,
-        external,
+        sources: LinkSources {
+            external,
+            retention,
+            ..
+        },
         imports,
     } = occurrence;
     let overrides = if explicit_vars {
@@ -3843,6 +3885,7 @@ fn make_linked_unit(
     let needs_preprocessing = needs_substitution || needs_control_flow || !inherited.is_empty();
     let OccurrenceSpecialization {
         bytes,
+        name_expansions,
         globals,
         imports,
         source_ids: included_sources,
@@ -3859,10 +3902,37 @@ fn make_linked_unit(
     } else {
         OccurrenceSpecialization {
             bytes: definition.bytes.clone(),
+            name_expansions: Vec::new(),
             globals: inherited.globals.clone(),
             imports,
             source_ids: BTreeSet::new(),
         }
+    };
+    let (bytes, identities) = if let Some(retention) = retention {
+        let lines = std::str::from_utf8(&bytes)?
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut statements = logical_statements(&lines);
+        let source = definition
+            .source_id
+            .as_deref()
+            .context("missing retention source program")?;
+        let identities = retention.resolve_scope(
+            (
+                source,
+                Some(&definition.scope_id),
+                definition.owner_scope_id.as_deref(),
+            ),
+            &mut statements,
+            &name_expansions,
+            &external.budget,
+        )?;
+        let mut resolved = statements.join("\n").into_bytes();
+        resolved.push(b'\n');
+        (resolved, identities)
+    } else {
+        (bytes, Vec::new())
     };
     external
         .budget
@@ -3908,6 +3978,7 @@ fn make_linked_unit(
         init,
         imports,
         included_sources,
+        identities,
     })
 }
 
@@ -3920,11 +3991,13 @@ struct LinkCaller<'a> {
 
 fn link_call(
     statement: &str,
-    local: &SubcircuitCatalog,
-    external: &SubcircuitCatalog,
+    sources: LinkSources<'_>,
     caller: LinkCaller<'_>,
     init: InitTree,
 ) -> Result<Option<(String, LinkedUnit)>> {
+    let LinkSources {
+        local, external, ..
+    } = sources;
     let Some((model, override_text, explicit_vars)) = call_target(statement)? else {
         return Ok(None);
     };
@@ -3942,7 +4015,7 @@ fn link_call(
         LinkedOccurrence {
             inherited: &inherited,
             parent_runtime: caller.runtime,
-            external,
+            sources,
             imports,
         },
     )?;
@@ -4031,9 +4104,9 @@ fn rewrite_linked_body(
     unit: &LinkedUnit,
     bytes: &[u8],
     source_id: &str,
-    local: &SubcircuitCatalog,
-    external: &SubcircuitCatalog,
+    sources: LinkSources<'_>,
 ) -> Result<RewrittenLinkedBody> {
+    let external = sources.external;
     let (header, body_lines) = rename_specialized(bytes, &unit.emitted_name)?;
     let mut rewritten_body = Vec::new();
     let mut children = Vec::new();
@@ -4046,8 +4119,7 @@ fn rewrite_linked_body(
             .unwrap_or_default();
         if let Some((rewritten, child)) = link_call(
             &statement,
-            local,
-            external,
+            sources,
             LinkCaller {
                 site: CallSite {
                     definition: Some(&unit.definition),
@@ -4089,13 +4161,15 @@ fn rewrite_linked_body(
 
 fn emit_linked_unit(
     unit: &LinkedUnit,
-    local: &SubcircuitCatalog,
-    external: &SubcircuitCatalog,
+    sources: LinkSources<'_>,
     builders: &mut BTreeMap<String, LinkedLibraryBuilder>,
     seen: &mut BTreeSet<(String, String)>,
     active: &mut BTreeSet<(String, String)>,
     generated_subcircuits: &mut usize,
 ) -> Result<()> {
+    let LinkSources {
+        local, external, ..
+    } = sources;
     let (source_id, source_name) = linked_source(unit)?;
     let source_id = source_id.to_owned();
     let source_name = source_name.to_owned();
@@ -4145,7 +4219,7 @@ fn emit_linked_unit(
         statements: rewritten_body,
         children,
         dependencies,
-    } = rewrite_linked_body(unit, bytes, &source_id, local, external)?;
+    } = rewrite_linked_body(unit, bytes, &source_id, sources)?;
     let builder = builders.entry(source_id.clone()).or_default();
     initialize_linked_builder(builder, &source_id, &source_name, local, external, captured)?;
     if external.simulator == Some(LibrarySimulator::Simetrix) {
@@ -4166,6 +4240,15 @@ fn emit_linked_unit(
             emitted: unit.emitted_name.clone(),
         });
     }
+    for identity in &unit.identities {
+        external
+            .budget
+            .charge(Resource::EmittedBytes, unit.emitted_name.len())?;
+        builder.device_identities.push(LinkedDeviceIdentity {
+            scope: Some(unit.emitted_name.clone()),
+            identity: identity.clone_with_budget(&external.budget)?,
+        });
+    }
     builder.dependencies.extend(dependencies);
     builder
         .included_sources
@@ -4181,8 +4264,7 @@ fn emit_linked_unit(
     for child in children {
         emit_linked_unit(
             &child,
-            local,
-            external,
+            sources,
             builders,
             seen,
             active,
@@ -4333,12 +4415,12 @@ fn validate_linked_model_namespace(
 fn link_root_statements(
     root_statements: Vec<String>,
     globals: &GlobalBindings,
-    local: &SubcircuitCatalog,
-    external: &SubcircuitCatalog,
+    sources: LinkSources<'_>,
     runtime: Option<&RuntimeScope>,
 ) -> Result<(String, Vec<LinkedUnit>, Option<String>)> {
     use std::fmt::Write as _;
 
+    let external = sources.external;
     let mut root_init = InitTree::default();
     for statement in &root_statements {
         if let Some(assignments) = parse_init_statement(statement)? {
@@ -4373,8 +4455,7 @@ fn link_root_statements(
             .unwrap_or_default();
         if let Some((rewritten, unit)) = link_call(
             &statement,
-            local,
-            external,
+            sources,
             LinkCaller {
                 site: CallSite {
                     definition: None,
@@ -4514,11 +4595,40 @@ pub fn preprocess_netlist_linked_at(
     external: &SubcircuitCatalog,
     origin: Option<&str>,
 ) -> Result<LinkedPreprocessedNetlist> {
+    preprocess_netlist_linked_impl(input, external, origin, None)
+}
+
+/// Expand a resolved source program with its original declaration identities.
+/// Active names are bound at each actual source specialization, after control
+/// flow and before runtime/child-call rewriting consumes source metadata.
+///
+/// # Errors
+/// Invalid or ambiguous source provenance, electrical identity, or expansion.
+pub fn preprocess_netlist_linked_with_identities_at(
+    input: &[u8],
+    external: &SubcircuitCatalog,
+    origin: Option<&str>,
+    identities: &[DeviceIdentity],
+) -> Result<LinkedPreprocessedNetlist> {
+    ensure!(
+        external.simulator == Some(LibrarySimulator::Simetrix),
+        "retention identities require a SIMetrix source program"
+    );
+    preprocess_netlist_linked_impl(input, external, origin, Some(identities))
+}
+
+fn preprocess_netlist_linked_impl(
+    input: &[u8],
+    external: &SubcircuitCatalog,
+    origin: Option<&str>,
+    identities: Option<&[DeviceIdentity]>,
+) -> Result<LinkedPreprocessedNetlist> {
     use std::fmt::Write as _;
 
     let RootCatalog {
         extracted,
-        statements: root_statements,
+        statements: mut root_statements,
+        name_expansions,
         globals,
         explicit_sources,
         mut local,
@@ -4529,16 +4639,36 @@ pub fn preprocess_netlist_linked_at(
         insert_local_definition(&mut local, definition.clone())?;
     }
 
+    let retention = identities
+        .map(|identities| RetentionNames::new(identities, &root_source_id, &external.budget))
+        .transpose()?;
+    let mut device_identities = if let Some(retention) = &retention {
+        retention
+            .resolve_scope(
+                (&root_source_id, None, None),
+                &mut root_statements,
+                &name_expansions,
+                &external.budget,
+            )?
+            .into_iter()
+            .map(|identity| LinkedDeviceIdentity {
+                scope: None,
+                identity,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let sources = LinkSources {
+        local: &local,
+        external,
+        retention: retention.as_ref(),
+    };
     let runtime = (external.simulator == Some(LibrarySimulator::Simetrix))
         .then(|| RuntimeScope::root_with_symbols(&root_source_id, &root_support, &external.budget))
         .transpose()?;
-    let (mut root_output, root_units, end_statement) = link_root_statements(
-        root_statements,
-        &globals,
-        &local,
-        external,
-        runtime.as_ref(),
-    )?;
+    let (mut root_output, root_units, end_statement) =
+        link_root_statements(root_statements, &globals, sources, runtime.as_ref())?;
 
     let root_specializations = root_units
         .iter()
@@ -4551,8 +4681,7 @@ pub fn preprocess_netlist_linked_at(
     for unit in root_units {
         emit_linked_unit(
             &unit,
-            &local,
-            external,
+            sources,
             &mut builders,
             &mut seen,
             &mut active,
@@ -4582,6 +4711,7 @@ pub fn preprocess_netlist_linked_at(
     let mut scope_bindings = Vec::new();
     for (source_id, mut builder) in builders {
         scope_bindings.append(&mut builder.scope_bindings);
+        device_identities.append(&mut builder.device_identities);
         let mut output = String::new();
         for statement in &builder.support_lines {
             external
@@ -4614,6 +4744,7 @@ pub fn preprocess_netlist_linked_at(
         root_program_id: (external.simulator == Some(LibrarySimulator::Simetrix))
             .then_some(root_source_id),
         scope_bindings,
+        device_identities,
         root_bytes: root_output.into_bytes(),
         included_sources: explicit_sources,
         libraries,

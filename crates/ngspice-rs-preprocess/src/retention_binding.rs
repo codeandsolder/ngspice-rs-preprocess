@@ -85,34 +85,50 @@ pub(crate) fn bind(
     linked: &LinkedPreprocessedNetlist,
     root: &mut WholeModelTranslation,
     libraries: &mut [WholeModelTranslation],
-    identities: &[DeviceIdentity],
+    identities: &mut Vec<DeviceIdentity>,
     budget: &WorkBudget,
 ) -> Result<Vec<SourceDeviceBinding>> {
     let Some(root_program) = linked.root_program_id.as_deref() else {
         return Ok(Vec::new());
     };
     let scopes = scope_index(&linked.scope_bindings)?;
+    // A concrete declaration can occur in several specializations. Share
+    // identical metadata, but never merge identities by name alone.
+    let mut unique = BTreeMap::new();
+    let mut active = Vec::new();
     let mut declarations = BTreeMap::new();
-    for (index, identity) in identities.iter().enumerate() {
-        budget.charge(Resource::EvaluationSteps, 1)?;
-        if let Some(key) = declaration_key(identity) {
-            budget.charge(Resource::GeneratedNodes, 1)?;
-            budget.charge(Resource::ScannedBytes, identity.linked.len())?;
-            match declarations.entry(key) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(Some(index));
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    if slot
-                        .get()
-                        .is_some_and(|prior| identities[prior] != *identity)
-                    {
-                        slot.insert(None);
-                    }
-                }
+    for occurrence in &linked.device_identities {
+        let identity = &occurrence.identity;
+        let (program, definition, owner, token) =
+            declaration_key(identity).context("missing executed source declaration provenance")?;
+        ensure!(
+            scope_key(program, occurrence.scope.as_deref(), &scopes)?
+                == Some((program, definition, owner)),
+            "executed device declaration belongs to a different source scope"
+        );
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        budget.charge(Resource::ScannedBytes, identity.linked.len())?;
+        let declaration = match unique.entry(identity) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let index = active.len();
+                active.push(identity.clone_with_budget(budget)?);
+                *slot.insert(index)
             }
-        }
+            std::collections::btree_map::Entry::Occupied(slot) => *slot.get(),
+        };
+        let scope = occurrence
+            .scope
+            .as_ref()
+            .map(|name| name.to_ascii_uppercase());
+        ensure!(
+            declarations
+                .insert((program, scope, token), declaration)
+                .is_none(),
+            "duplicate executed source declaration {}",
+            identity.declared
+        );
     }
+    *identities = active;
     ensure!(
         linked.libraries.len() == libraries.len(),
         "inconsistent translation artifact count"
@@ -134,22 +150,18 @@ pub(crate) fn bind(
     for (artifact, program, translation) in artifacts {
         for emission in std::mem::take(&mut translation.device_emissions) {
             budget.charge(Resource::EvaluationSteps, 1)?;
-            let Some((program, definition, owner)) =
-                scope_key(program, emission.scope.as_deref(), &scopes)?
-            else {
-                continue;
-            };
             let key = (
                 program,
-                definition,
-                owner,
+                emission
+                    .scope
+                    .as_ref()
+                    .map(|name| name.to_ascii_uppercase()),
                 emission.source.to_ascii_uppercase(),
             );
-            let Some(declaration) = declarations.get(&key) else {
+            let Some(declaration) = declarations.remove(&key) else {
+                // Implementation-only cards have no source output identity.
                 continue;
             };
-            let declaration =
-                declaration.context("ambiguous source declaration for emitted device")?;
             budget.charge(Resource::GeneratedNodes, 1)?;
             budget.charge(Resource::EmittedBytes, artifact.len())?;
             bindings.push(SourceDeviceBinding {
@@ -161,6 +173,11 @@ pub(crate) fn bind(
             });
         }
     }
+    ensure!(
+        declarations.is_empty(),
+        "source electrical declarations missing after translation: {:?}",
+        declarations.keys().take(8).collect::<Vec<_>>()
+    );
     Ok(bindings)
 }
 
