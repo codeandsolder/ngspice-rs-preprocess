@@ -277,6 +277,7 @@ impl Device {
         thermal: ThermalMode,
         gmin: f64,
     ) -> Result<Self> {
+        temperature.validate()?;
         if !gmin.is_finite() || gmin < 0. {
             return Err(Error::Domain("invalid 504.12.1 conductance floor".into()));
         }

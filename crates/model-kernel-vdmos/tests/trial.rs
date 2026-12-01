@@ -60,7 +60,8 @@ fn extreme_trials_are_limited_coherently_across_all_series_aliases()
                     nbv: 1.,
                 });
                 let compiled = artifact(Arc::new(model.prepare()?), thermal, [9; 16])?;
-                let prepared = compiled.prepare(&[2.], 300.15)?;
+                let prepared = compiled
+                    .prepare(&[2.], model_kernel_api::TemperatureContext::uniform(300.15))?;
                 let width = compiled.descriptor().equations.len();
                 let mut buffer = PointBuffer::new(compiled.descriptor())?;
                 for forward in [true, false] {
@@ -198,7 +199,16 @@ fn scalar_tile_trial_evaluation_and_retry_are_identical() -> Result<(), Box<dyn 
                 },
             },
         ];
-        let params = [(&[1.][..], 300.15), (&[3.][..], 350.)];
+        let params = [
+            (
+                &[1.][..],
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            ),
+            (
+                &[3.][..],
+                model_kernel_api::TemperatureContext::uniform(350.),
+            ),
+        ];
         let tile = PreparedTile::new(&compiled, &params)?;
         let mut coordinates = vec![0.; 2 * width];
         let mut outcomes = [TrialOutcome::Exact; 2];
@@ -254,7 +264,8 @@ fn thermal_trial_near_constitutive_boundary_retains_a_valid_point()
     // logarithmic large-step rule alone is insufficient.
     model.diode.vj = 0.01;
     let compiled = artifact(Arc::new(model.prepare()?), true, [11; 16])?;
-    let prepared = compiled.prepare(&[1.], 300.15)?;
+    let prepared =
+        compiled.prepare(&[1.], model_kernel_api::TemperatureContext::uniform(300.15))?;
     let previous = [0.25, 4., 0., 0., 0.];
     let proposed = [0.25, 4., 0., 309.15 - 300.15, 0.];
     let mut point = PointBuffer::new(compiled.descriptor())?;

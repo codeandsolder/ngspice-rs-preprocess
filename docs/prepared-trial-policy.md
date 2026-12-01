@@ -23,8 +23,8 @@ mutable iteration state.
   step never modifies this reference.
 
 Supply the descriptor-ordered coordinates and a separate caller-owned output
-slice. Electrical potentials are volts; thermal coordinates are absolute
-kelvin and evaluated temperatures must be positive; internal coordinates
+slice. Electrical potentials are volts; thermal coordinates are rises above the shared reference in
+kelvin and evaluated absolute temperatures must be positive; internal coordinates
 follow the family's physical coordinate definition. Initialization or limiting
 may modify the local coordinates but not the raw solver iterate. Failure
 invalidates the output. Successful scalar and tile operations allocate no

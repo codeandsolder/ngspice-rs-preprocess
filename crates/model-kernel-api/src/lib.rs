@@ -68,7 +68,8 @@ impl TemperatureContext {
         self.reference_kelvin + self.ambient_rise
     }
 
-    fn validate(self) -> Result<()> {
+    /// Validate both the common reference and effective absolute ambient.
+    pub fn validate(self) -> Result<()> {
         if [self.ambient_kelvin(), self.reference_kelvin]
             .into_iter()
             .any(|value| !value.is_finite() || value <= 0.)

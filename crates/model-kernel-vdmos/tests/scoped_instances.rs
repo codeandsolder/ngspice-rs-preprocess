@@ -78,7 +78,10 @@ fn prepared_currents(topology: &Topology<'_>) -> Result<Vec<f64>> {
             }
         };
         let ambient = binding.instance.ambient_kelvin(300.15)?;
-        let prepared = compiled.prepare(&[binding.instance.multiplier], ambient)?;
+        let prepared = compiled.prepare(
+            &[binding.instance.multiplier],
+            model_kernel_api::TemperatureContext::uniform(ambient),
+        )?;
         assert_eq!(
             compiled
                 .descriptor()

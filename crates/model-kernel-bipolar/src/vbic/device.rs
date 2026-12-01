@@ -651,6 +651,7 @@ impl Prepared {
         instance: binding::Instance,
         temperature: TemperatureContext,
     ) -> Result<Self, Error> {
+        temperature.validate()?;
         let layout = Layout::new(model);
         let instance_ambient = instance
             .ambient(Temperature::new(temperature.ambient_kelvin()).map_err(domain)?)

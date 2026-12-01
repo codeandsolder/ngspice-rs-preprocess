@@ -242,6 +242,7 @@ name = "model-normalize-ngspice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "model-kernel-api",
  "model-kernel-ekv",
  "model-kernel-mextram",
  "model-preprocess-command",

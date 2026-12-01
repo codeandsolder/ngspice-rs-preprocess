@@ -182,7 +182,13 @@ fn every_electrical_topology_and_phase_jacobian() -> TestResult {
             for phase in [false, true] {
                 for heat in [false, true] {
                     let m = model(polarity, mask, phase, heat)?;
-                    let p = Prepared::new(&m, instance()?, Temperature::new(300.15)?)?;
+                    let p = Prepared::new(
+                        &m,
+                        instance()?,
+                        model_kernel_api::TemperatureContext::uniform(
+                            Temperature::new(300.15)?.kelvin(),
+                        ),
+                    )?;
                     let layout = p.layout();
                     assert_eq!(
                         layout.count(),
@@ -319,7 +325,11 @@ fn solve_local(
 #[test]
 fn native_ngspice_operating_point() -> TestResult {
     let m = model("npn", 15, false, false)?;
-    let p = Prepared::new(&m, instance()?, Temperature::new(300.15)?)?;
+    let p = Prepared::new(
+        &m,
+        instance()?,
+        model_kernel_api::TemperatureContext::uniform(Temperature::new(300.15)?.kelvin()),
+    )?;
     let x = solve(&p, initial(p.layout(), 1., [1.2, 0.78, 0., -0.1]))?;
     let mut buffer = p.layout().point_buffer()?;
     let mut point = buffer.point();
@@ -440,7 +450,13 @@ fn ihp_sg13g2_resolved_card_matches_independent_dc_and_ac() -> TestResult {
         else {
             return Err("invalid IHP oracle row".into());
         };
-        let p = Prepared::new(&model, instance, Temperature::new(temperature + 273.15)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            model_kernel_api::TemperatureContext::uniform(
+                Temperature::new(temperature + 273.15)?.kelvin(),
+            ),
+        )?;
         let x = solve(
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
@@ -507,7 +523,11 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
             return Err("invalid IHP thermal oracle row".into());
         };
         let ambient = temperature + 273.15;
-        let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            model_kernel_api::TemperatureContext::uniform(Temperature::new(ambient)?.kelvin()),
+        )?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = *rise;
@@ -575,7 +595,11 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
         let ambient = Temperature::new(300.15)?;
         let reference = binding::instance(&[])?;
         let artifact = shared::artifact(&model, ambient, reference)?;
-        let template = Prepared::new(&model, reference, ambient)?;
+        let template = Prepared::new(
+            &model,
+            reference,
+            model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
+        )?;
         let layout = template.layout();
         let width = layout.count();
         let descriptor = artifact.descriptor();
@@ -605,15 +629,24 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
                 }
             );
         }
-        let candidates: [(&[f64], f64); 3] = [
-            (&[1., 1., 0.], 300.15),
-            (&[2., 3., 5.], 330.15),
-            (&[0.4, 0.5, -3.], 273.15),
+        let candidates: [(&[f64], model_kernel_api::TemperatureContext); 3] = [
+            (
+                &[1., 1., 0.],
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            ),
+            (
+                &[2., 3., 5.],
+                model_kernel_api::TemperatureContext::uniform(330.15),
+            ),
+            (
+                &[0.4, 0.5, -3.],
+                model_kernel_api::TemperatureContext::uniform(273.15),
+            ),
         ];
         let tile = PreparedTile::new(&artifact, &candidates)?;
         let mut points = BatchOutput::new(artifact.descriptor(), candidates.len())?;
         let mut coordinates = Vec::new();
-        for (values, temp) in candidates {
+        for (values, _) in candidates {
             let mut local = initial(layout, -1., [1.2, 0.75, 0., -0.1]);
             if let Some([first, second]) = layout.phase_rows() {
                 local[first] = 0.001 * values[0];
@@ -631,7 +664,7 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
             let direct = Prepared::new(
                 &model,
                 binding::Instance::new(values[0], values[1], None, values[2])?,
-                Temperature::new(temp)?,
+                temp,
             )?;
             let mut expected = direct.layout().point_buffer()?;
             let mut actual = PointBuffer::new(artifact.descriptor())?;
@@ -703,7 +736,13 @@ fn ihp_sg13g2_excess_phase_matches_native_ac() -> TestResult {
         else {
             return Err("invalid IHP phase oracle row".into());
         };
-        let p = Prepared::new(&model, instance, Temperature::new(temperature + 273.15)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            model_kernel_api::TemperatureContext::uniform(
+                Temperature::new(temperature + 273.15)?.kelvin(),
+            ),
+        )?;
         assert!(p.layout().phase_rows().is_some());
         let x = solve(
             &p,
@@ -763,7 +802,11 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
             return Err("invalid IHP equilibrium oracle row".into());
         };
         let ambient = temperature + 273.15;
-        let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
+        let p = Prepared::new(
+            &model,
+            instance,
+            model_kernel_api::TemperatureContext::uniform(Temperature::new(ambient)?.kelvin()),
+        )?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = 0.;
