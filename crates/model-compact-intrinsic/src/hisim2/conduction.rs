@@ -58,7 +58,7 @@ pub struct HiSim2ConductionInput {
     pub zone: HiSim2SurfaceZone,
 }
 
-const fn jet(field: HiSim2BiasDifferential) -> D {
+pub(super) const fn jet(field: HiSim2BiasDifferential) -> D {
     D {
         value: field.value,
         gradient: field.gradient,

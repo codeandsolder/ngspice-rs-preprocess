@@ -149,3 +149,20 @@ the mathematical zero-drain limit is 0.5. The Rust law retains this limit
 and the native transition and charge values, with full independent
 derivatives. Unused native accumulation and transition intermediates
 are not treated as physical outputs.
+
+### STI edge current
+
+Observe the native enhancement evaluator immediately before adding Idssti
+to Ids. Each fixture row begins with external normalized VBS, VDS, VGS,
+then Vbs, Vds, Vgs, Vzadd, Vzadd_dVds, Cox_inv, Mu, Lch, dVthSCSTI,
+Vgssti, Psasti, Psbsti, Psti, Qn0sti, TY, Idssti, costi0, costi1, costi3,
+Psab and Pb20b. Record the smoothed Vdsatsti immediately before TX=Vds/T1.
+Append independent arbitrary-precision Qn0sti and current, using the
+original difference of smoothed square roots evaluated with at least
+180 digits and additional precision based on the carrier exponent.
+Use native thermal voltage and STI width times NF from occurrence setup.
+The seven model cards exercise 252 native conducting points, including
+quantum oxide correction, nonreciprocal and reciprocal thresholds, PMOS,
+length/width binning, multiple fingers, varied doping and temperature.
+Native zeroed inversion charges remain in the dataset alongside the
+nonzero precision-reference values. Accumulation bypasses STI.

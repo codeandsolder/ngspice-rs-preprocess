@@ -14,6 +14,7 @@ use super::{
     poisson::{HiSim2ChannelPoisson, prepare_poisson},
     post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
+    sti::{HiSim2Sti, prepare_sti},
     temperature::{HiSim2Temperature, prepare_temperature},
     threshold::{HiSim2Threshold, prepare_threshold},
 };
@@ -73,6 +74,7 @@ pub struct PreparedHiSim2Instance {
     poisson: Option<HiSim2ChannelPoisson>,
     charge: Option<HiSim2ChannelCharge>,
     conduction: Option<HiSim2Conduction>,
+    sti: Option<HiSim2Sti>,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -194,6 +196,12 @@ impl PreparedHiSim2Instance {
     #[must_use = "depletion-mode occurrences require their own transport law"]
     pub const fn conduction(&self) -> Option<HiSim2Conduction> {
         self.conduction
+    }
+
+    /// Optional enhancement-mode STI edge-channel law.
+    #[must_use = "the edge current is added before intrinsic series resistance is solved"]
+    pub const fn sti(&self) -> Option<HiSim2Sti> {
+        self.sti
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -572,6 +580,13 @@ pub fn prepare_hisim2_instance(
     } else {
         None
     };
+    let sti = prepare_sti(
+        model.parameters(),
+        &binned,
+        &channel,
+        &temperature,
+        occurrence_real(&parameters, "nf")?,
+    )?;
     let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
     let surface_symmetry = positive(
         real(model.parameters(), "pzadd0")?,
@@ -591,6 +606,7 @@ pub fn prepare_hisim2_instance(
         poisson,
         charge,
         conduction,
+        sti,
         poly,
         drain,
         threshold,

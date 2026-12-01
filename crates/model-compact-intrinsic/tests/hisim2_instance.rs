@@ -1446,3 +1446,181 @@ fn coupled_channel_conduction_derivatives() -> TestResult {
     println!("{comparisons} coupled conduction derivatives; maximum scaled error {max_error:e}");
     Ok(())
 }
+
+#[test]
+fn native_sti_edge_channel() -> TestResult {
+    use model_compact_intrinsic::{HiSim2BiasDifferential, HiSim2StiInput, HiSim2SymmetryAddition};
+    let mut max_error = [0_f64; 9];
+    let mut count = 0;
+    let mut recovered = 0;
+    for fixture in [
+        include_str!("fixtures/hisim2/sti_default.txt"),
+        include_str!("fixtures/hisim2/sti_reciprocal.txt"),
+        include_str!("fixtures/hisim2/sti_quantum.txt"),
+        include_str!("fixtures/hisim2/sti_pmos.txt"),
+        include_str!("fixtures/hisim2/sti_geometry.txt"),
+        include_str!("fixtures/hisim2/sti_weak.txt"),
+        include_str!("fixtures/hisim2/sti_hot.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.sti().unwrap();
+        let mut rows = 0;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 27);
+            let field = |value| HiSim2BiasDifferential {
+                value,
+                gradient: [0.; 3],
+            };
+            let point = law
+                .evaluate(&HiSim2StiInput {
+                    bias: [v[3], v[4], v[5]],
+                    symmetry: HiSim2SymmetryAddition {
+                        voltage: v[6],
+                        drain_slope: v[7],
+                        body_slope: 0.,
+                    },
+                    inverse_oxide_capacitance: field(v[8]),
+                    mobility: field(v[9]),
+                    channel_length: field(v[10]),
+                })
+                .unwrap_or_else(|e| panic!("{e}: {line}"));
+            let fields = [
+                point.threshold_reduction,
+                point.effective_gate,
+                point.depletion_surface,
+                point.inversion_surface,
+                point.surface,
+                point.inversion_charge,
+                point.saturation_voltage,
+                point.drain_factor,
+                point.current,
+            ];
+            let expected = [
+                v[11], v[12], v[13], v[14], v[15], v[25], v[24], v[17], v[26],
+            ];
+            for (i, (field, expected)) in fields.iter().zip(expected).enumerate() {
+                let scale = field.value.abs().max(expected.abs());
+                // Current/charge compare to high precision, not to the
+                // rounded native subtraction of two almost equal roots.
+                let floor = if i == 5 || i == 8 { 0. } else { 2e-13 };
+                let error = (field.value - expected).abs();
+                max_error[i] = max_error[i].max(error);
+                assert!(
+                    error <= 5e-10 * scale + floor,
+                    "STI field {i} at {line}: {:.17e} != {expected:.17e}",
+                    field.value
+                );
+                count += 1;
+            }
+            if v[16] == 0. && v[25] > 0. {
+                assert!(point.inversion_charge.value > 0.);
+                recovered += 1;
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 36);
+    }
+    assert!(recovered > 0);
+    println!(
+        "{count} native-input STI values; {recovered} recovered zeroed charges; maximum absolute errors {max_error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn coupled_sti_derivatives() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2ChannelChargeInput, HiSim2ConductionInput, HiSim2EnhancementInput, HiSim2StiInput,
+    };
+    let mut count = 0;
+    let mut max_error = 0_f64;
+    for fixture in [
+        include_str!("fixtures/hisim2/sti_default.txt"),
+        include_str!("fixtures/hisim2/sti_quantum.txt"),
+        include_str!("fixtures/hisim2/sti_weak.txt"),
+        include_str!("fixtures/hisim2/sti_geometry.txt"),
+        include_str!("fixtures/hisim2/sti_pmos.txt"),
+    ] {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let law = instance.sti().unwrap();
+        let electrostatics = instance.enhancement().unwrap();
+        let charge = instance.channel_charge().unwrap();
+        let conduction = instance.conduction().unwrap();
+        let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
+            let symmetry = instance
+                .bias()
+                .symmetry(instance.bias().confine_body(bias[0])?, bias[1])?;
+            let input = HiSim2EnhancementInput { bias, symmetry };
+            let electro = electrostatics.evaluate(input)?;
+            let charges = charge.evaluate(HiSim2ChannelChargeInput {
+                body_v: bias[0],
+                effective_gate_v: electro.effective_gate.value,
+                oxide_capacitance: electro.gate.oxide_capacitance_f_m2.value,
+                source_v: electro.source.value,
+                difference_v: electro.difference.value,
+            })?;
+            let transport = conduction.evaluate(&HiSim2ConductionInput::from_channel(
+                input, &electro, &charges,
+            ))?;
+            let point = law.evaluate(&HiSim2StiInput {
+                bias,
+                symmetry,
+                inverse_oxide_capacitance: electro.gate.inverse_oxide_capacitance,
+                mobility: transport.mobility,
+                channel_length: transport.channel_length,
+            })?;
+            Ok([
+                point.threshold_reduction,
+                point.effective_gate,
+                point.depletion_surface,
+                point.inversion_surface,
+                point.surface,
+                point.inversion_charge,
+                point.saturation_voltage,
+                point.drain_factor,
+                point.current,
+            ])
+        };
+        for bias in [
+            [-0.3, 0.07, -0.6],
+            [-0.3, 0.2, 0.1],
+            [-0.3, 0.5, 1.7],
+            [0., 0.4, 1.],
+            [0., 1.5, 2.5],
+            [0., 0.001, 2.],
+        ] {
+            let fields = evaluate(bias)?;
+            for i in 0..3 {
+                let step = 1e-6 * bias[i].abs().max(0.01);
+                let mut plus = bias;
+                let mut minus = bias;
+                plus[i] += step;
+                minus[i] -= step;
+                let hi = evaluate(plus)?;
+                let lo = evaluate(minus)?;
+                for (j, ((field, hi), lo)) in fields.iter().zip(hi).zip(lo).enumerate() {
+                    let slope = (hi.value - lo.value) / (2. * step);
+                    let scale = field.gradient[i]
+                        .abs()
+                        .max(field.value.abs() / bias[i].abs().max(0.01))
+                        .max(1e-280);
+                    let error = (slope - field.gradient[i]).abs() / scale;
+                    max_error = max_error.max(error);
+                    assert!(
+                        error <= 2e-5,
+                        "STI derivative {j}:{i} at {bias:?}: {slope:.17e} != {:.17e}; scaled error {error:e}",
+                        field.gradient[i]
+                    );
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(evaluate([0., 0., 1.5])?[8].value, 0.);
+    }
+    println!("{count} independent coupled STI derivatives; maximum scaled error {max_error:e}");
+    Ok(())
+}

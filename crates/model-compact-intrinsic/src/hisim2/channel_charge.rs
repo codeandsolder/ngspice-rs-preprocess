@@ -94,7 +94,7 @@ fn bulk_moments(chi: D, bulk: D) -> BulkMoments {
     }
 }
 
-fn eighth_root_plus_one(x: D) -> [D; 4] {
+pub(super) fn eighth_root_plus_one<const N: usize>(x: Jet<f64, N>) -> [Jet<f64, N>; 4] {
     let square = x * x;
     let fourth = square * square;
     let eighth = fourth * fourth;
