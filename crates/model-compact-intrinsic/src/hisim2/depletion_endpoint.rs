@@ -382,12 +382,14 @@ impl HiSim2DepletionEndpoint {
         let surface = layer + offset;
         let body = D::<3>::coordinate(body, 0);
         let (region, fully_depleted) = self.region(bias);
-        let projected_layer =
-            if fully_depleted && region != HiSim2DepletionRegion::DepletionOrInversion {
-                surface + ceiling(layer - surface, FULL_DEPLETION_PROJECTION, 2.)
-            } else {
-                layer
-            };
+        let projected_layer = if fully_depleted
+            && region != HiSim2DepletionRegion::DepletionOrInversion
+            && offset.value < FULL_DEPLETION_PROJECTION
+        {
+            surface + ceiling(-offset, FULL_DEPLETION_PROJECTION, 2.)
+        } else {
+            layer
+        };
         let charge = if surface_root.branch == SurfaceBranch::Neutral {
             (surface - D::<3>::coordinate(gate, 1)) * D::coordinate(oxide, 2)
                 - self.fixed_charge(body, layer)
