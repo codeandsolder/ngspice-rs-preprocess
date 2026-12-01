@@ -3,6 +3,11 @@
 //! retained in the package LICENSE. This is not a complete physical kernel.
 
 mod instance;
+mod junction;
+pub use junction::{
+    PreparedSoi3JunctionInstance, Soi3JunctionBias, Soi3JunctionDifferential, Soi3JunctionPoint,
+    prepare_soi3_junction_batch,
+};
 mod temperature;
 pub use instance::{
     PreparedSoi3Instance, Soi3CircuitDefaults, Soi3SeriesTerminal, Soi3ThermalStage,

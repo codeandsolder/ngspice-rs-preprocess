@@ -63,10 +63,11 @@ pub use legacy_bsim::{
     legacy_bsim_threshold, prepare_legacy_bsim_model,
 };
 pub use soi3::{
-    PreparedSoi3Instance, PreparedSoi3Model, Soi3ChannelLengthModulation, Soi3CircuitDefaults,
-    Soi3Electrostatics, Soi3JunctionCapacitance, Soi3JunctionTemperature, Soi3SeriesTerminal,
-    Soi3Temperature, Soi3ThermalStage, bind_soi3_instance, prepare_soi3_instance,
-    prepare_soi3_model,
+    PreparedSoi3Instance, PreparedSoi3JunctionInstance, PreparedSoi3Model,
+    Soi3ChannelLengthModulation, Soi3CircuitDefaults, Soi3Electrostatics, Soi3JunctionBias,
+    Soi3JunctionCapacitance, Soi3JunctionDifferential, Soi3JunctionPoint, Soi3JunctionTemperature,
+    Soi3SeriesTerminal, Soi3Temperature, Soi3ThermalStage, bind_soi3_instance,
+    prepare_soi3_instance, prepare_soi3_junction_batch, prepare_soi3_model,
 };
 
 pub use mos_junction::{

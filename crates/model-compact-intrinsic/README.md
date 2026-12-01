@@ -83,15 +83,26 @@ temperature-dependent depletion coefficients. Thermal and electrical
 coefficients are per device, before M scaling. Singular thermal geometry and
 nonfinite physical coefficients are rejected rather than entering the solver.
 
-This is not a solver-capable SOI3 kernel. Nonlinear I/Q/noise laws, model-wide
-temperature activation factor resolution, and derivative qualification remain
-separate. The model's obsolete upstream
-status is unchanged.
+`prepare_soi3_junction_batch` prepares occurrences in native model traversal
+order and resolves the shared CHID/CHID1 defaults from the last occurrence,
+while preserving explicit activation values. The physical junction law includes
+both diode components, width-density precedence, DVT-dependent thermal voltage,
+parasitic bipolar transfer and transit-time storage, and continuous depletion
+charge with its forward continuation. Currents, charges and their voltage and
+temperature derivatives are polarity-normalized and per device; the assembly
+layer owns terminal signs and multiplicity. The physical exponential derivative
+is zero beyond the source's overflow ceiling, unlike the native Newton stamp.
+The diode includes the supplied gmin once; the native external DC stamp
+contains another gmin term, which is not part of the constitutive law.
+
+This is not a solver-capable SOI3 kernel. Channel I/Q, impact ionization, full
+electrothermal residual assembly and noise remain separate. The model's
+obsolete upstream status is unchanged.
 
 On Linux with ngspice 47 installed, the independent model preparation oracle is:
 
 ```sh
-cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance -- --include-ignored --nocapture
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction -- --include-ignored --nocapture
 ```
 
 ## BSIMSOI 4.x source-derived model preparation
