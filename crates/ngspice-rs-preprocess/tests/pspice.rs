@@ -1081,3 +1081,67 @@ fn bsim3_standalone_projection_retains_source_and_selected_revision() -> Result<
     assert!(format!("{error:#}").contains("3.1"), "{error:#}");
     Ok(())
 }
+
+// Compare emitted electrical decks with independently selected native models,
+// not with the ngspice PSpice compatibility transform.
+#[test]
+fn bsim3_projection_preserves_distinct_native_dc_ac_and_transient() -> Result<()> {
+    for (selector, native_version) in [("3.2", "3.2"), ("3.24", "3.2.4"), ("3.2.4", "3.2.4")] {
+        for (family, sign) in [("NMOS", 1.0_f64), ("PMOS", -1.0)] {
+            for temp in [27, 77] {
+                let drain = sign * 0.1;
+                let gate = sign * 0.8;
+                let bulk = -sign * 0.2;
+                let threshold = sign * 0.6;
+                let high = sign * 1.8;
+                let step = sign * 0.1;
+                let source_model = format!(
+                    ".MODEL mm {family}(LEVEL=7 VERSION={selector} VTH0={threshold} T_MEASURED=27 TOX=8n K1=.5 K2=-.02 CAPMOD=3 XPART=.5 RDSW=150 CJ=1m CJSW=2e-10 CJSWG=3e-10 TCJ=.001 TCJSW=.002 TCJSWG=.003)"
+                );
+                let reference_model = format!(
+                    ".model mm {family} level=8 version={native_version} tnom=27 tox=8n vth0={threshold} k1=0.5 k2=-0.02 rdsw=150 capmod=3 xpart=0.5 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=.001 tcjsw=.002 tcjswg=.003"
+                );
+                let directory = tempfile::tempdir()?;
+                for (analysis, length, width) in [
+                    (format!("dc Vg {step} {high} {step}"), 1.0, 5.0),
+                    ("ac lin 3 1Meg 1G".into(), 0.6, 2.0),
+                    ("tran .1n 5n 0 .025n".into(), 1.0, 5.0),
+                ] {
+                    let deck = |model: &str| {
+                        format!(
+                            "BSIM3 exact native projection\nVd d 0 {drain}\nVg g 0 DC {gate} AC 1 PWL(0 {step} 1n {step} 3n {high} 5n {high})\nVs s 0 0\nVb b 0 {bulk}\nM1 d g s b mm L={length}u W={width}u AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0\n{model}\n.temp {temp}\n.control\nset wr_singlescale\nset wr_vecnames\nset numdgt=17\nset num_threads=1\n{analysis}\nwrdata response.dat i(vd) i(vg) i(vs) i(vb)\nquit\n.endc\n.end\n"
+                        )
+                    };
+                    let path = directory.path().join("source.cir");
+                    fs::write(&path, deck(&source_model))?;
+                    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+                    let actual = rows(
+                        &directory.path().join("projected"),
+                        &prepared.primary.bytes,
+                        false,
+                    )?;
+                    let reference = rows(
+                        &directory.path().join("reference"),
+                        deck(&reference_model).as_bytes(),
+                        false,
+                    )?;
+                    if let (Some(actual), Some(reference)) = (actual, reference) {
+                        assert!(!actual.is_empty(), "{selector} {family} {temp} {analysis}");
+                        assert_eq!(
+                            actual.len(),
+                            reference.len(),
+                            "{selector} {family} {temp} {analysis}"
+                        );
+                        for (a, r) in actual.iter().zip(reference) {
+                            assert_eq!(a.len(), r.len());
+                            for (&value, expected) in a.iter().zip(r) {
+                                close(value, expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
