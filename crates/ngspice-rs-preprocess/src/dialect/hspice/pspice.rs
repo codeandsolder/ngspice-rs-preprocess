@@ -96,5 +96,23 @@ pub(super) fn project(
             "duplicate projected transfer"
         );
     }
+    for (line, signature) in projected.pspice_optional_ports {
+        let index = line
+            .checked_sub(1)
+            .context("invalid PSpice optional port origin")?;
+        ensure!(
+            input.optional_ports.insert(index, signature).is_none(),
+            "duplicate optional electrical signature"
+        );
+    }
+    for (line, declaration) in projected.pspice_digital {
+        let index = line
+            .checked_sub(1)
+            .context("invalid PSpice digital origin")?;
+        ensure!(
+            input.digital.insert(index, declaration).is_none(),
+            "duplicate digital declaration"
+        );
+    }
     input.remap(projected.mapped, &nominal_defaults, None, limit, budget)
 }

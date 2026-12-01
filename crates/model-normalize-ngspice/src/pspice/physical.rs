@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PhysicalKind {
     Diode,
+    BjtGummelPoon,
     Mos1,
     Mos2,
     Mos3,
@@ -87,7 +88,10 @@ pub struct PhysicalProjection {
 
 pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalKind, u16)>> {
     let family = card.family.to_ascii_lowercase();
-    if !matches!(family.as_str(), "d" | "nmos" | "pmos") {
+    if !matches!(
+        family.as_str(),
+        "d" | "nmos" | "pmos" | "npn" | "pnp" | "lpnp"
+    ) {
         return Ok(None);
     }
     let level = parameter(card, "level")
@@ -108,6 +112,11 @@ pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalK
     let kind = if family == "d" {
         match source_level {
             0 | 1 => PhysicalKind::Diode,
+            _ => return Ok(None),
+        }
+    } else if matches!(family.as_str(), "npn" | "pnp" | "lpnp") {
+        match source_level {
+            0 | 1 => PhysicalKind::BjtGummelPoon,
             _ => return Ok(None),
         }
     } else {

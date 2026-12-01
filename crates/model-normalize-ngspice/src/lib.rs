@@ -267,7 +267,7 @@ pub fn looks_like_simplis(input: &[u8]) -> bool {
         || SIMPLIS_PREPROCESSOR_RE.is_match(input)
 }
 
-use lexical::{ensure_textual, normalize_nbsp};
+use lexical::ensure_textual;
 
 /// Reserve source identifiers, then allocate names with a monotonic cursor
 /// per canonical base. Scoped repetitions do not restart collision searches.
@@ -598,22 +598,6 @@ fn strip_standalone_end(input: &[u8], budget: &WorkBudget) -> Result<Option<Vec<
     lexical::apply_budgeted_edits(input, edits, budget)
 }
 
-fn apply_optional<F>(
-    current: &mut Vec<u8>,
-    passes: &mut Vec<NormalizationPass>,
-    pass: NormalizationPass,
-    rewrite: F,
-) where
-    F: FnOnce(&[u8]) -> Option<Vec<u8>>,
-{
-    if let Some(rewritten) = rewrite(current)
-        && rewritten != *current
-    {
-        *current = rewritten;
-        passes.push(pass);
-    }
-}
-
 /// Normalize a textual model into a passive, include-safe ngspice artifact.
 ///
 /// The function is deliberately narrow: it applies only compatibility rewrites proven by
@@ -793,6 +777,10 @@ pub struct NativeNormalization {
     pub pspice_models: std::collections::BTreeMap<usize, pspice::PhysicalProjection>,
     /// Source transfers retained for occurrence binding instead of native emission.
     pub pspice_transfers: BTreeMap<usize, controlled_transfer::ControlledTransfer>,
+    /// Optional electrical signatures retained for native occurrence binding.
+    pub pspice_optional_ports: BTreeMap<usize, pspice::optional_ports::OptionalPorts>,
+    /// Typed U-device declarations deferred to actual occurrence binding.
+    pub pspice_digital: BTreeMap<usize, pspice::digital_source::DigitalDeclaration>,
 }
 
 /// A declaration whose designator changed during native lowering.
@@ -887,6 +875,8 @@ pub fn normalize_linked(
                 data_sources: Vec::new(),
                 pspice_models: BTreeMap::new(),
                 pspice_transfers: BTreeMap::new(),
+                pspice_optional_ports: BTreeMap::new(),
+                pspice_digital: BTreeMap::new(),
             }
         };
     result.data_sources = resources.visits;
@@ -1020,12 +1010,20 @@ fn normalize_body(
     if bytes.contains(&0xa0) {
         budget.charge(Resource::EmittedBytes, bytes.len())?;
     }
-    apply_optional(
-        &mut bytes,
-        &mut passes,
-        NormalizationPass::NormalizeNbspWhitespace,
-        normalize_nbsp,
-    );
+    if let Some(rewritten) = lexical::normalize_nbsp_with(&bytes, |line| {
+        let line = line + title_lines;
+        let origin = if let Some(origins) = origins {
+            *origins
+                .get(line - 1)
+                .context("missing source lexical origin")?
+        } else {
+            line
+        };
+        Ok::<_, anyhow::Error>(dialects.at(origin)?.comment_syntax())
+    })? {
+        bytes = rewritten;
+        passes.push(NormalizationPass::NormalizeNbspWhitespace);
+    }
     if let Some(rewritten) = series::rewrite(
         &bytes,
         inserted_lines,

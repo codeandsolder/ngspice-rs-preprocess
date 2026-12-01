@@ -60,6 +60,58 @@ impl LoweredExpansion {
             .collect())
     }
 
+    fn remap_model(
+        &mut self,
+        text: &str,
+        source: (usize, &OriginLine, DialectContext),
+        selections: &mut SelectedModels,
+        nominal_default: bool,
+        pending_models: Option<SourceDialect>,
+        budget: &WorkBudget,
+    ) -> Result<String> {
+        let (index, origin, context) = source;
+        let mut text = text.to_owned();
+        if let Some(selection) = selections.remove(&index) {
+            if !self.state.nominal_temperature
+                && self.state.root_language == SourceDialect::Hspice
+                && nominal_default
+            {
+                text = nominal_temperature(&text, context.language, budget)?;
+            }
+            self.selections.insert(self.origins.len(), selection);
+        } else {
+            ensure!(
+                pending_models == Some(context.language),
+                "{}:{}: {:?} model has no qualified occurrence-model selection",
+                origin.source.display(),
+                origin.line,
+                context.language,
+            );
+        }
+        Ok(text)
+    }
+
+    fn append_projected_row(
+        &mut self,
+        text: &str,
+        origin: &OriginLine,
+        context: DialectContext,
+        limit: usize,
+        budget: &WorkBudget,
+    ) -> Result<()> {
+        budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
+        super::append_lowered_line(
+            &mut self.bytes,
+            &mut self.origins,
+            text,
+            origin.clone(),
+            limit,
+            budget,
+        )?;
+        self.contexts.push(context);
+        Ok(())
+    }
+
     pub(super) fn remap(
         self,
         mapped: MappedNormalization,
@@ -73,6 +125,8 @@ impl LoweredExpansion {
             contexts,
             mut selections,
             mut transfers,
+            mut optional_ports,
+            mut digital,
             mut waveforms,
             mut native_functions,
             device_identities,
@@ -88,6 +142,8 @@ impl LoweredExpansion {
             contexts: Vec::new(),
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
+            optional_ports: BTreeMap::new(),
+            digital: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             native_functions,
             device_identities,
@@ -103,25 +159,27 @@ impl LoweredExpansion {
             let (index, origin, context) = projection_origin(line, &origins, &contexts)?;
             let row = output.origins.len();
             let command = analysis_plan::command(text);
-            let mut text = text.to_owned();
-            if command == ".MODEL" && index != 0 {
-                if let Some(selection) = selections.remove(&index) {
-                    if !output.state.nominal_temperature
-                        && output.state.root_language == SourceDialect::Hspice
-                        && nominal_defaults.contains(&index)
-                    {
-                        text = nominal_temperature(&text, context.language, budget)?;
-                    }
-                    output.selections.insert(row, selection);
-                } else {
-                    ensure!(
-                        pending_models == Some(context.language),
-                        "{}:{}: {:?} model has no qualified occurrence-model selection",
-                        origin.source.display(),
-                        origin.line,
-                        context.language,
-                    );
-                }
+            let text = if command == ".MODEL" && index != 0 {
+                output.remap_model(
+                    text,
+                    (index, origin, context),
+                    &mut selections,
+                    nominal_defaults.contains(&index),
+                    pending_models,
+                    budget,
+                )?
+            } else {
+                text.to_owned()
+            };
+            if command == ".SUBCKT"
+                && let Some(signature) = optional_ports.remove(&index)
+            {
+                output.optional_ports.insert(row, signature);
+            }
+            if text.starts_with("* deferred PSpice digital device ")
+                && let Some(declaration) = digital.remove(&index)
+            {
+                output.digital.insert(row, declaration);
             }
             if transfers
                 .get(&index)
@@ -145,19 +203,14 @@ impl LoweredExpansion {
                         .context("missing projected waveform")?,
                 );
             }
-            budget.charge(Resource::EmittedBytes, origin.source.as_os_str().len())?;
-            super::append_lowered_line(
-                &mut output.bytes,
-                &mut output.origins,
-                &text,
-                origin.clone(),
-                limit,
-                budget,
-            )?;
-            output.contexts.push(context);
+            output.append_projected_row(&text, origin, context, limit, budget)?;
         }
         ensure!(
-            selections.is_empty() && transfers.is_empty() && waveforms.is_empty(),
+            selections.is_empty()
+                && transfers.is_empty()
+                && optional_ports.is_empty()
+                && digital.is_empty()
+                && waveforms.is_empty(),
             "unconsumed physical projection metadata"
         );
         Ok(output)
