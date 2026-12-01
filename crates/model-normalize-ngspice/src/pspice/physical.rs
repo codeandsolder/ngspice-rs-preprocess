@@ -127,10 +127,18 @@ pub(super) fn project_junction(card: &mut ModelCard) -> Result<Option<(PhysicalK
             _ => return Ok(None),
         }
     };
-    if let Some(expected) = kind.version() {
-        if let Some(version) = explicit_version(card)? {
-            validate_version(kind, expected, version, &card.name)?;
-        }
+    if matches!(kind, PhysicalKind::Ekv26 | PhysicalKind::Bsim4V450)
+        && let Some(version) = explicit_version(card)?
+    {
+        ensure!(
+            kind == PhysicalKind::Bsim4V450,
+            "PSpice EKV has no explicit VERSION selector"
+        );
+        ensure!(
+            matches!(version, "4.5.0" | "4.5" | "4.50"),
+            "PSpice model {} selects version {version}, not qualified version 4.5.0",
+            card.name
+        );
     }
     if kind == PhysicalKind::Ekv26 {
         let tag = if family == "nmos" {
@@ -182,24 +190,6 @@ fn select_bsim3_version(card: &ModelCard) -> Result<PhysicalKind> {
             card.name
         ),
     }
-}
-
-fn validate_version(kind: PhysicalKind, expected: &str, version: &str, name: &str) -> Result<()> {
-    ensure!(
-        kind != PhysicalKind::Ekv26,
-        "PSpice EKV has no explicit VERSION selector"
-    );
-    let accepted = match kind {
-        PhysicalKind::Bsim3V320 => version == "3.2",
-        PhysicalKind::Bsim3V324 => matches!(version, "3.2.4" | "3.24"),
-        PhysicalKind::Bsim4V450 => matches!(version, "4.5.0" | "4.5" | "4.50"),
-        _ => false,
-    };
-    ensure!(
-        accepted,
-        "PSpice model {name} selects version {version}, not qualified version {expected}"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
