@@ -477,7 +477,7 @@ fn nonnegative_law<S: Scalar>(value: S, name: &'static str) -> Result<S, ModelEr
 
 /// The prepared depletion contributions share a single physical zero-bias
 /// surface. Emit it once per terminal, not once for every geometric component.
-fn depletion_law<S: Scalar>(
+pub fn depletion_law<S: Scalar>(
     voltage: S,
     components: &[MosDepletionComponent],
     mut result: MosDepletionPoint<S>,

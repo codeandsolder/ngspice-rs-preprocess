@@ -209,3 +209,200 @@ geometry and topology edits are checked at actual instance preparation.
 Tests cover all four series shapes, both orientations and polarities,
 Newton and predictor references, exact loads and rejected limited trials. Older BSIM3 revisions and
 additional v3.3 modes remain separate, coordinated physical-port work.
+
+### BSIM3 v3.0 immutable preparation
+
+The independent model-card and occurrence preparation in
+`model_compact_intrinsic::bsim3v0` uses the v3.0 catalog and the native
+`b3v0mpar.c`, `b3v0set.c` and `b3v0temp.c` rules.
+Ordered model setters retain both the raw source assignments and the
+physical given bits, which differ for the three historical LDVT0W,
+LDVT1W and LDVT2W setter destinations. Model type flags are applied in
+source order. Default CAPMOD is 1, CGBO is zero, and doping and mobility
+conversions use the v3.0 thresholds. The overlap defaults distinguish
+a positive explicitly supplied DLC from DLC inherited from LINT.
+
+The size stage shares the exact binning arithmetic with v3.3, but uses
+the 76 v3.0-specific coefficient identities. Its geometry applies the
+same size-dependent corrections to DC and CV, and its thermal law uses
+DC effective length for the CV bulk factor and *binned* mobility
+temperature coefficients. The v3.0 body-effect derivation and VBSC
+limit differ from later revisions. VFB stays zero-initialized when
+VTH0 is omitted, as in the actual native temperature routine. Missing
+K1/K2 and ignored body input diagnostics are retained in source order.
+
+The occurrence stage accepts already-scaled geometry, preserves partial
+IC vector assignment order, and computes each occurrence's own series
+conductance. The original C size cache computes conductance only on
+a new size record, so a second device at the same L/W can incorrectly
+skip its own conductance. Native preparation must not reproduce that
+incidental topology/cache defect: each occurrence is independent.
+The physical model remains immutable.
+
+Verification includes two 352-name ngspice-47 model setup fixtures,
+18 native asks for order-sensitive narrow-width setters, and four
+125-value internal setup/temperature fixtures from the original C
+routines, covering both polarities and every binning relation. See the
+fixture README for the pinned native oracle reproduction. This is
+preparation, not solver dispatch.
+
+### BSIM3 v3.0 intrinsic DC
+
+The occurrence evaluates its own v3.0 channel with stack-only
+forward differentiation over scalar or Taylor-series coordinates.
+VBS/VGS/VDS are polarity-normalized; source/drain orientation and
+all physical branch choices are selected from the actual bias germ.
+The reported current and Jacobian are signed in the original normalized
+coordinates, and the intrinsic substrate-current magnitude is returned separately.
+The terminal assembly applies the revision-specific branch placement. Native v3.0 threshold, hard floors, poly-depletion cap,
+mobility modes, lambda, output modulation and impact-ionization formulas
+are retained; no v3.3 continuation is substituted. The stable saturation
+root is shared with v3.3, and conjugate drain smoothing preserves exact
+zero current and nonzero sub-ulp drain biases. The native Newton
+linearization is a reference observable, not a second derivative law.
+
+The independent executable witnesses cover 108 base OPs and 648
+perturbations over both polarities, all three mobility selectors,
+temperature, forward/reverse operation, and short-channel behavior.
+Direct pinned C load witnesses additionally compare internal mobility,
+inversion charge, substrate current, and substrate-current derivatives.
+The Taylor test exercises exact one-sided mode guards at zero VDS and
+higher-order current/derivative consistency. The intrinsic substrate-current magnitude is independently qualified;
+native v3.0 terminal redistribution is a separate stage.
+
+### BSIM3 v3.0 storage and junctions
+
+The native CAPMOD=1 selector uses its abrupt accumulation/depletion,
+channel saturation and overlap laws. All other CAPMOD values select
+the native smoothed path, not the later revisions' CAPMOD numbering.
+The v3.0 CV overdrive uses the shared DC electrostatic intermediates
+but replaces the DC overdrive strictly inside its exponential range.
+Outside that range it retains the native DC overdrive. Both branches
+and all three XPART partitions reuse the exact common Berkeley channel
+partition and overlap primitives with v3.3; XPART<0 disables intrinsic
+channel storage but retains overlap and junction charge. The shared
+saturation smoothing retains the small-drain limit even in deep
+subthreshold. Original-terminal charge derivatives are obtained from
+the conserved value law, including one-sided mode transitions.
+
+The v3.0 junction uses area-only JS (the zero-area fallback is 1e-14 A
+even when perimeter is nonzero) and the fixed reference thermal
+voltage, not the circuit-temperature voltage. At -0.5 V it switches
+to constant reverse current; at +0.5 V the forward current is capped.
+The physical derivative is zero on both constant branches, rather
+than the nonzero C Newton slope above the forward knee. Independent
+bottom and entire-sidewall depletion components use the common guarded
+MOS depletion primitive. No artificial Gmin is included in these
+intrinsic current or charge responses.
+
+The direct pinned C load comparisons cover 297 base points, 1,782
+central perturbations, and 81 second forward perturbations for the
+VDS=0 one-sided derivative. Charge, current, capacitance and physical
+derivatives match the native value law. Both scalar and Taylor
+evaluation preserve conservation and disjoint per-terminal guard sites.
+### BSIM3 v3.0 terminal assembly and noise
+
+The original v3.0 DC load places impact-ionization current between the
+mode-selected **source** and bulk, not the later revision's drain and
+bulk. The physical terminal law preserves that placement, applies
+polarity and multiplicity, and uses the exact constitutive derivatives.
+It does not reproduce the C load's substrate intercept evaluated with
+Vbseff but stamped against Vbs, or the extra +gbd coefficient in SPdp
+which violates KCL and gauge invariance. The executable terminal fixture
+retains the original currents and independently measures both correction
+terms using the pinned native C load. The extra source current is
+m*gbd*Vd, where Vd is the absolute physical drain potential.
+
+Noise uses the native v3.0 NOI=2 mobility/inversion-charge conductance
+and strong/weak inversion flicker expression. Other selectors use
+(2/3)|gm+gds| and the native basic flicker expression with total
+occurrence drain current raised to AF. The historical additional
+Celsius-to-kelvin offset in the physical flicker expression is retained;
+thermal noise uses the actual absolute temperature. Series resistance
+sources are occurrence-specific. Native source density comparisons
+exercise both polarities, temperatures, geometry, multiplicities,
+frequency and forward/reverse bias. Noise is returned as independent
+source densities, without transfer-function or artificial Gmin noise.
+
+The NQS and prepared artifact stages below complete the revision-specific
+producer binding. Native solver integration remains a consumer responsibility.
+
+### BSIM3 v3.0 charge-deficit dynamics
+
+The NQS state uses the native equilibrium mobile charge, a diffusion rate
+16*u0temp*vtm/LeffCV², and an absolute drift contribution derived from the
+binned ELM. The current partition is always 40% to the mode-selected drain,
+60% to the source, and -100% to the gate, independently of XPART. Instantaneous
+terminal storage contains only overlap and depletion. The internal equation
+uses a signed deficit coordinate with an explicit 1e-9 C/unit scale.
+XPART<0 removes the unobservable charge-deficit state, rather than retaining
+the singular zero-rate native stamp. The shared augmented F/Q machinery
+preserves the physical derivatives and provides exact small-signal state
+elimination. The AC and transient equations use the same physical law.
+
+Native direct-C witnesses cover 108 bias/geometry/temperature/selector
+points and 648 perturbations, including diffusion-only ELM=0 and
+different multiplicities. Tests independently compare equilibrium charge,
+relaxation rate, their derivatives and instantaneous storage, verify the
+fixed partition, and compare the augmented Jacobian with finite
+differences and the Taylor chain rule. The analytic small-signal
+elimination is checked against an independently formed complex Schur
+complement.
+
+
+### BSIM3 v3.0 prepared kernel
+
+`model_kernel_bsim::bsim3v0` binds source levels 8 and 49 with the
+native first literal VERSION selector, preserves ordered model and
+instance setters, and owns immutable model/occurrence preparation.
+The artifact exposes a 4–7 row structure: public D/G/S/B, optional
+drain/source sheet nodes, and the optional independent charge-deficit
+state. Physical startup metadata includes polarity, threshold,
+junction limiting voltage and all explicitly given IC components.
+The caller owns acceptance, integration and trial history.
+
+The scalar point, AC, noise and normalized Taylor evaluators use the same
+physical law. AC is the augmented equilibrium F+jωQ, with the hidden
+charge equation retained for the consumer's solve. Noise comes from
+the independently qualified native source-density equations.
+Taylor stamping is coefficient-wise, with no dense series assembly
+frame. The terminal storage has only nine independent electrical
+partials: the remaining row and column follow from charge conservation
+and reference invariance. Completion selects a well-scaled dependent
+row and column at each coefficient to avoid forming a tiny entry from
+large cancelling terms. This changes neither the physical equations
+nor the ABI conservation tolerance. The hidden NQS row is not part
+of electrical charge conservation. Full-order tests exercise
+forward/reverse NMOS/PMOS, all series topologies, QS/NQS and immutable
+candidate preparation.
+
+
+Independent native ngspice-47 dynamic witnesses comprise 864 AC points
+(1 MHz, 1 GHz, 1 THz; four independent excitations), 1,008 default-drift
+transient points and 504 diffusion-only NQS points. Both polarities,
+orientations, CAPMOD 0/1/2, XPART 0/0.5/1 and transient temperatures
+0/85 C are covered. The transient source is held at nonzero common-mode
+potential. Positive junction areas, JS=0, ALPHA0=0 and GMIN=0 isolate
+the dynamic comparison from the independently qualified DC stamp defects.
+
+The original C NQS transient DPsp entry uses 0.5*gts instead of
+dxpart*gts, and SPb uses sxpart*gtg instead of sxpart*gtb. The reference
+comparison predicts these two discrepancies from the relaxation
+derivatives (native gt* omit the physical polarity chain factor and
+retain mode-selected D/S order even in reverse mode). The original
+supply currents remain in the fixtures; the physical kernel does not
+include either defect. Diffusion-only ELM=0 directly validates KCL.
+The AC terminal admittance is compared after complex Schur elimination
+of the explicit deficit state. Independent trapezoidal integration
+of the hidden physical F/Q equation with 0.25 ps maximum step matches
+native charge-deficit trajectories to approximately 2.2 ppm. The
+native QS terminal current has finite-step error below 4 nA, while
+the corrected NQS terminal comparison agrees within 0.23 pA.
+
+Reproduction, using a pinned ngspice-47 executable and an existing
+scratch directory:
+```sh
+for mode in ac transient transient-diffusion; do
+  uv run --no-project python -B .github/scripts/generate_bsim3v0_dynamic_oracle.py     /path/to/ngspice /path/to/scratch "$mode" > "$mode.txt"
+done
+```

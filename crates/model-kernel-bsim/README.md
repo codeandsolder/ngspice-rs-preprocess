@@ -37,6 +37,19 @@ current and gate derivative rather than the native state-slot indices.
 Independent DC references and finite differences validate these decisions.
 
 
+## BSIM3 v3.0
+
+The independent `bsim3v0` artifact accepts the native 3.0.x source
+revision at levels 8/49. It implements the v3.0 channel, its distinct
+CAPMOD and XPART rules, junctions, overlap, noise and native fixed
+40/60 NQS charge relaxation. Its descriptor exposes optional series
+nodes and an explicit signed charge-deficit coordinate (scale
+1e-9 C/unit). Scalar, AC and order-64 Taylor evaluation use the same
+conservative physical equations. The consumer must bind the hidden
+state and perform integration, rather than substitute a terminal
+capacitance approximation. See the [revision audit](../../docs/legacy-bsim.md)
+for independent native witnesses and historical C stamp defects.
+
 ## Native BSIM3
 
 The shared prepared BSIM3 kernel supports the distinct 3.2, 3.2.2, 3.2.3,

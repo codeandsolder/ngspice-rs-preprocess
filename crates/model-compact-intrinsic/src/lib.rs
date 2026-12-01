@@ -4,7 +4,7 @@
 //! constitutive routines. Binding alone is not proof of complete device support.
 //! Solver-ready residual/charge artifacts are provided by separate kernel crates.
 
-/// Exact physical BSIM3 release, independent of the model-card family schema.
+/// Exact v3.2/v3.3 physical release used by the shared prepared kernel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Bsim3Revision {
     V32(bsim3v32::Revision),
@@ -35,7 +35,9 @@ impl Bsim3Revision {
     }
 }
 
+mod bsim3_common;
 pub mod bsim3_noise;
+pub mod bsim3v0;
 pub mod bsim3v32;
 pub mod bsim3v33;
 mod bsim4_occurrence;

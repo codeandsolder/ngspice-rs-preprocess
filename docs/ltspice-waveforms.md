@@ -106,12 +106,35 @@ independent reference decks, evaluated with both event sides at the
 recorded sampling times. A separate nested count of 1e9 times 1000 represents
 2,001,000,000,001 logical knots in fewer than 32 stored nodes.
 
-The shared LTspice decimal literal conversion requires separate
-qualification ([#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137)).
-For example, the vendor converts `0.3` differently from correctly rounded
-binary64 parsing, affecting coincident relative/absolute coordinates.
-Until that conversion is qualified, ambiguous decreasing coordinates remain
-diagnostic; no arbitrary time tolerance is applied.
+The LTspice numeric decoder accumulates decimal digits with separate binary64
+multiplication and addition, combines fractional and engineering exponents,
+and reproduces the measured large-exponent multiplication order. In
+particular, `0.3` and `0.1+0.2` both yield the binary64 value immediately
+above correctly rounded decimal `0.3`. Inline and admitted FILE coordinates
+use this same field conversion before exact chronology checking. Parameter
+groups first evaluate in static scope, then undergo 15-significant-digit
+decimal substitution and runtime conversion when binding the waveform.
+The original-pass repeat collision retains its last ordinate, while flat
+PWL averages the coincident ordinates. No approximate time tolerance is used.
+
+Independent LTspice 24.0.12 probes also distinguish unsigned D exponents in
+physical fields from D unit suffixes in expressions. The decoder rejects
+nonfinite coefficients, preserves finite underflow, and retains exact
+native binary64 spellings at the boundary. Prepared behavioral expressions retain both alternatives of a brace group
+when its phase depends on occurrence-bound macro expansion or runtime
+variable binding. The prepared scalar syntax is
+`ltspice_phase_select(static_alternative,runtime_alternative)`. Its first
+alternative contains the exact substitution operation. Its second
+alternative retains lowered runtime constants and nested phase selections.
+A scalar-only evaluator selects the first alternative lazily; a solver
+must classify the expanded runtime alternative in the calling occurrence
+(including discarded macro arguments and shadowed runtime symbols), select
+one alternative, and reject a selected `ltspice_invalid_phase` marker.
+These operations are special forms, not eager numeric functions. They are
+not emitted for the portable ngspice target. Full occurrence-dependent
+behavioral execution qualification remains tracked by
+[#137](https://github.com/codeandsolder/ngspice-rs-preprocess/issues/137) and
+[solver #349](https://github.com/codeandsolder/ngspice-rs-fast/issues/349).
 
 ## Runtime trigger control
 

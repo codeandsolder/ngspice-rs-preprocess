@@ -199,9 +199,14 @@ fn mixed_dialect_deck_title_and_lexical_separators() -> Result<()> {
             .value,
         "\"a ; $ // b\""
     );
-    let error = model_normalize_ngspice::normalize_linked(&linked, RootKind::Deck, &mut session)
-        .err()
-        .context("native projection admitted external module")?;
+    let error = model_normalize_ngspice::normalize_linked(
+        &linked,
+        RootKind::Deck,
+        &mut session,
+        model_normalize_ngspice::ltspice::NumericTarget::Portable,
+    )
+    .err()
+    .context("native projection admitted external module")?;
     assert_eq!(
         error
             .downcast_ref::<Unsupported>()

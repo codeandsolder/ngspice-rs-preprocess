@@ -297,6 +297,18 @@ fn remainder(left: f64, right: f64) -> f64 {
     left - product
 }
 
+/// Prepared expression special form.
+///
+/// The first alternative is the static substitution, the second is the
+/// runtime expression. Runtime consumers
+/// select after expanding macros in the calling occurrence; scalar consumers
+/// evaluate only the first alternative.
+pub const LTSPICE_PHASE_SELECT: &str = "ltspice_phase_select";
+
+/// A syntactically invalid alternative. Its argument carries dependency
+/// syntax from the other grammar, not a numerically usable value.
+pub const LTSPICE_INVALID_PHASE: &str = "ltspice_invalid_phase";
+
 macro_rules! functions {
     ($($variant:ident => $name:literal / $arity:literal,)*) => {
         /// Native numparam functions and explicitly named prepared operations.
@@ -375,6 +387,7 @@ functions! {
     Atanh => "atanh" / 1,
     Tan => "tan" / 1,
     Nint => "nint" / 1,
+    LtspiceSubstitute => "ltspice_substitute" / 1,
     SimetrixAbsolute => "simetrix_abs_pow" / 2,
     SimetrixCaret => "simetrix_caret_pow" / 2,
     SimetrixRealPart => "simetrix_pow" / 2,
@@ -417,6 +430,7 @@ fn evaluate_function(function: Function, args: &[f64]) -> f64 {
         Function::Abs => x.abs(),
         Function::Pow => z.powf(x),
         Function::Pwr => z.abs().powf(x),
+        Function::LtspiceSubstitute => crate::ltspice::substitute_parameter(x).unwrap_or(f64::NAN),
         Function::SimetrixAbsolute => simetrix_scalar_power(z.abs(), x),
         Function::SimetrixCaret => simetrix_scalar_power(z, x),
         Function::SimetrixRealPart => simetrix_real_part(z, x),
