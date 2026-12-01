@@ -1,7 +1,11 @@
 //! `HiSIM` 2.8.0 model-card setup, distinct from HiSIM-HV.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
+mod instance;
 mod rules;
+pub use instance::{
+    HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
+};
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,

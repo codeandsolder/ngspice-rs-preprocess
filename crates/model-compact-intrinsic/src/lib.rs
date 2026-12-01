@@ -56,7 +56,10 @@ pub use bsim4_occurrence::{
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
-pub use hisim2::{PreparedHiSim2Model, prepare_hisim2_model};
+pub use hisim2::{
+    HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, PreparedHiSim2Model,
+    prepare_hisim2_instance, prepare_hisim2_model,
+};
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,
     LegacyBsimChannel, LegacyBsimGeometry, LegacyBsimIntrinsicPoint, LegacyBsimJunction,

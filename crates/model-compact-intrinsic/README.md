@@ -70,7 +70,15 @@ of silently selecting a different model. Source-derived rules come from
 
 `hisim2_defaults` compares each numeric field individually against ngspice
 47 model queries at full output precision (four cards, 2,176 comparisons).
-This is model preparation only, not a HiSIM2 nonlinear kernel.
+`prepare_hisim2_instance` also resolves occurrence defaults and given bits,
+initial conditions, circuit/instance temperature, all 72 source binning rules
+and their native unit conversions, metallurgical geometry, external/internal
+series-resistance modes, gate resistance and the five-branch body network.
+Four independent C-source fixtures compare 372 values, including all 216
+length/width/cross-term coefficient inputs in a dense size-binning case.
+See `tests/fixtures/hisim2/README.md` for reference reproduction.
+
+This is model and occurrence preparation only, not a HiSIM2 nonlinear kernel.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 
