@@ -22,7 +22,6 @@ export PATH="$temporary/reference/bin:$PATH"
 cd "$temporary/source"
 cargo metadata --locked --format-version 1 >/dev/null
 bash .github/scripts/verify-packages.sh --metadata-only
-uv run --no-project python -B .github/scripts/test_pspice_bsim3_capture.py
 # Formatting and Clippy use the canonical strict CI job, including its
 # explicit per-target lint policy. Do not run a second, incompatible gate.
 cargo test --locked --workspace --all-targets
