@@ -20,7 +20,7 @@ const INVERSION: [f64; 3] = [
     6.115_288_895_133_18e-3,
 ];
 const MINIMUM_SURFACE_OFFSET: f64 = 2.5e-13;
-// A central-half step contracts the bracket by at least 1/4.
+// Each accepted step contracts the bracket or reduces the residual rapidly.
 const ROOT_ITERATIONS: usize = 128;
 const ROOT_RELATIVE_PRECISION: f64 = 8. * f64::EPSILON;
 
@@ -165,10 +165,17 @@ fn solve_offset(
 ) -> Result<f64, ModelError> {
     let mut lower = 0.;
     let mut upper = target;
-    let mut offset = target / ((scale / thermal_voltage).mul_add(DEPLETION[0], 1.));
+    let inverse_thermal = thermal_voltage.recip();
+    let evaluate = |offset: f64| {
+        let q = charge(offset * inverse_thermal);
+        (
+            scale.mul_add(q.value, offset - target),
+            (scale * inverse_thermal).mul_add(q.chi_slope, 1.),
+        )
+    };
+    let mut offset = target / ((scale * inverse_thermal).mul_add(DEPLETION[0], 1.));
+    let (mut residual, mut derivative) = evaluate(offset);
     for _ in 0..ROOT_ITERATIONS {
-        let q = charge(offset / thermal_voltage);
-        let residual = scale.mul_add(q.value, offset - target);
         if residual.abs() <= ROOT_RELATIVE_PRECISION * target {
             return Ok(offset);
         }
@@ -180,18 +187,33 @@ fn solve_offset(
         if upper - lower <= ROOT_RELATIVE_PRECISION * upper {
             return Ok(lower.midpoint(upper));
         }
-        let derivative = (scale / thermal_voltage).mul_add(q.chi_slope, 1.);
         let candidate = offset - residual / derivative;
-        // A Newton step that barely shrinks the bracket is particularly
-        // expensive in strong inversion (one thermal-voltage-scale step
-        // per iteration despite a very large residual). Guarantee useful
-        // contraction without changing the source physical equation.
         let midpoint = lower.midpoint(upper);
-        offset = if candidate > lower.midpoint(midpoint) && candidate < upper.midpoint(midpoint) {
-            candidate
+        if candidate > lower.midpoint(midpoint) && candidate < upper.midpoint(midpoint) {
+            offset = candidate;
+        } else if candidate > lower && candidate < upper && residual.is_finite() {
+            // Permit rapid local Newton convergence even when the candidate
+            // lies near a bracket endpoint. In strong inversion an ordinary
+            // Newton step only reduces a large exponential residual by e;
+            // insist on an eightfold reduction before accepting such a step.
+            let (next_residual, next_derivative) = evaluate(candidate);
+            if next_residual.abs() <= 0.125 * residual.abs() {
+                offset = candidate;
+                residual = next_residual;
+                derivative = next_derivative;
+                continue;
+            }
+            // Even a rejected finite trial provides a tighter physical bracket.
+            if next_residual > 0. || !next_residual.is_finite() {
+                upper = upper.min(candidate);
+            } else {
+                lower = lower.max(candidate);
+            }
+            offset = lower.midpoint(upper);
         } else {
-            midpoint
-        };
+            offset = midpoint;
+        }
+        (residual, derivative) = evaluate(offset);
     }
     Err(ModelError::InvalidPhysicalParameter(
         "surface-potential convergence",

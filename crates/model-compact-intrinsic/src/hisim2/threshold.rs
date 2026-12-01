@@ -180,6 +180,10 @@ impl Pocket {
 }
 
 impl HiSim2Threshold {
+    pub(super) const fn flatband(self) -> f64 {
+        self.flatband
+    }
+
     /// Whether a coupled reciprocal surface-potential solve is required.
     #[must_use = "reciprocity determines the electrostatic solve"]
     pub const fn reciprocal(self) -> bool {

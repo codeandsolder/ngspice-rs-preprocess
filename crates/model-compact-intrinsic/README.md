@@ -140,8 +140,17 @@ parameters. Seven cards and 152 native intermediate observations qualify
 all five reported threshold values, the reciprocal-state partial and
 independent five-coordinate Jacobians.
 
-Coupled short-channel feedback, depletion-mode surface potentials, nonlinear
-channel transport and complete terminal artifact assembly remain separate work.
+The coupled enhancement-mode electrostatic law composes the frozen
+threshold, gate, polysilicon and source/drain Poisson laws. A backtracked
+Newton iteration solves the reciprocal surface coordinate; its full Jacobian
+is the implicit derivative of the converged root, including the dependence
+of effective drain bias on the reciprocal threshold. Nonreciprocal mode
+evaluates directly. 150 native operating points and independent finite
+differences qualify the composed law. The native solver's optional
+small-inversion bypass is not part of this constitutive evaluation.
+
+Depletion-mode surface potentials, nonlinear channel transport and complete
+terminal artifact assembly remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 
