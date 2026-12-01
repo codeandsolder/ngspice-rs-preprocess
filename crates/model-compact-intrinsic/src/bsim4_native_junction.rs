@@ -193,10 +193,20 @@ impl Bsim4InstanceDefaults<'_> {
 
     pub(crate) fn native_layout(&self, width: f64, fingers: f64) -> Result<Bsim4NativeLayout> {
         let model = self.model();
-        let geomod = self.required("geomod")?;
-        let geometry_mode = (0..=10u8)
-            .find(|&value| f64::from(value) == geomod)
-            .ok_or(ModelError::InvalidPhysicalParameter("GEOMOD"))?;
+        let geometry_mode = match self.required("geomod")? {
+            0. => 0,
+            1. => 1,
+            2. => 2,
+            3. => 3,
+            4. => 4,
+            5. => 5,
+            6. => 6,
+            7. => 7,
+            8. => 8,
+            9. => 9,
+            10. => 10,
+            _ => return Err(ModelError::InvalidPhysicalParameter("GEOMOD")),
+        };
         let perimeter_mode = match model.required("permod")? {
             0. => Bsim4PerimeterMode::SidewallOnly,
             1. => Bsim4PerimeterMode::IncludesGateEdge,
