@@ -2,7 +2,9 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    PreparedHiSim2Model, integer, real, rules, slot,
+    PreparedHiSim2Model, integer,
+    junction::{HiSim2Junction, prepare_junctions},
+    real, rules, slot,
     temperature::{HiSim2Temperature, prepare_temperature},
 };
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
@@ -54,6 +56,7 @@ pub struct PreparedHiSim2Instance {
     resistance: HiSim2Resistance,
     binned: Box<[Option<f64>]>,
     temperature: HiSim2Temperature,
+    junctions: [HiSim2Junction; 2],
     initial_conditions: [f64; 3],
 }
 
@@ -98,6 +101,12 @@ impl PreparedHiSim2Instance {
     #[must_use = "these coefficients define the temperature-dependent constitutive laws"]
     pub const fn temperature(&self) -> &HiSim2Temperature {
         &self.temperature
+    }
+
+    /// Frozen polarity-normalized drain and source junction laws.
+    #[must_use = "these laws contribute to the terminal current and charge residuals"]
+    pub const fn junctions(&self) -> &[HiSim2Junction; 2] {
+        &self.junctions
     }
 
     /// Initial conditions in VDS, VGS, VBS order.
@@ -433,6 +442,14 @@ pub fn prepare_hisim2_instance(
         &binned,
         temperature_kelvin,
     )?;
+    let junctions = prepare_junctions(
+        model.parameters(),
+        &parameters,
+        geometry,
+        &binned,
+        temperature,
+        circuit_temperature_kelvin,
+    )?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -440,6 +457,7 @@ pub fn prepare_hisim2_instance(
         resistance,
         binned,
         temperature,
+        junctions,
         initial_conditions,
     })
 }

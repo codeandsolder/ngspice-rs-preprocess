@@ -7,6 +7,7 @@
 #include "ngspice/cpextern.h"
 #include "ngspice/const.h"
 #include "hsm2def.h"
+#include "hisim2.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +53,7 @@ static const IFparm *find(const IFparm *table, int count, const char *name) {
 }
 #define OUT(name, value) printf("VALUE %s %.17g\n", name, (double)(value))
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 && argc != 8) return 1;
     HSM2model model = {0};
     HSM2instance device = {.HSM2dNode = 1, .HSM2gNode = 2, .HSM2sNode = 3, .HSM2bNode = 4};
     CKTcircuit circuit = {0};
@@ -200,5 +201,29 @@ int main(int argc, char **argv) {
     OUT("source_forward_knee_exp", device.HSM2_jd_expcs);
     OUT("junction_inverse_thermal_voltage", device.HSM2_jd_nvtm_inv);
     OUT("junction_temperature_factor", device.HSM2_exptemp);
+    if (argc == 8) {
+        double state[128] = {0.0};
+        circuit.CKTstate0 = state;
+        circuit.CKTgmin = strtod(argv[2], NULL);
+        circuit.CKTmode = MODEDCOP;
+        const double vds = strtod(argv[3], NULL);
+        const double vgs = strtod(argv[4], NULL);
+        const double vbs = strtod(argv[5], NULL);
+        const double vbd_jct = strtod(argv[6], NULL);
+        const double vbs_jct = strtod(argv[7], NULL);
+        device.HSM2_mode = vds >= 0.0 ? HiSIM_NORMAL_MODE : HiSIM_REVERSE_MODE;
+        if (states > 128) return 1;
+        if (HSM2evaluate(fabs(vds), vds >= 0.0 ? vgs : vgs - vds,
+                         vds >= 0.0 ? vbs : vbs - vds, vbs_jct, vbd_jct,
+                         &device, &model, &circuit) == HiSIM_ERROR) return 1;
+        OUT("ibd", device.HSM2_ibd);
+        OUT("ibs", device.HSM2_ibs);
+        OUT("gbd", device.HSM2_gbd);
+        OUT("gbs", device.HSM2_gbs);
+        OUT("qbd", state[device.HSM2qbd]);
+        OUT("qbs", state[device.HSM2qbs]);
+        OUT("capbd", device.HSM2_capbd);
+        OUT("capbs", device.HSM2_capbs);
+    }
     return 0;
 }
