@@ -30,6 +30,7 @@ fn project_identities(
             displayed: device.declared.clone(),
             declared: device.declared,
             linked: device.linked,
+            simetrix: None,
         };
         device_identities.push(identity.clone_with_budget(budget)?);
     }

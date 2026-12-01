@@ -454,6 +454,7 @@ fn project_native(
                 displayed: device.declared.clone(),
                 declared: device.declared,
                 linked: device.linked,
+                simetrix: None,
             })
         })
         .collect::<Result<Vec<_>>>()?;

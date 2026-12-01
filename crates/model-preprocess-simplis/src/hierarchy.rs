@@ -20,7 +20,7 @@ use runtime_params::RuntimeScope;
 pub use source_graph::LibrarySourceGraph;
 pub use source_includes::RootIncludes;
 
-const PARSED_LIBRARY_FORMAT_VERSION: u32 = 9;
+const PARSED_LIBRARY_FORMAT_VERSION: u32 = 10;
 
 fn lower_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -227,6 +227,9 @@ impl ParsedLibrary {
                     .all(|identity| self.source_names.contains(&identity.source)),
             "parsed library source provenance is incomplete"
         );
+        for identity in &self.device_identities {
+            identity.validate()?;
+        }
         if let Some(graph) = &self.source_graph {
             graph.validate(&self.scoped_statements, &self.source_names)?;
         }
@@ -1742,7 +1745,7 @@ fn parsed_library_digest(parsed: &ParsedLibrary) -> String {
     } = parsed;
     let semantic_digest = library_digest(support_lines, aliases, definitions);
     let mut hasher = Sha256::new();
-    hasher.update(b"ngspice-rs-preprocess-parsed-library-v9\0");
+    hasher.update(b"ngspice-rs-preprocess-parsed-library-v10\0");
     if let Some(context) = dialect {
         hasher.update([context.language.stable_id()]);
         hasher.update(context.separator.map_or(0, u32::from).to_be_bytes());
@@ -1759,6 +1762,24 @@ fn parsed_library_digest(parsed: &ParsedLibrary) -> String {
         hasher.update([0xff]);
         for name in [&identity.declared, &identity.displayed, &identity.linked] {
             hasher.update(name.as_bytes());
+            hasher.update([0]);
+        }
+        if let Some(metadata) = &identity.simetrix {
+            hasher.update([1]);
+            hasher.update(metadata.separator.map_or(0, u32::from).to_be_bytes());
+            for schematic in &metadata.schematic_scopes {
+                hasher.update([u8::from(*schematic)]);
+            }
+            if let Some(names) = &metadata.pin_names {
+                hasher.update([1]);
+                for name in names {
+                    hasher.update(name.as_bytes());
+                    hasher.update([0]);
+                }
+            } else {
+                hasher.update([0]);
+            }
+        } else {
             hasher.update([0]);
         }
         hasher.update([0xfe]);
@@ -1883,6 +1904,7 @@ fn charge_catalog_scan(parsed: &ParsedLibrary, budget: &WorkBudget) -> Result<()
     }
     for identity in &parsed.device_identities {
         budget.charge(Resource::EvaluationSteps, 1)?;
+        identity.charge_retention_metadata(Resource::ScannedBytes, budget)?;
         for text in identity.scope.iter().chain([
             &identity.source,
             &identity.declared,
@@ -2448,14 +2470,9 @@ fn call_target(statement: &str) -> Result<Option<(&str, &str, bool)>> {
             || token.eq_ignore_ascii_case("params:")
             || token.eq_ignore_ascii_case("pinnames:")
     };
-    if let Some(pinnames_index) = tokens
-        .iter()
-        .position(|token| token.eq_ignore_ascii_case("pinnames:"))
-    {
-        let pin_count = tokens[pinnames_index + 1..]
-            .iter()
-            .take_while(|token| !metadata(token))
-            .count();
+    if let Some(pin_names) = crate::source_dialect::pin_name_range(&tokens) {
+        let pinnames_index = pin_names.start - 1;
+        let pin_count = pin_names.len();
         let model_index = 1usize.saturating_add(pin_count);
         let first_metadata = tokens
             .iter()
