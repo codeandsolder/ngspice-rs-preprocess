@@ -536,7 +536,7 @@ fn analytic_transit_gradient_completes_all_npn_pnp_nqs_matrix_columns() -> TestR
     Ok(())
 }
 
-fn forced_thermal_model(mode: u8, nqs: bool) -> temperature::Nominal {
+const fn forced_thermal_model(mode: u8, nqs: bool) -> temperature::Nominal {
     let mut p = temperature::Nominal::source_defaults();
     p.transport.flcomp = 2.3;
     p.transport.t0 = 5e-12;
@@ -619,7 +619,8 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
             let expected = number(reference)?;
             let actual = local.current[row];
             assert!(
-                (actual - expected).abs() <= 3e-4 * expected.abs().max(actual.abs()) + 4e-11,
+                (actual - expected).abs()
+                    <= 3e-4_f64.mul_add(expected.abs().max(actual.abs()), 4e-11),
                 "DC row {row}: {actual:e} vs {expected:e}; {line}"
             );
         }
@@ -628,26 +629,7 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
         } else {
             thermal
         };
-        // Compare static derivatives against independent central DC sweeps,
-        // not the native AC stamp (which has a cold low-current gm error).
-        let static_states = if layout.nqs_slot(0).is_some() {
-            solve_nqs_ac(local, 0., excited)?
-        } else {
-            [(0., 0.); 3]
-        };
-        for (row, column) in [0, 1, thermal].into_iter().zip(18..21) {
-            let mut slope = local.conductance[row][excited];
-            for (state, (value, _)) in static_states.into_iter().enumerate() {
-                if let Some(col) = layout.nqs_slot(state) {
-                    slope += local.conductance[row][col] * value;
-                }
-            }
-            let expected = number(column)?;
-            assert!(
-                (slope - expected).abs() <= 5e-4 * slope.abs().max(expected.abs()) + 2e-10,
-                "DC slope row {row}: {slope:e} vs {expected:e}; {line}"
-            );
-        }
+        check_reference_static_slopes(local, &fields, excited, thermal, line)?;
         let frequency = number(6)?;
         let omega = 2. * std::f64::consts::PI * frequency;
         let states = if layout.nqs_slot(0).is_some() {
@@ -662,41 +644,13 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
                 if let Some(col) = layout.nqs_slot(state) {
                     let g = local.conductance[row][col];
                     let c = omega * local.capacitance[row][col];
-                    re += g * a - c * b;
-                    im += g * b + c * a;
+                    re += c.mul_add(-b, g * a);
+                    im += c.mul_add(a, g * b);
                 }
             }
-            let mut expected_re = number(reference)?;
-            let mut expected_im = number(reference + 1)?;
-            // Ngspice 47's analytic small-signal transport slope disagrees
-            // with its own cold low-current DC curve. Retain the raw AC
-            // samples and correct *only* the independently measured static
-            // discrepancy. Transport contributes through the published NQS
-            // current transfer, while dissipated power uses undelayed It.
-            if fields[2] == "-40"
-                && fields[4] == ".65"
-                && fields[5] == "b"
-                && (row == 0 || row == thermal)
-            {
-                let index = (reference - 12) / 2;
-                let derivative = number(18 + index)?;
-                let quasistatic = number(21 + index)?;
-                let delta = derivative - quasistatic;
-                assert!(
-                    delta.abs() > 0.005 * derivative.abs(),
-                    "expected documented native AC/DC discrepancy: {line}"
-                );
-                if row == 0 && fields[1] == "1" {
-                    let z = omega * 0.5 * number(24)?;
-                    let real = 1. - z * z / 3.;
-                    let norm = real * real + z * z;
-                    expected_re += delta * real / norm;
-                    expected_im -= delta * z / norm;
-                } else {
-                    expected_re += delta;
-                }
-            }
-            let tol = 3e-3 * re.hypot(im).max(expected_re.hypot(expected_im)) + 2e-10;
+            let (expected_re, expected_im) =
+                reference_thermal_ac(&fields, reference, row == 0, row == thermal, omega, line)?;
+            let tol = 3e-3_f64.mul_add(re.hypot(im).max(expected_re.hypot(expected_im)), 2e-10);
             assert!(
                 (re - expected_re).hypot(im - expected_im) <= tol,
                 "AC row {row}: ({re:e},{im:e}) vs ({expected_re:e},{expected_im:e}); {line}"
@@ -705,5 +659,75 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
         count += 1;
     }
     assert_eq!(count, 384);
+    Ok(())
+}
+
+fn reference_thermal_ac(
+    fields: &[&str],
+    reference: usize,
+    collector: bool,
+    thermal: bool,
+    omega: f64,
+    line: &str,
+) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+    let number = |i: usize| fields[i].parse::<f64>();
+    let mut expected_re = number(reference)?;
+    let mut expected_im = number(reference + 1)?;
+    // Ngspice 47's analytic small-signal transport slope disagrees
+    // with its own cold low-current DC curve. Retain the raw AC
+    // samples and correct *only* the independently measured static
+    // discrepancy. Transport contributes through the published NQS
+    // current transfer, while dissipated power uses undelayed It.
+    if fields[2] == "-40" && fields[4] == ".65" && fields[5] == "b" && (collector || thermal) {
+        let index = (reference - 12) / 2;
+        let derivative = number(18 + index)?;
+        let quasistatic = number(21 + index)?;
+        let delta = derivative - quasistatic;
+        assert!(
+            delta.abs() > 0.005 * derivative.abs(),
+            "expected documented native AC/DC discrepancy: {line}"
+        );
+        if collector && fields[1] == "1" {
+            let z = omega * 0.5 * number(24)?;
+            let real = 1. - z * z / 3.;
+            let norm = z.mul_add(z, real * real);
+            expected_re += delta * real / norm;
+            expected_im -= delta * z / norm;
+        } else {
+            expected_re += delta;
+        }
+    }
+    Ok((expected_re, expected_im))
+}
+
+fn check_reference_static_slopes(
+    local: &nodal::Complete,
+    fields: &[&str],
+    excited: usize,
+    thermal: usize,
+    line: &str,
+) -> TestResult {
+    let layout = local.layout;
+    let number = |i: usize| fields[i].parse::<f64>();
+    // Compare static derivatives against independent central DC sweeps,
+    // not the native AC stamp (which has a cold low-current gm error).
+    let static_states = if layout.nqs_slot(0).is_some() {
+        solve_nqs_ac(local, 0., excited)?
+    } else {
+        [(0., 0.); 3]
+    };
+    for (row, column) in [0, 1, thermal].into_iter().zip(18..21) {
+        let mut slope = local.conductance[row][excited];
+        for (state, (value, _)) in static_states.into_iter().enumerate() {
+            if let Some(col) = layout.nqs_slot(state) {
+                slope = local.conductance[row][col].mul_add(value, slope);
+            }
+        }
+        let expected = number(column)?;
+        assert!(
+            (slope - expected).abs() <= 5e-4_f64.mul_add(slope.abs().max(expected.abs()), 2e-10),
+            "DC slope row {row}: {slope:e} vs {expected:e}; {line}"
+        );
+    }
     Ok(())
 }

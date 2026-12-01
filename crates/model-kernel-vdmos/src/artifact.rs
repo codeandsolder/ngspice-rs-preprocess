@@ -134,7 +134,7 @@ pub struct VdmosKernel {
 #[derive(Debug)]
 pub struct VdmosInstance {
     multiplier: f64,
-    ambient_kelvin: f64,
+    temperature: model_kernel_api::TemperatureContext,
 }
 
 /// Compile a topology-specific artifact from validated model data.
@@ -214,6 +214,10 @@ impl<S: Scalar> Coordinate<S> {
             value: self.value - other.value,
             incidence,
         }
+    }
+    fn offset(mut self, offset: f64) -> Self {
+        self.value = self.value.offset(offset);
+        self
     }
     fn scale(self, factor: S) -> Differential<S> {
         Differential::compose(self.value * factor, [(self, factor)])
@@ -414,11 +418,12 @@ impl VdmosKernel {
             .recovery
             .map_or_else(|| Coordinate::constant(S::constant(0.)), |i| coordinates[i]);
         let temperature = self.layout.thermal.map_or_else(
-            || Coordinate::constant(S::constant(prepared.ambient_kelvin)),
-            |[j, _]| coordinates[j],
+            || Coordinate::constant(S::constant(prepared.temperature.ambient_kelvin())),
+            |[j, _]| coordinates[j].offset(prepared.temperature.reference_kelvin),
         );
         if let Some([_, case]) = self.layout.thermal
-            && (!coordinates[case].value.is_finite() || coordinates[case].value.value() <= 0.)
+            && (!coordinates[case].value.is_finite()
+                || coordinates[case].value.value() + prepared.temperature.reference_kelvin <= 0.)
         {
             return Err(Error::Domain("VDMOS case temperature".into()));
         }
@@ -558,7 +563,7 @@ impl VdmosKernel {
         &self,
         point: &OperatingPoint<S>,
         evaluation: &Evaluation<S>,
-        ambient: f64,
+        ambient_rise: f64,
         out: &mut impl Stamp<S>,
     ) -> Result<()> {
         let [de, ge, se] = self.layout.external;
@@ -622,8 +627,7 @@ impl VdmosKernel {
         )?;
         if let Some([junction, case]) = self.layout.thermal {
             let tcase = point.coordinates[case];
-            let heat = point
-                .temperature
+            let heat = point.coordinates[junction]
                 .minus(tcase)
                 .scale(evaluation.heat.junction_to_case);
             out.branch(junction, case, heat, false)?;
@@ -632,15 +636,13 @@ impl VdmosKernel {
             out.record(&heat_components[..heat_count])?;
             out.add(junction, power.scale(S::constant(-1.)), false);
             let ambient_flow = tcase
-                .minus(Coordinate::constant(S::constant(ambient)))
+                .minus(Coordinate::constant(S::constant(ambient_rise)))
                 .scale(evaluation.heat.case_to_ambient);
             out.record(&[ambient_flow.value])?;
             out.add(case, ambient_flow, false);
             out.add(
                 junction,
-                point
-                    .temperature
-                    .scale(evaluation.heat.junction_capacitance),
+                point.coordinates[junction].scale(evaluation.heat.junction_capacitance),
                 true,
             );
         }
@@ -651,7 +653,12 @@ impl VdmosKernel {
 impl Kernel for VdmosKernel {
     type Prepared = VdmosInstance;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
+        let ambient_kelvin = temperature.ambient_kelvin();
         let [multiplier] = values else {
             return Err(Error::Shape("VDMOS parameter count"));
         };
@@ -666,7 +673,7 @@ impl Kernel for VdmosKernel {
             .map_err(|error| Error::Domain(error.to_string()))?;
         Ok(VdmosInstance {
             multiplier: *multiplier,
-            ambient_kelvin,
+            temperature,
         })
     }
 
@@ -697,7 +704,12 @@ impl Kernel for VdmosKernel {
             next_term: 0,
         };
         self.intrinsic(&point, &evaluation, &mut assembly)?;
-        self.series_and_heat(&point, &evaluation, prepared.ambient_kelvin, &mut assembly)
+        self.series_and_heat(
+            &point,
+            &evaluation,
+            prepared.temperature.ambient_rise,
+            &mut assembly,
+        )
     }
 
     fn evaluate_taylor(
@@ -738,7 +750,12 @@ impl Kernel for VdmosKernel {
             order: input.order,
         };
         self.intrinsic(&point, &evaluation, &mut assembly)?;
-        self.series_and_heat(&point, &evaluation, prepared.ambient_kelvin, &mut assembly)
+        self.series_and_heat(
+            &point,
+            &evaluation,
+            prepared.temperature.ambient_rise,
+            &mut assembly,
+        )
     }
 
     fn limit_trial(

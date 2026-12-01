@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Point, Prepared, Result,
+    Point, Prepared, Result, TemperatureContext,
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::TaylorCapability,
@@ -163,6 +163,7 @@ pub struct Soi3DeviceKernel {
 #[derive(Debug)]
 pub struct Soi3DeviceInstance {
     device: Arc<Device>,
+    temperature: TemperatureContext,
 }
 
 /// One compiled occurrence and its validated reference candidate.
@@ -185,19 +186,22 @@ struct Evaluation {
 }
 
 impl Device {
-    fn bias(&self, x: &[f64]) -> Result<Bias> {
+    fn bias(&self, x: &[f64], temperature: TemperatureContext) -> Result<Bias> {
         if x.len() != self.layout.width || !x.iter().all(|v| v.is_finite()) {
             return Err(Error::Shape("SOI3 device coordinates"));
         }
         if self.layout.thermal[..self.layout.stages.max(1)]
             .iter()
-            .any(|&i| x[i] <= 0.0)
+            .any(|&i| {
+                let absolute = temperature.reference_kelvin + x[i];
+                !absolute.is_finite() || absolute <= 0.0
+            })
         {
             return Err(Error::Domain(
                 "nonpositive SOI3 absolute temperature".into(),
             ));
         }
-        let raw_rise = x[THERMAL] - self.ambient;
+        let raw_rise = x[THERMAL] - temperature.ambient_rise;
         let active = self.layout.stages != 0 && raw_rise >= 0.0;
         Ok(Bias {
             gate: self.sign * (x[FRONT] - x[BODY]),
@@ -208,8 +212,8 @@ impl Device {
         })
     }
 
-    fn evaluate(&self, x: &[f64]) -> Result<Evaluation> {
-        let bias = self.bias(x)?;
+    fn evaluate(&self, x: &[f64], temperature: TemperatureContext) -> Result<Evaluation> {
+        let bias = self.bias(x, temperature)?;
         let channel = self
             .channel
             .evaluate(Soi3ChannelBias {
@@ -440,6 +444,7 @@ impl Device {
         &self,
         eval: &Evaluation,
         x: &[f64],
+        ambient_rise: f64,
         f: &mut Rows<'_>,
         q: &mut Rows<'_>,
     ) -> Result<()> {
@@ -456,7 +461,7 @@ impl Device {
             // difference of two independent absolute-temperature sources.
             f.owned(
                 branch,
-                x[THERMAL] - self.ambient,
+                x[THERMAL] - ambient_rise,
                 &[(THERMAL, 1.0)],
                 self.multiplier,
             )?;
@@ -471,7 +476,7 @@ impl Device {
                     f.linear([row, next], x, conductance)?;
                     q.linear([row, next], x, capacitance)?;
                 } else {
-                    let rise = x[row] - self.ambient;
+                    let rise = x[row] - ambient_rise;
                     f.owned(row, rise, &[(row, 1.0)], conductance)?;
                     q.add(row, rise, &[(row, 1.0)], capacitance);
                 }
@@ -527,14 +532,17 @@ impl Device {
 impl Kernel for Soi3DeviceKernel {
     type Prepared = Soi3DeviceInstance;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
-        if !values.is_empty() || ambient_kelvin.to_bits() != self.device.ambient.to_bits() {
+    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared> {
+        if !values.is_empty()
+            || temperature.ambient_kelvin().to_bits() != self.device.ambient.to_bits()
+        {
             return Err(Error::Unsupported(
                 "SOI3 model batch must be rebuilt for parameter or ambient changes",
             ));
         }
         Ok(Soi3DeviceInstance {
             device: Arc::clone(&self.device),
+            temperature,
         })
     }
 
@@ -553,7 +561,7 @@ impl Kernel for Soi3DeviceKernel {
         {
             return Err(Error::Shape("SOI3 device output"));
         }
-        let eval = d.evaluate(coordinates)?;
+        let eval = d.evaluate(coordinates, prepared.temperature)?;
         out.current.fill(0.0);
         out.conductance.fill(0.0);
         out.charge.fill(0.0);
@@ -579,7 +587,13 @@ impl Kernel for Soi3DeviceKernel {
             residual: None,
         };
         d.stamp_electrical(&eval, coordinates, &mut f, &mut q)?;
-        d.stamp_thermal(&eval, coordinates, &mut f, &mut q)?;
+        d.stamp_thermal(
+            &eval,
+            coordinates,
+            prepared.temperature.ambient_rise,
+            &mut f,
+            &mut q,
+        )?;
         if f.residual.is_some_and(|mut terms| terms.next().is_some()) {
             return Err(Error::Shape("SOI3 residual terms"));
         }
@@ -594,7 +608,7 @@ impl Kernel for Soi3DeviceKernel {
         sink: &mut dyn Sink,
     ) -> Result<()> {
         let d = &prepared.device;
-        let eval = d.evaluate(coordinates)?;
+        let eval = d.evaluate(coordinates, prepared.temperature)?;
         let densities = d.noise_density(&eval, coordinates, frequency);
         for ((name, ends), density) in [
             ("rd", [DRAIN, d.layout.drain]),
@@ -637,7 +651,7 @@ impl Kernel for Soi3DeviceKernel {
 /// whole batch if the ambient or model/instance parameters change.
 ///
 /// Electrical terminals follow deck order D/GF/S/GB/B. Thermal coordinates
-/// are absolute kelvin (native thermal voltage plus circuit ambient). A
+/// are rises above the shared reference, in kelvin. A
 /// disabled thermal ladder uses an explicit hidden heat-flow constraint.
 ///
 /// # Errors
@@ -683,6 +697,7 @@ pub fn soi3_artifacts(
                 ambient: circuit.temperature_kelvin,
                 gmin,
             });
+            let temperature = TemperatureContext::uniform(circuit.temperature_kelvin);
             Artifact::new_seeded(
                 Descriptor {
                     family: "soi3".into(),
@@ -699,7 +714,11 @@ pub fn soi3_artifacts(
                 Soi3DeviceKernel {
                     device: Arc::clone(&device),
                 },
-                Soi3DeviceInstance { device },
+                Soi3DeviceInstance {
+                    device,
+                    temperature,
+                },
+                temperature,
             )
         })
         .collect()

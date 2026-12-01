@@ -4,7 +4,7 @@ use model_compact_intrinsic::{
     Soi3CircuitDefaults, bind_soi3_instance, prepare_soi3_model, soi3_artifacts,
 };
 use model_kernel_api::{
-    Binding, EquationKind, PointBuffer,
+    Binding, EquationKind, PointBuffer, TemperatureContext as Temp,
     batch::{BatchOutput, PreparedTile},
     noise::{Sink, Source},
     residual::{AbsoluteTolerance, Incidence},
@@ -60,7 +60,7 @@ fn device(
     )?;
     artifacts(model, &[(&raw, [1; 16])])?
         .pop()
-        .ok_or("missing device".into())
+        .ok_or_else(|| "missing device".into())
 }
 
 fn close(name: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
@@ -194,7 +194,7 @@ fn topology_and_physical_residual_jacobians() -> TestResult {
             .all(|e| e.binding == Binding::Hidden)
     );
     let x = [
-        0.6, 1.7, 0.1, -0.3, 0.0, 330.15, 0.59, 0.11, 325.15, 320.15, 315.15, 310.15,
+        0.6, 1.7, 0.1, -0.3, 0.0, 30., 0.59, 0.11, 25., 20., 15., 10.,
     ];
     verify_derivatives(&dev, &x)?;
     let mut reverse = x;
@@ -228,12 +228,20 @@ fn topology_and_physical_residual_jacobians() -> TestResult {
         point.tolerances[8],
         AbsoluteTolerance::Physical { floor: 0. }
     );
-    let tile = PreparedTile::new(&dev.0, &[(&[][..], CIRCUIT.temperature_kelvin); 2])?;
+    verify_tile_parity(&dev, [x, reverse])
+}
+
+fn verify_tile_parity<const N: usize>(dev: &Soi3Artifact, points: [[f64; N]; 2]) -> TestResult {
+    let descriptor = dev.0.descriptor();
+    let tile = PreparedTile::new(
+        &dev.0,
+        &[(&[][..], Temp::uniform(CIRCUIT.temperature_kelvin)); 2],
+    )?;
     let mut output = BatchOutput::new(descriptor, 2)?;
-    let coordinates = [x, reverse].concat();
+    let coordinates = points.concat();
     tile.evaluate(&coordinates, &mut output)?;
-    for (lane, bias) in [x, reverse].into_iter().enumerate() {
-        let scalar = evaluate(&dev, &bias)?;
+    for (lane, bias) in points.into_iter().enumerate() {
+        let scalar = evaluate(dev, &bias)?;
         let batch = output.point(lane)?;
         assert_eq!(scalar.f, batch.current);
         assert_eq!(scalar.q, batch.charge);
@@ -258,7 +266,7 @@ fn disabled_thermal_constraint_and_batch_identity() -> TestResult {
     let a = &devices[0];
     assert_eq!(a.0.descriptor().equations[6].kind, EquationKind::Internal);
     assert_eq!(a.0.descriptor().equations[6].name, "thermal_branch");
-    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 300.15, 0.0];
+    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 0., 0.0];
     let actual = evaluate(a, &x)?;
     close("thermal constraint", actual.f[6], 0.0, 0.0, 0.0);
     assert_eq!(actual.g[6 * 7 + 5], 1.0);
@@ -286,7 +294,7 @@ fn disabled_thermal_constraint_and_batch_identity() -> TestResult {
     assert!(thermal[0].abs() > 0.);
     assert_eq!(thermal[0], -thermal[1]);
     verify_derivatives(a, &solved)?;
-    assert!(a.0.prepare(&[], 301.15).is_err());
+    assert!(a.0.prepare(&[], Temp::uniform(301.15)).is_err());
     let mut buffer = PointBuffer::new(a.0.descriptor())?;
     assert!(
         a.0.evaluate(&devices[1].1, &x, &mut buffer.point())
@@ -325,7 +333,7 @@ fn noise(
 #[test]
 fn noise_sources_have_independent_physical_pairs() -> TestResult {
     let dev = device(&[("rd", Real(10.0)), ("rs", Real(20.0))], &[])?;
-    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 330.15, 0.59, 0.11];
+    let x = [0.6, 1.7, 0.1, -0.3, 0.0, 30., 0.59, 0.11];
     let n = noise(&dev, &x, 1000.0)?;
     assert_eq!(n.0.len(), 4);
     assert_eq!(n.0[0].2, [0, 6]);
@@ -442,7 +450,7 @@ mod oracle {
             .map(|key| value(&r, key));
             let [id, ig, is, ibg, ib, it] = currents;
             let (id, ig, is, ibg, ib, it) = (id?, ig?, is?, ibg?, ib?, it?);
-            let mut x = vec![sign * d, sign * 1.7, sign * s, -sign * 0.3, 0.0, 330.15];
+            let mut x = vec![sign * d, sign * 1.7, sign * s, -sign * 0.3, 0.0, 30.];
             // Hidden prime voltages reconstructed independently from native
             // external current and the explicitly specified series resistors.
             let (dp, sp) = if resistance {
@@ -453,10 +461,7 @@ mod oracle {
             } else {
                 (0, 2)
             };
-            x.extend([
-                CIRCUIT.temperature_kelvin + value(&r, "m1#tout1")?,
-                CIRCUIT.temperature_kelvin + value(&r, "m1#tout2")?,
-            ]);
+            x.extend([value(&r, "m1#tout1")?, value(&r, "m1#tout2")?]);
             let p = evaluate(&dev, &x)?;
             let mut expected = vec![-id, -ig, -is, -ibg, -ib, -it];
             if resistance {
@@ -464,9 +469,9 @@ mod oracle {
             }
             expected.extend([0.0, 0.0]);
             // Physical residual excludes the extra native gmin RHS term.
-            expected[dp] -= 2.0 * GMIN * x[dp];
-            expected[sp] -= 2.0 * GMIN * x[sp];
-            expected[4] += 2.0 * GMIN * (x[dp] + x[sp]);
+            expected[dp] = (2.0 * GMIN).mul_add(-x[dp], expected[dp]);
+            expected[sp] = (2.0 * GMIN).mul_add(-x[sp], expected[sp]);
+            expected[4] = (2.0 * GMIN).mul_add(x[dp] + x[sp], expected[4]);
             for (row, (a, b)) in p.f.iter().zip(expected).enumerate() {
                 close(&format!("native F row {row}"), *a, b, 2e-7, 1e-13);
             }
@@ -503,7 +508,7 @@ mod oracle {
                     sign * source,
                     -sign * 0.3,
                     0.0,
-                    330.15,
+                    30.,
                 ];
                 let p = evaluate(&dev, &x)?;
                 let polarity = if sign > 0.0 { "nsoi" } else { "psoi" };
@@ -512,11 +517,7 @@ mod oracle {
                         "* stdin wrapper\nSOI3 admittance oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 tauf=1n taur=2n kf=1e-25 af=1.2\n"
                     );
                     for (i, (node, bias)) in NODES.into_iter().zip(x).enumerate() {
-                        let dc = if i == 5 {
-                            bias - CIRCUIT.temperature_kelvin
-                        } else {
-                            bias
-                        };
+                        let dc = bias;
                         let ac = u8::from(col == i);
                         writeln!(deck, "V{node} {node} 0 DC {dc} AC {ac}")?;
                     }
@@ -572,7 +573,7 @@ mod oracle {
             sign * source,
             sign * 0.5_f64.mul_add(progress, -0.3),
             0.0,
-            20.0_f64.mul_add(progress, CIRCUIT.temperature_kelvin + 10.0),
+            20.0_f64.mul_add(progress, 10.0),
         ]
     }
 
@@ -629,18 +630,8 @@ mod oracle {
                 );
                 let start = ramp_bias(sign, reversed, 0.0);
                 let end = ramp_bias(sign, reversed, 1.0);
-                for (i, ((node, start), end)) in NODES.into_iter().zip(start).zip(end).enumerate() {
-                    let offset = if i == 5 {
-                        CIRCUIT.temperature_kelvin
-                    } else {
-                        0.0
-                    };
-                    writeln!(
-                        deck,
-                        "V{node} {node} 0 PWL(0 {} 1u {})",
-                        start - offset,
-                        end - offset
-                    )?;
+                for ((node, start), end) in NODES.into_iter().zip(start).zip(end) {
+                    writeln!(deck, "V{node} {node} 0 PWL(0 {start} 1u {end})")?;
                 }
                 deck.push_str("M1 d g s bg b t xsoi l=2u w=10u m=2 rt=100 ct=1p\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\ntran .25n 1u 0 .25n\n");
                 for node in NODES {
@@ -682,9 +673,9 @@ mod oracle {
                     sign * 0.1,
                     -sign * 0.3,
                     0.0,
-                    330.15,
-                    325.15,
-                    315.15,
+                    30.,
+                    25.,
+                    15.,
                 ];
                 for frequency in [1000.0, 3000.0] {
                     let control = format!(
@@ -718,4 +709,46 @@ mod oracle {
         }
         Ok(())
     }
+}
+
+#[test]
+fn sub_ulp_ladder_and_constraint_use_original_rise_coordinates() -> TestResult {
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    for resistance in [0., 100.] {
+        let dev = device(&[], &[("rt", Real(resistance))])?;
+        let temp = Temp {
+            reference_kelvin: CIRCUIT.temperature_kelvin,
+            ambient_rise: -STEP,
+        };
+        let candidate = dev.0.prepare(&[], temp)?;
+        let mut x = vec![0.; dev.0.descriptor().equations.len()];
+        x[5] = STEP;
+        assert_eq!(
+            (temp.reference_kelvin + x[5]).to_bits(),
+            temp.reference_kelvin.to_bits()
+        );
+        let mut buffer = PointBuffer::new(dev.0.descriptor())?;
+        dev.0.evaluate(&candidate, &x, &mut buffer.point())?;
+        let point = buffer.point();
+        let delta = 2. * STEP;
+        if resistance > 0. {
+            close(
+                "sub-ULP cooling",
+                point.current[5],
+                delta * 2. / resistance,
+                1e-14,
+                0.,
+            );
+            close("sub-ULP storage", point.charge[5], delta * 2e-12, 1e-14, 0.);
+        } else {
+            close(
+                "sub-ULP constraint",
+                point.current[6],
+                delta * 2.,
+                1e-14,
+                0.,
+            );
+        }
+    }
+    Ok(())
 }

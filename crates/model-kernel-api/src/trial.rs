@@ -2,7 +2,7 @@
 //! belong to the engine; a kernel can only propose a local linearization point
 //! or report an additional convergence criterion.
 
-use crate::{Artifact, Descriptor, EquationKind, Error, Kernel, Prepared, Result};
+use crate::{Artifact, Descriptor, Error, Kernel, Prepared, Result};
 
 pub mod limiting;
 
@@ -63,8 +63,10 @@ impl<'a> TrialReference<'a> {
     }
 }
 
-/// All coordinates are in descriptor order: electrical potentials in volts,
-/// thermal coordinates in absolute kelvin, internal coordinates in their
+/// Coordinates in descriptor order.
+///
+/// Electrical potentials in volts,
+/// thermal temperature rises above the shared reference in kelvin, internal coordinates in their
 /// declared family units. Input slices are never mutated.
 #[derive(Clone, Copy, Debug)]
 pub struct TrialInput<'a> {
@@ -157,24 +159,10 @@ fn check_coordinates(descriptor: &Descriptor, coordinates: &[f64]) -> Result<()>
     Ok(())
 }
 
-fn check_physical_coordinates(descriptor: &Descriptor, coordinates: &[f64]) -> Result<()> {
-    check_coordinates(descriptor, coordinates)?;
-    if descriptor
-        .equations
-        .iter()
-        .zip(coordinates)
-        .any(|(equation, value)| equation.kind == EquationKind::Thermal && *value <= 0.)
-    {
-        return Err(Error::Domain(
-            "nonpositive absolute trial temperature".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn linearize<K: Kernel>(
     artifact: &Artifact<K>,
     prepared: &K::Prepared,
+    reference_kelvin: f64,
     input: TrialInput<'_>,
     coordinates: &mut [f64],
 ) -> Result<TrialOutcome> {
@@ -192,6 +180,7 @@ pub(super) fn linearize<K: Kernel>(
         TrialPhase::Newton { previous } => limit(
             artifact,
             prepared,
+            reference_kelvin,
             input.proposed,
             TrialReference::PreviousNewton(previous),
             coordinates,
@@ -199,24 +188,26 @@ pub(super) fn linearize<K: Kernel>(
         TrialPhase::Predictor { accepted } => limit(
             artifact,
             prepared,
+            reference_kelvin,
             input.proposed,
             TrialReference::AcceptedStep(accepted),
             coordinates,
         )?,
         _ => TrialOutcome::Exact,
     };
-    check_physical_coordinates(descriptor, coordinates)?;
+    artifact.check_coordinates(reference_kelvin, coordinates)?;
     Ok(outcome)
 }
 
 fn limit<K: Kernel>(
     artifact: &Artifact<K>,
     prepared: &K::Prepared,
+    reference_kelvin: f64,
     proposed: &[f64],
     reference: TrialReference<'_>,
     coordinates: &mut [f64],
 ) -> Result<TrialOutcome> {
-    check_physical_coordinates(artifact.descriptor(), reference.coordinates())?;
+    artifact.check_coordinates(reference_kelvin, reference.coordinates())?;
     if artifact.descriptor().trial.limiting == TrialPolicy::Kernel {
         artifact
             .kernel
@@ -235,9 +226,13 @@ fn limit<K: Kernel>(
     )
 }
 
-fn check_sample(descriptor: &Descriptor, sample: TrialSample<'_>) -> Result<()> {
-    check_physical_coordinates(descriptor, sample.coordinates)?;
-    let width = descriptor.equations.len();
+fn check_sample<K: Kernel>(
+    artifact: &Artifact<K>,
+    reference_kelvin: f64,
+    sample: TrialSample<'_>,
+) -> Result<()> {
+    artifact.check_coordinates(reference_kelvin, sample.coordinates)?;
+    let width = artifact.descriptor().equations.len();
     if sample.residual.len() != width || sample.jacobian.len() != width * width {
         return Err(Error::Shape("convergence sample"));
     }
@@ -255,11 +250,12 @@ fn check_sample(descriptor: &Descriptor, sample: TrialSample<'_>) -> Result<()> 
 pub(super) fn convergence<K: Kernel>(
     artifact: &Artifact<K>,
     prepared: &K::Prepared,
+    reference_kelvin: f64,
     input: ConvergenceInput<'_>,
 ) -> Result<Convergence> {
     let descriptor = artifact.descriptor();
-    check_sample(descriptor, input.previous)?;
-    check_sample(descriptor, input.candidate)?;
+    check_sample(artifact, reference_kelvin, input.previous)?;
+    check_sample(artifact, reference_kelvin, input.candidate)?;
     if input.absolute_tolerances.len() != descriptor.equations.len() {
         return Err(Error::Shape("residual tolerances"));
     }
@@ -294,7 +290,13 @@ impl<K: Kernel> Artifact<K> {
         coordinates: &mut [f64],
     ) -> Result<TrialOutcome> {
         self.check(instance)?;
-        linearize(self, &instance.data, input, coordinates)
+        linearize(
+            self,
+            &instance.data,
+            instance.reference_kelvin,
+            input,
+            coordinates,
+        )
     }
 
     /// Apply only the additional declared family convergence criterion.
@@ -309,6 +311,6 @@ impl<K: Kernel> Artifact<K> {
         input: ConvergenceInput<'_>,
     ) -> Result<Convergence> {
         self.check(instance)?;
-        convergence(self, &instance.data, input)
+        convergence(self, &instance.data, instance.reference_kelvin, input)
     }
 }
