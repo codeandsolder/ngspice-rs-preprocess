@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, allocate, noise,
+    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, allocate,
+    allocate_tolerances, noise, residual,
 };
 
 /// Persistent contiguous output buffers for a homogeneous tile.
@@ -12,16 +13,24 @@ use crate::{
 pub struct BatchOutput {
     width: usize,
     lanes: usize,
+    terms: usize,
     pub current: Vec<f64>,
     pub conductance: Vec<f64>,
     pub charge: Vec<f64>,
     pub capacitance: Vec<f64>,
+    pub residual: Vec<f64>,
+    pub tolerances: Vec<residual::AbsoluteTolerance>,
 }
 
 impl BatchOutput {
     /// # Errors
     /// Invalid dimensions, overflow or allocation.
-    pub fn new(width: usize, lanes: usize) -> Result<Self> {
+    pub fn new(descriptor: &Descriptor, lanes: usize) -> Result<Self> {
+        let width = descriptor.equations.len();
+        let terms = descriptor.residual.terms().len();
+        let contributions = terms
+            .checked_mul(lanes)
+            .ok_or(Error::Shape("batch contribution dimensions"))?;
         if width < 2 || lanes == 0 {
             return Err(Error::Shape("batch dimensions"));
         }
@@ -34,10 +43,13 @@ impl BatchOutput {
         Ok(Self {
             width,
             lanes,
+            terms,
             current: allocate(cells)?,
             conductance: allocate(entries)?,
             charge: allocate(cells)?,
             capacitance: allocate(entries)?,
+            residual: allocate(contributions)?,
+            tolerances: allocate_tolerances(cells)?,
         })
     }
 
@@ -59,6 +71,7 @@ impl BatchOutput {
         }
         let row = lane * self.width..(lane + 1) * self.width;
         let jac = row.start * self.width..row.end * self.width;
+        let terms = lane * self.terms..(lane + 1) * self.terms;
         Ok(Point {
             current: self
                 .current
@@ -66,7 +79,7 @@ impl BatchOutput {
                 .ok_or(Error::Shape("batch current"))?,
             charge: self
                 .charge
-                .get_mut(row)
+                .get_mut(row.clone())
                 .ok_or(Error::Shape("batch charge"))?,
             conductance: self
                 .conductance
@@ -76,6 +89,16 @@ impl BatchOutput {
                 .capacitance
                 .get_mut(jac)
                 .ok_or(Error::Shape("batch storage Jacobian"))?,
+            residual: residual::Output {
+                values: self
+                    .residual
+                    .get_mut(terms)
+                    .ok_or(Error::Shape("batch physical contributions"))?,
+                tolerances: self
+                    .tolerances
+                    .get_mut(row)
+                    .ok_or(Error::Shape("batch physical tolerances"))?,
+            },
         })
     }
 
@@ -86,6 +109,8 @@ impl BatchOutput {
             || self.charge.len() != cells
             || self.conductance.len() != entries
             || self.capacitance.len() != entries
+            || self.residual.len() != self.lanes * self.terms
+            || self.tolerances.len() != cells
         {
             return Err(Error::Shape("batch buffer dimensions"));
         }
@@ -194,6 +219,12 @@ impl<K: Kernel> PreparedTile<K> {
     #[must_use = "the lane count determines valid lane ordinals"]
     pub const fn lanes(&self) -> usize {
         self.data.len()
+    }
+
+    /// The immutable artifact descriptor shared by every prepared lane.
+    #[must_use = "the descriptor sizes the caller-owned output workspace"]
+    pub fn descriptor(&self) -> &Descriptor {
+        self.artifact.descriptor()
     }
 
     /// Stage only changed lanes, without cloning or preparing unaffected
@@ -373,6 +404,7 @@ impl<K: Kernel> PreparedTile<K> {
         let descriptor = self.artifact.descriptor();
         if self.data.len() != out.lanes
             || descriptor.equations.len() != out.width
+            || descriptor.residual.terms().len() != out.terms
             || coordinates.len() != out.width * out.lanes
         {
             return Err(Error::Shape("tile input"));

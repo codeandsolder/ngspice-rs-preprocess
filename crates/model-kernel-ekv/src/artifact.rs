@@ -7,6 +7,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::{Injection, Sink, Source},
+    residual::{Incidence, Layout},
     taylor::TaylorCapability,
     trial::TrialCapabilities,
 };
@@ -72,7 +73,7 @@ pub fn artifact(
             "invalid EKV intrinsic noise parameters".into(),
         ));
     }
-    let equations = ["drain", "gate", "source", "bulk"]
+    let equations: Vec<_> = ["drain", "gate", "source", "bulk"]
         .into_iter()
         .map(|name| Equation {
             name: name.into(),
@@ -93,11 +94,20 @@ pub fn artifact(
         changes_topology: false,
     })
     .collect();
+    let residual = Layout::new(
+        &equations,
+        vec![
+            Incidence::branch(0, 2),
+            Incidence::branch(0, 3),
+            Incidence::branch(2, 3),
+        ],
+    )?;
     Artifact::new(
         Descriptor {
             family: "ekv26_intrinsic".into(),
             fingerprint,
             abi: ABI_VERSION,
+            residual,
             equations,
             parameters,
             charge: Capability::Computed,
@@ -156,6 +166,11 @@ impl Kernel for IntrinsicKernel {
             return Err(Error::Shape("EKV intrinsic point"));
         }
         let linear = instance.intrinsic.linearize(bias(coordinates)?)?;
+        out.residual.electrical();
+        out.residual.set(0, linear.point.channel_current)?;
+        for (i, current) in linear.point.substrate_currents.into_iter().enumerate() {
+            out.residual.set(i + 1, current)?;
+        }
         out.current.copy_from_slice(&linear.point.current);
         out.charge.copy_from_slice(&linear.point.charge);
         out.conductance

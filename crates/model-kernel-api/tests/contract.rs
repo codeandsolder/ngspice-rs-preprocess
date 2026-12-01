@@ -5,6 +5,7 @@ use model_kernel_api::{
     ObservedKernel, Parameter, Point, PointBuffer, Result,
     batch::{BatchOutput, PreparedTile},
     noise::{Injection, Sink, Source},
+    residual::{AbsoluteTolerance, Incidence, Layout},
 };
 
 #[derive(Debug)]
@@ -22,6 +23,12 @@ impl Kernel for Linear {
         let current = conductance * v;
         out.current
             .copy_from_slice(&[current, -current, x[2] - 300.]);
+        out.residual.values.copy_from_slice(&[current, x[2], -300.]);
+        out.residual.tolerances.copy_from_slice(&[
+            AbsoluteTolerance::KCL,
+            AbsoluteTolerance::KCL,
+            AbsoluteTolerance::Physical { floor: 0. },
+        ]);
         out.conductance.copy_from_slice(&[
             *conductance,
             -*conductance,
@@ -86,10 +93,10 @@ impl ObservedKernel for Linear {
 
 #[test]
 fn observed_evaluation_uses_the_same_validated_contract() -> Result<()> {
-    let model = Artifact::new(descriptor(), Linear)?;
-    let foreign = Artifact::new(descriptor(), Linear)?;
+    let model = Artifact::new(descriptor()?, Linear)?;
+    let foreign = Artifact::new(descriptor()?, Linear)?;
     let candidate = model.prepare(&[2.], 300.)?;
-    let mut buffer = PointBuffer::new(3)?;
+    let mut buffer = PointBuffer::new(&descriptor()?)?;
     let x = [2., 1., 310.];
     assert_eq!(model.metadata(&candidate)?, 2.);
     assert_eq!(foreign.metadata(&candidate), Err(Error::ForeignArtifact));
@@ -105,9 +112,11 @@ fn observed_evaluation_uses_the_same_validated_contract() -> Result<()> {
         model.evaluate_observed(&candidate, &[f64::NAN, 1., 310.], &mut buffer.point()),
         Err(Error::Domain(_))
     ));
-    let mut short = PointBuffer::new(2)?;
+    let mut short = PointBuffer::new(model.descriptor())?;
+    let mut short = short.point();
+    short.residual.values = &mut [];
     assert!(matches!(
-        model.evaluate_observed(&candidate, &x, &mut short.point()),
+        model.evaluate_observed(&candidate, &x, &mut short),
         Err(Error::Shape(_))
     ));
     // A finite input can still cause overflow: observations must not escape
@@ -123,24 +132,34 @@ fn observed_evaluation_uses_the_same_validated_contract() -> Result<()> {
     Ok(())
 }
 
-fn descriptor() -> Descriptor {
-    Descriptor {
+fn descriptor() -> Result<Descriptor> {
+    let equations: Vec<_> = [
+        ("positive", EquationKind::Electrical),
+        ("negative", EquationKind::Electrical),
+        ("heat", EquationKind::Thermal),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Equation {
+        name: name.into(),
+        kind,
+        binding: Binding::Terminal,
+    })
+    .collect();
+    let residual = Layout::new(
+        &equations,
+        vec![
+            Incidence::branch(0, 1),
+            Incidence::Owned { row: 2 },
+            Incidence::Owned { row: 2 },
+        ],
+    )?;
+    Ok(Descriptor {
         family: "linear".into(),
         fingerprint: [1; 16],
         abi: ABI_VERSION,
         taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
-        equations: [
-            ("positive", EquationKind::Electrical),
-            ("negative", EquationKind::Electrical),
-            ("heat", EquationKind::Thermal),
-        ]
-        .into_iter()
-        .map(|(name, kind)| Equation {
-            name: name.into(),
-            kind,
-            binding: Binding::Terminal,
-        })
-        .collect(),
+        equations,
+        residual,
         parameters: vec![Parameter {
             name: "conductance".into(),
             default: 2.,
@@ -149,16 +168,16 @@ fn descriptor() -> Descriptor {
         charge: Capability::Computed,
         noise: Capability::Computed,
         trial: model_kernel_api::trial::TrialCapabilities::ENGINE,
-    }
+    })
 }
 
 #[test]
 fn independent_candidates_and_contiguous_tile() -> Result<()> {
-    let model = Artifact::new(descriptor(), Linear)?;
+    let model = Artifact::new(descriptor()?, Linear)?;
     let first = model.prepare(&[2.], 300.)?;
     let second = model.prepare(&[3.], 310.)?;
-    let foreign = Artifact::new(descriptor(), Linear)?;
-    let mut buffer = PointBuffer::new(3)?;
+    let foreign = Artifact::new(descriptor()?, Linear)?;
+    let mut buffer = PointBuffer::new(&descriptor()?)?;
     let coords = [2., 1., 310.];
     assert_eq!(
         foreign.evaluate(&first, &coords, &mut buffer.point()),
@@ -171,7 +190,7 @@ fn independent_candidates_and_contiguous_tile() -> Result<()> {
     model.evaluate(&first, &coords, &mut buffer.point())?;
     assert_eq!(buffer.point().current, first_current);
     let tile = PreparedTile::new(&model, &[(&[2.], 300.), (&[3.], 310.)])?;
-    let mut out = BatchOutput::new(3, 2)?;
+    let mut out = BatchOutput::new(model.descriptor(), 2)?;
     tile.evaluate(&[2., 1., 310., 2., 1., 310.], &mut out)?;
     assert_eq!(out.point(0)?.current, first_current);
     assert_eq!(out.point(1)?.current[0].to_bits(), 3_f64.to_bits());
@@ -183,8 +202,8 @@ fn independent_candidates_and_contiguous_tile() -> Result<()> {
 
 #[test]
 fn conservation_rejects_overflow_and_missing_columns() -> Result<()> {
-    let mut buffer = PointBuffer::new(3)?;
-    let d = descriptor();
+    let mut buffer = PointBuffer::new(&descriptor()?)?;
+    let d = descriptor()?;
     let mut point = buffer.point();
     point.reset(Capability::Computed);
     assert!(point.validate(&d).is_err());
@@ -194,9 +213,24 @@ fn conservation_rejects_overflow_and_missing_columns() -> Result<()> {
     point.capacitance.fill(0.);
     assert_eq!(point.validate(&d), Err(Error::Conservation));
     point.current.copy_from_slice(&[f64::MAX, -f64::MAX, 1.]);
+    point
+        .residual
+        .values
+        .copy_from_slice(&[f64::MAX, 301., -300.]);
+    point.residual.tolerances.copy_from_slice(&[
+        AbsoluteTolerance::KCL,
+        AbsoluteTolerance::KCL,
+        AbsoluteTolerance::Physical { floor: 0. },
+    ]);
     point.validate(&d)?;
     point.conductance[6] = 1.;
     assert_eq!(point.validate(&d), Err(Error::Conservation));
+    point.conductance[6] = 0.;
+    point.residual.values[0] = f64::NAN;
+    assert!(matches!(point.validate(&d), Err(Error::Domain(_))));
+    point.residual.values[0] = f64::MAX;
+    point.residual.tolerances[2] = AbsoluteTolerance::KCL;
+    assert!(matches!(point.validate(&d), Err(Error::Domain(_))));
     Ok(())
 }
 
@@ -213,7 +247,7 @@ impl Sink for Collector {
 
 #[test]
 fn metadata_structural_edits_and_noise() -> Result<()> {
-    let mut d = descriptor();
+    let mut d = descriptor()?;
     d.parameters[0].changes_topology = true;
     let model = Artifact::new(d.clone(), Linear)?;
     assert!(model.prepare(&[3.], 300.).is_err());
@@ -236,7 +270,7 @@ fn metadata_structural_edits_and_noise() -> Result<()> {
 fn explicit_trial_capabilities_and_validation() -> Result<()> {
     use model_kernel_api::trial::{TrialInput, TrialOutcome, TrialPhase, TrialPolicy};
 
-    let model = Artifact::new(descriptor(), Linear)?;
+    let model = Artifact::new(descriptor()?, Linear)?;
     let prepared = model.prepare(&[2.], 300.)?;
     let proposed = [2., 1., 310.];
     let mut output = [0.; 3];
@@ -249,7 +283,7 @@ fn explicit_trial_capabilities_and_validation() -> Result<()> {
         TrialOutcome::Exact
     );
     assert_eq!(output, proposed);
-    let foreign = Artifact::new(descriptor(), Linear)?;
+    let foreign = Artifact::new(descriptor()?, Linear)?;
     assert_eq!(
         foreign.linearize_trial(&prepared, input, &mut output),
         Err(Error::ForeignArtifact)
@@ -287,7 +321,7 @@ fn explicit_trial_capabilities_and_validation() -> Result<()> {
             )
             .is_err()
     );
-    let mut d = descriptor();
+    let mut d = descriptor()?;
     d.trial.initialization = TrialPolicy::Kernel;
     let declared = Artifact::new(d, Linear)?;
     let candidate = declared.prepare(&[2.], 300.)?;
@@ -302,7 +336,7 @@ fn explicit_trial_capabilities_and_validation() -> Result<()> {
 #[test]
 fn exact_trial_convergence_policy() -> Result<()> {
     use model_kernel_api::trial::{Convergence, ConvergenceInput, TrialOutcome, TrialSample};
-    let model = Artifact::new(descriptor(), Linear)?;
+    let model = Artifact::new(descriptor()?, Linear)?;
     let prepared = model.prepare(&[2.], 300.)?;
     let proposed = [2., 1., 310.];
     let sample = TrialSample {
@@ -350,19 +384,19 @@ fn exact_trial_convergence_policy() -> Result<()> {
 #[test]
 fn physical_taylor_contract_rejects_bad_inputs_and_unavailable_kernels() -> Result<()> {
     use model_kernel_api::taylor::{MAX_ORDER, TaylorBuffer, TaylorCapability, TaylorInput};
-    let mut invalid = descriptor();
+    let mut invalid = descriptor()?;
     invalid.taylor = TaylorCapability::Computed {
         max_order: MAX_ORDER + 1,
     };
     assert!(Artifact::new(invalid, Linear).is_err());
-    let mut invalid = descriptor();
+    let mut invalid = descriptor()?;
     invalid.taylor = TaylorCapability::Computed { max_order: 2 };
     invalid.charge = Capability::Unavailable;
     assert!(Artifact::new(invalid, Linear).is_err());
     assert!(TaylorBuffer::new(0, 0).is_err());
     assert!(TaylorBuffer::new(usize::MAX, 1).is_err());
     assert!(TaylorBuffer::new(1000, MAX_ORDER).is_err());
-    let model = Artifact::new(descriptor(), Linear)?;
+    let model = Artifact::new(descriptor()?, Linear)?;
     let prepared = model.prepare(&[2.], 300.)?;
     let input = TaylorInput {
         order: 1,
@@ -373,7 +407,7 @@ fn physical_taylor_contract_rejects_bad_inputs_and_unavailable_kernels() -> Resu
         model.evaluate_taylor(&prepared, input, &mut out.point()),
         Err(Error::Unsupported(_))
     ));
-    let mut available = descriptor();
+    let mut available = descriptor()?;
     available.taylor = TaylorCapability::Computed { max_order: 1 };
     let model = Artifact::new(available, Linear)?;
     let other = model.prepare(&[2.], 300.)?;
@@ -568,7 +602,7 @@ fn physical_taylor_checks_every_degree_and_known_zero_charge() -> Result<()> {
             }
             TaylorWitness::GuardLimit => Err(Error::Shape("physical guard site limit")),
         };
-        let mut d = descriptor();
+        let mut d = descriptor()?;
         d.charge = Capability::Zero;
         d.taylor = TaylorCapability::Computed { max_order: 1 };
         let a = Artifact::new(d, witness)?;
@@ -584,7 +618,7 @@ fn physical_taylor_checks_every_degree_and_known_zero_charge() -> Result<()> {
 #[test]
 fn executed_guard_trace_is_one_sided_and_reusable_across_tiles() -> Result<()> {
     use model_kernel_api::taylor::{GuardPredicate, TaylorBuffer, TaylorCapability, TaylorInput};
-    let mut descriptor = descriptor();
+    let mut descriptor = descriptor()?;
     descriptor.taylor = TaylorCapability::Computed { max_order: 1 };
     descriptor.charge = Capability::Zero;
     let a = Artifact::new(descriptor.clone(), TaylorWitness::GuardValid)?;
@@ -676,7 +710,7 @@ impl model_kernel_api::ac::AcKernel for AcProbe {
         if matches!(self, Self::Incomplete) {
             return Ok(());
         }
-        let h = g / (1. + omega * omega);
+        let h = g / omega.mul_add(omega, 1.);
         out.real
             .copy_from_slice(&[h, -h, 0., -h, h, 0., 0., 0., 1.]);
         out.imaginary.copy_from_slice(&[
@@ -703,8 +737,8 @@ impl model_kernel_api::ac::AcKernel for AcProbe {
 #[test]
 fn frequency_domain_contract_preserves_identity_capability_and_lane_ownership() -> Result<()> {
     use model_kernel_api::ac::AcPoint;
-    let artifact = Artifact::new(descriptor(), AcProbe::Correct)?;
-    let foreign = Artifact::new(descriptor(), AcProbe::Correct)?;
+    let artifact = Artifact::new(descriptor()?, AcProbe::Correct)?;
+    let foreign = Artifact::new(descriptor()?, AcProbe::Correct)?;
     let candidate = artifact.prepare(&[2.], 300.)?;
     let x = [2., 1., 310.];
     let mut real = [0.; 9];
@@ -773,7 +807,7 @@ fn frequency_domain_contract_preserves_identity_capability_and_lane_ownership() 
         (AcProbe::Nonconserving, Err(Error::Conservation)),
         (AcProbe::Nongauge, Err(Error::Conservation)),
     ] {
-        let model = Artifact::new(descriptor(), probe)?;
+        let model = Artifact::new(descriptor()?, probe)?;
         let prepared = model.prepare(&[2.], 300.)?;
         real.fill(42.);
         imaginary.fill(42.);

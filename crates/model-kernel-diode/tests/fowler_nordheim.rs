@@ -328,7 +328,7 @@ fn current_driven_trials_recover_independent_operating_points() -> Result<()> {
         let target: f64 = current.parse()?;
         let mut previous = [0.; 2];
         let mut proposed = previous;
-        let mut buffer = PointBuffer::new(2)?;
+        let mut buffer = PointBuffer::new(kernel.descriptor())?;
         let mut converged = false;
         for iteration in 0..100 {
             let phase = if iteration == 0 {
@@ -420,7 +420,7 @@ fn trial_policy_preserves_exact_zero_and_voltage_driven_loads() -> Result<()> {
             )?,
             TrialOutcome::Exact
         );
-        let mut buffer = PointBuffer::new(2)?;
+        let mut buffer = PointBuffer::new(kernel.descriptor())?;
         kernel.evaluate(&prepared, &point, &mut buffer.point())?;
         close(buffer.point().current[0], 0., 0., 0.)?;
         close(buffer.point().conductance[0], 0., 0., 0.)?;

@@ -635,6 +635,11 @@ pub struct ChargeCurrent<S = f64> {
 /// A drain-to-source channel-current convention has the opposite sign.
 #[derive(Clone, Copy, Debug)]
 pub struct Recovery<S = f64> {
+    /// Opposing static recovery terms before cancellation, in residual units.
+    pub static_components: [S; 2],
+    /// Conversion from amperes to the normalized static residual.
+    pub current_normalization: S,
+
     /// Algebraic residual excluding the time derivative of the stored charge.
     pub residual: S,
     /// Jacobian of the algebraic residual with respect to the Qp node coordinate.
@@ -1509,6 +1514,11 @@ fn diode_at<S: Scalar>(
         (
             Charge::default(),
             Some(Recovery {
+                static_components: [
+                    qp / S::constant(d.vp),
+                    -(transit.v * current.v) / S::constant(d.vp),
+                ],
+                current_normalization: transit.v / S::constant(d.vp),
                 residual: residual.v,
                 d_node: S::constant(1.0 / d.vp),
                 d_voltage: residual.dx,

@@ -60,7 +60,7 @@ fn nodal_residual_storage_and_jacobians() -> Result<()> {
         let mut x = [0.6, 0., 0.52][..width].to_vec();
         let anode = if width == 3 { 2 } else { 0 };
         let expected = local.evaluate(x[anode] - x[1])?;
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(compiled.descriptor())?;
         compiled.evaluate(&candidate, &x, &mut buffer.point())?;
         let point = buffer.point();
         close(point.current[1], -expected.current, 1e-15, 1e-12)?;
@@ -148,7 +148,7 @@ fn candidate_temperature_policy_and_topology() -> Result<()> {
     let short = artifact(model, zero, [3; 16])?;
     assert_eq!(short.descriptor().equations.len(), 2);
     assert!(short.prepare(&[1., 1., 1e-12, 0., 304.15], 340.).is_err());
-    let mut buffer = PointBuffer::new(3)?;
+    let mut buffer = PointBuffer::new(compiled.descriptor())?;
     compiled.evaluate(&regular, &[0.4, 0., 0.3], &mut buffer.point())?;
     close(buffer.point().current[0], 0.1, 1e-15, 1e-12)?;
     Ok(())
@@ -197,7 +197,7 @@ fn fowler_nordheim_artifact_reuses_terminal_law_and_candidate_slots() -> Result<
             .collect::<Vec<_>>(),
         ["l", "w", "m", "n"]
     );
-    let mut buffer = PointBuffer::new(2)?;
+    let mut buffer = PointBuffer::new(compiled.descriptor())?;
     for [length, width, multiplier, series] in [
         [2., 3., 1., 1.],
         [0., 3., 2., 2.],
@@ -282,7 +282,7 @@ fn physical_taylor_diode_reconstructs_full_model() -> Result<()> {
                         &mut series_buffer.point(),
                     )?;
                     let series_point = series_buffer.point();
-                    let mut scalar = PointBuffer::new(width)?;
+                    let mut scalar = PointBuffer::new(compiled.descriptor())?;
                     for tau in [0., 0.125, 0.5] {
                         let reconstruct = |coeff: &[f64], stride: usize, i: usize| -> f64 {
                             (0..=ORDER)

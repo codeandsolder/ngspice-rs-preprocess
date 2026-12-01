@@ -6,6 +6,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::Sink,
+    residual::AbsoluteTolerance,
     taylor::{
         TaylorCapability,
         arithmetic::{Scalar, Series},
@@ -112,6 +113,7 @@ pub fn artifact(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let residual = layout.residual(&equations)?;
     let parameters = [
         ("multiplicity", occurrence.multiplicity),
         ("gmin", occurrence.gmin),
@@ -128,6 +130,7 @@ pub fn artifact(
             abi: ABI_VERSION,
             family: "mextram50412p1".into(),
             fingerprint,
+            residual,
             equations,
             parameters,
             charge: Capability::Computed,
@@ -164,6 +167,14 @@ fn linearize(device: &Device, coordinates: &[f64], out: &mut Point<'_>) -> Resul
         return Err(Error::Shape("504.12.1 point"));
     }
     let point = device.evaluate(coordinates)?;
+    out.residual.electrical();
+    if let Some(row) = device.layout().node(Node::Thermal) {
+        out.residual.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
+    }
+    if out.residual.values.len() != point.static_terms().len() {
+        return Err(Error::Shape("504.12.1 static components"));
+    }
+    out.residual.values.copy_from_slice(point.static_terms());
     out.current.copy_from_slice(point.current());
     out.charge.copy_from_slice(point.charge());
     let mut germ = [Series::constant(0.); MAX_ROWS];

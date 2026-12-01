@@ -58,11 +58,14 @@ pub(super) fn evaluate(
     recovery: Recovery,
     coordinates: &[f64],
     out: &mut Point<'_>,
-) -> Result<()> {
+) -> Result<usize> {
     let core = Core::new(topology, instance, coordinates)?;
     let state = topology.state_node();
     let width = coordinates.len();
     let filtered = coordinates[state];
+    let mut term = 0;
+    out.residual.set(term, core.current)?;
+    term += 1;
     let mut current = 0.;
     let mut charge = 0.;
     let mut conductance = 0.;
@@ -70,6 +73,8 @@ pub(super) fn evaluate(
     for (branch, _) in core.junctions() {
         let Some(branch) = branch else { continue };
         let value = branch.evaluate(core.voltage).map_err(domain)?.total;
+        out.residual.set(term, -value.current)?;
+        term += 1;
         current += value.current;
         charge += value.charge;
         conductance += value.conductance;
@@ -99,7 +104,14 @@ pub(super) fn evaluate(
     out.conductance[width + row] = -direct;
     out.conductance[state] = recovery.inverse_area;
     out.conductance[width + state] = -recovery.inverse_area;
-    Ok(())
+    // The correction is a physical filtered-minus-core current, not two
+    // independent currents scaled by inverse area. At DC it vanishes even
+    // for a very small area; splitting it would inflate the KCL tolerance.
+    for value in [filtered, -r, r, recovery.inverse_area * (filtered - r)] {
+        out.residual.set(term, value)?;
+        term += 1;
+    }
+    Ok(term)
 }
 
 const fn injection(row: usize, re: f64) -> Injection {

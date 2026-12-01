@@ -182,6 +182,30 @@ fn source_branch_values_reproduce_every_physical_current_and_charge_family() -> 
             close(actual.current.value, current, 1e-13, 1e-26);
             close(actual.charge.value, charge, 1e-13, 1e-26);
         };
+        for branch in Branch::ALL {
+            let actual = stamps.branch(branch);
+            close(
+                actual.components(branch).iter().sum(),
+                actual.current.value,
+                1e-13,
+                1e-26,
+            );
+        }
+        let emitter = stamps.branch(Branch::IntrinsicEmitter);
+        let components = emitter.components(Branch::IntrinsicEmitter);
+        assert_eq!(components.len(), 4);
+        close(components[0], sign * op.diode.ibei.amperes, 1e-13, 1e-26);
+        close(components[1], sign * op.diode.irei.amperes, 1e-13, 1e-26);
+        close(
+            components[2],
+            sign * op.transfer.barrier_base_current.value,
+            1e-13,
+            1e-26,
+        );
+        let peripheral = stamps.branch(Branch::PeripheralEmitter);
+        let components = peripheral.components(Branch::PeripheralEmitter);
+        assert_eq!(components.len(), 3);
+        close(components[2], -sign * op.tunneling.amperes, 1e-13, 1e-26);
         assert_source_resistors(&stamps, &op);
         test(
             Branch::IntrinsicCollector,

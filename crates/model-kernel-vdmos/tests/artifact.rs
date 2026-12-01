@@ -71,11 +71,11 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     .count(),
                 if thermal { 5 } else { 3 }
             );
-            let mut nominal = PointBuffer::new(width)?;
+            let mut nominal = PointBuffer::new(artifact.descriptor())?;
             artifact.evaluate(&prepared, &coordinates, &mut nominal.point())?;
             let mut perturbed = coordinates.clone();
-            let mut plus = PointBuffer::new(width)?;
-            let mut minus = PointBuffer::new(width)?;
+            let mut plus = PointBuffer::new(artifact.descriptor())?;
+            let mut minus = PointBuffer::new(artifact.descriptor())?;
             for (column, equation) in descriptor.equations.iter().enumerate() {
                 let step = match equation.kind {
                     EquationKind::Electrical => 1e-6,
@@ -175,7 +175,7 @@ fn recovery_row_transformation_preserves_physical_current()
                 temperature: 330.,
             })?;
         let recovery = raw.diode.recovery.ok_or(Error::Shape("missing recovery"))?;
-        let mut out = PointBuffer::new(width)?;
+        let mut out = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&instance, &x, &mut out.point())?;
         let point = out.point();
         let expected_source = raw.series.shunt.mul_add(
@@ -236,9 +236,9 @@ fn artifact_tiles_and_noise_preserve_native_model_laws()
     let width = artifact.descriptor().equations.len();
     assert_eq!(width, 3);
     let x = [2., 5., 0.];
-    let mut output = BatchOutput::new(width, 2)?;
+    let mut output = BatchOutput::new(artifact.descriptor(), 2)?;
     tile.evaluate(&[2., 5., 0., 2., 5., 0.], &mut output)?;
-    let mut point = PointBuffer::new(width)?;
+    let mut point = PointBuffer::new(artifact.descriptor())?;
     for (lane, prepared) in [&one, &two].into_iter().enumerate() {
         artifact.evaluate(prepared, &x, &mut point.point())?;
         assert_eq!(output.point(lane)?.current, point.point().current);
@@ -281,8 +281,8 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
         let unchanged = artifact.prepare(&[1.], 300.)?;
         let changed = artifact.prepare(&[2.], 310.)?;
         let expected = artifact.prepare(&[3.], 375.)?;
-        let mut out = BatchOutput::new(3, 3)?;
-        let mut point = PointBuffer::new(3)?;
+        let mut out = BatchOutput::new(artifact.descriptor(), 3)?;
+        let mut point = PointBuffer::new(artifact.descriptor())?;
         let mut tile = PreparedTile::from_prepared(
             &artifact,
             vec![
@@ -309,7 +309,7 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
             assert_eq!(scalar.conductance, batch.conductance);
             assert_eq!(scalar.charge, batch.charge);
             assert_eq!(scalar.capacitance, batch.capacitance);
-            let mut other = PointBuffer::new(3)?;
+            let mut other = PointBuffer::new(artifact.descriptor())?;
             tile.evaluate_lane(lane, &x, &mut other.point())?;
             let other = other.point();
             assert_eq!(scalar.current, other.current);
@@ -388,7 +388,7 @@ fn changing_temperature_backward_euler_recovery_is_equivalent()
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut out = PointBuffer::new(coords.len())?;
+        let mut out = PointBuffer::new(kernel.descriptor())?;
         kernel.evaluate(&instance, &coords, &mut out.point())?;
         let source = out.point().current[2];
         let expected = (next.series.shunt * 0.5).mul_add(
@@ -466,7 +466,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         1e-8,
                     );
                 }
-                let mut scalar = PointBuffer::new(width)?;
+                let mut scalar = PointBuffer::new(compiled.descriptor())?;
                 for tau in [0., -0.25, 0.25, 0.5] {
                     let reconstruct = |coeff: &[f64], stride: usize, i: usize| -> f64 {
                         (0..=ORDER)

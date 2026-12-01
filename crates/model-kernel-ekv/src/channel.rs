@@ -222,6 +222,11 @@ pub fn evaluate<S: Scalar>(p: &Prepared, v: [S; 4]) -> Intrinsic<S> {
         current: current.map(|x| x.scale(p.sign)),
         charge: charge.map(|x| x.scale(p.sign)),
         channel_current: id.scale(if reversed { -p.sign } else { p.sign }),
+        substrate_currents: if reversed {
+            [S::constant(0.), substrate.scale(p.sign)]
+        } else {
+            [substrate.scale(p.sign), S::constant(0.)]
+        },
         thermal_conductance,
         forward_normalized: t.forward,
         reverse_normalized: t.reverse,

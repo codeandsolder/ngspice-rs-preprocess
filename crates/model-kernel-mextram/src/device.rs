@@ -3,7 +3,11 @@
 //! The thermal coordinate, when present, is absolute kelvin. Electrical
 //! voltages, branch currents and charges have physical terminal polarity.
 
-use model_kernel_api::{Error, Result, taylor::arithmetic::Scalar};
+use model_kernel_api::{
+    Equation, Error, Result,
+    residual::{Incidence, Layout as ResidualLayout},
+    taylor::arithmetic::Scalar,
+};
 
 use crate::{
     BaseBias, CollectorBias, Depletion, Epilayer, HighField, Intrinsic, JunctionBias, Model,
@@ -173,18 +177,75 @@ impl Layout {
     }
 }
 
+// The complete static electrical incidence order, before exact-short
+// reduction. Repeated endpoints retain independent physical terms.
+const STATIC_BRANCHES: [([Node; 2], usize); 16] = [
+    ([E, E1], 1),
+    ([B, B1], 1),
+    ([C, C3], 1),
+    ([C3, C4], 1),
+    ([C4, C1], 1),
+    ([C1, C2], 1),
+    ([C2, E1], 1),
+    ([B1, E1], 1),
+    ([B2, E1], 3),
+    ([B1, B2], 1),
+    ([C2, B2], 1),
+    ([B1, C4], 2),
+    ([B, C3], 1),
+    ([B1, S], 1),
+    ([B, S], 1),
+    ([S, C1], 1),
+];
+// 19 current terms, their corresponding heat terms, and two thermal
+// balance terms (ambient loss and effective-coordinate correction).
+const MAX_STATIC_TERMS: usize = 40;
+
+impl Layout {
+    pub(crate) fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
+        let thermal = self.node(Thermal);
+        let mut terms = Vec::new();
+        for (ends, count) in STATIC_BRANCHES {
+            let [Some(positive), Some(negative)] = ends.map(|node| self.node(node)) else {
+                continue;
+            };
+            if positive == negative {
+                continue;
+            }
+            for _ in 0..count {
+                terms.push(Incidence::branch(positive, negative));
+                if let Some(row) = thermal {
+                    terms.push(Incidence::Owned { row });
+                }
+            }
+        }
+        if let Some(row) = thermal {
+            terms.extend([Incidence::Owned { row }; 2]);
+        }
+        ResidualLayout::new(equations, terms)
+    }
+}
+
 /// Current residual and conservative storage on the same local coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct DevicePoint<S> {
     current: [S; MAX_ROWS],
     charge: [S; MAX_ROWS],
     count: usize,
+    static_terms: [f64; MAX_STATIC_TERMS],
+    static_count: usize,
 }
 
 impl<S> DevicePoint<S> {
     #[must_use = "the current residual must be stamped in the containing circuit"]
     pub fn current(&self) -> &[S] {
         &self.current[..self.count]
+    }
+
+    /// Evaluated static physical components in the reduced layout order.
+    #[must_use = "physical contributions supply the uncancelled balance scale"]
+    pub fn static_terms(&self) -> &[f64] {
+        &self.static_terms[..self.static_count]
     }
 
     #[must_use = "the storage residual must be integrated by the containing circuit"]
@@ -401,10 +462,37 @@ impl<'a, S: Scalar> Assembly<'a, S> {
                 current: [S::constant(0.); MAX_ROWS],
                 charge: [S::constant(0.); MAX_ROWS],
                 count: bias.layout.count(),
+                static_terms: [0.; MAX_STATIC_TERMS],
+                static_count: 0,
             },
             bias,
             power: S::constant(0.),
         }
+    }
+
+    const fn record(&mut self, value: f64) {
+        self.point.static_terms[self.point.static_count] = value;
+        self.point.static_count += 1;
+    }
+
+    fn current(&mut self, ends: [Node; 2], value: S, components: &[S]) {
+        let [positive, negative] = ends.map(|node| self.bias.layout.slot(node));
+        if positive == negative {
+            return;
+        }
+        let thermal = self.bias.layout.node(Thermal).is_some();
+        let voltage = self.bias.voltage(ends[0], ends[1]).value();
+        for &component in components {
+            self.record(component.value() * self.bias.polarity);
+            if thermal {
+                self.record(-component.value() * voltage);
+            }
+        }
+        self.branch(ends, value, false);
+    }
+
+    fn current_branch(&mut self, ends: [Node; 2], value: S) {
+        self.current(ends, value, &[value]);
     }
 
     fn branch(&mut self, ends: [Node; 2], value: S, storage: bool) {
@@ -427,11 +515,7 @@ impl<'a, S: Scalar> Assembly<'a, S> {
 
     fn resistor(&mut self, ends: [Node; 2], resistance: S) {
         if self.bias.layout.slot(ends[0]) != self.bias.layout.slot(ends[1]) {
-            self.branch(
-                ends,
-                self.bias.voltage(ends[0], ends[1]) / resistance,
-                false,
-            );
+            self.current_branch(ends, self.bias.voltage(ends[0], ends[1]) / resistance);
         }
     }
 
@@ -445,29 +529,33 @@ impl<'a, S: Scalar> Assembly<'a, S> {
     }
 
     fn intrinsic(&mut self, epilayer: Epilayer<S>, intrinsic: Intrinsic<S>, field: HighField<S>) {
-        self.branch([C1, C2], epilayer.current, false);
-        self.branch([C2, E1], intrinsic.transfer_current, false);
-        self.branch([B1, E1], intrinsic.sidewall_base_current, false);
-        self.branch(
+        self.current_branch([C1, C2], epilayer.current);
+        self.current_branch([C2, E1], intrinsic.transfer_current);
+        self.current_branch([B1, E1], intrinsic.sidewall_base_current);
+        self.current(
             [B2, E1],
             intrinsic.bulk_base_current + intrinsic.nonideal_base_current - field.tunneling_current,
-            false,
+            &[
+                intrinsic.bulk_base_current,
+                intrinsic.nonideal_base_current,
+                -field.tunneling_current,
+            ],
         );
-        self.branch([B1, B2], intrinsic.base_spreading_current, false);
-        self.branch([C2, B2], field.avalanche_current, false);
+        self.current_branch([B1, B2], intrinsic.base_spreading_current);
+        self.current_branch([C2, B2], field.avalanche_current);
     }
 
     fn reverse(&mut self, reverse: Reverse<S>) {
-        self.branch(
+        self.current(
             [B1, C4],
             reverse.internal_base_current + reverse.nonideal_base_current,
-            false,
+            &[reverse.internal_base_current, reverse.nonideal_base_current],
         );
-        self.branch([B, C3], reverse.external_base_current, false);
+        self.current_branch([B, C3], reverse.external_base_current);
         if self.bias.layout.node(Node::S).is_some() {
-            self.branch([B1, Node::S], reverse.internal_substrate_current, false);
-            self.branch([B, Node::S], reverse.external_substrate_current, false);
-            self.branch([Node::S, C1], reverse.substrate_collector_current, false);
+            self.current_branch([B1, Node::S], reverse.internal_substrate_current);
+            self.current_branch([B, Node::S], reverse.external_substrate_current);
+            self.current_branch([Node::S, C1], reverse.substrate_collector_current);
         }
     }
 
@@ -544,8 +632,10 @@ impl<'a, S: Scalar> Assembly<'a, S> {
         let correction = (epilayer.current - intrinsic.transfer_current - field.avalanche_current)
             * (effective - raw);
         let rise = self.bias.temperature.kelvin.offset(-prepared.ambient());
-        self.point.current[row] =
-            rise.scale(prepared.thermal_resistance().recip()) - self.power - correction;
+        let ambient_loss = rise.scale(prepared.thermal_resistance().recip());
+        self.record(ambient_loss.value());
+        self.record(-correction.value());
+        self.point.current[row] = ambient_loss - self.power - correction;
         self.point.charge[row] = rise.scale(prepared.thermal_capacitance());
     }
 
@@ -557,6 +647,11 @@ impl<'a, S: Scalar> Assembly<'a, S> {
             .chain(self.point.charge())
             .copied()
             .all(Scalar::is_finite)
+            && self
+                .point
+                .static_terms()
+                .iter()
+                .all(|term| term.is_finite())
         {
             Ok(self.point)
         } else {

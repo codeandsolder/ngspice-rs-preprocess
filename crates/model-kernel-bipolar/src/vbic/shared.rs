@@ -7,7 +7,9 @@ use super::{
 use crate::Temperature;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Parameter, Point, Result, noise::Sink,
+    Parameter, Point, Result,
+    noise::Sink,
+    residual::{AbsoluteTolerance, Layout as ResidualLayout, Output},
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -90,13 +92,18 @@ pub fn artifact(
     }
     let mut fingerprint = [0; 16];
     fingerprint.copy_from_slice(&hash.finalize()[..16]);
+    let equations = equations(layout)?;
+    let mut terms = Vec::new();
+    layout.visit_residual(|term| terms.push(term));
+    let residual = ResidualLayout::new(&equations, terms)?;
     Artifact::new(
         Descriptor {
             family: "vbic".into(),
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
-            equations: equations(layout)?,
+            equations,
+            residual,
             parameters: parameters
                 .into_iter()
                 .map(|(name, default)| Parameter {
@@ -154,11 +161,17 @@ impl Kernel for VbicKernel {
         let mut charge = [0.; 14];
         let mut conductance = [0.; 196];
         let mut capacitance = [0.; 196];
+        let mut residual = [0.; device::MAX_RESIDUAL_TERMS];
+        let mut tolerances = [AbsoluteTolerance::KCL; 14];
         let mut point = Point {
             current: &mut current[..n],
             charge: &mut charge[..n],
             conductance: &mut conductance[..n * n],
             capacitance: &mut capacitance[..n * n],
+            residual: Output {
+                values: &mut residual[..self.layout.residual_count()],
+                tolerances: &mut tolerances[..n],
+            },
         };
         let op = prepared.evaluate(coordinates, &mut point)?;
         let spectrum = prepared.noise(op, frequency).map_err(domain)?;

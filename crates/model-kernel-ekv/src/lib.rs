@@ -28,6 +28,8 @@ pub struct Intrinsic<S = f64> {
     pub current: [S; 4],
     pub charge: [S; 4],
     pub channel_current: S,
+    /// Drain-to-bulk and source-to-bulk impact ionization currents.
+    pub substrate_currents: [S; 2],
     pub thermal_conductance: S,
     pub forward_normalized: S,
     pub reverse_normalized: S,

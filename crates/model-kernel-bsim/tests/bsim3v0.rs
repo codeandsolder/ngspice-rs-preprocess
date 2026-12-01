@@ -83,7 +83,7 @@ fn sample(
     prepared: &Prepared<Bsim3V0Kernel>,
     coordinates: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(coordinates.len())?;
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
     let out = &mut buffer.point();
     artifact.evaluate(prepared, coordinates, out)?;
     Ok(Sample {

@@ -93,7 +93,7 @@ fn values(artifact: &HspiceBsim3Artifact) -> Vec<f64> {
 
 fn sample(artifact: &HspiceBsim3Artifact, temperature: f64, voltage: &[f64]) -> Result<Vec<f64>> {
     let candidate = artifact.artifact.prepare(&values(artifact), temperature)?;
-    let mut buffer = PointBuffer::new(voltage.len())?;
+    let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
     let mut out = buffer.point();
     artifact.artifact.evaluate(&candidate, voltage, &mut out)?;
     let arrays = [

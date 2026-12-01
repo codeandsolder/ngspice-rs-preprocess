@@ -13,6 +13,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::{Injection, Sink, Source},
+    residual::{Incidence, Layout},
     taylor::{
         MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
         arithmetic::{Scalar, Series},
@@ -78,6 +79,12 @@ pub fn artifact(
     if let Some(temperature) = reference.absolute_temperature {
         parameters.push(parameter("absolute_temperature", temperature));
     }
+    let intrinsic = if series { 2 } else { 0 };
+    let mut terms = vec![Incidence::branch(intrinsic, 1)];
+    if series {
+        terms.push(Incidence::branch(0, intrinsic));
+    }
+    let residual = Layout::new(&equations, terms)?;
     Artifact::new(
         Descriptor {
             family: super::MODEL_FAMILY.into(),
@@ -86,6 +93,7 @@ pub fn artifact(
             taylor: TaylorCapability::Computed {
                 max_order: MAX_ORDER,
             },
+            residual,
             equations,
             parameters,
             charge: Capability::Computed,
@@ -251,6 +259,8 @@ impl Kernel for DiodeKernel {
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
         let intrinsic = self.junction_anode();
+        out.residual.electrical();
+        out.residual.set(0, evaluation.current)?;
         branch(
             out.current,
             out.conductance,
@@ -269,12 +279,14 @@ impl Kernel for DiodeKernel {
         );
         if self.series {
             let conductance = series_conductance(prepared)?;
+            let current = (coordinates[0] - coordinates[intrinsic]) * conductance;
+            out.residual.set(1, current)?;
             branch(
                 out.current,
                 out.conductance,
                 0,
                 intrinsic,
-                (coordinates[0] - coordinates[intrinsic]) * conductance,
+                current,
                 conductance,
             );
         }

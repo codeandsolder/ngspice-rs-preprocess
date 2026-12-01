@@ -11,6 +11,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::{Injection, Sink, Source},
+    residual::{Incidence, Layout as ResidualLayout},
     taylor::TaylorCapability,
     trial::{TrialCapabilities, TrialPolicy, TrialReference},
 };
@@ -190,11 +191,27 @@ impl Device {
                 changes_topology: true,
             })
             .collect();
+        let [drain, _, source, bulk] = layout.inner;
+        let mut terms = vec![
+            Incidence::branch(drain, source),
+            Incidence::branch(drain, bulk),
+            Incidence::branch(source, bulk),
+            Incidence::branch(bulk, drain),
+            Incidence::branch(bulk, source),
+        ];
+        for (outer, inner) in layout.inner.into_iter().enumerate() {
+            if outer != inner {
+                terms.push(Incidence::branch(outer, inner));
+            }
+        }
+        terms.push(Incidence::branch(drain, source));
+        let residual = ResidualLayout::new(&equations, terms)?;
         Artifact::new(
             Descriptor {
                 abi: ABI_VERSION,
                 family: "ekv26".into(),
                 fingerprint,
+                residual,
                 equations,
                 parameters,
                 charge: Capability::Computed,
@@ -329,6 +346,12 @@ impl Kernel for DeviceKernel {
             return Err(Error::Shape("EKV device output"));
         }
         let linear = instance.channel.linearize(voltage)?;
+        out.residual.electrical();
+        out.residual.set(0, linear.point.channel_current)?;
+        for (i, current) in linear.point.substrate_currents.into_iter().enumerate() {
+            out.residual.set(i + 1, current)?;
+        }
+        let mut term = 3;
         out.current.fill(0.);
         out.charge.fill(0.);
         out.conductance.fill(0.);
@@ -346,6 +369,8 @@ impl Kernel for DeviceKernel {
         for (i, terminal) in [drain, source].into_iter().enumerate() {
             let eval = instance.junctions[i]
                 .evaluate(sign * (coordinates[bulk] - coordinates[terminal]))?;
+            out.residual.set(term, sign * eval.current)?;
+            term += 1;
             stamp(
                 out.current,
                 out.conductance,
@@ -377,22 +402,27 @@ impl Kernel for DeviceKernel {
         for (i, inner) in layout.inner.into_iter().enumerate() {
             if i != inner {
                 let conductance = instance.series_conductance[i];
+                let current = conductance * (coordinates[i] - coordinates[inner]);
+                out.residual.set(term, current)?;
+                term += 1;
                 stamp(
                     out.current,
                     out.conductance,
                     width,
                     [i, inner],
-                    conductance * (coordinates[i] - coordinates[inner]),
+                    current,
                     conductance,
                 );
             }
         }
+        let shunt = instance.shunt * (coordinates[drain] - coordinates[source]);
+        out.residual.set(term, shunt)?;
         stamp(
             out.current,
             out.conductance,
             width,
             [drain, source],
-            instance.shunt * (coordinates[drain] - coordinates[source]),
+            shunt,
             instance.shunt,
         );
         Ok(())

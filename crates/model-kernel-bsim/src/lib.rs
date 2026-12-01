@@ -26,6 +26,7 @@ use model_compact_intrinsic::{
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    residual::{Incidence, Layout as ResidualLayout},
     trial::{Convergence, ConvergenceInput, TrialCapabilities, TrialPolicy, TrialReference},
 };
 
@@ -208,6 +209,14 @@ impl Layout {
         rows
     }
 
+    fn append_series(self, terms: &mut Vec<Incidence>) {
+        for (outer, inner) in [(0, self.drain), (2, self.source)] {
+            if outer != inner {
+                terms.push(Incidence::branch(outer, inner));
+            }
+        }
+    }
+
     fn orientation(
         self,
         physical: &PreparedLegacyBsimInstance,
@@ -289,6 +298,14 @@ pub fn legacy_bsim_artifact(
             changes_topology: false,
         })
         .collect();
+    let equations = layout.equations();
+    let mut terms = vec![
+        Incidence::branch(layout.drain, layout.source),
+        Incidence::branch(3, layout.drain),
+        Incidence::branch(3, layout.source),
+    ];
+    layout.append_series(&mut terms);
+    let residual = ResidualLayout::new(&equations, terms)?;
     Artifact::new(
         Descriptor {
             family: match model.variant() {
@@ -300,7 +317,8 @@ pub fn legacy_bsim_artifact(
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
-            equations: layout.equations(),
+            equations,
+            residual,
             parameters,
             charge: Capability::Computed,
             noise: Capability::Computed,
@@ -377,11 +395,15 @@ fn stamp_junctions(
 ) -> Result<()> {
     let p = &prepared.physical;
     let m = p.geometry.multiplier;
-    for (row, data) in [(layout.drain, &p.drain), (layout.source, &p.source)] {
+    for (i, (row, data)) in [(layout.drain, &p.drain), (layout.source, &p.source)]
+        .into_iter()
+        .enumerate()
+    {
         let voltage = sign * (coordinates[3] - coordinates[row]);
         let (current, conductance) =
             junction::current(data.saturation_current, voltage, prepared.gmin)?;
         let (charge, capacitance) = junction::charge(data, &p.junction_law, voltage)?;
+        out.residual.set(i + 1, sign * m * current)?;
         branch(
             out.current,
             out.conductance,
@@ -407,21 +429,20 @@ fn stamp_passive(
     layout: Layout,
     p: &PreparedLegacyBsimInstance,
     coordinates: &[f64],
-) {
+) -> Result<()> {
     let m = p.geometry.multiplier;
+    let mut term = 3;
     for (external, inner, conductance) in [
         (0, layout.drain, p.drain.series_conductance),
         (2, layout.source, p.source.series_conductance),
     ] {
         let g = m * conductance;
-        branch(
-            out.current,
-            out.conductance,
-            external,
-            inner,
-            g * (coordinates[external] - coordinates[inner]),
-            g,
-        );
+        let current = g * (coordinates[external] - coordinates[inner]);
+        if external != inner {
+            out.residual.set(term, current)?;
+            term += 1;
+        }
+        branch(out.current, out.conductance, external, inner, current, g);
     }
     // One coherent charge law for AC and transient: the reference temperature-stage
     // overlap coefficients are also the ones consumed by original ngspice AC/PZ.
@@ -440,6 +461,7 @@ fn stamp_passive(
             c,
         );
     }
+    Ok(())
 }
 
 impl Kernel for LegacyBsimKernel {
@@ -464,6 +486,15 @@ impl Kernel for LegacyBsimKernel {
         let orientation = self.layout.orientation(&prepared.physical, coordinates);
         let intrinsic = evaluate_legacy_bsim_intrinsic(&prepared.physical, orientation.bias)
             .map_err(|error| domain(&error))?;
+        out.residual.electrical();
+        let signed = prepared.physical.geometry.multiplier * orientation.sign;
+        let direction = if orientation.rows[0] == self.layout.drain {
+            1.
+        } else {
+            -1.
+        };
+        out.residual
+            .set(0, intrinsic.drain_current * signed * direction)?;
         out.current.fill(0.);
         out.conductance.fill(0.);
         out.charge.fill(0.);
@@ -475,7 +506,7 @@ impl Kernel for LegacyBsimKernel {
             prepared.physical.geometry.multiplier,
         );
         stamp_junctions(out, self.layout, prepared, coordinates, orientation.sign)?;
-        stamp_passive(out, self.layout, &prepared.physical, coordinates);
+        stamp_passive(out, self.layout, &prepared.physical, coordinates)?;
         Ok(())
     }
 

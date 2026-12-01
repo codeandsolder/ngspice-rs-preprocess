@@ -96,10 +96,11 @@ impl Circuit {
             .collect::<Vec<_>>();
         let candidate = artifact.prepare(&values, 300.15)?;
         let width = artifact.descriptor().equations.len();
+        let point = PointBuffer::new(artifact.descriptor())?;
         Ok(Self {
             artifact,
             candidate,
-            point: PointBuffer::new(width)?,
+            point,
             coordinates: vec![0.; width],
         })
     }
@@ -394,6 +395,37 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
         slots[0] = 0.;
         assert!(circuit.artifact.prepare(&slots, 300.15).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn active_recovery_uses_physical_dc_current_scale_at_small_area() -> Result<()> {
+    use model_kernel_api::residual::Incidence;
+    let model = compile_ltspice([("vp", 0.5), ("tt", 5e-9), ("rs", 1.)])?;
+    let mut circuit = Circuit::new(
+        &model,
+        Instance {
+            area: 1e-9,
+            ..Instance::default()
+        },
+    )?;
+    assert_eq!(circuit.coordinates.len(), 4);
+    circuit
+        .coordinates
+        .copy_from_slice(&[0.7, 0., 1e-12, 1e-12]);
+    circuit.eval()?;
+    let point = circuit.point.point();
+    let electrical = circuit
+        .artifact
+        .descriptor()
+        .residual
+        .terms()
+        .iter()
+        .zip(point.residual.values.iter())
+        .filter_map(|(incidence, &value)| (*incidence == Incidence::branch(0, 1)).then_some(value))
+        .collect::<Vec<_>>();
+    assert_eq!(electrical, [1e-12, 0.]);
+    near(point.current[0], 1e-12, 0., 1e-15, "terminal current")?;
     Ok(())
 }
 

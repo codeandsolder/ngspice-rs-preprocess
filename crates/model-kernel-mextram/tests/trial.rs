@@ -46,7 +46,7 @@ fn polarity_and_thermal_trial_limits_preserve_the_physical_point() -> Result<()>
         assert_eq!(outcome, TrialOutcome::Limited);
         assert!(actual[thermal] > 0. && actual[thermal] < 300.);
         assert!(actual[base] * sign > 0. && actual[base] * sign < 100.);
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&instance, &actual, &mut buffer.point())?;
         let outcome = artifact.linearize_trial(
             &instance,

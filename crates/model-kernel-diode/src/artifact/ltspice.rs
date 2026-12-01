@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Point, Result, noise::Sink, trial::TrialCapabilities,
+    Point, Result,
+    noise::Sink,
+    residual::{Incidence, Layout},
+    trial::TrialCapabilities,
 };
 
 use super::{branch, domain, noise_branch, parameter};
@@ -139,12 +142,48 @@ pub fn artifact(
     if absolute_temperature {
         parameters.push(parameter("absolute_temperature", reference.temperature));
     }
+    let mut terms = Vec::new();
+    if topology.recovery {
+        let core = topology.bulk_node();
+        let state = topology.state_node();
+        terms.push(Incidence::Owned { row: core });
+        terms.push(Incidence::Owned { row: core });
+        if topology.sidewall == BranchTopology::Shared {
+            terms.push(Incidence::Owned { row: core });
+        }
+        terms.extend([
+            Incidence::Owned { row: state },
+            Incidence::Owned { row: state },
+            Incidence::branch(0, 1),
+            Incidence::branch(0, 1),
+        ]);
+        if topology.sidewall.has_series() {
+            terms.extend([
+                Incidence::branch(topology.side_node(), 1),
+                Incidence::branch(0, topology.side_node()),
+            ]);
+        }
+    } else {
+        for (branch, node) in [
+            (topology.bulk, topology.bulk_node()),
+            (topology.sidewall, topology.side_node()),
+        ] {
+            if branch != BranchTopology::Absent {
+                terms.push(Incidence::branch(node, 1));
+                if branch.has_series() {
+                    terms.push(Incidence::branch(0, node));
+                }
+            }
+        }
+    }
+    let residual = Layout::new(&equations, terms)?;
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
+            residual,
             equations,
             parameters,
             charge: Capability::Computed,
@@ -238,19 +277,27 @@ impl Kernel for SemiconductorKernel {
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
+        out.residual.electrical();
+        let mut term = 0;
         if let Some(recovery) = instance.recovery {
-            recovery::evaluate(self.topology, instance, recovery, coordinates, out)?;
+            term = recovery::evaluate(self.topology, instance, recovery, coordinates, out)?;
             if self.topology.sidewall.has_series() {
                 let branch = instance
                     .sidewall
                     .as_ref()
                     .ok_or(Error::Shape("recovery sidewall"))?;
-                evaluate_junction(branch, self.topology.side_node(), coordinates, out)?;
+                evaluate_junction(
+                    branch,
+                    self.topology.side_node(),
+                    coordinates,
+                    out,
+                    &mut term,
+                )?;
             }
         } else {
             for (junction, node, _) in self.junctions(instance) {
                 if let Some(junction) = junction {
-                    evaluate_junction(junction, node, coordinates, out)?;
+                    evaluate_junction(junction, node, coordinates, out, &mut term)?;
                 }
             }
         }
@@ -311,11 +358,14 @@ fn evaluate_junction(
     node: usize,
     coordinates: &[f64],
     out: &mut Point<'_>,
+    term: &mut usize,
 ) -> Result<()> {
     let value = junction
         .evaluate(coordinates[node] - coordinates[1])
         .map_err(domain)?
         .total;
+    out.residual.set(*term, value.current)?;
+    *term += 1;
     branch(
         out.current,
         out.conductance,
@@ -334,14 +384,10 @@ fn evaluate_junction(
     );
     if junction.resistance() != 0. {
         let g = junction.resistance().recip();
-        branch(
-            out.current,
-            out.conductance,
-            0,
-            node,
-            (coordinates[0] - coordinates[node]) * g,
-            g,
-        );
+        let current = (coordinates[0] - coordinates[node]) * g;
+        out.residual.set(*term, current)?;
+        *term += 1;
+        branch(out.current, out.conductance, 0, node, current, g);
     }
     Ok(())
 }

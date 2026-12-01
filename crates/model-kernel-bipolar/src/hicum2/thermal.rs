@@ -134,6 +134,8 @@ pub struct Output {
     pub electrical: ElectricalPower,
     /// Source thermal KCL static current = rise/RTH(Tdev)-pterm (W).
     pub thermal_current: f64,
+    /// Heat conducted to ambient, before subtracting generated power (W).
+    pub cooling_watts: f64,
     /// At *fixed electrical branch values*, exact partial derivative
     /// with respect to thermal node, including dRTH(Tdev)/dTnode.
     /// The full coupled Jacobian must also chain dP/dTdev through
@@ -256,6 +258,7 @@ impl Prepared {
         let out = Output {
             shorted: false,
             electrical,
+            cooling_watts: self.p.thermal_rise * cooling_conductance,
             thermal_current: self
                 .p
                 .thermal_rise
@@ -367,6 +370,7 @@ impl Output {
         let powers = [
             electrical.watts,
             self.thermal_current,
+            self.cooling_watts,
             self.d_thermal_current_d_rise_at_fixed_electrical,
             self.heat_charge,
             self.heat_capacitance,

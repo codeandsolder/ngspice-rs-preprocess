@@ -113,9 +113,9 @@ fn initial(layout: Layout, sign: f64, bias: [f64; 4]) -> Vec<f64> {
 fn check_jacobian(p: &Prepared, x: &[f64], context: &str) -> TestResult {
     let layout = p.layout();
     let n = layout.count();
-    let mut buf = PointBuffer::new(n)?;
-    let mut above = PointBuffer::new(n)?;
-    let mut below = PointBuffer::new(n)?;
+    let mut buf = p.layout().point_buffer()?;
+    let mut above = p.layout().point_buffer()?;
+    let mut below = p.layout().point_buffer()?;
     let mut expected = buf.point();
     let _ = p.evaluate(x, &mut expected)?;
     let electrical =
@@ -270,7 +270,7 @@ fn solve_local(
             .map(|&row| currents[row].abs())
             .fold(0.0_f64, f64::max)
     };
-    let mut buf = PointBuffer::new(n)?;
+    let mut buf = p.layout().point_buffer()?;
     for _ in 0..100 {
         let mut point = buf.point();
         let _ = p.evaluate(&x, &mut point)?;
@@ -321,7 +321,7 @@ fn native_ngspice_operating_point() -> TestResult {
     let m = model("npn", 15, false, false)?;
     let p = Prepared::new(&m, instance()?, Temperature::new(300.15)?)?;
     let x = solve(&p, initial(p.layout(), 1., [1.2, 0.78, 0., -0.1]))?;
-    let mut buffer = PointBuffer::new(x.len())?;
+    let mut buffer = p.layout().point_buffer()?;
     let mut point = buffer.point();
     let op = p.evaluate(&x, &mut point)?;
     // ngspice-47 independently solved synthetic card with native .options
@@ -356,7 +356,7 @@ fn ac_currents(
     let width = x.len();
     let rows = hidden_rows(p, true);
     let hidden = rows.len();
-    let mut buffer = PointBuffer::new(width)?;
+    let mut buffer = p.layout().point_buffer()?;
     let mut point = buffer.point();
     let _ = p.evaluate(x, &mut point)?;
     let omega = std::f64::consts::TAU * frequency;
@@ -445,7 +445,7 @@ fn ihp_sg13g2_resolved_card_matches_independent_dc_and_ac() -> TestResult {
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
         )?;
-        let mut buffer = PointBuffer::new(x.len())?;
+        let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP: {line}");
@@ -512,7 +512,7 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = ambient + rise;
         let x = solve_local(&p, x, true)?;
-        let mut buffer = PointBuffer::new(x.len())?;
+        let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP electrothermal: {line}");
@@ -611,7 +611,7 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
             (&[0.4, 0.5, -3.], 273.15),
         ];
         let tile = PreparedTile::new(&artifact, &candidates)?;
-        let mut points = BatchOutput::new(width, candidates.len())?;
+        let mut points = BatchOutput::new(artifact.descriptor(), candidates.len())?;
         let mut coordinates = Vec::new();
         for (values, temp) in candidates {
             let mut local = initial(layout, -1., [1.2, 0.75, 0., -0.1]);
@@ -633,8 +633,8 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
                 binding::Instance::new(values[0], values[1], None, values[2])?,
                 Temperature::new(temp)?,
             )?;
-            let mut expected = PointBuffer::new(width)?;
-            let mut actual = PointBuffer::new(width)?;
+            let mut expected = direct.layout().point_buffer()?;
+            let mut actual = PointBuffer::new(artifact.descriptor())?;
             let mut expected = expected.point();
             let mut actual = actual.point();
             let op = direct.evaluate(x, &mut expected)?;
@@ -709,7 +709,7 @@ fn ihp_sg13g2_excess_phase_matches_native_ac() -> TestResult {
             &p,
             initial(p.layout(), 1., [*collector, *base, 0., *substrate]),
         )?;
-        let mut buffer = PointBuffer::new(x.len())?;
+        let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         for (actual, expected) in point.current.iter().zip([ic, ib, ie, is]) {
@@ -768,7 +768,7 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
         x[thermal] = ambient;
         let x = solve(&p, x)?;
-        let mut buffer = PointBuffer::new(x.len())?;
+        let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
         let _ = p.evaluate(&x, &mut point)?;
         eprintln!("IHP free thermal equilibrium: {line}");

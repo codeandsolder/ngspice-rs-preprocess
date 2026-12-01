@@ -272,7 +272,7 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
             Some(4)
         );
         let omega = std::f64::consts::TAU * frequency;
-        let mut buffer = PointBuffer::new(5)?;
+        let mut buffer = PointBuffer::new(device.artifact.descriptor())?;
         let mut point = buffer.point();
         device
             .artifact
@@ -358,7 +358,7 @@ fn source_nqs_transient_matches_independent_native_ramps() -> Result<()> {
         };
         let mut time = 0.;
         let mut state = 0.;
-        let mut buffer = PointBuffer::new(5)?;
+        let mut buffer = PointBuffer::new(device.artifact.descriptor())?;
         let mut point = buffer.point();
         device
             .artifact

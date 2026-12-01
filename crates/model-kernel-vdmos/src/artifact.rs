@@ -10,6 +10,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::{Injection, Sink, Source},
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
         MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
         arithmetic::{Scalar, Series},
@@ -37,6 +38,43 @@ struct Layout {
 }
 
 impl Layout {
+    fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
+        let [drain, _, source] = self.intrinsic;
+        let [de, _, se] = self.external;
+        let mut terms = vec![Incidence::branch(drain, source)];
+        if let Some(row) = self.recovery {
+            terms.extend([Incidence::Owned { row }; 2]);
+        }
+        terms.push(Incidence::branch(self.diode, de));
+        if self.recovery.is_some() {
+            terms.push(Incidence::branch(self.diode, de));
+        }
+        let series = [
+            (self.external[0], self.intrinsic[0], true),
+            (self.external[1], self.intrinsic[1], false),
+            (self.external[2], self.intrinsic[2], true),
+            (self.external[2], self.diode, true),
+        ];
+        for (outer, inner, _) in series {
+            if outer != inner {
+                terms.push(Incidence::branch(outer, inner));
+            }
+        }
+        terms.push(Incidence::branch(de, se));
+        if let Some([junction, case]) = self.thermal {
+            terms.push(Incidence::branch(junction, case));
+            // Channel and diode power, then each dissipating series edge.
+            terms.extend([Incidence::Owned { row: junction }; 2]);
+            for (outer, inner, dissipates) in series {
+                if outer != inner && dissipates {
+                    terms.push(Incidence::Owned { row: junction });
+                }
+            }
+            terms.push(Incidence::Owned { row: case });
+        }
+        ResidualLayout::new(equations, terms)
+    }
+
     fn new(model: &PreparedModel, self_heating: bool) -> (Self, Vec<Equation>) {
         let mut equations = Vec::with_capacity(MAX_ROWS);
         let mut add = |name: &str, kind, binding| {
@@ -119,6 +157,7 @@ pub fn artifact(
         ));
     }
     let (layout, equations) = Layout::new(&model, self_heating);
+    let residual = layout.residual(&equations)?;
     Artifact::new(
         Descriptor {
             family: "vdmos".into(),
@@ -127,6 +166,7 @@ pub fn artifact(
             taylor: TaylorCapability::Computed {
                 max_order: MAX_ORDER,
             },
+            residual,
             equations,
             parameters: vec![Parameter {
                 name: "multiplier".into(),
@@ -229,20 +269,63 @@ impl<S: Scalar> Differential<S> {
 
 trait Stamp<S: Scalar> {
     fn add(&mut self, row: usize, term: Differential<S>, storage: bool);
-    fn branch(&mut self, positive: usize, negative: usize, term: Differential<S>, storage: bool) {
+    fn record(&mut self, terms: &[S]) -> Result<()>;
+    fn tolerance(&mut self, row: usize, value: AbsoluteTolerance) -> Result<()>;
+
+    fn branch(
+        &mut self,
+        positive: usize,
+        negative: usize,
+        term: Differential<S>,
+        storage: bool,
+    ) -> Result<()> {
+        self.branch_components(positive, negative, term, storage, &[term.value])
+    }
+
+    fn branch_components(
+        &mut self,
+        positive: usize,
+        negative: usize,
+        term: Differential<S>,
+        storage: bool,
+        components: &[S],
+    ) -> Result<()> {
         if positive != negative {
+            if !storage {
+                self.record(components)?;
+            }
             self.add(positive, term, storage);
             self.add(negative, term.scale(S::constant(-1.)), storage);
         }
+        Ok(())
     }
 }
 
 struct Assembly<'a, 'b> {
     point: &'a mut Point<'b>,
     width: usize,
+    next_term: usize,
 }
 
 impl Stamp<f64> for Assembly<'_, '_> {
+    fn record(&mut self, terms: &[f64]) -> Result<()> {
+        for &value in terms {
+            self.point.residual.set(self.next_term, value)?;
+            self.next_term += 1;
+        }
+        Ok(())
+    }
+
+    fn tolerance(&mut self, row: usize, value: AbsoluteTolerance) -> Result<()> {
+        *self
+            .point
+            .residual
+            .tolerances
+            .get_mut(row)
+            .ok_or(Error::Shape("VDMOS tolerance row"))? = value;
+        Ok(())
+    }
+
     fn add(&mut self, row: usize, term: Differential, storage: bool) {
         let (residual, jacobian) = if storage {
             (&mut self.point.charge, &mut self.point.capacitance)
@@ -267,6 +350,15 @@ struct TaylorAssembly<'a, 'b> {
 }
 
 impl Stamp<Series> for TaylorAssembly<'_, '_> {
+    // Taylor coefficients are not bias convergence points. The same
+    // constitutive traversal assembles the coefficient arrays and guards.
+    fn record(&mut self, _terms: &[Series]) -> Result<()> {
+        Ok(())
+    }
+    fn tolerance(&mut self, _row: usize, _value: AbsoluteTolerance) -> Result<()> {
+        Ok(())
+    }
+
     fn add(&mut self, row: usize, term: Differential<Series>, storage: bool) {
         let (residual, jacobian) = if storage {
             (&mut self.point.charge, &mut self.point.capacitance)
@@ -382,7 +474,7 @@ impl VdmosKernel {
                 (point.temperature, evaluation.channel.d_temperature),
             ],
         );
-        out.branch(drain, source, channel, false);
+        out.branch(drain, source, channel, false)?;
         let current = evaluation.diode.current;
         let mut diode = Differential::compose(
             current.value,
@@ -391,6 +483,8 @@ impl VdmosKernel {
                 (point.temperature, current.d_temperature),
             ],
         );
+        let mut diode_components = [diode.value, S::constant(0.)];
+        let component_count = if self.layout.recovery.is_some() { 2 } else { 1 };
         match (self.layout.recovery, evaluation.diode.recovery) {
             (Some(row), Some(recovery)) => {
                 let residual = Differential::compose(
@@ -416,7 +510,16 @@ impl VdmosKernel {
                 // using the independent recovery equation dQs/dt = -Fq.
                 // This is a row transformation, not Q= gain*Qs, which would
                 // incorrectly introduce a Qs*drain(gain)/dt term.
-                diode = diode.minus(gain.times(residual));
+                let correction = gain.times(residual);
+                diode_components[1] = -correction.value;
+                diode = diode.minus(correction);
+                out.record(&recovery.static_components)?;
+                out.tolerance(
+                    row,
+                    AbsoluteTolerance::Current {
+                        factor: recovery.current_normalization.value(),
+                    },
+                )?;
                 out.add(row, residual, false);
                 out.add(row, stored, true);
             }
@@ -427,27 +530,27 @@ impl VdmosKernel {
                 ));
             }
         }
-        out.branch(dp, de, diode, false);
+        out.branch_components(dp, de, diode, false, &diode_components[..component_count])?;
         let charge = |q: super::Charge<S>, voltage| {
             Differential::compose(
                 q.value,
                 [(voltage, q.d_voltage), (point.temperature, q.d_temperature)],
             )
         };
-        out.branch(gate, source, charge(evaluation.qgs, point.vgs), true);
+        out.branch(gate, source, charge(evaluation.qgs, point.vgs), true)?;
         out.branch(
             gate,
             drain,
             charge(evaluation.qgd, point.vgs.minus(point.vds)),
             true,
-        );
+        )?;
         out.branch(
             dp,
             de,
             charge(evaluation.diode.depletion, point.diode)
                 .plus(charge(evaluation.diode.diffusion, point.diode)),
             true,
-        );
+        )?;
         Ok(())
     }
 
@@ -469,6 +572,10 @@ impl VdmosKernel {
                 (point.temperature, evaluation.heat.d_temperature),
             ],
         );
+        let mut heat_components = [S::constant(0.); 5];
+        heat_components[0] = -evaluation.heat.channel;
+        heat_components[1] = -evaluation.heat.diode;
+        let mut heat_count = 2;
         let mut branch = |external: usize,
                           internal: usize,
                           conductance: Conductance<S>,
@@ -494,9 +601,12 @@ impl VdmosKernel {
                 ],
             );
             let current = differential_g.times(drop);
-            out.branch(external, internal, current, false);
+            out.branch(external, internal, current, false)?;
             if dissipates {
-                power = power.plus(current.times(drop));
+                let loss = current.times(drop);
+                power = power.plus(loss);
+                heat_components[heat_count] = -loss.value;
+                heat_count += 1;
             }
             Ok(())
         };
@@ -509,22 +619,23 @@ impl VdmosKernel {
             se,
             point.external_vds.scale(evaluation.series.shunt),
             false,
-        );
+        )?;
         if let Some([junction, case]) = self.layout.thermal {
             let tcase = point.coordinates[case];
             let heat = point
                 .temperature
                 .minus(tcase)
                 .scale(evaluation.heat.junction_to_case);
-            out.branch(junction, case, heat, false);
+            out.branch(junction, case, heat, false)?;
+            out.tolerance(junction, AbsoluteTolerance::Physical { floor: 0. })?;
+            out.tolerance(case, AbsoluteTolerance::Physical { floor: 0. })?;
+            out.record(&heat_components[..heat_count])?;
             out.add(junction, power.scale(S::constant(-1.)), false);
-            out.add(
-                case,
-                tcase
-                    .minus(Coordinate::constant(S::constant(ambient)))
-                    .scale(evaluation.heat.case_to_ambient),
-                false,
-            );
+            let ambient_flow = tcase
+                .minus(Coordinate::constant(S::constant(ambient)))
+                .scale(evaluation.heat.case_to_ambient);
+            out.record(&[ambient_flow.value])?;
+            out.add(case, ambient_flow, false);
             out.add(
                 junction,
                 point
@@ -579,7 +690,12 @@ impl Kernel for VdmosKernel {
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
-        let mut assembly = Assembly { point: out, width };
+        out.residual.electrical();
+        let mut assembly = Assembly {
+            point: out,
+            width,
+            next_term: 0,
+        };
         self.intrinsic(&point, &evaluation, &mut assembly)?;
         self.series_and_heat(&point, &evaluation, prepared.ambient_kelvin, &mut assembly)
     }

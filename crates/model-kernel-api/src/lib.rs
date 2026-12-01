@@ -13,11 +13,12 @@ use std::sync::Arc;
 pub mod ac;
 pub mod batch;
 pub mod noise;
+pub mod residual;
 pub mod taylor;
 pub mod trial;
 
 /// Interface revision, independent of any model-family revision.
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// A missing contribution is not a known physical zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +75,7 @@ pub struct Descriptor {
     /// Stable producer-defined identity of the compiled model and topology.
     pub fingerprint: [u8; 16],
     pub abi: u32,
+    pub residual: residual::Layout,
     pub equations: Vec<Equation>,
     pub parameters: Vec<Parameter>,
     pub charge: Capability,
@@ -141,6 +143,9 @@ impl Descriptor {
         {
             return Err(Error::Schema("version, identity or equation dimensions"));
         }
+        if !self.residual.matches(&self.equations) {
+            return Err(Error::Schema("physical residual layout domain"));
+        }
         self.taylor.validate(n, self.charge)?;
         for (i, row) in self.equations.iter().enumerate() {
             if !valid_name(&row.name)
@@ -174,12 +179,25 @@ fn allocate(len: usize) -> Result<Vec<f64>> {
     Ok(values)
 }
 
+fn allocate_tolerances(len: usize) -> Result<Vec<residual::AbsoluteTolerance>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| Error::Allocation)?;
+    values.resize(
+        len,
+        residual::AbsoluteTolerance::Physical { floor: f64::NAN },
+    );
+    Ok(values)
+}
+
 /// A borrowed row-major output. All coordinates and equations use descriptor order.
 pub struct Point<'a> {
     pub current: &'a mut [f64],
     pub conductance: &'a mut [f64],
     pub charge: &'a mut [f64],
     pub capacitance: &'a mut [f64],
+    pub residual: residual::Output<'a>,
 }
 
 fn balanced(values: impl Iterator<Item = f64> + Clone) -> bool {
@@ -198,9 +216,16 @@ fn balanced(values: impl Iterator<Item = f64> + Clone) -> bool {
     sum.abs() <= 1e-12 * norm
 }
 
-impl Point<'_> {
+struct EquationOutput<'a> {
+    current: &'a mut [f64],
+    conductance: &'a mut [f64],
+    charge: &'a mut [f64],
+    capacitance: &'a mut [f64],
+}
+
+impl EquationOutput<'_> {
     /// Initialize complete output arrays, including known-zero storage.
-    pub fn reset(&mut self, charge: Capability) {
+    fn reset(&mut self, charge: Capability) {
         self.current.fill(f64::NAN);
         self.conductance.fill(f64::NAN);
         let initial = if charge == Capability::Zero {
@@ -212,12 +237,7 @@ impl Point<'_> {
         self.capacitance.fill(initial);
     }
 
-    /// Check finite and complete output, electrical KCL/storage conservation
-    /// and electrical reference invariance of every physical equation.
-    ///
-    /// # Errors
-    /// Shape, incomplete output, declared-zero violation or conservation.
-    pub fn validate(&self, descriptor: &Descriptor) -> Result<()> {
+    fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
         let n = descriptor.equations.len();
         let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
         if self.current.len() != n
@@ -227,6 +247,17 @@ impl Point<'_> {
         {
             return Err(Error::Shape("point dimensions"));
         }
+        Ok(())
+    }
+
+    /// Check finite and complete output, electrical KCL/storage conservation
+    /// and electrical reference invariance of every physical equation.
+    ///
+    /// # Errors
+    /// Shape, incomplete output, declared-zero violation or conservation.
+    fn validate(&self, descriptor: &Descriptor) -> Result<()> {
+        self.check_shape(descriptor)?;
+        let n = descriptor.equations.len();
         let electrical = || {
             descriptor
                 .equations
@@ -270,6 +301,47 @@ impl Point<'_> {
     }
 }
 
+impl Point<'_> {
+    const fn equations(&mut self) -> EquationOutput<'_> {
+        EquationOutput {
+            current: self.current,
+            conductance: self.conductance,
+            charge: self.charge,
+            capacitance: self.capacitance,
+        }
+    }
+
+    /// Initialize every output including mandatory residual contributions.
+    pub fn reset(&mut self, charge: Capability) {
+        self.residual.reset();
+        self.equations().reset(charge);
+    }
+
+    fn check_shape(&mut self, descriptor: &Descriptor) -> Result<()> {
+        self.equations().check_shape(descriptor)?;
+        if self.residual.values.len() != descriptor.residual.terms().len()
+            || self.residual.tolerances.len() != descriptor.equations.len()
+        {
+            return Err(Error::Shape("physical contribution dimensions"));
+        }
+        Ok(())
+    }
+
+    /// Validate the complete scalar physical point before consumption.
+    ///
+    /// # Errors
+    /// Shape, incomplete output, nonconservation or invalid equation units.
+    pub fn validate(&mut self, descriptor: &Descriptor) -> Result<()> {
+        self.check_shape(descriptor)?;
+        self.equations().validate(descriptor)?;
+        descriptor.residual.validate_point(
+            self.current,
+            self.residual.values,
+            self.residual.tolerances,
+        )
+    }
+}
+
 /// Reusable point output storage, allocated outside evaluation.
 #[derive(Debug)]
 pub struct PointBuffer {
@@ -277,12 +349,25 @@ pub struct PointBuffer {
     conductance: Vec<f64>,
     charge: Vec<f64>,
     capacitance: Vec<f64>,
+    residual: Vec<f64>,
+    tolerances: Vec<residual::AbsoluteTolerance>,
 }
 
 impl PointBuffer {
     /// # Errors
     /// Dimension overflow or allocation failure.
-    pub fn new(width: usize) -> Result<Self> {
+    pub fn new(descriptor: &Descriptor) -> Result<Self> {
+        Self::with_dimensions(
+            descriptor.equations.len(),
+            descriptor.residual.terms().len(),
+        )
+    }
+
+    /// Allocate a native point workspace from a fixed physical topology.
+    ///
+    /// # Errors
+    /// Dimension overflow or allocation failure.
+    pub fn with_dimensions(width: usize, terms: usize) -> Result<Self> {
         let n = width
             .checked_mul(width)
             .ok_or(Error::Shape("point dimensions"))?;
@@ -291,6 +376,8 @@ impl PointBuffer {
             conductance: allocate(n)?,
             charge: allocate(width)?,
             capacitance: allocate(n)?,
+            residual: allocate(terms)?,
+            tolerances: allocate_tolerances(width)?,
         })
     }
 
@@ -300,6 +387,10 @@ impl PointBuffer {
             conductance: &mut self.conductance,
             charge: &mut self.charge,
             capacitance: &mut self.capacitance,
+            residual: residual::Output {
+                values: &mut self.residual,
+                tolerances: &mut self.tolerances,
+            },
         }
     }
 }
@@ -624,15 +715,7 @@ impl<K: Kernel> Artifact<K> {
         evaluate: impl FnOnce(&mut Point<'_>) -> Result<T>,
     ) -> Result<T> {
         self.check_coordinates(coordinates)?;
-        let n = coordinates.len();
-        let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
-        if out.current.len() != n
-            || out.charge.len() != n
-            || out.conductance.len() != entries
-            || out.capacitance.len() != entries
-        {
-            return Err(Error::Shape("point dimensions"));
-        }
+        out.check_shape(&self.descriptor)?;
         out.reset(self.descriptor.charge);
         let result = evaluate(out)?;
         out.validate(&self.descriptor)?;

@@ -16,6 +16,7 @@ use model_kernel_api::{
     ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result,
     ac::{AcKernel, AcPoint},
     noise::Sink,
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
         GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
         arithmetic::{Scalar, Series},
@@ -154,10 +155,31 @@ pub fn artifact(
             binding: Binding::Hidden,
         });
     }
+    let mut terms = vec![
+        Incidence::branch(layout.drain, layout.source),
+        Incidence::branch(layout.drain, 3),
+        Incidence::branch(layout.source, 3),
+        Incidence::branch(3, layout.drain),
+        Incidence::branch(3, layout.source),
+    ];
+    if nqs {
+        terms.extend([
+            Incidence::Owned { row: layout.width },
+            Incidence::branch(layout.drain, 1),
+            Incidence::branch(layout.source, 1),
+        ]);
+    }
+    layout.append_series(&mut terms);
+    terms.extend([
+        Incidence::branch(3, layout.drain),
+        Incidence::branch(3, layout.source),
+    ]);
+    let residual = ResidualLayout::new(&equations, terms)?;
     let descriptor = Descriptor {
         family: "bsim3v0".into(),
         fingerprint,
         abi: ABI_VERSION,
+        residual,
         equations,
         parameters,
         taylor: TaylorCapability::Computed {
@@ -519,6 +541,64 @@ impl ObservedKernel for Bsim3V0Kernel {
         let (point, sample) =
             self.assemble(prepared, coordinates, &mut GuardRecorder::disabled())?;
         let width = self.width();
+        out.residual.electrical();
+        let physical = &prepared.physical;
+        let sign_m = physical.multiplier
+            * if physical.polarity == MosPolarity::Nmos {
+                1.
+            } else {
+                -1.
+            };
+        let substrate = sign_m * sample.channel.isub;
+        for (index, value) in [
+            sign_m * sample.channel.ids,
+            if sample.channel.reverse {
+                substrate
+            } else {
+                0.
+            },
+            if sample.channel.reverse {
+                0.
+            } else {
+                substrate
+            },
+            sign_m * sample.junctions.drain.current_a,
+            sign_m * sample.junctions.source.current_a,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out.residual.set(index, value)?;
+        }
+        let mut term = 5;
+        if let Some(deficit) = self.deficit_row() {
+            let rate = point.current[deficit];
+            let [drain, source] = if sample.channel.reverse {
+                [0.6, 0.4]
+            } else {
+                [0.4, 0.6]
+            };
+            out.residual.tolerances[deficit] = AbsoluteTolerance::KCL;
+            for value in [rate, drain * rate, source * rate] {
+                out.residual.set(term, value)?;
+                term += 1;
+            }
+        }
+        let rows = self.rows();
+        for (a, b, g) in [
+            (0, rows[0], physical.drain.series_conductance),
+            (2, rows[2], physical.source.series_conductance),
+            (3, rows[0], prepared.gmin),
+            (3, rows[2], prepared.gmin),
+        ] {
+            if a != b {
+                out.residual.set(
+                    term,
+                    (coordinates[a] - coordinates[b]) * (physical.multiplier * g),
+                )?;
+                term += 1;
+            }
+        }
         out.current.copy_from_slice(&point.current[..width]);
         out.charge.copy_from_slice(&point.charge[..width]);
         out.conductance
