@@ -690,6 +690,6 @@ pub fn prepare_hisim_hv_transport(
             crate::MosPolarity::Nmos => 1.0,
             crate::MosPolarity::Pmos => -1.0,
         },
-        instance_identity: Arc::clone(&instance.identity),
+        instance_identity: Arc::clone(&instance.material.identity),
     })
 }

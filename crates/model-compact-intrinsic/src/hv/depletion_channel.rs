@@ -176,7 +176,7 @@ pub fn prepare_hisim_hv_depletion_channel(
         drift_scale: model_real(model, "depvdsef2")?,
         drift_floor: model_real(model, "depleak")?,
         source_symmetry_voltage: model_real(model, "pzadd0")?,
-        identity: Arc::clone(&instance.identity),
+        identity: Arc::clone(&instance.material.identity),
     })
 }
 

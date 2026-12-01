@@ -2,7 +2,10 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{PreparedHiSim2Model, integer, real, rules, slot};
-use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
+use crate::{
+    BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue,
+    PreparedHiSimOccurrence,
+};
 
 /// Source-defined gate and metallurgical dimensions in meters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,53 +45,28 @@ pub struct HiSim2Resistance {
     pub body_conductance_s: Option<[f64; 5]>,
 }
 
-/// Resolved occurrence before nonlinear electrostatics.
+/// Family-specific HiSIM2 occurrence material.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedHiSim2Instance {
-    parameters: BoundParameters,
-    given: Box<[bool]>,
-    geometry: HiSim2Geometry,
+pub struct HiSim2OccurrenceMaterial {
     resistance: HiSim2Resistance,
-    binned: Box<[Option<f64>]>,
     temperature_kelvin: f64,
     initial_conditions: [Option<f64>; 3],
 }
 
+/// Resolved HiSIM2 occurrence before nonlinear electrostatics.
+pub type PreparedHiSim2Instance = PreparedHiSimOccurrence<HiSim2Geometry, HiSim2OccurrenceMaterial>;
+
 impl PreparedHiSim2Instance {
-    /// All occurrence-card inputs and resolved defaults in source units.
-    #[must_use = "the parameter block contains the resolved occurrence"]
-    pub const fn parameters(&self) -> &BoundParameters {
-        &self.parameters
-    }
-
-    /// Original occurrence given bit.
-    #[must_use = "given bits distinguish inherited values from explicit overrides"]
-    pub fn explicitly_given(&self, slot: u16) -> bool {
-        self.given.get(usize::from(slot)).copied().unwrap_or(false)
-    }
-
-    /// Source-defined gate and effective geometry.
-    #[must_use = "the dimensions determine the constitutive laws"]
-    pub const fn geometry(&self) -> HiSim2Geometry {
-        self.geometry
-    }
-
     /// Passive series, gate and body network configuration.
     #[must_use = "the network determines the device topology"]
     pub const fn resistance(&self) -> HiSim2Resistance {
-        self.resistance
-    }
-
-    /// Size-binned model coefficient after native unit conversions.
-    #[must_use = "the lookup distinguishes binned from non-binned parameters"]
-    pub fn binned_model_slot(&self, slot: u16) -> Option<f64> {
-        self.binned.get(usize::from(slot)).copied().flatten()
+        self.material.resistance
     }
 
     /// Absolute occurrence temperature (TEMP override plus DTEMP).
     #[must_use = "temperature determines the physical model laws"]
     pub const fn temperature_kelvin(&self) -> f64 {
-        self.temperature_kelvin
+        self.material.temperature_kelvin
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -96,7 +74,7 @@ impl PreparedHiSim2Instance {
     /// the consumer during initialization, not silently replaced by zero.
     #[must_use = "the values determine the initial device state"]
     pub const fn initial_conditions(&self) -> [Option<f64>; 3] {
-        self.initial_conditions
+        self.material.initial_conditions
     }
 }
 
@@ -421,13 +399,15 @@ pub fn prepare_hisim2_instance(
     let geometry = geometry(model.parameters(), &parameters)?;
     let binned = binning(model.parameters(), geometry)?;
     let resistance = resistance(model.parameters(), &parameters, geometry)?;
-    Ok(PreparedHiSim2Instance {
+    Ok(PreparedHiSimOccurrence::new(
         parameters,
-        given: source.values.iter().map(Option::is_some).collect(),
+        source,
         geometry,
-        resistance,
         binned,
-        temperature_kelvin,
-        initial_conditions,
-    })
+        HiSim2OccurrenceMaterial {
+            resistance,
+            temperature_kelvin,
+            initial_conditions,
+        },
+    ))
 }

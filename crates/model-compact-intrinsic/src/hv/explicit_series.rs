@@ -405,7 +405,7 @@ pub fn prepare_hisim_hv_explicit_series(
     let g = instance.geometry();
     let length = g.gate_length_m * 1e6;
     let area = length * g.gate_width_per_finger_m * 1e6;
-    let [drain_prime, source_prime] = instance.series_prime_nodes;
+    let [drain_prime, source_prime] = instance.material.series_prime_nodes;
     let drain = b.side(false, drain_prime, area, length)?;
     let source = b.side(true, source_prime, area, length)?;
     let cotemp = b.integer("cotemp")?;

@@ -147,7 +147,7 @@ pub fn prepare_hisim_hv_topology(
     sixth: HiSimHvOptionalTerminal,
 ) -> Result<HiSimHvTopology, ModelError> {
     model.validate_instance(instance)?;
-    let [drain, source] = instance.series_prime_nodes;
+    let [drain, source] = instance.material.series_prime_nodes;
     let [gate, body] = gate_body_nodes(model, instance)?;
     let mut substrate = optional_node(fifth, 4);
     let mut temperature = optional_node(sixth, 5);

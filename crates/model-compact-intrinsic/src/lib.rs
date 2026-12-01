@@ -46,6 +46,7 @@ mod catalog;
 mod defaults;
 mod differential;
 mod hisim2;
+mod hisim_occurrence;
 mod hv;
 mod legacy_bsim;
 mod mos_junction;
@@ -77,9 +78,10 @@ pub use bsim4_occurrence::{
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
+pub use hisim_occurrence::PreparedHiSimOccurrence;
 pub use hisim2::{
-    HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, PreparedHiSim2Model,
-    prepare_hisim2_instance, prepare_hisim2_model,
+    HiSim2Geometry, HiSim2OccurrenceMaterial, HiSim2Resistance, PreparedHiSim2Instance,
+    PreparedHiSim2Model, prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,
@@ -145,13 +147,13 @@ pub use hv::{
     HiSimHvLeakagePoint, HiSimHvModelAdjustment, HiSimHvNode, HiSimHvNormalChannelPoint,
     HiSimHvNormalChannelWithAccessPoint, HiSimHvNormalChannelWithParasiticsPoint,
     HiSimHvNqsEquilibrium, HiSimHvNqsPoint, HiSimHvNqsScalar, HiSimHvNqsState,
-    HiSimHvOptionalTerminal, HiSimHvOverlapBias, HiSimHvOverlapPoint, HiSimHvPolyDepletionPoint,
-    HiSimHvPrepared, HiSimHvQuantumOxidePoint, HiSimHvSurfaceInputs, HiSimHvSurfacePoint,
-    HiSimHvThermalBranch, HiSimHvThermalJacobianRow, HiSimHvThresholdPoint, HiSimHvTopology,
-    HiSimHvTransportGeometry, PreparedHiSimHvAccessCorrection, PreparedHiSimHvChannelChargeArea,
-    PreparedHiSimHvChannelElectrostatics, PreparedHiSimHvChannelModulation,
-    PreparedHiSimHvDepletionChannel, PreparedHiSimHvDevice, PreparedHiSimHvDrift,
-    PreparedHiSimHvEdgeTunneling, PreparedHiSimHvElectrostaticMaterial,
+    HiSimHvOccurrenceMaterial, HiSimHvOptionalTerminal, HiSimHvOverlapBias, HiSimHvOverlapPoint,
+    HiSimHvPolyDepletionPoint, HiSimHvPrepared, HiSimHvQuantumOxidePoint, HiSimHvSurfaceInputs,
+    HiSimHvSurfacePoint, HiSimHvThermalBranch, HiSimHvThermalJacobianRow, HiSimHvThresholdPoint,
+    HiSimHvTopology, HiSimHvTransportGeometry, PreparedHiSimHvAccessCorrection,
+    PreparedHiSimHvChannelChargeArea, PreparedHiSimHvChannelElectrostatics,
+    PreparedHiSimHvChannelModulation, PreparedHiSimHvDepletionChannel, PreparedHiSimHvDevice,
+    PreparedHiSimHvDrift, PreparedHiSimHvEdgeTunneling, PreparedHiSimHvElectrostaticMaterial,
     PreparedHiSimHvExplicitSeries, PreparedHiSimHvFringing, PreparedHiSimHvGateTunneling,
     PreparedHiSimHvGidl, PreparedHiSimHvInstance, PreparedHiSimHvJunctionCharges,
     PreparedHiSimHvJunctionDiodes, PreparedHiSimHvLateralFieldCharge, PreparedHiSimHvModel,

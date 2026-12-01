@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterType, ParameterValue,
+    PreparedHiSimOccurrence,
 };
 
 /// Gate geometry used by the upstream binning macro (not effective channel L/W).
@@ -28,30 +29,27 @@ pub struct HiSimHvBinningGeometry {
     pub width_bin: f64,
 }
 
-/// Per-instance, immutable source-accurate defaults and size-dependent parameters.
-///
-/// `binned` stores only parameters explicitly listed in the selected family's
-/// `BINNING` macro calls. The other model parameters are not size-corrected here.
+/// Family-specific HiSIM-HV effective geometry and prepared context.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PreparedHiSimHvInstance {
-    parameters: BoundParameters,
-    original_given: Box<[bool]>,
-    geometry: HiSimHvBinningGeometry,
+pub struct HiSimHvOccurrenceMaterial {
     effective_geometry: HiSimHvEffectiveGeometry,
     transport_geometry: HiSimHvTransportGeometry,
-    binned: Box<[Option<f64>]>,
     initial_conditions: [f64; 3],
     pub(super) series_prime_nodes: [bool; 2],
     pub(super) model_identity: Arc<()>,
     pub(super) identity: Arc<()>,
 }
 
+/// Per-instance immutable HiSIM-HV source defaults and binned coefficients.
+pub type PreparedHiSimHvInstance =
+    PreparedHiSimOccurrence<HiSimHvBinningGeometry, HiSimHvOccurrenceMaterial>;
+
 impl PreparedHiSimHvInstance {
     pub(crate) fn validate_transport(
         &self,
         transport: &PreparedHiSimHvTransport,
     ) -> Result<(), ModelError> {
-        if !Arc::ptr_eq(&self.identity, &transport.instance_identity) {
+        if !Arc::ptr_eq(&self.material.identity, &transport.instance_identity) {
             return Err(ModelError::MismatchedPreparedContext);
         }
         Ok(())
@@ -60,53 +58,26 @@ impl PreparedHiSimHvInstance {
     /// Original physical implementation for this instance.
     #[must_use = "the variant identifies the physical implementation"]
     pub const fn variant(&self) -> ModelVariant {
-        self.parameters.variant()
-    }
-
-    /// C-setup instance parameter values; use canonical numeric slots.
-    #[must_use = "the returned buffer supplies the prepared instance values"]
-    pub const fn parameters(&self) -> &BoundParameters {
-        &self.parameters
-    }
-
-    /// Whether the original instance card supplied this canonical slot.
-    #[must_use = "the original-card flag distinguishes supplied and defaulted parameters"]
-    pub fn explicitly_given(&self, slot: u16) -> bool {
-        self.original_given
-            .get(usize::from(slot))
-            .copied()
-            .unwrap_or(false)
-    }
-
-    /// Source-bin geometry, independent of the model's later temperature laws.
-    #[must_use = "the geometry is used to evaluate size-dependent model laws"]
-    pub const fn geometry(&self) -> HiSimHvBinningGeometry {
-        self.geometry
+        self.parameters().variant()
     }
 
     /// Metallurgical effective channel dimensions and other temperature-independent
     /// expressions from the beginning of the C `*temp.c` implementation.
     #[must_use = "the returned dimensions are inputs to the temperature and transport laws"]
     pub const fn effective_geometry(&self) -> HiSimHvEffectiveGeometry {
-        self.effective_geometry
+        self.material.effective_geometry
     }
 
     /// Temperature-independent mobility, velocity, and thermal layout factors.
     #[must_use = "the returned factors are inputs to mobility and thermal laws"]
     pub const fn transport_geometry(&self) -> HiSimHvTransportGeometry {
-        self.transport_geometry
-    }
-
-    /// One of the source family's 92/95 size-dependent model parameters.
-    #[must_use = "the lookup result distinguishes absent binning from a computed value"]
-    pub fn binned_model_slot(&self, slot: u16) -> Option<f64> {
-        self.binned.get(usize::from(slot)).copied().flatten()
+        self.material.transport_geometry
     }
 
     /// SPICE IC vector in the upstream C order `VDS`, `VGS`, `VBS` (volts).
     #[must_use = "the returned vector establishes the initial device state"]
     pub const fn initial_conditions(&self) -> [f64; 3] {
-        self.initial_conditions
+        self.material.initial_conditions
     }
 }
 
@@ -514,21 +485,23 @@ fn prepare_instance_in_order(
     let effective_geometry = prepare_effective_geometry(model, &values, geometry, &binned)?;
     let transport_geometry =
         prepare_transport_geometry(model, raw, &values, geometry, effective_geometry, &binned)?;
-    Ok(PreparedHiSimHvInstance {
-        parameters: BoundParameters {
+    Ok(PreparedHiSimOccurrence::new(
+        BoundParameters {
             variant: raw.variant(),
             scope: ParameterScope::Instance,
             values,
             bsim_soi_ic: [None; 5],
         },
-        original_given: raw.values.iter().map(Option::is_some).collect(),
+        raw,
         geometry,
-        effective_geometry,
-        transport_geometry,
         binned,
-        initial_conditions,
-        series_prime_nodes,
-        model_identity: Arc::clone(&model.identity),
-        identity: Arc::new(()),
-    })
+        HiSimHvOccurrenceMaterial {
+            effective_geometry,
+            transport_geometry,
+            initial_conditions,
+            series_prime_nodes,
+            model_identity: Arc::clone(&model.identity),
+            identity: Arc::new(()),
+        },
+    ))
 }

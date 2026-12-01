@@ -137,8 +137,8 @@ pub use heat::{
 };
 pub use impact::{HiSimHvImpactPoint, HiSimHvImpactScalar};
 pub use instance::{
-    HiSimHvBinningGeometry, PreparedHiSimHvInstance, prepare_hisim_hv_instance,
-    prepare_hisim_hv_instances,
+    HiSimHvBinningGeometry, HiSimHvOccurrenceMaterial, PreparedHiSimHvInstance,
+    prepare_hisim_hv_instance, prepare_hisim_hv_instances,
 };
 pub use junction::{
     HiSimHvJunctionBias, HiSimHvJunctionCharge, HiSimHvJunctionCharges,
@@ -241,7 +241,7 @@ impl PreparedHiSimHvModel {
         if self.variant() != instance.variant() {
             return Err(ModelError::WrongModelScope);
         }
-        if !Arc::ptr_eq(&self.identity, &instance.model_identity) {
+        if !Arc::ptr_eq(&self.identity, &instance.material.model_identity) {
             return Err(ModelError::MismatchedPreparedContext);
         }
         Ok(())

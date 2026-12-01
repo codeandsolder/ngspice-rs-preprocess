@@ -4,7 +4,8 @@
 mod instance;
 mod rules;
 pub use instance::{
-    HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
+    HiSim2Geometry, HiSim2OccurrenceMaterial, HiSim2Resistance, PreparedHiSim2Instance,
+    prepare_hisim2_instance,
 };
 
 use crate::{

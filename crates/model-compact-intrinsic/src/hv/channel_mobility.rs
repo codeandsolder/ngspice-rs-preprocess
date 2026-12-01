@@ -234,7 +234,7 @@ pub fn prepare_hisim_hv_normal_channel(
         fringing: prepare_hisim_hv_fringing(model, instance)?,
         nqs: super::nqs::Nqs::prepare(model)?,
         noise: super::noise::Noise::prepare(model, instance)?,
-        identity: Arc::clone(&instance.identity),
+        identity: Arc::clone(&instance.material.identity),
     })
 }
 
