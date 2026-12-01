@@ -1086,7 +1086,12 @@ mod typed_analysis_tests {
         );
         add(&mut plan, ".step param duration list 5m 1m 2m", 2, &budget)?;
         add(&mut plan, ".temp 25 -40 85", 3, &budget)?;
-        add(&mut plan, ".tran 0 {duration} -1m 0 startup", 4, &budget)?;
+        add(
+            &mut plan,
+            include_str!("../tests/fixtures/hspice/typed-transient.directive"),
+            4,
+            &budget,
+        )?;
         add(&mut plan, ".meas tran vmax MAX V(out)", 5, &budget)?;
         assert_eq!(plan.entries.len(), 4);
         assert!(plan.requires_binding());

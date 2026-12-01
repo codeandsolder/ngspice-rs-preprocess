@@ -1,0 +1,7 @@
+*#LTSPICE
+.subckt cell p n w o params: factor=1
+.param local={limit(factor,10,1)}
+R1 p n {1k*local} noiseless
+L1 p o {local*1m} Rser={local*10}
+Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
+.ends cell

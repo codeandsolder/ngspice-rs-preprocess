@@ -2318,43 +2318,12 @@ fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() 
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     let child = dir.path().join("lt.lib");
-    fs::write(
-        &child,
-        r"*#LTSPICE
-.subckt cell p n w o params: factor=1
-.param local={limit(factor,10,1)}
-R1 p n {1k*local} noiseless
-L1 p o {local*1m} Rser={local*10}
-Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
-.ends cell
-",
-    )?;
+    fs::write(&child, include_str!("fixtures/hspice/occurrence-lt.lib"))?;
     fs::write(
         dir.path().join("ps.lib"),
         "*#PSPICE\n.param ps_gain={PWR(-2,2)}\nEps table_out 0 TABLE {V(p1)} = (0,0) (2,{ps_gain+2}) (3,9)\nRps table_out 0 1k\nEstep step_out 0 VALUE={STP(V(p1))}\nRstep step_out 0 1k\n",
     )?;
-    fs::write(
-        &root,
-        r"Mixed LTspice waveform and series topology
-.option parhier=global
-.param factor=9
-.func u(x) {42}
-.func lt_intrinsic_limit(x,a,b) {99}
-Vroot rootval 0 'u(1)+lt_intrinsic_limit(1,2,3)'
-Rroot rootval 0 1k
-.inc lt.lib
-.inc ps.lib
-V1 p1 0 DC 1 AC 1
-V2 p2 0 DC 1 AC 1
-X1 p1 0 w1 o1 cell factor=2
-X2 p2 0 w2 o2 cell factor=4
-Rload1 o1 0 100
-Rload2 o2 0 100
-Rw1 w1 0 1k
-Rw2 w2 0 1k
-.end
-",
-    )?;
+    fs::write(&root, include_str!("fixtures/hspice/occurrence-root.sp"))?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(
@@ -2445,17 +2414,27 @@ Rw2 w2 0 1k
     physical.sort_by(|left, right| left.0.total_cmp(&right.0));
     assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
     check_occurrence_waveforms(&bundle, &library, native)?;
+    check_ltspice_occurrence_native(dir.path(), &op_deck, &ac_deck, native)?;
+    Ok(())
+}
+
+fn check_ltspice_occurrence_native(
+    directory: &Path,
+    op_deck: &str,
+    ac_deck: &str,
+    native: &str,
+) -> Result<()> {
     measure_native(
-        dir.path(),
-        &op_deck,
+        directory,
+        op_deck,
         "op\nwrdata op.dat v(o1) v(o2) v(w1) v(w2) v(table_out) v(rootval) v(step_out)",
     )?;
     measure_native(
-        dir.path(),
-        &ac_deck,
+        directory,
+        ac_deck,
         "ac lin 2 100 1000\nwrdata ac.dat v(o1) v(o2)",
     )?;
-    let op = values(dir.path(), "op.dat")?;
+    let op = values(directory, "op.dat")?;
     for (&actual, expected) in
         op[0][1..]
             .iter()
@@ -2463,7 +2442,7 @@ Rw2 w2 0 1k
     {
         ensure!((actual - expected).abs() <= 1e-8, "{op:?}\n{native}");
     }
-    for row in values(dir.path(), "ac.dat")? {
+    for row in values(directory, "ac.dat")? {
         let omega = row[0] * std::f64::consts::TAU;
         for (index, factor) in [(1, 2.), (3, 4.)] {
             let re = 10.0_f64.mul_add(factor, 100.);
@@ -3031,21 +3010,11 @@ fn reverse_root_composition_preserves_temperature_and_analysis_policy() -> Resul
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("hs.lib"),
-        r"*#HSPICE
-.subckt hs d sat=1p
-.model junction D(IS='sat' N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
-D1 d 0 junction AREA=2
-.ends hs
-",
+        include_str!("fixtures/hspice/reverse-root-hs.lib"),
     )?;
     fs::write(
         dir.path().join("ps.lib"),
-        r"*#PSPICE
-.subckt ps d params: sat=2p
-.model junction D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
-D1 d 0 junction 2
-.ends ps
-",
+        include_str!("fixtures/hspice/reverse-root-ps.lib"),
     )?;
     fs::write(
         dir.path().join("sim.lib"),
@@ -3276,16 +3245,7 @@ fn reverse_root_model_sweeps_reprepare_immutable_source_declarations() -> Result
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     let child = dir.path().join("sim.lib");
-    let source = r"*#SIMETRIX
-.model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
-.subckt cell d g
-M1 d g 0 0 global L=2u W=3u
-.ends cell
-.subckt local d g
-.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
-M1 d g 0 0 global L=2u W=3u
-.ends local
-";
+    let source = include_str!("fixtures/hspice/immutable-sweep.lib");
     let electrical = "Vd1 d1 0 2\nVd2 d2 0 2\nVg1 g1 0 DC 1.5 AC 1\nVg2 g2 0 DC 1.5 AC 1\nX1 d1 g1 cell\nX2 d2 g2 local\n";
     for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
         fs::write(&child, source)?;
@@ -3365,34 +3325,43 @@ M2 d2 gb 0 0 ma L=2u W=3u
                 &format!("{format:?} {rg} {actual}"),
             )?;
         }
-        for coordinates in [
-            vec![ModelSweepCoordinate {
-                binding: 1,
-                value: 0.,
-            }],
-            vec![ModelSweepCoordinate {
-                binding: 0,
-                value: f64::NAN,
-            }],
-            vec![
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 0.,
-                },
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 1.,
-                },
-            ],
-        ] {
-            assert!(
-                recipe
-                    .prepare_candidate(&coordinates, &options, &cancellation)
-                    .is_err()
-            );
-        }
+        check_invalid_model_sweep_coordinates(&recipe, &options, &cancellation);
     }
     Ok(())
+}
+
+fn check_invalid_model_sweep_coordinates(
+    recipe: &ngspice_rs_preprocess::ModelSweepRecipe,
+    options: &Options,
+    cancellation: &Cancellation,
+) {
+    use ngspice_rs_preprocess::ModelSweepCoordinate;
+    for coordinates in [
+        vec![ModelSweepCoordinate {
+            binding: 1,
+            value: 0.,
+        }],
+        vec![ModelSweepCoordinate {
+            binding: 0,
+            value: f64::NAN,
+        }],
+        vec![
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 0.,
+            },
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 1.,
+            },
+        ],
+    ] {
+        assert!(
+            recipe
+                .prepare_candidate(&coordinates, options, cancellation)
+                .is_err()
+        );
+    }
 }
 
 #[test]

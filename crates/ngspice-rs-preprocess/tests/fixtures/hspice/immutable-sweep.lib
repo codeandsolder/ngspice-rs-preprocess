@@ -1,0 +1,9 @@
+*#SIMETRIX
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
+.subckt cell d g
+M1 d g 0 0 global L=2u W=3u
+.ends cell
+.subckt local d g
+.model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
+M1 d g 0 0 global L=2u W=3u
+.ends local

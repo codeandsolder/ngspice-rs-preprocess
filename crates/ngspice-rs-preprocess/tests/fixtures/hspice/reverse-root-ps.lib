@@ -1,0 +1,5 @@
+*#PSPICE
+.subckt ps d params: sat=2p
+.model junction D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
+D1 d 0 junction 2
+.ends ps
