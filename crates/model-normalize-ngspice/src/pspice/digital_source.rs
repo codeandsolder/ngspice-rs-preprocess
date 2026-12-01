@@ -5,6 +5,7 @@ use super::{
     digital_instance::{DigitalInstance, Primitive},
     digital_io::{BoundIo, IoModel},
     digital_options::{DigitalOptions, InitialState},
+    digital_strength::{BoundStrength, DriveScale},
     digital_timing::{TimingModel, TimingPath},
     optional_ports::OptionalPorts,
     scope::{Scopes, charge_card, charge_scope},
@@ -71,6 +72,8 @@ pub struct BoundDigital<'a> {
     pub timing: BoundTiming<'a>,
     /// Bound I/O characteristics and interface references.
     pub io: BoundIo,
+    /// Source-specific output strength and contention margin.
+    pub strength: BoundStrength,
     /// Requested sequential startup state, not the evaluated output state.
     pub initialization: Option<InitialState>,
 }
@@ -120,6 +123,7 @@ impl DigitalDeclaration {
         let level = options.interface_level.override_with(instance_level)?;
         let timing = self.bind_timing(options.timing_scales, &mut resolve_number, budget)?;
         let io = self.bind_io(level, resolve_number, resolve_name, budget)?;
+        let strength = DriveScale::new(options)?.bind(io.drive_low, io.drive_high)?;
         let initialization =
             matches!(primitive, Primitive::Sequential { .. }).then_some(options.initial_state);
         let bound = BoundDigital {
@@ -127,6 +131,7 @@ impl DigitalDeclaration {
             selection,
             timing,
             io,
+            strength,
             initialization,
         };
         // Validate the selected intervals before crossing the execution boundary.
@@ -657,6 +662,8 @@ U1 BUF p g a y t io IO_LEVEL=1 IO_LEVEL=2
         )?;
         assert_eq!(bound.selection, Some(DelaySelection::WorstCase));
         assert_eq!(bound.io.level, InterfaceLevel::Two);
+        assert_eq!(bound.strength.ranks, [46, 41, 46]);
+        assert_eq!(bound.strength.margin.get(), 8);
         assert_eq!(bound.initialization, Some(InitialState::Set));
         let paths = bound.selected_timing().collect::<Result<Vec<_>>>()?;
         let (_, selected) = paths

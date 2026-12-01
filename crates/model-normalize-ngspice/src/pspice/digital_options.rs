@@ -144,7 +144,7 @@ impl DigitalOptions {
             "invalid PSpice DIGFREQ"
         );
         ensure!(
-            options.drive_minimum > 0. && options.drive_maximum >= options.drive_minimum,
+            options.drive_minimum > 0. && options.drive_maximum > options.drive_minimum,
             "invalid PSpice drive-resistance range"
         );
         ensure!(options.override_ratio >= 1., "invalid PSpice DIGOVRDRV");
