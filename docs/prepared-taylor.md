@@ -83,12 +83,15 @@ analytic exponential and tangent-addition identities, square-root
 reconstruction, shape/domain errors, signed zero, nonfinite output, and
 bit-for-bit agreement between fixed and borrowed storage.
 
-For a reproducible optimized microbenchmark run
+For a reproducible optimized Linux microbenchmark run
 `cargo run --release -p model-kernel-api --example benchmark_taylor -- 5000000`.
 It reports per-operation timings for orders 0, 1, 3, 7, 15, 32 and 64,
 including scalar-factor multiplication, with allocation and setup outside
-the timed loops. Compare against the same fixed-series workload on the
-pre-refactor revision; avoid drawing conclusions from a single noisy run.
+the timed loops. Linux thread scheduler runtime excludes time spent
+preempted; each operation runs until at least 20 ms of CPU time has
+accumulated, and wall time is reported separately. Compare against the same
+fixed-series workload on the pre-refactor revision, ideally with repeated
+interleaved runs pinned to the same core.
 
 ## Executed physical constitutive surfaces
 

@@ -13,6 +13,7 @@ use super::MAX_ORDER;
 use crate::{Error, Result};
 use std::cmp::Ordering;
 
+#[inline]
 fn check_shapes(output: &[f64], inputs: &[&[f64]]) -> Result<()> {
     if std::iter::once(output)
         .chain(inputs.iter().copied())
@@ -32,7 +33,12 @@ fn coefficient(series: &[f64], degree: usize) -> f64 {
 /// Missing terms are omitted, not materialized as zero padding.
 #[inline]
 fn overlap<'a>(lhs: &'a [f64], rhs: &'a [f64], n: usize) -> (usize, &'a [f64], &'a [f64]) {
-    let first = n.saturating_add(1).saturating_sub(rhs.len());
+    // Equal-order operands (including the recurrence prefix) cover
+    // the whole convolution without computing a shortened window.
+    if n < lhs.len() && n < rhs.len() {
+        return (0, &lhs[..=n], &rhs[..=n]);
+    }
+    let first = (n + 1).saturating_sub(rhs.len());
     let last = (n + 1).min(lhs.len());
     if first >= last || rhs.is_empty() {
         return (0, &[], &[]);
@@ -51,11 +57,11 @@ fn convolution(lhs: &[f64], rhs: &[f64], degree: usize, seed: f64) -> f64 {
 #[inline]
 fn differentiated_product(input: &[f64], slope: &[f64], degree: usize) -> f64 {
     let (first, lhs, rhs) = overlap(&input[1..], slope, degree - 1);
-    (1_u32..)
-        .skip(first)
-        .zip(lhs)
-        .zip(rhs.iter().rev())
-        .fold(0., |sum, ((k, &x), &y)| (f64::from(k) * x).mul_add(y, sum))
+    let mut weight = u32::try_from(first).map_or(f64::NAN, f64::from);
+    lhs.iter().zip(rhs.iter().rev()).fold(0., |sum, (&x, &y)| {
+        weight += 1.;
+        (weight * x).mul_add(y, sum)
+    })
 }
 
 /// Compare a right-hand germ to a scalar boundary. Signed zeros compare
@@ -84,22 +90,30 @@ pub fn compare(input: &[f64], boundary: f64) -> Option<Ordering> {
 /// Empty or excessive input or output order.
 pub fn multiply(lhs: &[f64], rhs: &[f64], output: &mut [f64]) -> Result<()> {
     check_shapes(output, &[lhs, rhs])?;
+    multiply_valid(lhs, rhs, output);
+    Ok(())
+}
+
+#[inline]
+pub(super) fn multiply_valid(lhs: &[f64], rhs: &[f64], output: &mut [f64]) {
     if lhs.len() == 1 || rhs.len() == 1 {
         let (factor, series) = if lhs.len() == 1 {
             (lhs[0], rhs)
         } else {
             (rhs[0], lhs)
         };
-        for (degree, dst) in output.iter_mut().enumerate() {
-            *dst = factor * coefficient(series, degree);
+        let common = output.len().min(series.len());
+        let (prefix, suffix) = output.split_at_mut(common);
+        for (dst, &value) in prefix.iter_mut().zip(series) {
+            *dst = factor * value;
         }
+        suffix.fill(factor * 0.);
     } else {
         output[0] = lhs[0] * rhs[0];
         for (degree, dst) in output.iter_mut().enumerate().skip(1) {
             *dst = convolution(lhs, rhs, degree, 0.);
         }
     }
-    Ok(())
 }
 
 /// Truncated coefficientwise fused multiply-add, including the scalar
@@ -108,6 +122,12 @@ pub fn multiply(lhs: &[f64], rhs: &[f64], output: &mut [f64]) -> Result<()> {
 /// Empty or excessive input or output order.
 pub fn mul_add(lhs: &[f64], rhs: &[f64], addend: &[f64], output: &mut [f64]) -> Result<()> {
     check_shapes(output, &[lhs, rhs, addend])?;
+    mul_add_valid(lhs, rhs, addend, output);
+    Ok(())
+}
+
+#[inline]
+pub(super) fn mul_add_valid(lhs: &[f64], rhs: &[f64], addend: &[f64], output: &mut [f64]) {
     if lhs.len() == 1 || rhs.len() == 1 {
         let (factor, series) = if lhs.len() == 1 {
             (lhs[0], rhs)
@@ -123,7 +143,6 @@ pub fn mul_add(lhs: &[f64], rhs: &[f64], addend: &[f64], output: &mut [f64]) -> 
             *dst = convolution(lhs, rhs, degree, coefficient(addend, degree));
         }
     }
-    Ok(())
 }
 
 /// Formal quotient of two normalized germs, including a scalar denominator.
@@ -131,21 +150,45 @@ pub fn mul_add(lhs: &[f64], rhs: &[f64], addend: &[f64], output: &mut [f64]) -> 
 /// Invalid coefficient lengths or a zero/nonfinite constant denominator.
 pub fn divide(numerator: &[f64], denominator: &[f64], output: &mut [f64]) -> Result<()> {
     check_shapes(output, &[numerator, denominator])?;
-    let leading = denominator[0];
+    divide_valid(numerator, denominator, output)
+}
+
+#[inline]
+fn validate_denominator(leading: f64) -> Result<()> {
     if leading == 0. || !leading.is_finite() {
         return Err(Error::Domain("singular Taylor denominator".into()));
     }
+    Ok(())
+}
+
+#[inline]
+pub(super) fn divide_scalar_in_place(series: &mut [f64], leading: f64) -> Result<()> {
+    validate_denominator(leading)?;
+    for coefficient in series {
+        *coefficient /= leading;
+    }
+    Ok(())
+}
+
+#[inline]
+pub(super) fn divide_valid(
+    numerator: &[f64],
+    denominator: &[f64],
+    output: &mut [f64],
+) -> Result<()> {
+    let leading = denominator[0];
+    validate_denominator(leading)?;
     if denominator.len() == 1 {
-        for (degree, dst) in output.iter_mut().enumerate() {
-            *dst = coefficient(numerator, degree) / leading;
+        let common = output.len().min(numerator.len());
+        let (prefix, suffix) = output.split_at_mut(common);
+        for (dst, &value) in prefix.iter_mut().zip(numerator) {
+            *dst = value / leading;
         }
+        suffix.fill(0. / leading);
     } else {
-        for degree in 0..output.len() {
-            let (_, a, b) = if degree == 0 {
-                (0, &[][..], &[][..])
-            } else {
-                overlap(&denominator[1..], &output[..degree], degree - 1)
-            };
+        output[0] = numerator[0] / leading;
+        for degree in 1..output.len() {
+            let (_, a, b) = overlap(&denominator[1..], &output[..degree], degree - 1);
             let remainder = a
                 .iter()
                 .zip(b.iter().rev())
@@ -169,11 +212,21 @@ pub fn compose_derivative(
     output: &mut [f64],
 ) -> Result<()> {
     check_shapes(output, &[input, slope])?;
+    compose_derivative_valid(input, value, slope, output);
+    Ok(())
+}
+
+#[inline]
+pub(super) fn compose_derivative_valid(
+    input: &[f64],
+    value: f64,
+    slope: &[f64],
+    output: &mut [f64],
+) {
     output[0] = value;
     for (degree, n) in (1..output.len()).zip(1_u32..) {
         output[degree] = differentiated_product(input, slope, degree) / f64::from(n);
     }
-    Ok(())
 }
 
 /// Exponential recurrence y' = x' * y, with an explicitly evaluated constant
@@ -183,11 +236,16 @@ pub fn compose_derivative(
 /// Empty or excessive input or output order.
 pub fn exp_with_value(input: &[f64], value: f64, output: &mut [f64]) -> Result<()> {
     check_shapes(output, &[input])?;
+    exp_with_value_valid(input, value, output);
+    Ok(())
+}
+
+#[inline]
+pub(super) fn exp_with_value_valid(input: &[f64], value: f64, output: &mut [f64]) {
     output[0] = value;
     for (degree, n) in (1..output.len()).zip(1_u32..) {
         output[degree] = differentiated_product(input, &output[..degree], degree) / f64::from(n);
     }
-    Ok(())
 }
 
 /// Positive square-root recurrence, or the exact constant zero germ.
@@ -198,6 +256,11 @@ pub fn exp_with_value(input: &[f64], value: f64, output: &mut [f64]) -> Result<(
 /// Invalid coefficient lengths, nonfinite/negative primal, or singular zero.
 pub fn sqrt(input: &[f64], output: &mut [f64]) -> Result<()> {
     check_shapes(output, &[input])?;
+    sqrt_valid(input, output)
+}
+
+#[inline]
+pub(super) fn sqrt_valid(input: &[f64], output: &mut [f64]) -> Result<()> {
     let value = input[0];
     if value == 0. && input[1..].iter().all(|&x| x == 0.) {
         for (degree, dst) in output.iter_mut().enumerate() {
@@ -236,6 +299,11 @@ pub fn tanh(input: &[f64], output: &mut [f64], slope: &mut [f64]) -> Result<()> 
     if slope.len() != output.len() - 1 {
         return Err(Error::Shape("normalized tangent slope workspace"));
     }
+    tanh_valid(input, output, slope)
+}
+
+#[inline]
+pub(super) fn tanh_valid(input: &[f64], output: &mut [f64], slope: &mut [f64]) -> Result<()> {
     let value = input[0];
     if !value.is_finite() {
         return Err(Error::Domain("nonfinite Taylor tangent".into()));

@@ -7,7 +7,23 @@ use model_kernel_api::{
         arithmetic::{Scalar, Series},
     },
 };
-use std::{hint::black_box, time::Instant};
+use std::{
+    hint::black_box,
+    time::{Duration, Instant},
+};
+
+// Linux scheduler runtime excludes preemption and is useful on a busy
+// compilation host. Fail explicitly if the host cannot provide it.
+fn cpu_nanos() -> Result<u64> {
+    let stats = std::fs::read_to_string("/proc/thread-self/schedstat")
+        .map_err(|error| Error::Domain(format!("thread scheduler runtime: {error}")))?;
+    stats
+        .split_whitespace()
+        .next()
+        .ok_or(Error::Shape("scheduler runtime"))?
+        .parse()
+        .map_err(|_| Error::Shape("scheduler runtime"))
+}
 
 fn measure(
     storage: &str,
@@ -19,12 +35,34 @@ fn measure(
     for _ in 0..100 {
         operation()?;
     }
+    std::thread::yield_now();
+    let cpu_start = cpu_nanos()?;
     let start = Instant::now();
-    for _ in 0..iterations {
-        operation()?;
-    }
-    let ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(iterations);
-    println!("{storage},{name},{order},{iterations},{ns:.3}");
+    let mut count = 0_u32;
+    let mut batch = iterations;
+    let elapsed = loop {
+        for _ in 0..batch {
+            operation()?;
+        }
+        count = count
+            .checked_add(batch)
+            .ok_or(Error::Shape("benchmark iteration count"))?;
+        // Refresh the scheduler runtime before reading it. In particular,
+        // never divide by a zero-duration sample for a short scalar series.
+        std::thread::yield_now();
+        let elapsed = cpu_nanos()?
+            .checked_sub(cpu_start)
+            .ok_or(Error::Shape("scheduler runtime"))?;
+        if elapsed >= 20_000_000 {
+            break elapsed;
+        }
+        batch = batch
+            .checked_mul(2)
+            .ok_or(Error::Shape("benchmark iteration count"))?;
+    };
+    let wall = start.elapsed().as_secs_f64() * 1e9 / f64::from(count);
+    let cpu = Duration::from_nanos(elapsed).as_secs_f64() * 1e9 / f64::from(count);
+    println!("{storage},{name},{order},{count},{cpu:.3},{wall:.3}");
     Ok(())
 }
 
@@ -106,7 +144,7 @@ fn main() -> Result<()> {
     if work == 0 || args.next().is_some() {
         return Err(Error::Shape("benchmark work count"));
     }
-    println!("storage,operation,order,iterations,ns_per_operation");
+    println!("storage,operation,order,iterations,cpu_ns_per_operation,wall_ns_per_operation");
     for order in [0_u32, 1, 3, 7, 15, 32, 64] {
         let n = usize::try_from(order + 1).map_err(|_| Error::Shape("benchmark order"))?;
         if n > MAX_ORDER + 1 {

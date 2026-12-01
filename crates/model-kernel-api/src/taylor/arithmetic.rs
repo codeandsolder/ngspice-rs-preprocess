@@ -260,7 +260,18 @@ impl Series {
         self.active()[1..].iter().all(|v| *v == 0.)
     }
 
-    fn computed(order: usize, evaluate: impl FnOnce(&mut [f64]) -> Result<()>) -> Self {
+    // Series constructors establish the coefficient shape once. Internal
+    // calls bypass only the external slice-length check, never the numerical
+    // domain checks. Every recurrence still has one implementation.
+    #[inline]
+    fn computed(order: usize, evaluate: impl FnOnce(&mut [f64])) -> Self {
+        let mut result = Self::zero(order);
+        evaluate(&mut result.coefficients[..=order]);
+        result
+    }
+
+    #[inline]
+    fn computed_checked(order: usize, evaluate: impl FnOnce(&mut [f64]) -> Result<()>) -> Self {
         let mut result = Self::zero(order);
         if evaluate(&mut result.coefficients[..=order]).is_err() {
             return Self::invalid(order);
@@ -270,13 +281,13 @@ impl Series {
 
     fn exponential(self, value: f64) -> Self {
         Self::computed(self.order, |output| {
-            coefficients::exp_with_value(self.active(), value, output)
+            coefficients::exp_with_value_valid(self.active(), value, output);
         })
     }
 
     fn compose_derivative(self, value: f64, slope: Self) -> Self {
         Self::computed(self.order, |output| {
-            coefficients::compose_derivative(self.active(), value, slope.active(), output)
+            coefficients::compose_derivative_valid(self.active(), value, slope.active(), output);
         })
     }
 
@@ -333,16 +344,34 @@ impl Sub for Series {
 impl Mul for Series {
     type Output = Self;
     fn mul(self, rhs: Self) -> Self {
+        // Reuse the owned fixed-capacity operand for scalar scaling.
+        if self.order == 0 {
+            return rhs.scale(self.value());
+        }
+        if rhs.order == 0 {
+            return self.scale(rhs.value());
+        }
         Self::computed(self.order.max(rhs.order), |output| {
-            coefficients::multiply(self.active(), rhs.active(), output)
+            coefficients::multiply_valid(self.active(), rhs.active(), output);
         })
     }
 }
 impl Div for Series {
     type Output = Self;
-    fn div(self, rhs: Self) -> Self {
-        Self::computed(self.order.max(rhs.order), |output| {
-            coefficients::divide(self.active(), rhs.active(), output)
+    fn div(mut self, rhs: Self) -> Self {
+        if rhs.order == 0 {
+            if coefficients::divide_scalar_in_place(
+                &mut self.coefficients[..=self.order],
+                rhs.value(),
+            )
+            .is_err()
+            {
+                return Self::invalid(self.order);
+            }
+            return self;
+        }
+        Self::computed_checked(self.order.max(rhs.order), |output| {
+            coefficients::divide_valid(self.active(), rhs.active(), output)
         })
     }
 }
@@ -384,8 +413,8 @@ impl Scalar for Series {
         self.compose_derivative(self.value().ln_1p(), self.offset(1.).recip())
     }
     fn sqrt(self) -> Self {
-        Self::computed(self.order, |output| {
-            coefficients::sqrt(self.active(), output)
+        Self::computed_checked(self.order, |output| {
+            coefficients::sqrt_valid(self.active(), output)
         })
     }
     fn powf(self, exponent: f64) -> Self {
@@ -442,7 +471,12 @@ impl Scalar for Series {
         Self::computed(
             self.order.max(multiplier.order).max(addend.order),
             |output| {
-                coefficients::mul_add(self.active(), multiplier.active(), addend.active(), output)
+                coefficients::mul_add_valid(
+                    self.active(),
+                    multiplier.active(),
+                    addend.active(),
+                    output,
+                );
             },
         )
     }
@@ -461,8 +495,8 @@ impl Scalar for Series {
     }
     fn tanh(self) -> Self {
         let mut slope = [0.; MAX_ORDER];
-        Self::computed(self.order, |output| {
-            coefficients::tanh(self.active(), output, &mut slope[..self.order])
+        Self::computed_checked(self.order, |output| {
+            coefficients::tanh_valid(self.active(), output, &mut slope[..self.order])
         })
     }
     fn atan(self) -> Self {
