@@ -3,6 +3,7 @@
 pub mod graph;
 pub mod measurement;
 mod pspice;
+pub mod retention;
 pub mod sweep;
 pub mod timing;
 
@@ -178,6 +179,11 @@ pub enum Directive {
         /// Source coordinates/expressions, before consumer binding.
         arguments: Vec<String>,
     },
+    /// Typed source retention requests before physical occurrence binding.
+    Retention {
+        /// Source-ordered selectors.
+        intent: retention::RetentionIntent,
+    },
     /// Source graph expression and ordered curve properties.
     Graph {
         /// Unbound graph intent.
@@ -279,6 +285,7 @@ impl AnalysisPlan {
     /// Unsupported request or option, with its origin.
     pub fn validate_supported(&self) -> Result<()> {
         graph::validate(self)?;
+        retention::validate(self)?;
         for entry in &self.entries {
             ensure!(
                 entry.disposition != Disposition::Unsupported,

@@ -23,7 +23,7 @@ use std::{
 };
 
 /// The only supported prepared bundle wire version.
-pub const MANIFEST_VERSION: u32 = 21;
+pub const MANIFEST_VERSION: u32 = 22;
 const MANIFEST: &str = "manifest.json";
 
 // A nullable field is mandatory on the wire, even when its value is null.
@@ -140,6 +140,7 @@ impl<'a> Manifest<'a> {
         ensure!(!self.origin.is_empty(), "missing bundle source origin");
         if let Some(plan) = self.analysis_plan.as_ref() {
             model_analysis_plan::graph::validate(plan)?;
+            model_analysis_plan::retention::validate(plan)?;
         }
         let primary = self
             .artifacts
