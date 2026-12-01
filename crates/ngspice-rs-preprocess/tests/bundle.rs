@@ -503,6 +503,38 @@ fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()>
             pins
         );
     }
+    assert_eq!(bundle.scope_bindings.len(), 2);
+    let program = bundle
+        .root_program_id
+        .as_deref()
+        .context("missing root program")?;
+    for name in ["internal", "part"] {
+        let identity = bundle
+            .device_identities
+            .iter()
+            .find(|id| id.displayed == name)
+            .context("missing scoped device")?;
+        let metadata = identity.simetrix.as_ref().context("missing metadata")?;
+        assert_eq!(metadata.program_id.as_deref(), Some(program));
+        let binding = bundle
+            .scope_bindings
+            .iter()
+            .find(|binding| {
+                binding.program_id == program
+                    && Some(binding.definition_id.as_str()) == metadata.definition_id.as_deref()
+                    && binding.owner_id == metadata.owner_id
+            })
+            .context("missing exact definition binding")?;
+        assert!(bundle.companions.iter().any(|artifact| {
+            String::from_utf8_lossy(&artifact.bytes)
+                .contains(&format!(".subckt {}", binding.emitted))
+        }));
+    }
+    let mut forged = bundle.clone();
+    forged.scope_bindings[0].emitted = "missing_definition".into();
+    let forged_dir = dir.path().join("forged");
+    write_bundle(&forged, &forged_dir)?;
+    assert!(read(&forged_dir).is_err());
     let mut invalid = bundle;
     let identity = invalid
         .device_identities

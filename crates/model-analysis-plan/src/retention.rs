@@ -1,6 +1,6 @@
 //! Source retention intent, before resolving electrical occurrence identities.
 //!
-//! SIMetrix .KEEP uses source signal names, not native SPICE expressions.
+//! `SIMetrix` .KEEP uses source signal names, not native SPICE expressions.
 //! Keep the name intact: the source naming configuration and physical
 //! occurrence inventory must determine its voltage or terminal identity.
 use anyhow::{Result, ensure};
@@ -151,7 +151,7 @@ impl RetentionIntent {
     }
 }
 
-/// Whether a canonical option name controls SIMetrix retention.
+/// Whether a canonical option name controls `SIMetrix` retention.
 #[must_use = "retention options must reach the consumer rather than the electrical deck"]
 pub fn is_option(name: &str) -> bool {
     matches!(

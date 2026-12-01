@@ -44,6 +44,9 @@ struct Manifest<'a> {
     normalization: Cow<'a, [NormalizationPass]>,
     required_code_models: Vec<CodeModelRuntime>,
     device_identities: Cow<'a, [DeviceIdentity]>,
+    #[serde(deserialize_with = "required")]
+    root_program_id: Cow<'a, Option<String>>,
+    scope_bindings: Cow<'a, [model_preprocess_simplis::LinkedScopeBinding]>,
     model_selections: Cow<'a, [ModelSelection]>,
     model_bindings: Cow<'a, [ModelBinding]>,
     #[serde(deserialize_with = "required")]
@@ -85,6 +88,8 @@ impl<'a> Manifest<'a> {
             normalization: Cow::Borrowed(&bundle.normalization),
             required_code_models: bundle.required_code_models(),
             device_identities: Cow::Borrowed(&bundle.device_identities),
+            root_program_id: Cow::Borrowed(&bundle.root_program_id),
+            scope_bindings: Cow::Borrowed(&bundle.scope_bindings),
             model_selections: Cow::Borrowed(&bundle.model_selections),
             model_bindings: Cow::Borrowed(&bundle.model_bindings),
             model_sweep_recipe: Cow::Borrowed(&bundle.model_sweep_recipe),
@@ -114,6 +119,8 @@ impl<'a> Manifest<'a> {
             companions,
             normalization: self.normalization.into_owned(),
             device_identities: self.device_identities.into_owned(),
+            root_program_id: self.root_program_id.into_owned(),
+            scope_bindings: self.scope_bindings.into_owned(),
             model_selections: self.model_selections.into_owned(),
             model_bindings: self.model_bindings.into_owned(),
             model_sweep_recipe: self.model_sweep_recipe.into_owned(),
@@ -144,6 +151,35 @@ impl<'a> Manifest<'a> {
         }
         for identity in self.device_identities.iter() {
             identity.validate()?;
+        }
+        ensure!(
+            self.root_program_id.is_some() == (self.input_format == InputFormat::SimetrixDeck),
+            "missing or unexpected root source program"
+        );
+        let programs = self
+            .artifacts
+            .iter()
+            .filter_map(|artifact| match artifact.provenance.as_ref() {
+                Provenance::Generated { source_id, .. } => source_id.as_deref(),
+                Provenance::Native { .. } => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut names = BTreeSet::new();
+        for binding in self.scope_bindings.iter() {
+            ensure!(
+                self.root_program_id.is_some()
+                    && !binding.program_id.is_empty()
+                    && !binding.definition_id.is_empty()
+                    && !binding.emitted.is_empty()
+                    && names.insert(binding.emitted.to_ascii_uppercase()),
+                "invalid or duplicate emitted source scope {}",
+                binding.emitted
+            );
+            ensure!(
+                programs.contains(binding.program_id.as_str()),
+                "missing generated source scope program {}",
+                binding.program_id
+            );
         }
         let primary = self
             .artifacts

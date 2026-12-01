@@ -346,6 +346,8 @@ fn level17_global_models_bind_across_linked_artifacts() -> Result<()> {
         LinkedGeneratedLibrary, LinkedPreprocessedNetlist, NetlistPreprocessStats,
     };
     let linked = LinkedPreprocessedNetlist {
+        root_program_id: String::new(),
+        scope_bindings: Vec::new(),
         included_sources: std::collections::BTreeSet::new(),
         root_bytes: b"* Linked global source model\nVg g 0 3\nVroot d 0 1\nVchild d2 0 1\n.model RootMos NMOS (LEVEL=17 VTO=2 KP=.1)\nM1 d g 0 0 LibraryMos\nX1 d2 g 0 cell\n.include \"models.lib\"\n.end\n".to_vec(),
         libraries: vec![LinkedGeneratedLibrary {

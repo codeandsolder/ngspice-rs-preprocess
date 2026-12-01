@@ -81,6 +81,8 @@ fn bundle(
         companions,
         normalization: Vec::new(),
         device_identities: Vec::new(),
+        root_program_id: None,
+        scope_bindings: Vec::new(),
         model_selections: Vec::new(),
         model_bindings: Vec::new(),
         model_sweep_recipe: None,
@@ -570,7 +572,12 @@ fn catalog(
         };
         catalog.add_parsed_library(&parsed)?;
         for identity in parsed.device_identities() {
-            device_identities.push(identity.clone_with_budget(budget)?);
+            let mut identity = identity.clone_with_budget(budget)?;
+            if let Some(metadata) = &mut identity.simetrix {
+                budget.charge(super::Resource::EmittedBytes, parsed.source_id().len())?;
+                metadata.program_id = Some(parsed.source_id().to_owned());
+            }
+            device_identities.push(identity);
         }
         let origins = sources.entry(parsed.source_id().to_owned()).or_default();
         for source in parsed.source_names() {
@@ -963,12 +970,22 @@ fn linked(
             ResolvedLibraries {
                 catalog,
                 sources,
-                device_identities,
+                mut device_identities,
                 model_selections,
             },
     } = resolve_deck(root, request, options, cancellation, session)?;
     let mut linked =
         preprocess_netlist_linked_at(&expanded_root, &catalog, Some(&root.path.to_string_lossy()))?;
+    for identity in &mut device_identities {
+        if let Some(metadata) = &mut identity.simetrix
+            && metadata.program_id.is_none()
+        {
+            session
+                .budget()
+                .charge(super::Resource::EmittedBytes, linked.root_program_id.len())?;
+            metadata.program_id = Some(linked.root_program_id.clone());
+        }
+    }
     extend_include_origins(
         &mut root_sources,
         &linked.included_sources,
@@ -1039,6 +1056,10 @@ fn linked(
     );
     let mut bundle = bundle(root, request.format, primary, companions);
     bundle.device_identities = device_identities;
+    if request.format == InputFormat::SimetrixDeck {
+        bundle.root_program_id = Some(linked.root_program_id);
+        bundle.scope_bindings = linked.scope_bindings;
+    }
     bundle.model_selections = model_selections;
     bundle.analysis_plan = Some(plan);
     bundle.initial_conditions = initial_conditions.filter(|policy| {
