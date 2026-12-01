@@ -66,7 +66,7 @@ fn close(name: &str, actual: f64, expected: f64, relative: f64, absolute: f64) {
     );
 }
 
-fn bias(voltage: f64, rise: f64) -> Soi3JunctionBias {
+const fn bias(voltage: f64, rise: f64) -> Soi3JunctionBias {
     Soi3JunctionBias {
         voltage,
         temperature_rise: rise,
@@ -97,7 +97,7 @@ fn shared_activation_is_last_native_occurrence_not_local_temperature() -> TestRe
     Ok(())
 }
 
-fn entries(point: Soi3JunctionPoint) -> [Soi3JunctionDifferential; 4] {
+const fn entries(point: Soi3JunctionPoint) -> [Soi3JunctionDifferential; 4] {
     [
         point.diode,
         point.bipolar,
