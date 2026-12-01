@@ -291,7 +291,7 @@ fn original_hv1_hv2_junction_depletion_c_matches_rust() -> Result<(), Box<dyn st
                 }
             }
         }
-        let native = run_native(&original, &input_cases)?;
+        let native = run_native::<6, _>(&original, &input_cases)?;
         assert_native_matches(family, &native, &expected);
         eprintln!(
             "{family:?}: {} native-C junction cases × 6 charge/capacitance/thermal fields agree",

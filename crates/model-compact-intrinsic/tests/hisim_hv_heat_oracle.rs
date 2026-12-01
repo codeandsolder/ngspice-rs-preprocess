@@ -332,7 +332,7 @@ fn original_hv1_and_hv2_c_power_blocks_match_rust_thermal_derivatives()
                 }
             }
         }
-        let native = run_native(&native_source, &native_inputs)?;
+        let native = run_native::<23, _>(&native_source, &native_inputs)?;
         for (index, (c_row, rust_row)) in native.iter().zip(&rust_results).enumerate() {
             for (column, (&c_value, &rust_value)) in c_row.iter().zip(rust_row).enumerate() {
                 let tolerance = 5e-11f64.mul_add(c_value.abs().max(rust_value.abs()), 5e-11);

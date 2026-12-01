@@ -476,7 +476,7 @@ fn hv1_and_hv2_original_diode_temperature_and_iv_match_rust()
                 }
             }
         }
-        let native = run_native(&native_source, &inputs)?;
+        let native = run_native::<6, _>(&native_source, &inputs)?;
         check_native(family, &native, &expected);
         eprintln!(
             "{family:?}: {} verbatim ngspice C diode cases × six fields match",

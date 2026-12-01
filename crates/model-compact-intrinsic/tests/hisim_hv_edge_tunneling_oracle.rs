@@ -240,7 +240,7 @@ fn original_hv1_hv2_direct_gate_edge_tunneling_matches_rust()
                 }
             }
         }
-        let native = run_native(&source, &inputs)?;
+        let native = run_native::<10, _>(&source, &inputs)?;
         check_native_match(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original C gate edge tunneling cases × 10 fields agree",

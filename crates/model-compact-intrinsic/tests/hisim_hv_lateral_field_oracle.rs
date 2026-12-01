@@ -190,7 +190,7 @@ fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
                 }
             }
         }
-        let native = run_native(&native_c, &cases)?;
+        let native = run_native::<7, _>(&native_c, &cases)?;
         for (row, (c, rust)) in native.iter().zip(&expected).enumerate() {
             for (field, (&cv, &rv)) in c.iter().zip(rust).enumerate() {
                 let tolerance = 4e-12f64.mul_add(cv.abs().max(rv.abs()), 1e-23);

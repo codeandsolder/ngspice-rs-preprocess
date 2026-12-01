@@ -156,7 +156,7 @@ fn hv1_and_hv2_original_fringing_charge_and_stamping_match_rust()
                 }
             }
         }
-        let native = run_native(&source, &cases)?;
+        let native = run_native::<6, _>(&source, &cases)?;
         compare_original_values(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original fringing C cases × six outputs match",
