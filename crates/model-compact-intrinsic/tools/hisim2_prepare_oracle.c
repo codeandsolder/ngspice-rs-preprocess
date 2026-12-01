@@ -7,6 +7,7 @@
 #include "ngspice/cpextern.h"
 #include "ngspice/const.h"
 #include "hsm2def.h"
+#include "hisim2.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +53,7 @@ static const IFparm *find(const IFparm *table, int count, const char *name) {
 }
 #define OUT(name, value) printf("VALUE %s %.17g\n", name, (double)(value))
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 && argc != 8) return 1;
     HSM2model model = {0};
     HSM2instance device = {.HSM2dNode = 1, .HSM2gNode = 2, .HSM2sNode = 3, .HSM2bNode = 4};
     CKTcircuit circuit = {0};
@@ -180,5 +181,109 @@ int main(int argc, char **argv) {
     OUT("gbps", device.HSM2_grbps);
     OUT("gbsb", device.HSM2_grbsb);
     OUT("gbpd", device.HSM2_grbpd);
+    OUT("nominal_kelvin", model.HSM2_ktnom);
+    OUT("thermal_voltage_v", device.HSM2_beta_inv);
+    OUT("nominal_thermal_voltage_v", 1.0 / device.HSM2_betatnom);
+    OUT("nominal_bandgap_ev", device.HSM2_egtnom);
+    OUT("bandgap_ev", device.HSM2_eg);
+    OUT("sqrt_bandgap", device.HSM2_sqrt_eg);
+    OUT("gate_tunneling_sqrt", device.HSM2_egp12);
+    OUT("gate_tunneling_power", device.HSM2_egp32);
+    OUT("intrinsic_carrier_density_m3", device.HSM2_nin);
+    OUT("saturation_velocity_m_s", device.HSM2_vmax);
+    OUT("drain_saturation_a", device.HSM2_isbd);
+    OUT("source_saturation_a", device.HSM2_isbs);
+    OUT("drain_secondary_saturation_a", device.HSM2_isbd2);
+    OUT("source_secondary_saturation_a", device.HSM2_isbs2);
+    OUT("drain_forward_knee_v", device.HSM2_vbdt);
+    OUT("source_forward_knee_v", device.HSM2_vbst);
+    OUT("drain_forward_knee_exp", device.HSM2_jd_expcd);
+    OUT("source_forward_knee_exp", device.HSM2_jd_expcs);
+    OUT("junction_inverse_thermal_voltage", device.HSM2_jd_nvtm_inv);
+    OUT("junction_temperature_factor", device.HSM2_exptemp);
+    OUT("channel:nsubc", device.HSM2_nsubc);
+    OUT("channel:nsubp", device.HSM2_nsubp);
+    OUT("channel:nsub", device.HSM2_nsub);
+    OUT("channel:ptovr0", device.HSM2_ptovr0);
+    OUT("channel:muecb0", device.HSM2_muecb0);
+    OUT("channel:muecb1", device.HSM2_muecb1);
+    OUT("channel:mueph1", device.HSM2_mueph1);
+    OUT("channel:mueph", device.HSM2_mueph);
+    OUT("channel:mphn0", device.HSM2_mphn0);
+    OUT("channel:mphn1", device.HSM2_mphn1);
+    OUT("channel:muesr", device.HSM2_muesr);
+    OUT("channel:ndep_o_esi", device.HSM2_ndep_o_esi);
+    OUT("channel:ninv_o_esi", device.HSM2_ninv_o_esi);
+    OUT("channel:ninvd", device.HSM2_ninvd);
+    OUT("channel:qnsub", device.HSM2_qnsub);
+    OUT("channel:qnsub_esi", device.HSM2_qnsub_esi);
+    OUT("channel:cnst0", device.HSM2_cnst0);
+    OUT("channel:cnst1", device.HSM2_cnst1);
+    OUT("channel:pb2", device.HSM2_pb2);
+    OUT("channel:pb20", device.HSM2_pb20);
+    OUT("channel:pb2c", device.HSM2_pb2c);
+    OUT("channel:pb2over", device.HSM2_pb2over);
+    OUT("channel:cnst0over", device.HSM2_cnst0over);
+    OUT("channel:wdpl", device.HSM2_wdpl);
+    OUT("channel:wdplp", device.HSM2_wdplp);
+    OUT("channel:ptovr", device.HSM2_ptovr);
+    OUT("channel:costi00", device.HSM2_costi00);
+    OUT("channel:costi0", device.HSM2_costi0);
+    OUT("channel:costi1", device.HSM2_costi1);
+    OUT("channel:cecox", device.HSM2_cecox);
+    OUT("channel:cnstpgd", device.HSM2_cnstpgd);
+    OUT("channel:ndepm", device.HSM2_ndepm);
+    OUT("channel:Pb2n", device.HSM2_Pb2n);
+    OUT("channel:Vbipn", device.HSM2_Vbipn);
+    OUT("channel:depmphn0", device.HSM2_depmphn0);
+    OUT("channel:depmphn1", device.HSM2_depmphn1);
+    OUT("channel:depvmax", device.HSM2_depvmax);
+    OUT("channel:depleak", device.HSM2_depleak);
+    OUT("channel:depmue0", device.HSM2_depmue0);
+    OUT("channel:depmue1", device.HSM2_depmue1);
+    OUT("channel:depmueback0", device.HSM2_depmueback0);
+    OUT("channel:depmueback1", device.HSM2_depmueback1);
+    OUT("channel:depvdsef1", device.HSM2_depvdsef1);
+    OUT("channel:depvdsef2", device.HSM2_depvdsef2);
+    OUT("transport:clmmod", device.HSM2_clmmod);
+    OUT("transport:lgatesm", device.HSM2_lgatesm);
+    OUT("transport:dVthsm", device.HSM2_dVthsm);
+    OUT("transport:wsti", device.HSM2_wsti);
+    OUT("transport:ddlt", device.HSM2_ddlt);
+    OUT("transport:vg2const", device.HSM2_vg2const);
+    OUT("transport:xvbs", device.HSM2_xvbs);
+    OUT("transport:xgate", device.HSM2_xgate);
+    OUT("transport:xsub1", device.HSM2_xsub1);
+    OUT("transport:xsub2", device.HSM2_xsub2);
+    OUT("transport:cfrng", device.HSM2_cfrng);
+    OUT("transport:cqyb0", device.HSM2_cqyb0);
+    OUT("transport:ptl0", device.HSM2_ptl0);
+    OUT("transport:pt40", device.HSM2_pt40);
+    OUT("transport:gdl0", device.HSM2_gdl0);
+    OUT("transport:sc3", device.pParam.HSM2_sc3);
+    if (argc == 8) {
+        double state[128] = {0.0};
+        circuit.CKTstate0 = state;
+        circuit.CKTgmin = strtod(argv[2], NULL);
+        circuit.CKTmode = MODEDCOP;
+        const double vds = strtod(argv[3], NULL);
+        const double vgs = strtod(argv[4], NULL);
+        const double vbs = strtod(argv[5], NULL);
+        const double vbd_jct = strtod(argv[6], NULL);
+        const double vbs_jct = strtod(argv[7], NULL);
+        device.HSM2_mode = vds >= 0.0 ? HiSIM_NORMAL_MODE : HiSIM_REVERSE_MODE;
+        if (states > 128) return 1;
+        if (HSM2evaluate(fabs(vds), vds >= 0.0 ? vgs : vgs - vds,
+                         vds >= 0.0 ? vbs : vbs - vds, vbs_jct, vbd_jct,
+                         &device, &model, &circuit) == HiSIM_ERROR) return 1;
+        OUT("ibd", device.HSM2_ibd);
+        OUT("ibs", device.HSM2_ibs);
+        OUT("gbd", device.HSM2_gbd);
+        OUT("gbs", device.HSM2_gbs);
+        OUT("qbd", state[device.HSM2qbd]);
+        OUT("qbs", state[device.HSM2qbs]);
+        OUT("capbd", device.HSM2_capbd);
+        OUT("capbs", device.HSM2_capbs);
+    }
     return 0;
 }

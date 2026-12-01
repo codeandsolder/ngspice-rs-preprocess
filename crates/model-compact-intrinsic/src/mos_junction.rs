@@ -855,7 +855,7 @@ mod taylor_tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn sample(germ: Series, time: f64) -> f64 {
+    fn sample(germ: &Series, time: f64) -> f64 {
         (0..=germ.order())
             .rev()
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
@@ -863,16 +863,17 @@ mod taylor_tests {
 
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, context: &str) {
-        let tolerance = 2e-11 * actual.abs().max(expected.abs())
-            + 64. * f64::EPSILON * scale
-            + f64::MIN_POSITIVE;
+        let tolerance = 2e-11_f64.mul_add(
+            actual.abs().max(expected.abs()),
+            (64. * f64::EPSILON) * scale,
+        ) + f64::MIN_POSITIVE;
         assert!(
             actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= tolerance,
             "{context}: {actual:.17e} != {expected:.17e}, tolerance {tolerance:.3e}"
         );
     }
 
-    fn chain(value: Series, slope: Series, voltage: Series, context: &str) {
+    fn chain(value: &Series, slope: &Series, voltage: &Series, context: &str) {
         for (n, degree) in (1_u32..).take(MAX_ORDER).enumerate() {
             let mut sum = 0.;
             let mut scale = 0.;
@@ -905,21 +906,21 @@ mod taylor_tests {
         let point = series(voltage, &mut GuardRecorder::new(&mut trace))?;
         let context = format!("bias={bias:.17e} rate={rate:.17e}");
         chain(
-            point.current_a,
-            point.conductance_s,
-            voltage,
+            &point.current_a,
+            &point.conductance_s,
+            &voltage,
             &format!("current {context}"),
         );
         chain(
-            point.charge_c,
-            point.capacitance_f,
-            voltage,
+            &point.charge_c,
+            &point.capacitance_f,
+            &voltage,
             &format!("charge {context}"),
         );
         // Sample strictly inside the right-hand branch, including knees where
         // the scalar equality convention need not be the same as the germ.
         for time in [1e-4, 1e-3] {
-            let v = sample(voltage, time);
+            let v = sample(&voltage, time);
             let actual = scalar(v)?;
             let scale = bias.abs().max((v - bias).abs()).max(1e-3);
             for (germ, expected, local_scale) in [
@@ -944,7 +945,7 @@ mod taylor_tests {
                     actual.capacitance_f,
                 ),
             ] {
-                close(sample(germ, time), expected, local_scale.abs(), &context);
+                close(sample(&germ, time), expected, local_scale.abs(), &context);
             }
         }
         Ok(trace)
@@ -1063,7 +1064,7 @@ mod taylor_tests {
                         assert_eq!(
                             guard.selected,
                             if guard.site == 165 {
-                                bias < -1. || (bias == -1. && rate < 0.)
+                                bias < -1. || ([-1.].contains(&bias) && rate < 0.)
                             } else {
                                 reverse
                             }
