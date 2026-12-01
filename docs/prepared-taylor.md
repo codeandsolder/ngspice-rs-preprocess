@@ -1,4 +1,4 @@
-# Prepared physical Taylor evaluation (ABI 6)
+# Prepared physical Taylor evaluation (ABI 9)
 
 The immutable descriptor declares `TaylorCapability::Computed { max_order }`
 or `Unavailable`. There is no ordinary-point compatibility fallback. The

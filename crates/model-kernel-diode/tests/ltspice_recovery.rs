@@ -592,12 +592,12 @@ impl Circuit {
                 )
             });
             let layout = &self.artifact.descriptor().residual;
-            let g = sparse::dense(layout.conductance(), point.conductance);
-            let q = sparse::dense(layout.capacitance(), point.capacitance);
-            let a = alpha.mul_add(q[10], g[10]);
-            let b = alpha.mul_add(q[11], g[11]);
-            let c = alpha.mul_add(q[14], g[14]);
-            let d = alpha.mul_add(q[15], g[15]);
+            let conductance = sparse::dense(layout.conductance(), point.conductance);
+            let capacitance = sparse::dense(layout.capacitance(), point.capacitance);
+            let a = alpha.mul_add(capacitance[10], conductance[10]);
+            let b = alpha.mul_add(capacitance[11], conductance[11]);
+            let c = alpha.mul_add(capacitance[14], conductance[14]);
+            let d = alpha.mul_add(capacitance[15], conductance[15]);
             let det = a.mul_add(d, -b * c);
             let dr = (-residual[0]).mul_add(d, b * residual[1]) / det;
             let dz = c.mul_add(residual[0], -a * residual[1]) / det;

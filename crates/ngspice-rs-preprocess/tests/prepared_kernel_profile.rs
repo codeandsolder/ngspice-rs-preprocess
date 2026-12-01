@@ -37,6 +37,74 @@ fn measure(
     Ok(cpu.unwrap_or(elapsed) / f64::from(count))
 }
 
+// A paired test-only dense baseline uses exactly the same physical point
+// and incidence metadata, with absent entries expanded to structural zero.
+fn paired_storage_profile(
+    descriptor: &model_kernel_api::Descriptor,
+    buffer: &mut PointBuffer,
+) -> TestResult {
+    const COUNT: u32 = 200_000;
+    let mut dense_descriptor = descriptor.clone();
+    dense_descriptor.residual = model_kernel_api::residual::Layout::dense(
+        &descriptor.equations,
+        descriptor.residual.terms().to_vec(),
+        descriptor.residual.admittance().is_some(),
+    )?;
+    let mut dense = PointBuffer::new(&dense_descriptor)?;
+    let sparse = buffer.point();
+    let expanded = dense.point();
+    expanded.current.copy_from_slice(sparse.current);
+    expanded.charge.copy_from_slice(sparse.charge);
+    expanded
+        .residual
+        .values
+        .copy_from_slice(sparse.residual.values);
+    expanded
+        .residual
+        .tolerances
+        .copy_from_slice(sparse.residual.tolerances);
+    let width = descriptor.equations.len();
+    for (pattern, values, destination) in [
+        (
+            descriptor.residual.conductance(),
+            &*sparse.conductance,
+            expanded.conductance,
+        ),
+        (
+            descriptor.residual.capacitance(),
+            &*sparse.capacitance,
+            expanded.capacitance,
+        ),
+    ] {
+        destination.fill(0.);
+        for ((row, column), &value) in pattern.coordinates().zip(values) {
+            destination[row * width + column] = value;
+        }
+    }
+    let dense_validate = measure(COUNT, || {
+        black_box(dense.point()).validate(black_box(&dense_descriptor))
+    })?;
+    let sparse_validate = measure(COUNT, || {
+        black_box(buffer.point()).validate(black_box(descriptor))
+    })?;
+    let dense_reset = measure(COUNT, || {
+        black_box(dense.point()).reset(dense_descriptor.charge);
+        Ok(())
+    })?;
+    let sparse_reset = measure(COUNT, || {
+        black_box(buffer.point()).reset(descriptor.charge);
+        Ok(())
+    })?;
+    let dense_bytes = 2 * width * width * size_of::<f64>();
+    let sparse_bytes = (descriptor.residual.conductance().slots()
+        + descriptor.residual.capacitance().slots())
+        * size_of::<f64>();
+    eprintln!(
+        "  paired G+C bytes={dense_bytes}->{sparse_bytes}; reset={dense_reset:.1}->{sparse_reset:.1} ns; validate={dense_validate:.1}->{sparse_validate:.1} ns"
+    );
+    Ok(())
+}
+
 fn profile<K: Kernel>(
     label: &str,
     artifact: &Arc<Artifact<K>>,
@@ -104,7 +172,7 @@ fn profile<K: Kernel>(
         width * width,
         descriptor.residual.conductance().slots() + descriptor.residual.capacitance().slots()
     );
-    Ok(())
+    paired_storage_profile(descriptor, &mut buffer)
 }
 
 #[test]

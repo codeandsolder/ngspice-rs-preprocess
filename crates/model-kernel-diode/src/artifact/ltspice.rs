@@ -77,6 +77,44 @@ impl Topology {
             + self.sidewall.has_series() as usize
             + self.recovery as usize
     }
+    fn terms(self) -> Vec<Incidence> {
+        let mut terms = Vec::new();
+        if self.recovery {
+            let core = self.bulk_node();
+            let state = self.state_node();
+            terms.push(Incidence::Owned { row: core });
+            terms.push(Incidence::Owned { row: core });
+            if self.sidewall == BranchTopology::Shared {
+                terms.push(Incidence::Owned { row: core });
+            }
+            terms.extend([
+                Incidence::Owned { row: state },
+                Incidence::Owned { row: state },
+                Incidence::branch(0, 1),
+                Incidence::branch(0, 1),
+            ]);
+            if self.sidewall.has_series() {
+                terms.extend([
+                    Incidence::branch(self.side_node(), 1),
+                    Incidence::branch(0, self.side_node()),
+                ]);
+            }
+        } else {
+            for (branch, node) in [
+                (self.bulk, self.bulk_node()),
+                (self.sidewall, self.side_node()),
+            ] {
+                if branch != BranchTopology::Absent {
+                    terms.push(Incidence::branch(node, 1));
+                    if branch.has_series() {
+                        terms.push(Incidence::branch(0, node));
+                    }
+                }
+            }
+        }
+        terms
+    }
+
     fn patterns(self) -> Result<Patterns> {
         let mut g = Builder::new(self.width())?;
         let mut c = Builder::new(self.width())?;
@@ -230,40 +268,7 @@ pub fn artifact(
     if absolute_temperature {
         parameters.push(parameter("absolute_temperature", reference.temperature));
     }
-    let mut terms = Vec::new();
-    if topology.recovery {
-        let core = topology.bulk_node();
-        let state = topology.state_node();
-        terms.push(Incidence::Owned { row: core });
-        terms.push(Incidence::Owned { row: core });
-        if topology.sidewall == BranchTopology::Shared {
-            terms.push(Incidence::Owned { row: core });
-        }
-        terms.extend([
-            Incidence::Owned { row: state },
-            Incidence::Owned { row: state },
-            Incidence::branch(0, 1),
-            Incidence::branch(0, 1),
-        ]);
-        if topology.sidewall.has_series() {
-            terms.extend([
-                Incidence::branch(topology.side_node(), 1),
-                Incidence::branch(0, topology.side_node()),
-            ]);
-        }
-    } else {
-        for (branch, node) in [
-            (topology.bulk, topology.bulk_node()),
-            (topology.sidewall, topology.side_node()),
-        ] {
-            if branch != BranchTopology::Absent {
-                terms.push(Incidence::branch(node, 1));
-                if branch.has_series() {
-                    terms.push(Incidence::branch(0, node));
-                }
-            }
-        }
-    }
+    let terms = topology.terms();
     let residual = Layout::new(&equations, terms, topology.patterns()?)?;
     let slots = Slots::bind(topology, &residual)?;
     Artifact::new(
