@@ -1225,9 +1225,30 @@ balance. All 928 native DC operating points and 11,872 independent
 full-coordinate finite differences pass, including reversed PMOS, drift,
 ground-referenced thermal and NQS charge states, and CORDRIFT disabled
 after NOVER binning. The largest equilibrium state-charge discrepancy is
-3.36e-26 C (within the existing channel-charge tolerance). Full multiport AC
-qualification, source-referred noise assembly and the artifact boundary
-remain work.
+3.36e-26 C (within the existing channel-charge tolerance). All 5,760
+multiport AC excitations (1 MHz, 1 GHz, 10 GHz) pass. Native ngspice 47
+omits the physical reverse-drain chain rule in the substrate-dependent
+drift-resistance derivative: the transformed substrate bias depends on
+physical Vdse. The original fixture remains intact; only the 432 reverse
+substrate-drift excitations use the independently corrected fixture. The
+correction changes the native derivative, not the physical residual.
+
+The 2,304 depletion-channel circuit points also pass the original current
+and charge tolerances with a precision-stabilized native reference. The raw
+native fixture is retained: all charge checks still pass and all 210 current
+discrepancies (maximum 3.115 fA) are explained by cancellation in the native
+transport-density subtraction, as witnessed by the paired MPFR reference.
+No Rust tolerance is relaxed.
+
+The diagnostic reference scripts in `tools/` apply to ngspice revision
+`972dbf45db1e47d18bc4fda5d8bb829aff2d0e05`. Use a separate source tree;
+`hisim_hv_depletion_stabilize_reference.py` takes the source root and
+requires MPFR/GMP linkage (256-bit intermediate arithmetic).
+`hisim_hv_reverse_derivative_reference.py` takes the source root and
+corrects the derivative only. Generate native AC data using
+`hisim_hv_device_ac_reference.py --ngspice <binary>`; the unmodified
+and corrected fixtures are separately checked. Source-referred noise
+assembly and the artifact boundary remain work.
 
 ## Reference test coverage
 

@@ -187,7 +187,7 @@ fn native_dc_equations() -> TestResult {
             let actual = row.residual.value;
             let hidden = index >= sample.expected.len();
             let abs = if hidden {
-                2e-15 + 2e-6 * scale
+                2e-6f64.mul_add(scale, 2e-15)
             } else if device.topology().temperature == Some(node) {
                 1e-12
             } else {
@@ -219,7 +219,7 @@ fn native_dc_equations() -> TestResult {
         };
         let current = electrical().map(|(_, r)| r.residual.value).sum::<f64>();
         let charge = electrical().map(|(_, r)| r.storage.value).sum::<f64>();
-        assert!(current.abs() <= 1e-12 * scale.max(1e-20) + 1e-16);
+        assert!(current.abs() <= 1e-12f64.mul_add(scale.max(1e-20), 1e-16));
         assert!(charge.abs() <= 1e-26);
         count += 1;
     }
@@ -239,7 +239,10 @@ fn independent_full_coordinate_derivatives() -> TestResult {
     let mut count = 0;
     let mut failures = [0; 6];
     let mut examples = [0; 6];
-    for sample in samples()?.iter().filter(|s| s.bias == [5., 2., -0.5]) {
+    for sample in samples()?
+        .iter()
+        .filter(|s| s.bias.map(f64::to_bits) == [5_f64, 2., -0.5].map(f64::to_bits))
+    {
         let device = prepare(sample.family, sample.polarity, sample.card)?;
         let point = device.evaluate(&sample.values, sample.temperature)?;
         for (column, &node) in device.nodes().iter().enumerate() {
@@ -310,3 +313,6 @@ fn independent_full_coordinate_derivatives() -> TestResult {
     assert!(count > 1000);
     Ok(())
 }
+
+#[path = "hisim_hv_device/ac.rs"]
+mod ac;
