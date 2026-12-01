@@ -1,4 +1,4 @@
-//! Independent integrated-charge witness, not a PSpice dialect oracle.
+//! Independent integrated-charge witness, not a `PSpice` dialect oracle.
 use anyhow::{Context, Result, ensure};
 use ngspice_rs_preprocess::passive_storage::PolynomialStorage;
 use std::{fs, path::Path, process::Command};

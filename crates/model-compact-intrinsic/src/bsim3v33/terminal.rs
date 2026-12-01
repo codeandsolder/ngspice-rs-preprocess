@@ -296,7 +296,7 @@ mod tests {
     const GMIN: f64 = 1e-12;
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
-    fn sample(germ: Series, time: f64) -> f64 {
+    fn sample(germ: &Series, time: f64) -> f64 {
         (0..=germ.order())
             .rev()
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
@@ -311,7 +311,7 @@ mod tests {
     #[track_caller]
     fn close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance = f64::mul_add(
-            (128. * f64::EPSILON),
+            128. * f64::EPSILON,
             scale,
             relative * actual.abs().max(expected.abs()),
         ) + 1e-21;
@@ -358,7 +358,7 @@ mod tests {
     #[track_caller]
     fn charge_close(actual: f64, expected: f64, scale: f64, relative: f64, context: &str) {
         let tolerance = f64::mul_add(
-            (256. * f64::EPSILON),
+            256. * f64::EPSILON,
             scale,
             relative * actual.abs().max(expected.abs()),
         ) + 1e-31;
@@ -573,14 +573,14 @@ mod tests {
                                 shortened_samples += usize::from(time < 0.001);
                                 minimum_sample = minimum_sample.min(time);
                                 assert!(time > 0. && time.is_finite(), "{context}");
-                                let volt = v.map(|x| sample(x, time));
+                                let volt = v.map(|x| sample(&x, time));
                                 let scalar = instance
                                     .terminal_point(volt, GMIN)?
                                     .storage
                                     .ok_or("missing scalar charge")?;
                                 for row in 0..4 {
                                     charge_close(
-                                        sample(p.charge[row], time),
+                                        sample(&p.charge[row], time),
                                         scalar.charge[row],
                                         scalar.charge[row].abs(),
                                         2e-10,
@@ -631,7 +631,7 @@ mod tests {
                                             .sum::<f64>()
                                             / (2. * h);
                                         charge_close(
-                                            sample(p.capacitance[row][column], time),
+                                            sample(&p.capacitance[row][column], time),
                                             expected,
                                             scale,
                                             3e-5,
@@ -837,11 +837,11 @@ mod tests {
                                 }
                             }
                             let time = 0.001;
-                            let volt = v.map(|x| sample(x, time));
+                            let volt = v.map(|x| sample(&x, time));
                             let scalar = scalar_current(&instance, volt)?;
                             for row in 0..4 {
                                 close(
-                                    sample(p.current[row], time),
+                                    sample(&p.current[row], time),
                                     scalar.current[row],
                                     scalar.current[row].abs(),
                                     2e-10,
@@ -890,7 +890,7 @@ mod tests {
                                         + minus.current[row].abs())
                                         / (2. * h);
                                     close(
-                                        sample(p.conductance[row][column], time),
+                                        sample(&p.conductance[row][column], time),
                                         expected,
                                         scale,
                                         3e-5,

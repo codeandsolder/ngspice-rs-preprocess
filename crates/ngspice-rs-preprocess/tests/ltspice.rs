@@ -179,27 +179,41 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
         let rows = data(&dir.path().join(filename))?;
         ensure!(rows.len() >= minimum, "missing {filename} samples");
         for row in rows {
-            let [_, x, p, y, z, u, s, w, q] = row.as_slice() else {
+            let [
+                _,
+                input,
+                base,
+                conditional,
+                limited,
+                power,
+                signed_power,
+                inverse,
+                squared,
+            ] = row.as_slice()
+            else {
                 anyhow::bail!("unexpected {filename} row");
             };
-            near(*p, 27.)?;
-            // Use the actual solved x, not the nominal sweep coordinate.
-            // At the discontinuity C's Newton trial can lie one ULP on
+            near(*base, 27.)?;
+            // Use the actual solved input, not the nominal sweep coordinate.
+            // At the discontinuity C'signed_power Newton trial can lie one ULP on
             // either side of the final printed voltage. Check both output
             // states there, and exact strict threshold for the static base.
-            if (*x - 0.5).abs() > 8. * f64::EPSILON {
-                near(*y, if *x > 0.5 { 10. } else { 20. })
-                    .with_context(|| format!("{filename}: x={x:.17e}"))?;
-                near(*w, if *x > 0.5 { 0. } else { 1. })?;
+            if (*input - 0.5).abs() > 8. * f64::EPSILON {
+                near(*conditional, if *input > 0.5 { 10. } else { 20. })
+                    .with_context(|| format!("{filename}: input={input:.17e}"))?;
+                near(*inverse, if *input > 0.5 { 0. } else { 1. })?;
             } else {
-                near(*w, w.round())?;
-                ensure!((0. ..=1.).contains(w), "invalid Boolean value {w}");
-                near(*y, 10.0_f64.mul_add(*w, 10.))?;
+                near(*inverse, inverse.round())?;
+                ensure!(
+                    (0. ..=1.).contains(inverse),
+                    "invalid Boolean value {inverse}"
+                );
+                near(*conditional, 10.0_f64.mul_add(*inverse, 10.))?;
             }
-            near(*z, x.clamp(-2., 2.))?;
-            near(*u, x * x)?;
-            near(*s, x.signum() * x * x)?;
-            near(*q, x * x)?;
+            near(*limited, input.clamp(-2., 2.))?;
+            near(*power, input * input)?;
+            near(*signed_power, input.signum() * input * input)?;
+            near(*squared, input * input)?;
         }
     }
     Ok(())
@@ -296,7 +310,7 @@ fn vendor_operator_precedence_and_table_limiter_dc_sweep() -> Result<()> {
             if (x - 0.5).abs() <= 8. * f64::EPSILON && (3..8).contains(&index) {
                 assert!((0. ..=1.).contains(&actual));
             } else if x.abs() <= 8. * f64::EPSILON && index == 20 {
-                assert!(actual == 5. || actual == 8.);
+                assert!([5., 8.].contains(&actual));
             } else {
                 near(actual, expected).with_context(|| format!("x={x}, column={index}"))?;
             }
@@ -346,7 +360,7 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     let row = rows.first().context("missing AC row")?;
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
-    for (actual, expected) in row[1..].chunks_exact(2).zip([
+    for (actual, expected) in row[1..].as_chunks::<2>().0.iter().zip([
         1.,
         -2.,
         0.606_530_659_712_633_4,
@@ -1781,7 +1795,7 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
         .find(|line| line.starts_with("Iignored "))
         .context("missing current source")?;
     assert!(!line.to_ascii_lowercase().contains("ac"), "{line}");
-    assert!(!line.contains("7"), "{line}");
+    assert!(!line.contains('7'), "{line}");
     let line = native
         .lines()
         .find(|line| line.starts_with("Irepeat "))
@@ -2318,7 +2332,7 @@ fn prepared_phase_selection_respects_runtime_symbol_shadowing() -> Result<()> {
         &bundle.primary.bytes,
         RootKind::Deck,
         &dialects,
-        Default::default(),
+        ngspice_rs_preprocess::WorkBudget::default(),
     )?;
     for line in text.lines().filter(|line| line.starts_with('B')) {
         let (_, expression) = line
@@ -2381,7 +2395,6 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
                 Ok::<_, anyhow::Error>(value)
             })?;
             let ordered = match index {
-                0 => vec![0., 1.],
                 1 => vec![1., 0.],
                 2 => vec![0., gate],
                 3 => vec![1. - gate, gate],

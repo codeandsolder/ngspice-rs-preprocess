@@ -530,7 +530,10 @@ fn classic_bjt_selector_preserves_source_models_and_native_input() -> Result<()>
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert!(native.model_selections.is_empty());
+    assert_eq!(
+        native.model_selections,
+        [] as [model_preprocess_simplis::source_dialect::model_mapping::ModelSelection; 0]
+    );
     assert!(!std::str::from_utf8(&native.primary.bytes)?.contains("gummel_poon_legacy"));
     Ok(())
 }
@@ -767,7 +770,10 @@ fn classic_bjt_mapping_survives_raw_and_parsed_libraries_and_native_selection() 
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert!(bundle.model_selections.is_empty());
+    assert_eq!(
+        bundle.model_selections,
+        [] as [model_preprocess_simplis::source_dialect::model_mapping::ModelSelection; 0]
+    );
     let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
     assert_eq!(
         ClassicBjtFamily::parse(&cards[0].family),
