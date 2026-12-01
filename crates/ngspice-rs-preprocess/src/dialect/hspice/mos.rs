@@ -1049,7 +1049,7 @@ pub(super) fn finish(
                         *row = bind_instance(row, range.end, binding, &models, context)?;
                     }
                 }
-                Pending::Native(model) => native.lower_instance(row, range.clone(), model)?,
+                Pending::Native(model) => native.lower_instance(row, range, model)?,
             }
         } else if command == ".MODEL"
             && let Some(selection) = selections.get(declaration)
