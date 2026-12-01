@@ -584,7 +584,7 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("reference-{ordinal}"),
             reference.as_bytes(),
-            RcCandidate {
+            &RcCandidate {
                 resistance: r,
                 temperature: temp,
                 timing: arguments,
