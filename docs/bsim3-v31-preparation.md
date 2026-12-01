@@ -138,5 +138,29 @@ Polarity and multiplicity are applied once, series resistances remain
 separate. Physical local capacitance is obtained from the conserved
 charge law, not historical Newton approximations. The occurrence's
 typed NQSMOD setter overrides the model selector; quasi-static
-terminal evaluation rejects an active NQS coordinate until the
-corresponding driven charge-deficit law is available.
+terminal evaluation uses the active-state layout described below.
+
+
+## Non-quasi-static relaxation
+
+The early fixed-partition NQS block is shared with v3.0. In v3.1 the
+native NQS block runs only for CAPMOD 1/2 and nonnegative XPART;
+CAPMOD=0 retains its intrinsic quasi-static charge even when the
+instance requests NQS. The unused native charge node is electrically
+unobservable and is eliminated. The active state uses signed physical
+deficit z with the common 1e-9 C/unit coordinate scale and
+`Fz = rate*z`, `Qz = z - qeq`. Drift is proportional to the magnitude
+of mobile charge; the diffusion rate is 16*u0temp*Vtm/LeffCV².
+The relaxation current has a fixed drain/source 40/60 partition in
+normal orientation (60/40 reversed), independent of equilibrium XPART.
+The gate receives the opposite current. Body current is unchanged.
+The instantaneous terminal Q contains overlap and junction charge only.
+Multiplicity and polarity are applied in the shared physical assembly,
+and the exact small-signal Schur complement eliminates the deficit
+coordinate without a frequency-dependent state approximation.
+
+The native NQS fixture observes the actual C relaxation rate, equilibrium
+charge, small-signal deficit-node diagonal and D/G/S/B deficit-column
+stamps, retained terminal storage and independently perturbed rate and
+equilibrium derivatives on 576 points. All 10,656 comparisons pass
+(288 active and 288 electrically inactive points).

@@ -573,6 +573,80 @@ def native_charge(oracle: str, stable_oracle: str, directory: Path) -> None:
     (DEST / "charge.txt").write_text("".join(lines))
 
 
+def native_nqs(oracle: str, directory: Path) -> None:
+    lines: list[str] = []
+    names = [
+        "nqs_qeq",
+        "nqs_rate",
+        "nqs_qg",
+        "nqs_qd",
+        "nqs_qb",
+        "nqs_ac_rate",
+        "nqs_ac_mass",
+        "nqs_d_col",
+        "nqs_g_col",
+        "nqs_s_col",
+        "nqs_b_col",
+    ]
+
+    def observe(kelvin: float, inputs: str, bias: Sequence[float]) -> list[float]:
+        result = subprocess.run(
+            [oracle, str(kelvin), *map(str, bias)],
+            input=inputs,
+            cwd=directory,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=True,
+        )
+        found = dict(re.findall(r"^(nqs_\w+)\t(\S+)$", result.stdout, re.MULTILINE))
+        assert set(found) == set(names), (bias, result.stdout)
+        return [float(found[name]) for name in names]
+
+    for capmod in range(3):
+        for xpart in [0.0, 0.5, 1.0, -1.0]:
+            for polarity, kelvin in [("nmos", 300.15), ("pmos", 345.15)]:
+                label = f"{polarity}-cap{capmod}-x{xpart}"
+                model = (
+                    f"{polarity}=1 capmod={capmod} xpart={xpart} nqsmod=1 "
+                    "tox=8e-9 k1=.5 k2=-.02 ngate=5e19 dvt0=2 dvt1=.4 elm=4 "
+                    "cgso=1e-10 cgdo=2e-10 cgbo=1e-10 cgsl=3e-10 cgdl=4e-10 ckappa=.6"
+                )
+                instance = "l=7e-7 w=2e-6 m=3 ad=2e-12 as=3e-12 pd=5e-6 ps=6e-6"
+                inputs = "".join(
+                    f"{scope} {field.replace('=', ' ')}\n"
+                    for scope, fields in [("m", model), ("i", instance)]
+                    for field in fields.split()
+                )
+                lines.extend([f"case {label} {kelvin}\n", inputs])
+                for vg in [-1.0, 0.8, 2.5]:
+                    for vd in [-1.2, -0.04, 0.04, 1.2]:
+                        for vb in [-0.8, 0.13]:
+                            bias = (vd, vg, vb)
+                            values = observe(kelvin, inputs, bias)
+                            derivatives = []
+                            step = 1e-5
+                            for column in range(3):
+                                plus, minus = list(bias), list(bias)
+                                plus[column] += step
+                                minus[column] -= step
+                                high, low = (
+                                    observe(kelvin, inputs, plus),
+                                    observe(kelvin, inputs, minus),
+                                )
+                                derivatives.extend(
+                                    (a - b) / (2 * step)
+                                    for a, b in zip(high[:2], low[:2], strict=True)
+                                )
+                            lines.append(
+                                "sample "
+                                + " ".join(map(str, [*bias, *values, *derivatives]))
+                                + "\n"
+                            )
+                lines.append("end\n")
+    (DEST / "nqs.txt").write_text("".join(lines))
+
+
 if __name__ == "__main__":
     ngspice, oracle, stable_oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
     DEST.mkdir(parents=True, exist_ok=True)
@@ -584,3 +658,4 @@ if __name__ == "__main__":
         native_junctions(oracle, Path(directory))
         native_channel(oracle, Path(directory))
         native_charge(oracle, stable_oracle, Path(directory))
+        native_nqs(oracle, Path(directory))

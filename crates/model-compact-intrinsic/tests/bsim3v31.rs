@@ -673,3 +673,172 @@ fn native_charge_storage_and_independent_partials() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn native_nqs_charge_rate_and_fixed_partition() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::{ModelSetup, NQS_STATE_SCALE};
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for case in include_str!("fixtures/bsim3v31/nqs.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let (header, samples) = case
+            .strip_suffix("end\n")
+            .ok_or("missing NQS case end")?
+            .split_once("sample ")
+            .ok_or("missing NQS samples")?;
+        let case = SizeCase::parse(header)?;
+        let cox = case.model.oxide_capacitance;
+        let sign = if case.model.polarity == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let active = case.model.get("capmod").is_some_and(|v| v > 0.)
+            && case.model.get("xpart").is_some_and(|v| v >= 0.);
+        let mut setup = ModelSetup::new(case.model, case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        let [_, _, length, width] = prepared.size().effective_dimensions();
+        let scale = cox * length * width;
+        let m = prepared.size().instance.multiplier;
+        assert_eq!(prepared.nqs_enabled(), active);
+        for row in samples.lines() {
+            let values = row
+                .trim_start_matches("sample ")
+                .split_ascii_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [
+                vds,
+                vgs,
+                vbs,
+                qeq,
+                rate,
+                qg,
+                qd,
+                qb,
+                ac_rate,
+                ac_mass,
+                dp,
+                gp,
+                sp,
+                bp,
+                dqd,
+                drd,
+                dqg,
+                drg,
+                dqb,
+                drb,
+            ] = <[f64; 20]>::try_from(values).map_err(|_| "invalid NQS sample length")?;
+            let voltage = [vds, vgs, 0., vbs].map(|v| sign * v);
+            let mut compare = |name: &str,
+                               actual: f64,
+                               expected: f64,
+                               relative: f64,
+                               roundoff: f64| {
+                let tolerance = relative.mul_add(actual.abs().max(expected.abs()), roundoff);
+                if !actual.is_finite() || (actual - expected).abs() > tolerance {
+                    failures.push(format!("{}/{name} ({vds},{vgs},{vbs}) {actual:.17e} vs {expected:.17e}; tolerance {tolerance:.3e}",case.label));
+                }
+                count += 1;
+            };
+            let charge_roundoff =
+                128. * f64::EPSILON * scale * vgs.abs().max(vds.abs()).max(vbs.abs()).max(1.);
+            if active {
+                let point = prepared.nqs_point(voltage, 0.)?;
+                let actual_rate = point.conductance[4][4] / (m * NQS_STATE_SCALE);
+                compare("rate", actual_rate, rate, 2e-8, 0.);
+                compare(
+                    "qeq",
+                    -point.charge[4] / (m * sign),
+                    qeq,
+                    2e-8,
+                    charge_roundoff,
+                );
+                compare(
+                    "ac_rate",
+                    point.conductance[4][4] / NQS_STATE_SCALE,
+                    ac_rate,
+                    2e-8,
+                    0.,
+                );
+                compare(
+                    "ac_mass",
+                    point.capacitance[4][4] / NQS_STATE_SCALE,
+                    ac_mass,
+                    2e-14,
+                    0.,
+                );
+                for (i, expected) in [dp, gp, sp, bp].into_iter().enumerate() {
+                    compare(
+                        "ac_partition",
+                        point.conductance[i][4] / NQS_STATE_SCALE,
+                        expected,
+                        2e-8,
+                        0.,
+                    );
+                }
+                for (i, expected) in [qd, qg, -qd - qg - qb, qb].into_iter().enumerate() {
+                    compare(
+                        "instantaneous Q",
+                        point.charge[i] / (m * sign),
+                        expected,
+                        2e-8,
+                        charge_roundoff,
+                    );
+                }
+                let deficit = sign * 1e-6;
+                let loaded = prepared.nqs_point(voltage, deficit)?;
+                for (i, expected) in [dqd, dqg, -dqd - dqg - dqb, dqb].into_iter().enumerate() {
+                    compare(
+                        "dqeq",
+                        -point.capacitance[4][i] / m,
+                        expected,
+                        3e-5,
+                        charge_roundoff / 1e-5,
+                    );
+                }
+                for (i, expected) in [drd, drg, -drd - drg - drb, drb].into_iter().enumerate() {
+                    compare(
+                        "drate",
+                        loaded.conductance[4][i] / (m * deficit * NQS_STATE_SCALE),
+                        expected * sign,
+                        3e-5,
+                        128. * f64::EPSILON * rate / 1e-5,
+                    );
+                }
+            } else {
+                assert!(prepared.nqs_point(voltage, 0.).is_err());
+                for v in [
+                    qeq, rate, ac_rate, dp, gp, sp, bp, dqd, drd, dqg, drg, dqb, drb,
+                ] {
+                    compare("native inactive state", v, 0., 0., 0.);
+                }
+                let storage = prepared
+                    .terminal_point(voltage)?
+                    .storage
+                    .ok_or("missing QS storage")?;
+                for (actual, expected) in
+                    storage.charge.into_iter().zip([qd, qg, -qd - qg - qb, qb])
+                {
+                    compare(
+                        "retained quasi-static Q",
+                        actual / (m * sign),
+                        expected,
+                        2e-8,
+                        charge_roundoff,
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(count, 288 * 20 + 288 * 17);
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
+}

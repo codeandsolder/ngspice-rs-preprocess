@@ -3,11 +3,11 @@ use super::{Bsim3V0InstanceSetup, Bsim3V0TerminalSample};
 use crate::{
     ModelError,
     bsim3_common::{
-        nqs::{AcAdmittance, NqsPoint, Relaxation, ac_relaxation, augmented},
+        nqs::{AcAdmittance, FixedRelaxation, NqsPoint, Relaxation, ac_relaxation, augmented},
         terminal::oriented_gradient,
     },
 };
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
 impl Bsim3V0InstanceSetup {
     fn relaxation<S: Scalar>(
@@ -20,36 +20,17 @@ impl Bsim3V0InstanceSetup {
         let equilibrium_gradient = oriented_gradient([0, 2], drain, gate, bulk);
         let length_squared = self.geometry.leff_cv.powi(2);
         let cox_wl = self.channel_model.cox * self.geometry.weff_cv * self.geometry.leff_cv;
-        let tconst = (self.thermal.u0temp * self.binned.elm / cox_wl / length_squared).abs();
-        let diffusion = 16. * self.thermal.u0temp * self.thermal_voltage / length_squared;
-        let positive = guards.select(
-            60,
-            GuardPredicate::Greater,
-            q,
-            S::constant(0.),
-            tconst != 0.,
-        );
-        let direction = if positive { 1. } else { -1. };
-        let rate = q.scale(direction * tconst).offset(diffusion);
-        let rate_gradient = equilibrium_gradient.map(|v| v.scale(direction * self.sign() * tconst));
-        if !rate.is_finite() || rate.value() <= 0. {
-            return Err(ModelError::InvalidPhysicalParameter(
-                "BSIM3v0 relaxation rate",
-            ));
+        FixedRelaxation {
+            sign: self.sign(),
+            drift_per_charge: self.thermal.u0temp * self.binned.elm / cox_wl / length_squared,
+            diffusion: 16. * self.thermal.u0temp * self.thermal_voltage / length_squared,
+            reverse: sample.channel.reverse,
+            guard_site: 60,
         }
-        let partition = if sample.channel.reverse {
-            [0.6, -1., 0.4, 0.]
-        } else {
-            [0.4, -1., 0.6, 0.]
-        };
-        Ok(Relaxation {
-            equilibrium: q.scale(self.sign()),
-            equilibrium_gradient,
-            rate,
-            rate_gradient,
-            partition: partition.map(S::constant),
-            partition_gradient: [[S::constant(0.); 4]; 4],
-        })
+        .evaluate(q, equilibrium_gradient, guards)
+        .ok_or(ModelError::InvalidPhysicalParameter(
+            "BSIM3v0 relaxation rate",
+        ))
     }
 
     /// Evaluate the physical augmented F/Q system and original terminal sample.

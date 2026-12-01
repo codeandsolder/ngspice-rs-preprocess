@@ -100,7 +100,8 @@ pub struct ChargeEvaluation<S = f64> {
     pub(super) body_partials: [S; 3],
     /// Intrinsic mobile channel charge before folding in depletion.
     pub qinv: S,
-    pub(super) qinv_gradient: [S; 3],
+    /// Mobile-charge partials in mode-selected VGS, VDS, VBS coordinates.
+    pub qinv_gradient: [S; 3],
     pub(super) qsrc_gradient: [S; 3],
 }
 
@@ -240,7 +241,7 @@ struct OverlapModel {
 }
 
 fn assemble_charge<S: Scalar>(
-    channel: ChannelCharge<S>,
+    channel: &ChannelCharge<S>,
     bias: Bias<S>,
     [drain, source]: [crate::MosJunctionPoint<S>; 2],
     OverlapModel {
@@ -335,7 +336,7 @@ fn assemble_charge<S: Scalar>(
     Ok(result)
 }
 
-pub(crate) fn evaluate_v31<S: Scalar>(
+pub fn evaluate_v31<S: Scalar>(
     instance: &crate::bsim3v31::PreparedInstance,
     dc: &DcEvaluation<S>,
     bias: Bias<S>,
@@ -353,7 +354,7 @@ pub(crate) fn evaluate_v31<S: Scalar>(
     let [source, drain, bulk] = instance.overlaps;
     let channel = earlier::v31(instance, dc, bias, capmod, guards);
     assemble_charge(
-        channel,
+        &channel,
         bias,
         junctions,
         OverlapModel {
@@ -396,7 +397,7 @@ impl ChargeModel<'_> {
             }
         };
         assemble_charge(
-            channel,
+            &channel,
             bias,
             [drain, source],
             OverlapModel {

@@ -26,7 +26,7 @@ gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld}.c \
   /path/to/b3v1ld-observed.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
 # Separate stable cutoff diagnostic, not the native baseline.
@@ -36,7 +36,7 @@ gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld}.c \
   /path/to/b3v1ld-stable.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-stable-oracle
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
@@ -85,3 +85,15 @@ That reference changes the algebraically equivalent C-V
 `log(1+ExpVgst)` to `log1p(ExpVgst)`, preserving the nonzero
 cutoff overdrive that the original C logarithm can round to zero.
 All raw native charge and Newton matrix observations remain unmodified.
+
+
+`nqs.txt` contains 576 native points (24 cards). Columns after the
+normalized VDS/VGS/VBS are native equilibrium mobile charge, relaxation
+rate, terminal state qg/qd/qb, real and imaginary diagonal of the native
+AC deficit node at angular frequency 1, the D/G/S/B real deficit-column
+stamps, and central-difference partials of qeq and rate in VDS/VGS/VBS
+order. The harness uses the actual C small-signal matrix, with a no-op
+integrator restricted to MODEINITSMSIG (no transient history). CAPMOD=0
+and negative XPART cases have an electrically unobservable deficit
+node, and retain their native quasi-static terminal storage. The
+physical equation layout omits the unobservable node.

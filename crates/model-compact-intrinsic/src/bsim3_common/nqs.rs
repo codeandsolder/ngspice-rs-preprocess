@@ -1,6 +1,6 @@
 //! Shared conservative BSIM3 charge relaxation and exact AC elimination.
 use super::terminal::{TerminalPoint, TerminalStorage};
-use model_kernel_api::taylor::arithmetic::Scalar;
+use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 /// Charge (C) per unit of the signed internal deficit coordinate. This
 /// explicit numerical coordinate scale is not a terminal voltage or charge.
@@ -31,6 +31,56 @@ pub struct Relaxation<S = f64> {
     pub rate_gradient: [S; 4],
     pub partition: [S; 4],
     pub partition_gradient: [[S; 4]; 4],
+}
+
+/// The early Berkeley BSIM3 releases use a fixed 40/60 current
+/// partition, even when their equilibrium XPART selects another partition.
+#[derive(Clone, Copy)]
+pub struct FixedRelaxation {
+    pub sign: f64,
+    pub drift_per_charge: f64,
+    pub diffusion: f64,
+    pub reverse: bool,
+    pub guard_site: u16,
+}
+
+impl FixedRelaxation {
+    pub fn evaluate<S: Scalar>(
+        self,
+        q: S,
+        equilibrium_gradient: [S; 4],
+        guards: &mut GuardRecorder<'_>,
+    ) -> Option<Relaxation<S>> {
+        let drift = self.drift_per_charge.abs();
+        let direction = if guards.select(
+            self.guard_site,
+            GuardPredicate::Greater,
+            q,
+            S::constant(0.),
+            drift != 0.,
+        ) {
+            1.
+        } else {
+            -1.
+        };
+        let rate = q.scale(direction * drift).offset(self.diffusion);
+        if !rate.is_finite() || rate.value() <= 0. {
+            return None;
+        }
+        let partition = if self.reverse {
+            [0.6, -1., 0.4, 0.]
+        } else {
+            [0.4, -1., 0.6, 0.]
+        };
+        Some(Relaxation {
+            equilibrium: q.scale(self.sign),
+            equilibrium_gradient,
+            rate,
+            rate_gradient: equilibrium_gradient.map(|v| v.scale(direction * self.sign * drift)),
+            partition: partition.map(S::constant),
+            partition_gradient: [[S::constant(0.); 4]; 4],
+        })
+    }
 }
 
 pub fn augmented<S: Scalar>(

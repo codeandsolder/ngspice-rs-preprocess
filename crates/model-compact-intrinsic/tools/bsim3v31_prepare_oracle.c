@@ -37,11 +37,12 @@ bool cp_getvar(char *name, enum cp_types type, void *retval, size_t rsize) {
     (void)name; (void)type; (void)retval; (void)rsize;
     return false;
 }
-/* Topology is inert; the load runs only in small-signal initialization. */
+/* A single occurrence's real/imaginary small-signal matrix. */
+static double matrix_entries[16][16][2];
 double *SMPmakeElt(SMPmatrix *matrix, int row, int col) {
-    (void)matrix; (void)row; (void)col;
-    static double dummy;
-    return &dummy;
+    (void)matrix;
+    if (row < 0 || row >= 16 || col < 0 || col >= 16) abort();
+    return matrix_entries[row][col];
 }
 int CKTmkVolt(CKTcircuit *ckt, CKTnode **node, IFuid name, char *suffix) {
     (void)ckt; (void)name; (void)suffix;
@@ -88,15 +89,19 @@ static int inputs(BSIM3v1model *model, BSIM3v1instance *device) {
 #define DEVICE(name, field) OUT(name, device.BSIM3v1##field)
 #define PARAM(name, field) OUT(name, p->BSIM3v1##field)
 
-/* MODEINITSMSIG uses the supplied state without trial limiting or
- * integration. Abort if any such simulator policy is accidentally invoked. */
+/* MODEINITSMSIG uses the supplied state without trial limiting.
+ * Only NQS's small-signal preparation calls the integrator; no transient
+ * history is involved. Return zero integration coefficients in that mode. */
 double DEVfetlim(double a, double b, double c) { (void)a; (void)b; (void)c; abort(); }
 double DEVlimvds(double a, double b) { (void)a; (void)b; abort(); }
 double DEVpnjlim(double a, double b, double c, double d, int *check) {
     (void)a; (void)b; (void)c; (void)d; (void)check; abort();
 }
 int NIintegrate(CKTcircuit *ckt, double *geq, double *ceq, double cap, int state) {
-    (void)ckt; (void)geq; (void)ceq; (void)cap; (void)state; abort();
+    if (ckt->CKTmode != MODEINITSMSIG || (cap != 0. && cap != 1.) || state < 0)
+        abort();
+    *geq = *ceq = 0.;
+    return OK;
 }
 
 /* Observation-only instrumentation in a temporary copy of b3v1ld.c. */
@@ -128,7 +133,7 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
     state[device->BSIM3v1vgs] = vgs;
     state[device->BSIM3v1vbs] = vbs;
     state[device->BSIM3v1vbd] = vbs - vds;
-    if (device->BSIM3v1nqsMod != 0 || BSIM3v1load((GENmodel *)model, ckt)) return 1;
+    if (BSIM3v1load((GENmodel *)model, ckt)) return 1;
     OUT("dc_ids", captured_ids);
     OUT("dc_gm", device->BSIM3v1gm); OUT("dc_gds", device->BSIM3v1gds);
     OUT("dc_gmbs", device->BSIM3v1gmbs);
@@ -153,6 +158,23 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
     OUT("j_gbd", device->BSIM3v1gbd); OUT("j_gbs", device->BSIM3v1gbs);
     OUT("j_qbd", state[device->BSIM3v1qbd]); OUT("j_qbs", state[device->BSIM3v1qbs]);
     OUT("j_capbd", device->BSIM3v1capbd); OUT("j_capbs", device->BSIM3v1capbs);
+    if (device->BSIM3v1nqsMod) {
+        const int node = device->BSIM3v1qNode;
+        OUT("nqs_qeq", state[device->BSIM3v1qcheq]);
+        OUT("nqs_rate", device->BSIM3v1gtau);
+        OUT("nqs_qg", state[device->BSIM3v1qg]);
+        OUT("nqs_qd", state[device->BSIM3v1qd]);
+        OUT("nqs_qb", state[device->BSIM3v1qb]);
+        memset(matrix_entries, 0, sizeof matrix_entries);
+        ckt->CKTomega = 1.;
+        if (BSIM3v1acLoad((GENmodel *)model, ckt)) return 1;
+        OUT("nqs_ac_rate", matrix_entries[node][node][0]);
+        OUT("nqs_ac_mass", matrix_entries[node][node][1]);
+        OUT("nqs_d_col", matrix_entries[device->BSIM3v1dNodePrime][node][0]);
+        OUT("nqs_g_col", matrix_entries[device->BSIM3v1gNode][node][0]);
+        OUT("nqs_s_col", matrix_entries[device->BSIM3v1sNodePrime][node][0]);
+        OUT("nqs_b_col", matrix_entries[device->BSIM3v1bNode][node][0]);
+    }
     return 0;
 }
 

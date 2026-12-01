@@ -5,6 +5,8 @@
 //! Copyright 1990 Regents of the University of California. See LICENSE.
 
 mod junction;
+mod nqs;
+pub use crate::bsim3v33::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
@@ -519,26 +521,37 @@ impl PreparedInstance {
         self.terminal_law(*voltage, guards)
     }
 
+    /// Whether this occurrence has an independent channel charge-deficit state.
+    /// The v3.1 native relaxation block is reached only by CAPMOD=1/2,
+    /// with nonnegative XPART. CAPMOD=0 retains its quasi-static storage.
+    #[must_use = "state selection determines the equation layout"]
+    pub fn nqs_enabled(&self) -> bool {
+        self.size.instance.nqs_mod != 0
+            && matches!(self.model.values.integer("capmod"), Some(1 | 2))
+            && self.model.get("xpart").is_some_and(|x| x >= 0.)
+    }
+
+    fn sign(&self) -> f64 {
+        match self.model.polarity {
+            MosPolarity::Nmos => 1.,
+            MosPolarity::Pmos => -1.,
+        }
+    }
+
     fn terminal_law<S: model_kernel_api::taylor::arithmetic::Scalar>(
         &self,
         voltage: [S; 4],
         guards: &mut model_kernel_api::taylor::GuardRecorder<'_>,
     ) -> Result<crate::bsim3v33::TerminalPoint<S>> {
-        use crate::bsim3v33::terminal::{
-            assemble_current, terminal_bias, terminal_storage, validate_terminal,
-        };
-        if self.size.instance.nqs_mod != 0 {
+        use crate::bsim3v33::terminal::{assemble_current, terminal_storage, validate_terminal};
+        if self.nqs_enabled() {
             return Err(Error::Domain(
                 "BSIM3 v3.1 NQS requires a deficit coordinate".into(),
             ));
         }
-        let sign = if self.model.polarity == MosPolarity::Nmos {
-            1.
-        } else {
-            -1.
-        };
+        let sign = self.sign();
         let m = self.size.instance.multiplier;
-        let bias = terminal_bias(voltage, sign);
+        let bias = crate::bsim3v33::terminal::terminal_bias(voltage, sign);
         let (dc, points) = self.dc_and_junctions::<S, true>(bias, guards)?;
         let charge = crate::bsim3v33::charges::evaluate_v31(self, &dc, bias, points, guards)?;
         let orientation = if dc.mode >= 0 { [0, 2] } else { [2, 0] };
@@ -935,6 +948,186 @@ mod tests {
         )?)?;
         assert!(qs.terminal_point([0.1, 1., 0., 0.]).is_ok());
         assert!(nqs.terminal_point([0.1, 1., 0., 0.]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn full_order_nqs_augmented_physical_chain_and_ac()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use ParameterValue::{Integer, Real};
+        for capmod in [1, 2] {
+            for xpart in [0., 0.5, 1.] {
+                for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
+                    let source = BoundParameters::bind(
+                        ModelVariant::Bsim3V1,
+                        ParameterScope::Model,
+                        [
+                            ("capmod", Integer(capmod)),
+                            ("xpart", Real(xpart)),
+                            ("nqsmod", Integer(1)),
+                            ("k1", Real(0.5)),
+                            ("k2", Real(-0.02)),
+                            ("elm", Real(4.)),
+                            ("cgso", Real(1e-10)),
+                            ("cgdo", Real(2e-10)),
+                            ("cgsl", Real(3e-10)),
+                            ("cgdl", Real(4e-10)),
+                            ("ckappa", Real(0.6)),
+                            ("cgbo", Real(1e-10)),
+                        ],
+                    )?;
+                    let defaults = ModelDefaults::prepare(&source, polarity, 300.15, "3.1")?;
+                    let mut setup = ModelSetup::new(defaults, 345.15)?;
+                    let occurrence = BoundParameters::bind(
+                        ModelVariant::Bsim3V1,
+                        ParameterScope::Instance,
+                        [
+                            ("l", Real(0.7e-6)),
+                            ("w", Real(2e-6)),
+                            ("m", Real(3.)),
+                            ("ad", Real(2e-12)),
+                            ("as", Real(3e-12)),
+                            ("pd", Real(5e-6)),
+                            ("ps", Real(6e-6)),
+                        ],
+                    )?;
+                    let instance = setup.prepare_instance(&occurrence)?;
+                    let sign = instance.sign();
+                    for (drain, gate, body) in [
+                        (-1.2, 1.8, -0.8),
+                        (-0.04, 0.8, 0.13),
+                        (0., 1.5, -0.8),
+                        (0.04, -0.2, -0.8),
+                        (1.2, 2.5, 0.13),
+                    ] {
+                        for rate in [-0.04, 0.04] {
+                            let voltage = [
+                                germ(sign * drain + 0.2, sign * rate)?,
+                                germ(sign * gate + 0.2, sign * 0.08)?,
+                                germ(0.2, 0.)?,
+                                germ(sign * body + 0.2, -sign * 0.03)?,
+                            ];
+                            let deficit = germ(sign * 1e-6, sign * rate * 1e-6)?;
+                            let coords = [voltage[0], voltage[1], voltage[2], voltage[3], deficit];
+                            let mut trace = GuardTrace::default();
+                            let point = instance.nqs_taylor(
+                                &voltage,
+                                &deficit,
+                                &mut GuardRecorder::new(&mut trace),
+                            )?;
+                            let context = format!(
+                                "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body} rate={rate}"
+                            );
+                            for row in 0..5 {
+                                check_chain(
+                                    point.current[row],
+                                    point.conductance[row],
+                                    coords,
+                                    &format!("NQS F row={row} {context}"),
+                                );
+                                check_chain(
+                                    point.charge[row],
+                                    point.capacitance[row],
+                                    coords,
+                                    &format!("NQS Q row={row} {context}"),
+                                );
+                            }
+                            for n in 0..=12 {
+                                for values in [&point.current[..4], &point.charge[..4]] {
+                                    let sum = values.iter().map(|q| q.coefficient(n)).sum::<f64>();
+                                    let scale =
+                                        values.iter().map(|q| q.coefficient(n).abs()).sum::<f64>();
+                                    assert!(
+                                        sum.abs() <= 128. * f64::EPSILON * scale,
+                                        "{context}: NQS terminal KCL degree={n}"
+                                    );
+                                }
+                            }
+                            let mut time = 0.001;
+                            let (scalar, time) =
+                                loop {
+                                    let mut scalar_trace = GuardTrace::default();
+                                    let scalar = instance.nqs_law(
+                                        voltage.map(|v| sample(v, time)),
+                                        sample(deficit, time),
+                                        &mut GuardRecorder::new(&mut scalar_trace),
+                                    )?;
+                                    if trace.records().iter().map(|g| (g.site, g.selected)).eq(
+                                        scalar_trace.records().iter().map(|g| (g.site, g.selected)),
+                                    ) {
+                                        break (scalar, time);
+                                    }
+                                    time *= 0.5;
+                                    assert!(time > 1e-13, "{context}: no representable NQS sample");
+                                };
+                            for (series, expected) in [
+                                (&point.current, &scalar.current),
+                                (&point.charge, &scalar.charge),
+                            ] {
+                                let scale = expected.iter().map(|v| v.abs()).sum::<f64>();
+                                for (actual, expected) in series.iter().zip(expected) {
+                                    let actual = sample(*actual, time);
+                                    let tolerance = 2e-8_f64.mul_add(
+                                        actual.abs().max(expected.abs()),
+                                        128. * f64::EPSILON * scale,
+                                    );
+                                    assert!(
+                                        (actual - expected).abs() <= tolerance,
+                                        "{context}: NQS reconstruction {actual:.17e} != {expected:.17e}"
+                                    );
+                                }
+                            }
+                        }
+                        // Compare the analytical four-terminal frequency law
+                        // against the independent complex augmented Schur complement.
+                        let context = format!(
+                            "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body}"
+                        );
+                        let voltage = [sign * drain, sign * gate, 0., sign * body];
+                        let point = instance.nqs_point(voltage, 0.)?;
+                        let rr = point.conductance[4][4];
+                        let rate = rr / point.capacitance[4][4];
+                        for omega in [0., rate * 1e-3, rate, rate * 1e3] {
+                            let ac = instance.ac_admittance(voltage, omega)?;
+                            let ri = omega * point.capacitance[4][4];
+                            let norm = rr.mul_add(rr, ri * ri);
+                            for i in 0..4 {
+                                for j in 0..4 {
+                                    let product =
+                                        point.conductance[i][4] * omega * point.capacitance[4][j];
+                                    let re = point.conductance[i][j] - product * ri / norm;
+                                    let im = omega
+                                        .mul_add(point.capacitance[i][j], -product * rr / norm);
+                                    for (actual, expected, scale) in [
+                                        (
+                                            ac.real[i][j],
+                                            re,
+                                            point.conductance[i][j].abs()
+                                                + (product * ri / norm).abs(),
+                                        ),
+                                        (
+                                            ac.imaginary[i][j],
+                                            im,
+                                            (omega * point.capacitance[i][j]).abs()
+                                                + (product * rr / norm).abs(),
+                                        ),
+                                    ] {
+                                        let tolerance = 2e-13_f64.mul_add(
+                                            actual.abs().max(expected.abs()),
+                                            128. * f64::EPSILON * scale,
+                                        );
+                                        assert!(
+                                            (actual - expected).abs() <= tolerance,
+                                            "{context}: AC Schur {actual:.17e} != {expected:.17e}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
