@@ -298,7 +298,7 @@ struct TransportPoint {
 }
 
 impl MobilityLaw {
-    fn evaluate(self, e: ElectrostaticPoint, b: Bias, vt: f64) -> TransportPoint {
+    fn evaluate(self, e: &ElectrostaticPoint, b: Bias, vt: f64) -> TransportPoint {
         let thermal = (b.rise / self.ambient + 1.0).powf(-self.exponent);
         let theta2 = if self.theta2_prefactor == 0.0 {
             D::constant(0.0)
@@ -330,7 +330,7 @@ impl MobilityLaw {
 }
 
 impl ModulationLaw {
-    fn length_change(self, t: TransportPoint, e: ElectrostaticPoint, vds: D, vt: f64) -> D {
+    fn length_change(self, t: TransportPoint, e: &ElectrostaticPoint, vds: D, vt: f64) -> D {
         let vdsat = t.saturation - e.psi_st + vt;
         let excess = if self.mexp > 0.0 {
             if vdsat.value > 0.0 {
@@ -357,7 +357,7 @@ impl ModulationLaw {
 impl ImpactLaw {
     fn evaluate(
         self,
-        e: ElectrostaticPoint,
+        e: &ElectrostaticPoint,
         t: TransportPoint,
         b: Bias,
         electrostatic: ElectrostaticLaw,
@@ -391,7 +391,7 @@ impl ImpactLaw {
 impl ChargeLaw {
     fn evaluate(
         self,
-        e: ElectrostaticPoint,
+        e: &ElectrostaticPoint,
         t: TransportPoint,
         length_change: D,
         reversed: bool,
@@ -436,7 +436,7 @@ impl PreparedSoi3Channel {
     ///
     /// # Errors
     /// Invalid or nonfinite physical bias or constitutive evaluation.
-    pub fn evaluate(self, bias: Soi3ChannelBias) -> Result<Soi3ChannelPoint, ModelError> {
+    pub fn evaluate(&self, bias: Soi3ChannelBias) -> Result<Soi3ChannelPoint, ModelError> {
         if ![
             bias.front_gate,
             bias.drain,
@@ -451,14 +451,14 @@ impl PreparedSoi3Channel {
         }
         let b = Bias::new(bias);
         let e = self.electrostatic.evaluate(b);
-        let t = self.mobility.evaluate(e, b, self.electrostatic.vt);
+        let t = self.mobility.evaluate(&e, b, self.electrostatic.vt);
         let length_change = self
             .modulation
-            .length_change(t, e, b.vds(), self.electrostatic.vt);
+            .length_change(t, &e, b.vds(), self.electrostatic.vt);
         let current = t.current * (length_change / self.modulation.length + 1.0);
-        let impact = self.impact.evaluate(e, t, b, self.electrostatic, current);
+        let impact = self.impact.evaluate(&e, t, b, self.electrostatic, current);
         let heat = (b.vds() + current * self.resistance) * current;
-        let charge = self.charge.evaluate(e, t, length_change, b.reversed);
+        let charge = self.charge.evaluate(&e, t, length_change, b.reversed);
         let zero = D::constant(0.0);
         let (current, drain_impact, source_impact, source, drain) = if b.reversed {
             (-current, zero, impact, t.drain, t.source)
