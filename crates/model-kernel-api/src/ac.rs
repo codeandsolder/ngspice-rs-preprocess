@@ -5,7 +5,7 @@
 
 use super::{Artifact, Capability, Error, Kernel, Prepared, Result, residual::Layout};
 
-/// Borrowed complex row-major admittance matrices in descriptor order.
+/// Borrowed complex admittance matrices in the declared AC slot order.
 pub struct AcPoint<'a> {
     pub real: &'a mut [f64],
     pub imaginary: &'a mut [f64],
@@ -24,7 +24,7 @@ impl AcPoint<'_> {
             if !matrix.iter().all(|v| v.is_finite()) {
                 return Err(Error::Domain("incomplete AC admittance".into()));
             }
-            if !layout.balanced_matrix(matrix) {
+            if !layout.balanced_admittance(matrix) {
                 return Err(Error::Conservation);
             }
         }
@@ -93,10 +93,12 @@ impl<K: AcKernel> Artifact<K> {
         if !omega.is_finite() || omega < 0. {
             return Err(Error::Domain("invalid angular frequency".into()));
         }
-        let n = coordinates.len();
-        let entries = n
-            .checked_mul(n)
-            .ok_or(Error::Shape("AC point dimensions"))?;
+        let entries = self
+            .descriptor
+            .residual
+            .admittance()
+            .ok_or(Error::Schema("missing explicit AC pattern"))?
+            .slots();
         out.check_shape(entries)?;
         if capability == Capability::Zero {
             out.real.fill(0.);

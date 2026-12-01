@@ -208,7 +208,7 @@ impl Device {
             }
         }
         terms.push(Incidence::branch(drain, source));
-        let residual = ResidualLayout::new(&equations, terms)?;
+        let residual = ResidualLayout::dense(&equations, terms, false)?;
         Artifact::new(
             Descriptor {
                 abi: ABI_VERSION,

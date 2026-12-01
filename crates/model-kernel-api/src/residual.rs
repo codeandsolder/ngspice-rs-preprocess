@@ -5,7 +5,10 @@
 //! immutable layout identifies each term independently of circuit bindings;
 //! its values are evaluated alongside the ordinary residual and Jacobian.
 
-use crate::{Equation, EquationKind, Error, Result};
+use crate::{
+    Equation, EquationKind, Error, Result,
+    derivative::{BoundPattern, Pattern, Patterns},
+};
 
 /// One oriented contribution in descriptor-coordinate order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +154,9 @@ pub struct Layout {
     electrical: ElectricalRows,
     thermal: Vec<usize>,
     rows: Vec<Vec<(usize, bool)>>,
+    conductance: BoundPattern,
+    capacitance: BoundPattern,
+    admittance: Option<BoundPattern>,
 }
 
 impl Layout {
@@ -160,7 +166,7 @@ impl Layout {
     /// # Errors
     /// Out-of-range rows, mixed domains, nonconserving electrical incidence
     /// or allocation failure.
-    pub fn new(equations: &[Equation], terms: Vec<Incidence>) -> Result<Self> {
+    pub fn new(equations: &[Equation], terms: Vec<Incidence>, patterns: Patterns) -> Result<Self> {
         let mut rows = Vec::new();
         rows.try_reserve_exact(equations.len())
             .map_err(|_| Error::Allocation)?;
@@ -209,13 +215,69 @@ impl Layout {
         }
         let electrical = ElectricalRows::new(&kinds)?;
         let thermal = indices(&kinds, EquationKind::Thermal)?;
+        let conductance = BoundPattern::new(patterns.conductance, &kinds)?;
+        let capacitance = BoundPattern::new(patterns.capacitance, &kinds)?;
+        let admittance = patterns
+            .admittance
+            .map(|pattern| BoundPattern::new(pattern, &kinds))
+            .transpose()?;
         Ok(Self {
             terms,
             kinds,
             electrical,
             thermal,
             rows,
+            conductance,
+            capacitance,
+            admittance,
         })
+    }
+
+    /// Declare complete dense F/Q matrices explicitly, with an optional
+    /// separate dense AC law. No structural inference from numerical values.
+    ///
+    /// # Errors
+    /// Invalid contribution incidence, derivative dimensions or allocation.
+    pub fn dense(equations: &[Equation], terms: Vec<Incidence>, explicit_ac: bool) -> Result<Self> {
+        Self::new(
+            equations,
+            terms,
+            Patterns::dense(equations.len(), explicit_ac)?,
+        )
+    }
+
+    /// The immutable static Jacobian slot order.
+    #[must_use = "the derivative pattern defines output slot order"]
+    pub const fn conductance(&self) -> &Pattern {
+        self.conductance.pattern()
+    }
+
+    /// The immutable storage Jacobian slot order.
+    #[must_use = "the derivative pattern defines output slot order"]
+    pub const fn capacitance(&self) -> &Pattern {
+        self.capacitance.pattern()
+    }
+
+    /// The optional explicit complex admittance slot order.
+    #[must_use = "the derivative pattern defines output slot order"]
+    pub fn admittance(&self) -> Option<&Pattern> {
+        self.admittance.as_ref().map(BoundPattern::pattern)
+    }
+
+    pub(crate) fn balanced_conductance(&self, values: &[f64]) -> bool {
+        self.conductance
+            .balanced(values, |matrix| self.balanced_matrix(matrix))
+    }
+
+    pub(crate) fn balanced_capacitance(&self, values: &[f64]) -> bool {
+        self.capacitance
+            .balanced(values, |matrix| self.balanced_matrix(matrix))
+    }
+
+    pub(crate) fn balanced_admittance(&self, values: &[f64]) -> bool {
+        self.admittance
+            .as_ref()
+            .is_some_and(|pattern| pattern.balanced(values, |matrix| self.balanced_matrix(matrix)))
     }
 
     pub(crate) fn matches(&self, equations: &[Equation]) -> bool {
@@ -387,7 +449,7 @@ mod tests {
             equation("prime", EquationKind::Electrical),
             equation("source", EquationKind::Electrical),
         ];
-        let layout = Layout::new(
+        let layout = Layout::dense(
             &equations,
             vec![
                 Incidence::Branch {
@@ -399,6 +461,7 @@ mod tests {
                     negative: 2,
                 },
             ],
+            false,
         )?;
         let values = [1., 1.];
         layout.validate_point(&[1., 0., -1.], &values, &[AbsoluteTolerance::KCL; 3])?;
@@ -438,7 +501,7 @@ mod tests {
             equation("case", EquationKind::Thermal),
             equation("recovery", EquationKind::Internal),
         ];
-        let layout = Layout::new(
+        let layout = Layout::dense(
             &equations,
             vec![
                 Incidence::Branch {
@@ -450,6 +513,7 @@ mod tests {
                 Incidence::Owned { row: 2 },
                 Incidence::Owned { row: 2 },
             ],
+            false,
         )?;
         let tolerance = [
             AbsoluteTolerance::Physical { floor: 0. },
@@ -468,12 +532,13 @@ mod tests {
                 .is_err()
         );
         assert!(
-            Layout::new(
+            Layout::dense(
                 &equations,
                 vec![Incidence::Branch {
                     positive: 0,
                     negative: 2
-                }]
+                }],
+                false
             )
             .is_err()
         );
@@ -498,7 +563,7 @@ mod tests {
                         equation(&format!("x{row}"), kind)
                     })
                     .collect();
-                let layout = Layout::new(&equations, Vec::new())?;
+                let layout = Layout::dense(&equations, Vec::new(), false)?;
                 let electrical = || {
                     equations
                         .iter()

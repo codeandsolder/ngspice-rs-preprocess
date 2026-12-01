@@ -134,7 +134,7 @@ fn residual_layout(layout: Layout, equations: &[Equation]) -> Result<ResidualLay
     if let Some(row) = layout.thermal_slot() {
         terms.extend([Incidence::Owned { row }; 13]);
     }
-    ResidualLayout::new(equations, terms)
+    ResidualLayout::dense(equations, terms, false)
 }
 
 fn residual_components(layout: Layout, frame: &Frame, out: &mut Point<'_>) -> Result<()> {

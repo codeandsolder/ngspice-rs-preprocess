@@ -222,7 +222,7 @@ impl Layout {
         if let Some(row) = thermal {
             terms.extend([Incidence::Owned { row }; 2]);
         }
-        ResidualLayout::new(equations, terms)
+        ResidualLayout::dense(equations, terms, false)
     }
 }
 

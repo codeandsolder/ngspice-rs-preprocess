@@ -305,7 +305,7 @@ pub fn legacy_bsim_artifact(
         Incidence::branch(3, layout.source),
     ];
     layout.append_series(&mut terms);
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual = ResidualLayout::dense(&equations, terms, false)?;
     Artifact::new(
         Descriptor {
             family: match model.variant() {

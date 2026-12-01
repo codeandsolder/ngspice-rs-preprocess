@@ -261,7 +261,7 @@ fn residual_layout(layout: Layout, equations: &[Equation], nqs: bool) -> Result<
         ]);
     }
     layout.append_series(&mut terms);
-    ResidualLayout::new(equations, terms)
+    ResidualLayout::dense(equations, terms, true)
 }
 
 fn compile(

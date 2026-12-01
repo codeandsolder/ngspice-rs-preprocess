@@ -126,7 +126,7 @@ impl Layout {
                 row: thermal[self.stages - 1],
             });
         }
-        ResidualLayout::new(equations, terms)
+        ResidualLayout::dense(equations, terms, false)
     }
 }
 

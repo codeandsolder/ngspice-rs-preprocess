@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 pub mod ac;
 pub mod batch;
+pub mod derivative;
 pub mod noise;
 pub mod residual;
 pub mod taylor;
 pub mod trial;
 
 /// Interface revision, independent of any model-family revision.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// A missing contribution is not a known physical zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,7 +189,7 @@ impl Descriptor {
         if !self.residual.matches(&self.equations) {
             return Err(Error::Schema("physical residual layout domain"));
         }
-        self.taylor.validate(n, self.charge)?;
+        self.taylor.validate(self, self.charge)?;
         for (i, row) in self.equations.iter().enumerate() {
             if !valid_name(&row.name)
                 || self.equations[..i]
@@ -233,7 +234,8 @@ fn allocate_tolerances(len: usize) -> Result<Vec<residual::AbsoluteTolerance>> {
     Ok(values)
 }
 
-/// A borrowed row-major output. All coordinates and equations use descriptor order.
+/// Borrowed physical output. Vectors use descriptor equation order;
+/// each Jacobian uses its own immutable derivative slot order.
 pub struct Point<'a> {
     pub current: &'a mut [f64],
     pub conductance: &'a mut [f64],
@@ -281,11 +283,10 @@ impl EquationOutput<'_> {
 
     fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
         let n = descriptor.equations.len();
-        let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
         if self.current.len() != n
             || self.charge.len() != n
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
+            || self.conductance.len() != descriptor.residual.conductance().slots()
+            || self.capacitance.len() != descriptor.residual.capacitance().slots()
         {
             return Err(Error::Shape("point dimensions"));
         }
@@ -299,15 +300,12 @@ impl EquationOutput<'_> {
     /// Shape, incomplete output, declared-zero violation or conservation.
     fn validate(&self, layout: &residual::Layout, charge: Capability) -> Result<()> {
         let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
-        let conserved = |values: &[f64], derivatives: &[f64]| {
-            layout.balanced_vector(values) && layout.balanced_matrix(derivatives)
-        };
         if !finite(self.current) || !finite(self.conductance) {
             return Err(Error::Domain(
                 "incomplete static residual or Jacobian".into(),
             ));
         }
-        if !conserved(self.current, self.conductance) {
+        if !layout.balanced_vector(self.current) || !layout.balanced_conductance(self.conductance) {
             return Err(Error::Conservation);
         }
         match charge {
@@ -332,7 +330,9 @@ impl EquationOutput<'_> {
                 if !finite(self.charge) || !finite(self.capacitance) {
                     return Err(Error::Domain("incomplete storage or Jacobian".into()));
                 }
-                if !conserved(self.charge, self.capacitance) {
+                if !layout.balanced_vector(self.charge)
+                    || !layout.balanced_capacitance(self.capacitance)
+                {
                     return Err(Error::Conservation);
                 }
             }
@@ -407,9 +407,11 @@ impl PointBuffer {
     /// # Errors
     /// Dimension overflow or allocation failure.
     pub fn new(descriptor: &Descriptor) -> Result<Self> {
-        Self::with_dimensions(
+        Self::with_slots(
             descriptor.equations.len(),
             descriptor.residual.terms().len(),
+            descriptor.residual.conductance().slots(),
+            descriptor.residual.capacitance().slots(),
         )
     }
 
@@ -417,15 +419,24 @@ impl PointBuffer {
     ///
     /// # Errors
     /// Dimension overflow or allocation failure.
-    pub fn with_dimensions(width: usize, terms: usize) -> Result<Self> {
+    pub fn dense(width: usize, terms: usize) -> Result<Self> {
         let n = width
             .checked_mul(width)
             .ok_or(Error::Shape("point dimensions"))?;
+        Self::with_slots(width, terms, n, n)
+    }
+
+    fn with_slots(
+        width: usize,
+        terms: usize,
+        conductance: usize,
+        capacitance: usize,
+    ) -> Result<Self> {
         Ok(Self {
             current: allocate(width)?,
-            conductance: allocate(n)?,
+            conductance: allocate(conductance)?,
             charge: allocate(width)?,
-            capacitance: allocate(n)?,
+            capacitance: allocate(capacitance)?,
             residual: allocate(terms)?,
             tolerances: allocate_tolerances(width)?,
         })

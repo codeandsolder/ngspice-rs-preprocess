@@ -31,3 +31,8 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 model-kernel-diode.workspace = true
+model-kernel-api.workspace = true
+model-compact-intrinsic.workspace = true
+model-kernel-bsim = { path = "../model-kernel-bsim", version = "=0.1.0" }
+model-kernel-bipolar = { path = "../model-kernel-bipolar", version = "=0.1.0" }
+model-kernel-vdmos = { path = "../model-kernel-vdmos", version = "=0.1.0" }

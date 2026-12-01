@@ -351,7 +351,7 @@ fn check_taylor_abi_case(
         coefficients[width + i] = 0.002 * f64::from(k);
         coefficients[2 * width + i] = -0.0001 * f64::from(k);
     }
-    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
     let mut out = buffer.point();
     artifact
         .evaluate_taylor(
@@ -519,7 +519,7 @@ fn check_dynamic_germ(
         coefficients[width + i] = 0.003 * f64::from(k) * scale;
         coefficients[2 * width + i] = -0.0002 * f64::from(k) * scale;
     }
-    let mut buffer = TaylorBuffer::new(width, order)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), order)?;
     let mut out = buffer.point();
     artifact
         .evaluate_taylor(
@@ -796,7 +796,7 @@ fn nqs_deficit_germ_is_affine_at_fixed_bias_to_order_64() -> TestResult {
                         coefficients[degree * width + state] =
                             sign * 1e-6 / f64::from(u32::try_from(degree)?);
                     }
-                    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+                    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
                     let mut out = buffer.point();
                     artifact.evaluate_taylor(
                         &prepared,
@@ -904,7 +904,7 @@ fn taylor_abi_selects_the_right_hand_channel_orientation_at_zero_drain_bias() ->
                 let mut coefficients = [0.; 4 * (ORDER + 1)];
                 coefficients[..4].copy_from_slice(&point);
                 coefficients[4] = sign * direction * 0.001;
-                let mut buffer = TaylorBuffer::new(4, ORDER)?;
+                let mut buffer = TaylorBuffer::new(artifact.descriptor(), ORDER)?;
                 let mut out = buffer.point();
                 artifact.evaluate_taylor(
                     &prepared,
@@ -1791,7 +1791,7 @@ fn negative_partition_disables_storage_and_noise() -> TestResult {
     assert_eq!(artifact.descriptor().noise, Capability::Unavailable);
     assert_eq!(artifact.descriptor().taylor, TaylorCapability::Unavailable);
     let prepared = artifact.prepare(&values(&artifact), Temp::uniform(300.15))?;
-    let mut buffer = TaylorBuffer::new(4, 0)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), 0)?;
     assert!(matches!(
         artifact.evaluate_taylor(
             &prepared,
