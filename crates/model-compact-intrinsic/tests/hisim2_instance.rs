@@ -689,7 +689,7 @@ fn native_channel_end_poisson_equations() -> TestResult {
             assert_eq!(values[22], 1., "native root must have converged");
             assert_eq!(zone, values[21], "native region at {line}");
             assert!(
-                (point.potential_v - values[17]).abs() <= 1e-12 + 2e-13 * values[17].abs(),
+                (point.potential_v - values[17]).abs() <= 2e-13f64.mul_add(values[17].abs(), 1e-12),
                 "potential at {line}: {:.17e} != {:.17e}",
                 point.potential_v,
                 values[17]
@@ -700,10 +700,12 @@ fn native_channel_end_poisson_equations() -> TestResult {
             // constitutive derivative includes the missing chain term and
             // is independently finite-difference tested below.
             for i in 0..3 {
-                let gradient = point.partials[0] * f64::from(u8::from(i == 0))
-                    + (1..4)
+                let gradient = point.partials[0].mul_add(
+                    f64::from(u8::from(i == 0)),
+                    (1..4)
                         .map(|k| point.partials[k] * values[5 + (k - 1) * 3 + i])
-                        .sum::<f64>();
+                        .sum::<f64>(),
+                );
                 let expected = values[18 + i];
                 assert!(
                     (gradient - expected).abs() <= 2e-11 * expected.abs().max(1.),
@@ -805,7 +807,7 @@ fn native_polysilicon_and_effective_drain() -> TestResult {
                     };
                     let roundoff = 32. * f64::EPSILON * subtraction_scale;
                     assert!(
-                        (actual - expected).abs() <= 2e-12 * scale + roundoff,
+                        (actual - expected).abs() <= 2e-12f64.mul_add(scale, roundoff),
                         "post-gate field {i}:{offset} at {line}: {actual:.17e} != {expected:.17e}"
                     );
                 }
