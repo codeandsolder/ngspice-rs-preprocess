@@ -5,7 +5,7 @@
 use crate::{
     Bsim4Bias, Bsim4ChargePoint, Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults,
     Bsim4OverlapPoint, Bsim4Revision, Bsim4TerminalCurrents, ModelError, MosJunctionPoint,
-    MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeJunctions,
+    MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeJunctions, PreparedBsim4NativeSeries,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -122,6 +122,7 @@ pub struct PreparedBsim4NativeOccurrence {
     intrinsic: PreparedBsim4Intrinsic,
     junctions: PreparedBsim4NativeJunctions,
     metadata: Bsim4NativeOccurrenceMetadata,
+    series: PreparedBsim4NativeSeries,
 }
 
 impl Bsim4ModelDefaults {
@@ -186,10 +187,13 @@ impl Bsim4ModelDefaults {
                     },
                     series,
                 };
+                let series =
+                    PreparedBsim4NativeSeries::new(native, metadata.series_law, metadata.series)?;
                 Ok(PreparedBsim4NativeOccurrence {
                     intrinsic,
                     junctions,
                     metadata,
+                    series,
                 })
             })
             .collect()
@@ -279,6 +283,12 @@ impl PreparedBsim4NativeOccurrence {
     #[must_use = "the diffusion geometry determines physical terminal assembly"]
     pub const fn junctions(&self) -> &PreparedBsim4NativeJunctions {
         &self.junctions
+    }
+
+    /// Prepared external drain/source series law.
+    #[must_use = "series currents require the actual external-to-prime voltage drops"]
+    pub const fn series(&self) -> &PreparedBsim4NativeSeries {
+        &self.series
     }
 
     /// Evaluate each physical law at its own coordinates, recording the

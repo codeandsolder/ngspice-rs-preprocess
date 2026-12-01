@@ -55,6 +55,7 @@ mod bsim4_model;
 mod bsim4_native_channel;
 mod bsim4_native_device;
 mod bsim4_native_junction;
+mod bsim4_native_series;
 mod bsim4_noise;
 mod bsim4_occurrence;
 mod bsim4_overlap;
@@ -93,6 +94,7 @@ pub use bsim4_native_device::{
     Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
 };
 pub use bsim4_native_junction::PreparedBsim4NativeJunctions;
+pub use bsim4_native_series::{Bsim4NativeSeriesPoint, PreparedBsim4NativeSeries};
 pub use bsim4_noise::{
     Bsim4NoisePartials, Bsim4NoiseSpectrum, Bsim4NoiseState, PreparedBsim4Noise,
 };

@@ -434,3 +434,19 @@ physical resistance uses the native 1000 S base-conductance reset. The
 occurrence metadata retains exact RGATEMOD/RBODYMOD and the series-law
 selector; it does not claim that the bias-dependent series or gate/body
 network constitutive laws have already been implemented.
+
+The shared older-release RDSMOD physical law evaluates the normalized original
+gate-to-edge and bulk-to-edge voltages, using binned PRWG/PRWB and
+temperature-adjusted asymmetric RD0/RS0 and minimum resistances. It retains
+VF BSD from the size electrostatics (not the gate-tunneling offset), and sums
+the additional resistance with the native base sheet resistance. The actual
+external-to-prime voltage drop drives each branch current. No mode reversal,
+parallel multiplier or physical polarity is applied at this boundary. Aliased
+connections yield no series branch. The same scalar law produces Taylor
+current and conductance germs with no separate derivative formula.
+
+Native live qualification covers 72 combinations and five independent
+operating points each (three releases, both polarities, two temperatures,
+positive or zero squares, forward/reverse/near-threshold bias), comparing
+288 current and directional derivative values. The ordinary regression
+also checks second-order germs, fixed sheet resistance and alias semantics.
