@@ -918,16 +918,47 @@ quit
     Ok(())
 }
 
+fn threshold_field<'a>(
+    card: &'a model_normalize_ngspice::model_card::ModelCard,
+    name: &str,
+) -> Result<&'a str> {
+    card.parameters
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+        .and_then(|field| field.expression.as_deref())
+        .with_context(|| format!("missing {}.{name}", card.name))
+}
+fn check_threshold_aliases(
+    prepared: &PreparedBundle,
+    child: &model_normalize_ngspice::model_card::ModelCard,
+    text: &str,
+) -> Result<()> {
+    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
+        anyhow::bail!("missing short-transition source map");
+    };
+    for (name, expression) in [("vt", "threshold"), ("td_on", "delay")] {
+        let alias = threshold_field(child, name)?
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+            .context("expected scoped inherited alias")?;
+        assert_ne!(alias, expression);
+        let expected = format!(".param {alias}={{{expression}}}");
+        let (_, origin) = text
+            .lines()
+            .zip(lines)
+            .find(|(line, _)| line.eq_ignore_ascii_case(&expected))
+            .with_context(|| format!("missing inherited setter alias {expected}: {text}"))?;
+        assert_eq!(
+            origin.line, 3,
+            "alias must be emitted at the original model declaration"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn short_transition_switches_bind_scoped_setters_and_transport_policy() -> Result<()> {
-    use model_normalize_ngspice::model_card::{ModelCard, parse_model_cards};
-    fn field<'a>(card: &'a ModelCard, name: &str) -> Result<&'a str> {
-        card.parameters
-            .iter()
-            .find(|field| field.name.eq_ignore_ascii_case(name))
-            .and_then(|field| field.expression.as_deref())
-            .with_context(|| format!("missing {}.{name}", card.name))
-    }
+    use model_normalize_ngspice::model_card::parse_model_cards;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("source.cir");
     let source = br"Lexical short-transition switches
@@ -978,48 +1009,32 @@ W1 supply 0 Vsense CURRENT
         .context("missing current-controlled short-transition model")?;
     for card in [child, base, current] {
         assert_eq!(card.family, "preprocess_timed_switch");
-        assert_eq!(field(card, "instantaneous")?, "1");
-        assert_eq!(field(card, "threshold_policy")?, "1");
-        assert_eq!(field(card, "delay_policy")?, "2");
+        assert_eq!(threshold_field(card, "instantaneous")?, "1");
+        assert_eq!(threshold_field(card, "threshold_policy")?, "1");
+        assert_eq!(threshold_field(card, "delay_policy")?, "2");
         assert!(
             card.parameters
                 .iter()
                 .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
         );
-        assert_eq!(field(card, "td_on")?, field(card, "td_off")?);
+        assert_eq!(
+            threshold_field(card, "td_on")?,
+            threshold_field(card, "td_off")?
+        );
         assert!(card.parameters.iter().all(|field| {
             !["td", "it", "ih"]
                 .iter()
                 .any(|name| field.name.eq_ignore_ascii_case(name))
         }));
     }
-    assert_eq!(field(base, "vt")?, "{threshold}");
-    assert_eq!(field(base, "td_on")?, "{delay}");
-    assert_eq!(field(child, "ron")?, "{local_r}");
-    assert_eq!(field(child, "vh")?, ".25");
-    assert_eq!(field(current, "vt")?, "-1m");
-    assert_eq!(field(current, "vh")?, ".25m");
-    assert_eq!(field(current, "td_on")?, "2n");
-    let Provenance::Native { lines, .. } = &prepared.primary.provenance else {
-        anyhow::bail!("missing short-transition source map");
-    };
-    for (name, expression) in [("vt", "threshold"), ("td_on", "delay")] {
-        let alias = field(child, name)?
-            .strip_prefix('{')
-            .and_then(|value| value.strip_suffix('}'))
-            .context("expected scoped inherited alias")?;
-        assert_ne!(alias, expression);
-        let expected = format!(".param {alias}={{{expression}}}");
-        let (_, origin) = text
-            .lines()
-            .zip(lines)
-            .find(|(line, _)| line.eq_ignore_ascii_case(&expected))
-            .with_context(|| format!("missing inherited setter alias {expected}: {text}"))?;
-        assert_eq!(
-            origin.line, 3,
-            "alias must be emitted at the original model declaration"
-        );
-    }
+    assert_eq!(threshold_field(base, "vt")?, "{threshold}");
+    assert_eq!(threshold_field(base, "td_on")?, "{delay}");
+    assert_eq!(threshold_field(child, "ron")?, "{local_r}");
+    assert_eq!(threshold_field(child, "vh")?, ".25");
+    assert_eq!(threshold_field(current, "vt")?, "-1m");
+    assert_eq!(threshold_field(current, "vh")?, ".25m");
+    assert_eq!(threshold_field(current, "td_on")?, "2n");
+    check_threshold_aliases(&prepared, child, text)?;
     for (name, ports) in [
         ("S1", "%vd(cp cn) %gd(p n) CHILD"),
         ("W1", "%vnam(Vsense) %gd(supply 0) CURRENT"),
@@ -1366,8 +1381,11 @@ R1 out 0 1k
     Ok(())
 }
 
-#[test]
-fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
+mod measured_threshold_switch {
+    use super::{
+        Cancellation, Context, InputFormat, Options, Path, Request, Result, SourceInput, fs,
+        prepare,
+    };
     use model_normalize_ngspice::{
         linked_source::{LinkLimits, RootKind, SourceDialect, SourceLinker},
         model_card::parse_spice_constant,
@@ -1396,49 +1414,11 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
         rejected: Option<String>,
     }
 
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("witness.cir");
-    let records = include_str!(
-        "../../model-normalize-ngspice/tests/fixtures/pspice-digital/threshold-switch-witness.jsonl"
-    );
-    for line in records.lines() {
-        let witness: Witness = serde_json::from_str(line)?;
-        fs::write(&path, &witness.deck)?;
-        let mut session = SourceSession::default();
-        let admitted = session.load(&path)?;
-        let linked = SourceLinker {
-            dialect: SourceDialect::Pspice,
-            ..SourceLinker::default()
-        }
-        .link_admitted(
-            &admitted,
-            RootKind::Deck,
-            LinkLimits::default(),
-            &mut session,
-        )?;
-        let budget = WorkBudget::default();
-        let captured = capture_linked(&linked, RootKind::Deck, &budget)?;
-        let [switch] = captured.threshold_switches.as_slice() else {
-            anyhow::bail!("{}: expected one threshold switch", witness.name);
-        };
-        let model = witness.model;
-        match &switch.control {
-            ControlConnection::Voltage { positive, negative } => {
-                assert_eq!(model.control, "voltage");
-                assert_eq!(positive, "3");
-                assert_eq!(negative, "0");
-            }
-            ControlConnection::Current { branch } => {
-                assert_eq!(model.control, "current");
-                assert!(branch.eq_ignore_ascii_case("vsense"));
-            }
-        }
-        assert_eq!(switch.terminals, ["1", "2"]);
-        assert_eq!(switch.has_nonzero_or_symbolic_delay(), model.delay != 0.);
+    fn check_prepared(path: &Path, model: &Model, name: &str) -> Result<()> {
         let bundle = prepare(
             &Request {
                 format: InputFormat::PspiceDeck,
-                input: SourceInput::File(path.clone()),
+                input: SourceInput::File(path.to_owned()),
                 libraries: Vec::new(),
                 search_paths: Vec::new(),
             },
@@ -1448,14 +1428,14 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
             },
             &Cancellation::default(),
         )
-        .with_context(|| witness.name.clone())?;
+        .with_context(|| name.to_owned())?;
         ngspice_rs_preprocess::bundle::validate(&bundle)?;
         let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
         let card = cards
             .iter()
             .find(|card| card.family == "preprocess_timed_switch")
-            .with_context(|| format!("{}: missing prepared threshold law", witness.name))?;
-        for (name, expected) in [
+            .with_context(|| format!("{name}: missing prepared threshold law"))?;
+        for (field_name, expected) in [
             ("vt", model.threshold),
             ("vh", model.hysteresis),
             ("td_on", model.delay),
@@ -1469,14 +1449,13 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
             let raw = card
                 .parameters
                 .iter()
-                .find(|field| field.name.eq_ignore_ascii_case(name))
+                .find(|field| field.name.eq_ignore_ascii_case(field_name))
                 .and_then(|field| field.expression.as_deref())
-                .with_context(|| format!("{}: missing prepared {name}", witness.name))?;
+                .with_context(|| format!("{name}: missing prepared {field_name}"))?;
             let actual = parse_spice_constant(raw)?;
             assert!(
                 (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
-                "{}: prepared {name}: {actual} != {expected}",
-                witness.name
+                "{name}: prepared {field_name}: {actual} != {expected}"
             );
         }
         assert!(
@@ -1484,21 +1463,13 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
                 .iter()
                 .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
         );
-        let bound = switch.bind(
-            |_, field| parse_spice_constant(field.expression.as_deref().context("missing field")?),
-            &budget,
-        );
-        if let Some(reason) = witness.rejected {
-            let expected = match reason.as_str() {
-                "negative TD" | "negative TD and IH" => "negative PSpice switch delay",
-                "negative IH" => "negative PSpice current-switch hysteresis",
-                _ => anyhow::bail!("unknown reference rejection {reason}"),
-            };
-            let error = bound.expect_err("the measured invalid model must be rejected");
-            assert!(error.to_string().contains(expected), "{error:#}");
-            continue;
-        }
-        let bound = bound.with_context(|| witness.name.clone())?;
+        Ok(())
+    }
+    fn check_law(
+        bound: model_normalize_ngspice::pspice::switch_source::BoundThreshold,
+        model: &Model,
+        name: &str,
+    ) -> Result<()> {
         let (actual_off, actual_on) = match bound.law()? {
             ResolvedThresholdLaw::Transport {
                 lower,
@@ -1526,10 +1497,76 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
         ] {
             assert!(
                 (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
-                "{}: {actual} != {expected}",
-                witness.name
+                "{name}: {actual} != {expected}"
             );
         }
+        Ok(())
     }
-    Ok(())
+
+    #[test]
+    fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("witness.cir");
+        let records = include_str!(
+            "../../model-normalize-ngspice/tests/fixtures/pspice-digital/threshold-switch-witness.jsonl"
+        );
+        for line in records.lines() {
+            let witness: Witness = serde_json::from_str(line)?;
+            fs::write(&path, &witness.deck)?;
+            let mut session = SourceSession::default();
+            let admitted = session.load(&path)?;
+            let linked = SourceLinker {
+                dialect: SourceDialect::Pspice,
+                ..SourceLinker::default()
+            }
+            .link_admitted(
+                &admitted,
+                RootKind::Deck,
+                LinkLimits::default(),
+                &mut session,
+            )?;
+            let budget = WorkBudget::default();
+            let captured = capture_linked(&linked, RootKind::Deck, &budget)?;
+            let [switch] = captured.threshold_switches.as_slice() else {
+                anyhow::bail!("{}: expected one threshold switch", witness.name);
+            };
+            let model = witness.model;
+            match &switch.control {
+                ControlConnection::Voltage { positive, negative } => {
+                    assert_eq!(model.control, "voltage");
+                    assert_eq!(positive, "3");
+                    assert_eq!(negative, "0");
+                }
+                ControlConnection::Current { branch } => {
+                    assert_eq!(model.control, "current");
+                    assert!(branch.eq_ignore_ascii_case("vsense"));
+                }
+            }
+            assert_eq!(switch.terminals, ["1", "2"]);
+            assert_eq!(switch.has_nonzero_or_symbolic_delay(), model.delay != 0.);
+            check_prepared(&path, &model, &witness.name)?;
+            let bound = switch.bind(
+                |_, field| {
+                    parse_spice_constant(field.expression.as_deref().context("missing field")?)
+                },
+                &budget,
+            );
+            if let Some(reason) = witness.rejected {
+                let expected = match reason.as_str() {
+                    "negative TD" | "negative TD and IH" => "negative PSpice switch delay",
+                    "negative IH" => "negative PSpice current-switch hysteresis",
+                    _ => anyhow::bail!("unknown reference rejection {reason}"),
+                };
+                let error = bound.expect_err("the measured invalid model must be rejected");
+                assert!(error.to_string().contains(expected), "{error:#}");
+                continue;
+            }
+            check_law(
+                bound.with_context(|| witness.name.clone())?,
+                &model,
+                &witness.name,
+            )?;
+        }
+        Ok(())
+    }
 }

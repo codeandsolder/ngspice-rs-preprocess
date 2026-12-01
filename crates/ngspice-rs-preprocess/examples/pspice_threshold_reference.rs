@@ -1,4 +1,4 @@
-//! Execute independently authored PSpice witnesses through the complete
+//! Execute independently authored `PSpice` witnesses through the complete
 //! prepared-bundle consumer, including original analysis and output intent.
 //! No reference model parameters, source directives or circuit rows are
 //! rewritten for the solver.
