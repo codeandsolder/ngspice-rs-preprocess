@@ -14,14 +14,14 @@ fn root(plan: &AnalysisPlan, entry: &PlanEntry) -> bool {
         && !matches!(&entry.origin, DirectiveOrigin::Generated { artifact, .. } if artifact != "deck.cir")
 }
 
-fn graph_dialect(entry: &PlanEntry) -> bool {
+const fn graph_dialect(entry: &PlanEntry) -> bool {
     matches!(
         entry.dialect,
         AnalysisDialect::Simetrix | AnalysisDialect::Simplis
     )
 }
 
-fn request_kind(entry: &PlanEntry) -> Option<AnalysisKind> {
+const fn request_kind(entry: &PlanEntry) -> Option<AnalysisKind> {
     match &entry.directive {
         Directive::Analysis { analysis, .. } => Some(*analysis),
         Directive::DcSweep { .. } => Some(AnalysisKind::DcSweep),
@@ -46,7 +46,7 @@ struct Link {
     ambiguous: bool,
 }
 
-fn links(plan: &AnalysisPlan) -> BTreeMap<&str, Link> {
+fn links(plan: &AnalysisPlan) -> BTreeMap<(AnalysisDialect, &str), Link> {
     let mut links = BTreeMap::<_, Link>::new();
     for entry in plan
         .entries
@@ -56,7 +56,7 @@ fn links(plan: &AnalysisPlan) -> BTreeMap<&str, Link> {
         if let Directive::Graph { intent } = &entry.directive
             && let Some(id) = intent.user_id()
         {
-            let link = links.entry(id).or_default();
+            let link = links.entry((entry.dialect, id)).or_default();
             let mask = intent.mask();
             link.ambiguous |= link.coverage & mask != 0;
             link.coverage |= mask;
@@ -86,11 +86,14 @@ fn post_disposition(
     intent: &PostProcessIntent,
     root: bool,
     requested: u8,
-    links: &BTreeMap<&str, Link>,
+    dialect: AnalysisDialect,
+    links: &BTreeMap<(AnalysisDialect, &str), Link>,
 ) -> Disposition {
     if root
         && let PostProcessIntent::ProbeMeasure { user_id, .. } = intent
-        && let Some(link) = links.get(user_id.as_str()).filter(|link| !link.ambiguous)
+        && let Some(link) = links
+            .get(&(dialect, user_id.as_str()))
+            .filter(|link| !link.ambiguous)
     {
         return if link.coverage & requested == 0 {
             Disposition::Inactive
@@ -113,9 +116,10 @@ fn dispositions(plan: &AnalysisPlan) -> impl Iterator<Item = (usize, Disposition
                 Directive::Graph { intent } => {
                     Some((index, graph_disposition(intent, root, requested)))
                 }
-                Directive::PostProcess { intent } => {
-                    Some((index, post_disposition(intent, root, requested, &links)))
-                }
+                Directive::PostProcess { intent } => Some((
+                    index,
+                    post_disposition(intent, root, requested, entry.dialect, &links),
+                )),
                 _ => None,
             }
         })
@@ -168,7 +172,7 @@ fn validate_entry(entry: &PlanEntry) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate(plan: &AnalysisPlan) -> Result<()> {
+pub fn validate(plan: &AnalysisPlan) -> Result<()> {
     for entry in &plan.entries {
         validate_entry(entry)?;
     }
@@ -193,7 +197,9 @@ pub struct BoundProbeMeasurement<'a> {
 }
 
 /// Bind all fixed-probe commands to the unique applicable curves for one actual
-/// analysis entry. Graph IDs may be reused across disjoint analysis families.
+/// analysis entry.
+///
+/// Graph IDs may be reused across disjoint analysis families.
 /// Missing, disabled or inapplicable curves do not generate measurements.
 /// Preserve post-process declaration order, not graph declaration order.
 /// # Errors
@@ -224,7 +230,7 @@ pub fn bind_probe_measurements<'a>(
             // Duplicate IDs on unreferenced UI graphs do not affect a numerical
             // plan. The plan validator rejects ambiguous referenced IDs.
             budget.charge(Resource::GeneratedNodes, 1)?;
-            graphs.insert(id, entry);
+            graphs.insert((entry.dialect, id), entry);
         }
     }
     let mut measurements = Vec::new();
@@ -232,7 +238,7 @@ pub fn bind_probe_measurements<'a>(
         if let Directive::PostProcess {
             intent: PostProcessIntent::ProbeMeasure { user_id, .. },
         } = &entry.directive
-            && let Some(graph) = graphs.get(user_id.as_str())
+            && let Some(graph) = graphs.get(&(entry.dialect, user_id.as_str()))
         {
             budget.charge(Resource::GeneratedNodes, 1)?;
             measurements.push(BoundProbeMeasurement {

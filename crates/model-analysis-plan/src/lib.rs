@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use sweep::{BoundAxis, SweepAxis, SweepExecution};
 
 /// Analysis semantics (not the syntax of individual model expressions).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisDialect {
     /// Native ngspice analysis semantics.

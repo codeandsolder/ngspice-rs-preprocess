@@ -191,3 +191,20 @@ fn malformed_graph_or_probe_command_is_not_an_inactive_operation() {
         assert!(plan(body).is_err(), "accepted malformed source: {body}");
     }
 }
+
+#[test]
+fn mixed_dialect_graph_identifiers_are_not_interchangeable() -> Result<()> {
+    use ngspice_rs_preprocess::analysis_plan::{AnalysisDialect, graph::resolve};
+    let mut plan = plan(&format!("{GRAPH}\n{POST}\n.ac lin 3 100 300"))?;
+    let mut other_graph = plan.entries[0].clone();
+    other_graph.dialect = AnalysisDialect::Simplis;
+    plan.entries.insert(1, other_graph);
+    resolve(&mut plan, &WorkBudget::default())?;
+    let bound = bind_probe_measurements(&plan, 3, &WorkBudget::default())?;
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].graph, &plan.entries[0]);
+    plan.entries.remove(0);
+    resolve(&mut plan, &WorkBudget::default())?;
+    assert!(plan.validate_supported().is_err());
+    Ok(())
+}
