@@ -1259,7 +1259,11 @@ The complete device now evaluates source-referred noise from the same
 nonlinear channel solution as F/Q. All 10,752 native channel-noise
 reference cases (6,144 enhancement and 4,608 depletion) pass through the
 assembled evaluator. A separate 928-point invariant check proves noise
-requests leave residuals, charges, and Jacobians unchanged.
+requests leave residuals, charges, and Jacobians unchanged. The complete-device
+noise-transfer oracle independently compares 864 native drain/source
+output spectral points, resolving all five resistor and channel noise
+contributions through the assembled complex small-signal equations.
+Every comparison passes, including reversed nonlinear drift.
 
 `HiSimHvGroup` binds ordered source occurrences to the generalized
 equation ABI. Candidate preparation preserves original parameter

@@ -1,6 +1,6 @@
 //! Independent native complex multiport response after elimination of hidden nodes.
 use super::{TestResult, close, prepare, samples};
-use model_compact_intrinsic::{HiSimHvNode, PreparedHiSimHvDevice};
+use model_compact_intrinsic::{HiSimHvDevicePoint, HiSimHvNode, PreparedHiSimHvDevice};
 use std::collections::BTreeMap;
 
 type Key = (i32, i32, u64, usize, bool, [u64; 3]);
@@ -49,8 +49,27 @@ fn response(
     omega: f64,
     ports: usize,
     excitation: usize,
-) -> Result<Vec<[f64; 2]>, Box<dyn std::error::Error>> {
+) -> TestResult<Vec<[f64; 2]>> {
     let point = device.evaluate(values, temperature)?;
+    let drive = |row: usize| {
+        [
+            point.rows()[row].residual.gradient[excitation],
+            omega * point.rows()[row].storage.gradient[excitation],
+        ]
+    };
+    response_to_residual(device, &point, omega, ports, drive)
+}
+
+/// Solve a complex linear perturbation with clamped external coordinates.
+/// The drive is an independent residual perturbation, either a Jacobian
+/// column from an excited terminal or a conservative current-noise pair.
+pub fn response_to_residual(
+    device: &PreparedHiSimHvDevice,
+    point: &HiSimHvDevicePoint,
+    omega: f64,
+    ports: usize,
+    drive: impl Fn(usize) -> [f64; 2],
+) -> TestResult<Vec<[f64; 2]>> {
     let rows = point.rows();
     let hidden = rows.len() - ports;
     let scales: Vec<_> = device.nodes()[ports..]
@@ -69,7 +88,7 @@ fn response(
     let mut a = vec![vec![0.; 2 * hidden]; 2 * hidden];
     let mut b = vec![0.; 2 * hidden];
     for i in 0..hidden {
-        let [re, im] = entry(i + ports, excitation);
+        let [re, im] = drive(i + ports);
         b[i] = -re;
         b[i + hidden] = -im;
         for (j, scale) in scales.iter().enumerate() {
@@ -83,7 +102,7 @@ fn response(
     let x = solve(a, b)?;
     Ok((0..ports)
         .map(|i| {
-            let [mut re, mut im] = entry(i, excitation);
+            let [mut re, mut im] = drive(i);
             for (j, scale) in scales.iter().enumerate() {
                 let [gr, gi] = entry(i, j + ports).map(|v| v * scale);
                 re += gr.mul_add(x[j], -gi * x[j + hidden]);

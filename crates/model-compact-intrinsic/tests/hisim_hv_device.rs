@@ -370,3 +370,6 @@ mod artifact;
 
 #[path = "hisim_hv_device/transient.rs"]
 mod transient;
+
+#[path = "hisim_hv_device/noise.rs"]
+mod noise;
