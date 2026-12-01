@@ -95,6 +95,12 @@ surface-roughness scattering, bulk and overlap electrostatics and additional
 depletion-mode coefficients. Four source setup fixtures cover another 176
 prepared coefficients.
 
+The remaining source transport preparation covers size-dependent channel
+modulation, narrow-width corrections, STI geometry, both CODDLT branches,
+substrate-current coefficients, fringing capacitance, lateral-field charge,
+parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
+independent setup fixtures contribute another 80 numerical comparisons.
+
 Nonlinear channel transport and complete terminal artifact assembly remain
 separate work.
 
