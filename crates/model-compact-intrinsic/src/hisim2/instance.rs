@@ -51,7 +51,7 @@ pub struct PreparedHiSim2Instance {
     resistance: HiSim2Resistance,
     binned: Box<[Option<f64>]>,
     temperature_kelvin: f64,
-    initial_conditions: [f64; 3],
+    initial_conditions: [Option<f64>; 3],
 }
 
 impl PreparedHiSim2Instance {
@@ -91,9 +91,11 @@ impl PreparedHiSim2Instance {
         self.temperature_kelvin
     }
 
-    /// Initial conditions in VDS, VGS, VBS order.
+    /// Explicit initial conditions in VDS, VGS, VBS order.
+    /// Missing components are inherited from circuit terminal voltages by
+    /// the consumer during initialization, not silently replaced by zero.
     #[must_use = "the values determine the initial device state"]
-    pub const fn initial_conditions(&self) -> [f64; 3] {
+    pub const fn initial_conditions(&self) -> [Option<f64>; 3] {
         self.initial_conditions
     }
 }
@@ -399,12 +401,14 @@ pub fn prepare_hisim2_instance(
     }
     positive(circuit_temperature_kelvin, "circuit temperature")?;
     let parameters = defaults(model.parameters(), source)?;
-    let mut initial_conditions = [0.; 3];
+    let mut initial_conditions = [None; 3];
     if let Some(ParameterValue::RealVector(values)) = source.get_slot(instance_slot("ic")?) {
         if !(1..=3).contains(&values.len()) {
             return Err(ModelError::InvalidInitialConditions(values.len()));
         }
-        initial_conditions[..values.len()].copy_from_slice(values);
+        for (target, &value) in initial_conditions.iter_mut().zip(values) {
+            *target = Some(value);
+        }
     }
     let temperature_kelvin = positive(
         if source.get_slot(instance_slot("temp")?).is_some() {

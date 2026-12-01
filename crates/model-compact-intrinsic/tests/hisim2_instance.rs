@@ -136,7 +136,7 @@ fn occurrence_given_bits_temperature_and_initial_state() -> TestResult {
     )?;
     let prepared = prepare_hisim2_instance(&model, &occurrence, 400.)?;
     compare(prepared.temperature_kelvin(), 318.15, "temperature");
-    assert_eq!(prepared.initial_conditions(), [0.4, 0.5, 0.]);
+    assert_eq!(prepared.initial_conditions(), [Some(0.4), Some(0.5), None]);
     assert!(prepared.resistance().body_conductance_s.is_none());
     let temperature_slot = ModelVariant::HiSim2
         .parameter(ParameterScope::Instance, "temp")
@@ -165,5 +165,43 @@ fn occurrence_given_bits_temperature_and_initial_state() -> TestResult {
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn explicit_initial_conditions_preserve_component_presence() -> TestResult {
+    let model = prepare_hisim2_model(&source(ParameterScope::Model, &[])?)?;
+    for (fields, expected) in [
+        (None, [None; 3]),
+        (Some(vec![0.]), [Some(0.), None, None]),
+        (Some(vec![0.1, 0.]), [Some(0.1), Some(0.), None]),
+        (
+            Some(vec![0.1, 0.2, -0.3]),
+            [Some(0.1), Some(0.2), Some(-0.3)],
+        ),
+    ] {
+        let inputs = fields
+            .map(|values| ("ic", ParameterValue::RealVector(values)))
+            .into_iter()
+            .collect::<Vec<_>>();
+        let bound = source(ParameterScope::Instance, &inputs)?;
+        let prepared = prepare_hisim2_instance(&model, &bound, 300.15)?;
+        assert_eq!(prepared.initial_conditions(), expected);
+        let slot = ModelVariant::HiSim2
+            .parameter(ParameterScope::Instance, "ic")
+            .ok_or("IC slot")?
+            .slot;
+        assert_eq!(prepared.explicitly_given(slot), !inputs.is_empty());
+    }
+    for count in [0, 4] {
+        let invalid = source(
+            ParameterScope::Instance,
+            &[("ic", ParameterValue::RealVector(vec![0.; count]))],
+        )?;
+        assert_eq!(
+            prepare_hisim2_instance(&model, &invalid, 300.15),
+            Err(ModelError::InvalidInitialConditions(count))
+        );
+    }
     Ok(())
 }
