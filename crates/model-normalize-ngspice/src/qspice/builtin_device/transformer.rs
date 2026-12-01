@@ -1,9 +1,12 @@
 //! Occurrence-bound transformer source attributes, independent of execution.
-use super::{BuiltinDeclaration, BuiltinLayout, TransformerWinding};
+use super::{
+    BuiltinDeclaration, BuiltinLayout, TransformerWinding,
+    attributes::{StaticValue, assignments, source_error},
+};
 use crate::{
     lexical::waveform_tokens,
-    param_expression::{SpiceExpression, SpiceExpressionContext},
-    qspice::{Feature, numeric, reject},
+    param_expression::SpiceExpressionContext,
+    qspice::{Feature, reject},
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
@@ -88,25 +91,6 @@ pub struct TransformerRecipe<'a> {
     windings: &'a [TransformerWinding],
     turns: Vec<StaticValue>,
     parameters: BTreeMap<TransformerParameter, StaticValue>,
-}
-
-#[derive(Clone, Debug)]
-struct StaticValue {
-    text: String,
-    expression: SpiceExpression,
-}
-
-impl StaticValue {
-    fn native(&self) -> &str {
-        let text = self.text.trim();
-        text.strip_prefix('{')
-            .and_then(|inner| inner.strip_suffix('}'))
-            .or_else(|| {
-                text.strip_prefix('\'')
-                    .and_then(|inner| inner.strip_suffix('\''))
-            })
-            .unwrap_or(text)
-    }
 }
 
 /// Ordered winding with its occurrence-resolved signed turns.
@@ -454,14 +438,6 @@ impl<'a> TransformerRecipe<'a> {
     }
 }
 
-fn source_error(declaration: &BuiltinDeclaration, error: &anyhow::Error) -> anyhow::Error {
-    reject(
-        &declaration.origin,
-        Feature::ModelLaw,
-        &format!("{}: {error:#}", declaration.instance),
-    )
-}
-
 /// Source assignment selection precedes expression compilation: omitted turns
 /// are one, extra list elements are unused, and a later assignment replaces
 /// the entire earlier list. Scalar attributes consume their first value.
@@ -472,33 +448,29 @@ struct Assignments {
 
 impl Assignments {
     fn select(text: &str, fields: &[Range<usize>], count: usize) -> Result<Self> {
-        let field = |index: usize| fields.get(index).map(|range| &text[range.clone()]);
         let mut selected = Self {
             turns: 0..0,
             parameters: BTreeMap::new(),
         };
-        let mut index = 0;
-        while let Some(name) = field(index) {
-            ensure!(
-                field(index + 1) == Some("="),
-                "expected transformer attribute assignment: {name}"
-            );
-            index += 2;
-            let start = index;
-            while field(index).is_some() && field(index + 1) != Some("=") {
-                index += 1;
-            }
-            if name.eq_ignore_ascii_case("turns") {
-                selected.turns = start..index.min(start.saturating_add(count));
+        for assignment in assignments(text, fields) {
+            let assignment = assignment?;
+            if assignment.name.eq_ignore_ascii_case("turns") {
+                selected.turns = assignment.values.start
+                    ..assignment
+                        .values
+                        .end
+                        .min(assignment.values.start.saturating_add(count));
             } else {
                 ensure!(
-                    start < index,
-                    "missing value for transformer attribute {name}"
+                    !assignment.values.is_empty(),
+                    "missing value for transformer attribute {}",
+                    assignment.name
                 );
                 selected.parameters.insert(
-                    TransformerParameter::from_name(name)
-                        .with_context(|| format!("unqualified transformer attribute {name}"))?,
-                    start,
+                    TransformerParameter::from_name(assignment.name).with_context(|| {
+                        format!("unqualified transformer attribute {}", assignment.name)
+                    })?,
+                    assignment.values.start,
                 );
             }
         }
@@ -536,15 +508,8 @@ impl BuiltinDeclaration {
         let fields = waveform_tokens(text.as_bytes())?;
         budget.charge(Resource::GeneratedNodes, fields.len())?;
         let assignments = Assignments::select(text, &fields, windings.len())?;
-        let compile = |index: usize| -> Result<StaticValue> {
-            let raw = &text[fields[index].clone()];
-            let normalized = numeric::scalar_expression(raw, &self.origin, budget)?;
-            let expression = SpiceExpression::parse_with_budget(&normalized, budget)?;
-            Ok(StaticValue {
-                text: normalized,
-                expression,
-            })
-        };
+        let compile =
+            |index: usize| StaticValue::compile(&text[fields[index].clone()], &self.origin, budget);
         let turns = assignments
             .turns
             .map(|index| {
