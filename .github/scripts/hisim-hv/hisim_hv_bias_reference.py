@@ -6,7 +6,7 @@ import tempfile
 from itertools import product
 from pathlib import Path
 
-from reference_common import differential_rows, evaluation_source, extract_macros
+from reference_common import evaluation_source, extract_macros, write_stencil_rows
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = (
@@ -75,18 +75,16 @@ def main() -> None:
             "# family Vgs Vds Vbs Pb2 Pb20 Pb2c vzadd0; seven output values followed by four derivatives each\n"
         )
         for version in (1, 2):
-            values = differential_rows(
+            write_stencil_rows(
+                f,
+                version,
                 program(root, version),
                 tmp,
                 cases,
                 GRADIENTS,
-                (1e-6,) * 4,
                 7,
-                float,
-                lambda high, low, axis: (high - low) / 2e-6,
+                decimal=False,
             )
-            for case, result in zip(cases, values, strict=True):
-                f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 
 if __name__ == "__main__":

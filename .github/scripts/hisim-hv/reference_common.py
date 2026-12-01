@@ -411,3 +411,44 @@ def write_prime_series_rows(
         + "\n"
         for (geometry, reverse, vg, vd, vb), result in zip(rows, results, strict=True)
     )
+
+
+def write_stencil_rows(
+    file: TextIO,
+    version: int,
+    source: str,
+    directory: str | Path,
+    cases: Sequence[Sequence[float]],
+    gradients: Sequence[Sequence[float]],
+    width: int,
+    *,
+    decimal: bool,
+) -> None:
+    if decimal:
+        values = differential_rows(
+            source,
+            directory,
+            cases,
+            gradients,
+            (1e-5, 1e-5, 1e-5, 1e-3),
+            width,
+            Decimal,
+            lambda high, low, axis: (
+                (high - low) / Decimal("0.002" if axis == 3 else "0.00002")
+            ),
+        )
+    else:
+        values = differential_rows(
+            source,
+            directory,
+            cases,
+            gradients,
+            (1e-6,) * 4,
+            width,
+            float,
+            lambda high, low, axis: (high - low) / 2e-6,
+        )
+    file.writelines(
+        " ".join(map(str, (version, *case, *result))) + "\n"
+        for case, result in zip(cases, values, strict=True)
+    )

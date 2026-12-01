@@ -4,11 +4,10 @@ import math
 import re
 import sys
 import tempfile
-from decimal import Decimal
 from itertools import product
 from pathlib import Path
 
-from reference_common import differential_rows, evaluation_source, extract_macros
+from reference_common import evaluation_source, extract_macros, write_stencil_rows
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = ((1, 0, 0, 0), (0, 0, 1, 0), (1, 0.2, -0.08, 0.0004), (0, 0, 0, 0.000003))
@@ -86,20 +85,16 @@ def main() -> None:
             "# family Vgs Vbs Vgsz cnst0 tox permittivity vfbc Pb20 qme1 qme2 qme3; Tox Cox Cox_inv cnstCoxi active then four gradients each\n"
         )
         for version in (1, 2):
-            values = differential_rows(
+            write_stencil_rows(
+                f,
+                version,
                 program(root, version),
                 tmp,
                 cases,
                 GRADIENTS,
-                (1e-5, 1e-5, 1e-5, 1e-3),
                 4,
-                Decimal,
-                lambda high, low, axis: (
-                    (high - low) / Decimal("0.002" if axis == 3 else "0.00002")
-                ),
+                decimal=True,
             )
-            for case, result in zip(cases, values, strict=True):
-                f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 
 if __name__ == "__main__":

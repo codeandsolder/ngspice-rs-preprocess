@@ -4,11 +4,10 @@ import re
 import subprocess
 import sys
 import tempfile
-from decimal import Decimal
 from itertools import product
 from pathlib import Path
 
-from reference_common import differential_rows
+from reference_common import write_stencil_rows
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = (
@@ -165,20 +164,16 @@ def main() -> None:
                         beta,
                     )
                 )
-            values = differential_rows(
+            write_stencil_rows(
+                f,
+                version,
                 program(root, version),
                 tmp,
                 cases,
                 GRADIENTS,
-                (1e-5, 1e-5, 1e-5, 1e-3),
                 5,
-                Decimal,
-                lambda high, low, axis: (
-                    (high - low) / Decimal("0.002" if axis == 3 else "0.00002")
-                ),
+                decimal=True,
             )
-            for case, result in zip(cases, values, strict=True):
-                f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 
 if __name__ == "__main__":
