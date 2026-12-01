@@ -1,0 +1,12 @@
+* Discrete MOSFET source terminal current oracle
+*#SIMETRIX sep=$
+Vdrive in 0 PWL(0 0 4u 4)
+M$series in in 0 0 Series
+M$bare in in 0 0 Bare
+.model Series NMOS (LEVEL=17 VTO=1 KP=0.1 RD=0.5 RG=20 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 IS=1e-30)
+.model Bare NMOS (LEVEL=17 VTO=1 KP=0.1 RD=0 RG=0 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 IS=1e-30)
+.options KeepNone RELTOL=1e-7 ABSTOL=1e-13 VNTOL=1e-9
+.keep series#D series#G series#S series#B bare#D bare#G bare#S bare#B Vdrive#P
+.tran 1u 4u 0 1n
+.print tran {series#D} {series#G} {series#S} {series#B} {bare#D} {bare#G} {bare#S} {bare#B} {Vdrive#P}
+.end

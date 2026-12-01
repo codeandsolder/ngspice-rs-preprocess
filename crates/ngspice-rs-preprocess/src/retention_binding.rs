@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 use model_normalize_ngspice::{linked_source::RootKind, source_statements};
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
-    LinkedPreprocessedNetlist, LinkedScopeBinding, source_dialect::DeviceIdentity,
+    LinkedPreprocessedNetlist, LinkedScopeBinding,
+    source_dialect::{DeviceIdentity, SubcircuitPins},
+    subcircuit_port_count,
 };
 use model_translate_simplis::{TerminalCurrents, WholeModelTranslation};
 use serde::{Deserialize, Serialize};
@@ -163,9 +165,15 @@ pub(crate) fn bind(
 }
 
 #[derive(Default)]
+struct CardExpectation {
+    seen: bool,
+    subcircuit_arity: Option<usize>,
+}
+
+#[derive(Default)]
 struct Inventory {
     definitions: BTreeMap<String, bool>,
-    cards: BTreeMap<Option<String>, BTreeMap<String, bool>>,
+    cards: BTreeMap<Option<String>, BTreeMap<String, CardExpectation>>,
 }
 
 impl Inventory {
@@ -198,10 +206,16 @@ impl Inventory {
             } else if !control
                 && scope.len() <= 1
                 && let Some(cards) = self.cards.get_mut(&scope.last().cloned())
-                && let Some(seen) = cards.get_mut(&first.to_ascii_uppercase())
+                && let Some(expected) = cards.get_mut(&first.to_ascii_uppercase())
             {
-                ensure!(!*seen, "ambiguous emitted electrical card {first}");
-                *seen = true;
+                ensure!(!expected.seen, "ambiguous emitted electrical card {first}");
+                if let Some(arity) = expected.subcircuit_arity {
+                    ensure!(
+                        subcircuit_port_count(text)? == Some(arity),
+                        "source pin count disagrees with emitted call {first}"
+                    );
+                }
+                expected.seen = true;
             }
         }
         ensure!(
@@ -210,7 +224,7 @@ impl Inventory {
                     .cards
                     .values()
                     .flat_map(BTreeMap::values)
-                    .all(|seen| *seen),
+                    .all(|expected| expected.seen),
             "missing emitted source definition or device card in {}",
             artifact.filename
         );
@@ -285,6 +299,41 @@ pub(crate) fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<(
         );
         ensure!(!binding.cards.is_empty(), "empty electrical source binding");
         binding.terminal_currents.validate(&binding.cards, budget)?;
+        let pin_count = identity
+            .simetrix
+            .as_ref()
+            .and_then(|metadata| metadata.subcircuit_pins.as_ref())
+            .map(|pins| match pins {
+                SubcircuitPins::Named { names } => names.len(),
+                SubcircuitPins::Ordinal { count } => *count,
+            });
+        let mut direct_arity = None;
+        if let Some(count) = pin_count {
+            match &binding.terminal_currents {
+                TerminalCurrents::Direct { card, first_sensor } => {
+                    ensure!(
+                        first_sensor.is_none(),
+                        "subcircuit call has an unexpected first-port sensor"
+                    );
+                    direct_arity = Some((card.as_str(), count));
+                }
+                TerminalCurrents::Explicit { ports } => ensure!(
+                    ports.len() == count,
+                    "source pin count disagrees with expanded port projection"
+                ),
+                TerminalCurrents::NoPorts => {
+                    ensure!(
+                        count == 0,
+                        "source pin count disagrees with portless projection"
+                    );
+                }
+            }
+        } else {
+            ensure!(
+                !identity.declared.starts_with(['X', 'x']),
+                "bound source subcircuit call lacks pin metadata"
+            );
+        }
         let inventory = inventories
             .entry(&binding.artifact)
             .or_default()
@@ -294,8 +343,17 @@ pub(crate) fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<(
         for card in &binding.cards {
             budget.charge(Resource::GeneratedNodes, 1)?;
             budget.charge(Resource::ScannedBytes, card.len())?;
+            let expected = CardExpectation {
+                seen: false,
+                subcircuit_arity: direct_arity
+                    .filter(|(native, _)| native.eq_ignore_ascii_case(card))
+                    .map(|(_, count)| count),
+            };
             ensure!(
-                !card.is_empty() && inventory.insert(card.to_ascii_uppercase(), false).is_none(),
+                !card.is_empty()
+                    && inventory
+                        .insert(card.to_ascii_uppercase(), expected)
+                        .is_none(),
                 "invalid or multiply owned emitted card {card}"
             );
         }
