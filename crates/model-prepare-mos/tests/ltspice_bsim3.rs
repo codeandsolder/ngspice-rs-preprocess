@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use model_compact_intrinsic::Bsim3Revision;
-use model_kernel_api::{PointBuffer, ac::AcPoint};
+use model_kernel_api::{PointBuffer, ac::AcPoint, derivative::Pattern};
 use model_normalize_ngspice::model_card::{
     instance_fields, parse_model_card, parse_spice_constant,
 };
@@ -237,18 +237,19 @@ fn close_derivative(actual: f64, expected: f64, absolute: f64, relative: f64, na
     );
 }
 
-fn compare_ac(
-    case: &Case<'_>,
+fn dense_admittance(
     artifact: &HspiceBsim3Artifact,
-    derivatives: &[DerivativeColumn; 4],
-    reference: &Witness,
     coordinates: &[f64],
-) -> Result<()> {
-    let metadata = artifact.artifact.metadata(&artifact.prepared)?;
-    let n = coordinates.len();
-    let mut real = vec![0.; n * n];
-    let mut imaginary = vec![0.; n * n];
-    let omega = std::f64::consts::TAU * reference.frequency;
+    omega: f64,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let pattern = artifact
+        .artifact
+        .descriptor()
+        .residual
+        .admittance()
+        .context("missing AC pattern")?;
+    let mut real = vec![0.; pattern.slots()];
+    let mut imaginary = vec![0.; pattern.slots()];
     artifact.artifact.evaluate_ac(
         &artifact.prepared,
         coordinates,
@@ -258,6 +259,40 @@ fn compare_ac(
             imaginary: &mut imaginary,
         },
     )?;
+    let expand = |values: &[f64]| -> Result<Vec<f64>> {
+        let n = pattern.width();
+        (0..n * n)
+            .map(|i| Ok(pattern.value(values, i / n, i % n)?))
+            .collect()
+    };
+    Ok((expand(&real)?, expand(&imaginary)?))
+}
+
+fn charge_rate(
+    pattern: &Pattern,
+    capacitance: &[f64],
+    row: usize,
+    rate: &[f64],
+    current: f64,
+) -> Result<f64> {
+    rate.iter()
+        .enumerate()
+        .try_fold(current, |sum, (column, dv)| {
+            Ok(pattern.value(capacitance, row, column)?.mul_add(*dv, sum))
+        })
+}
+
+fn compare_ac(
+    case: &Case<'_>,
+    artifact: &HspiceBsim3Artifact,
+    derivatives: &[DerivativeColumn; 4],
+    reference: &Witness,
+    coordinates: &[f64],
+) -> Result<()> {
+    let metadata = artifact.artifact.metadata(&artifact.prepared)?;
+    let n = coordinates.len();
+    let omega = std::f64::consts::TAU * reference.frequency;
+    let (real, imaginary) = dense_admittance(artifact, coordinates, omega)?;
     // The vendor's raw AC stamp is not always the derivative of its physical
     // equations. Reference the independently differentiated terminal laws,
     // with ideal external series resistors reinserted at the measured bias.
@@ -506,11 +541,9 @@ fn compare_transient(
     artifact
         .artifact
         .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+    let pattern = artifact.artifact.descriptor().residual.capacitance();
     for (row, current) in point.current.iter().copied().enumerate() {
-        let observed = point.capacitance[row * n..(row + 1) * n]
-            .iter()
-            .zip(&rate)
-            .fold(current, |sum, (c, dv)| c.mul_add(*dv, sum));
+        let observed = charge_rate(pattern, point.capacitance, row, &rate, current)?;
         let expected = reference.current.get(row).map_or(0., |value| -*value);
         let label = format!("{} t={:e} row={row}", case.name, reference.time);
         close_derivative(observed, expected, 1e-10, 1e-4, &label);
@@ -569,17 +602,7 @@ fn reduced_ac_column(
     let n = artifact.artifact.descriptor().equations.len();
     let mut coordinates = bias.to_vec();
     coordinates.resize(n, 0.);
-    let mut real = vec![0.; n * n];
-    let mut imaginary = vec![0.; n * n];
-    artifact.artifact.evaluate_ac(
-        &artifact.prepared,
-        &coordinates,
-        omega,
-        &mut AcPoint {
-            real: &mut real,
-            imaginary: &mut imaginary,
-        },
-    )?;
+    let (real, imaginary) = dense_admittance(artifact, &coordinates, omega)?;
     let metadata = artifact.artifact.metadata(&artifact.prepared)?;
     let mut result = [[0.; 2]; 4];
     for (row, value) in result.iter_mut().enumerate() {
@@ -852,16 +875,16 @@ fn vendor_nqs_ac_frequency_dependence() -> Result<()> {
             artifact
                 .artifact
                 .evaluate(&artifact.prepared, &coordinates, &mut point)?;
-            let diagonal = state * n + state;
+            let residual = &artifact.artifact.descriptor().residual;
+            let g = residual
+                .conductance()
+                .value(point.conductance, state, state)?;
+            let c = residual
+                .capacitance()
+                .value(point.capacitance, state, state)?;
+            close_derivative(g / c, relaxation.rate, 1e-3, 1e-8, name);
             close_derivative(
-                point.conductance[diagonal] / point.capacitance[diagonal],
-                relaxation.rate,
-                1e-3,
-                1e-8,
-                name,
-            );
-            close_derivative(
-                point.conductance[state] / point.conductance[diagonal],
+                residual.conductance().value(point.conductance, 0, state)? / g,
                 relaxation.drain_fraction,
                 1e-10,
                 1e-8,
@@ -962,8 +985,13 @@ fn vendor_nqs_pole_geometry_and_elm() -> Result<()> {
         artifact
             .artifact
             .evaluate(&artifact.prepared, &voltage, &mut point)?;
-        let diagonal = state * n + state;
-        let pole = point.conductance[diagonal] / point.capacitance[diagonal];
+        let residual = &artifact.artifact.descriptor().residual;
+        let pole = residual
+            .conductance()
+            .value(point.conductance, state, state)?
+            / residual
+                .capacitance()
+                .value(point.capacitance, state, state)?;
         close_derivative(pole, expected.parse()?, 1e-3, 1e-8, name);
         count += 1;
     }
@@ -1042,7 +1070,9 @@ fn nqs_transient_trajectory(name: &str, witnesses: &[NqsTransientWitness]) -> Re
         .evaluate(&artifact.prepared, &coordinates, &mut point)?;
     let mut previous_q = point.charge[state_row];
     let mut previous_f = point.current[state_row];
-    let diagonal = state_row * n + state_row;
+    let residual = &artifact.artifact.descriptor().residual;
+    let conductance = residual.conductance();
+    let capacitance = residual.capacitance();
     let mut time = 0.;
     let mut state = 0.;
     for witness in witnesses {
@@ -1057,8 +1087,8 @@ fn nqs_transient_trajectory(name: &str, witnesses: &[NqsTransientWitness]) -> Re
             artifact
                 .artifact
                 .evaluate(&artifact.prepared, &coordinates, &mut point)?;
-            let g = point.conductance[diagonal];
-            let c = point.capacitance[diagonal];
+            let g = conductance.value(point.conductance, state_row, state_row)?;
+            let c = capacitance.value(point.capacitance, state_row, state_row)?;
             // Independent trapezoidal integration of the affine deficit
             // equation. No simulator time-step implementation is reused.
             state = half_step.mul_add(-previous_f, previous_q - point.charge[state_row])
@@ -1071,19 +1101,24 @@ fn nqs_transient_trajectory(name: &str, witnesses: &[NqsTransientWitness]) -> Re
         artifact
             .artifact
             .evaluate(&artifact.prepared, &coordinates, &mut point)?;
-        let state_rate = point.capacitance[state_row * n..state_row * n + 4]
-            .iter()
-            .zip(rate)
-            .fold(-point.current[state_row], |value, (c, dv)| {
-                (-c).mul_add(dv, value)
-            })
-            / point.capacitance[diagonal];
+        let state_rate = -charge_rate(
+            capacitance,
+            point.capacitance,
+            state_row,
+            &rate,
+            point.current[state_row],
+        )? / capacitance.value(point.capacitance, state_row, state_row)?;
         for row in 0..n {
-            let current = point.capacitance[row * n..row * n + 4]
-                .iter()
-                .zip(rate)
-                .fold(point.current[row], |sum, (c, dv)| c.mul_add(dv, sum));
-            let current = point.capacitance[row * n + state_row].mul_add(state_rate, current);
+            let current = charge_rate(
+                capacitance,
+                point.capacitance,
+                row,
+                &rate,
+                point.current[row],
+            )?;
+            let current = capacitance
+                .value(point.capacitance, row, state_row)?
+                .mul_add(state_rate, current);
             let expected = witness.supply.get(row).map_or(0., |i| -i);
             close_derivative(
                 current,
