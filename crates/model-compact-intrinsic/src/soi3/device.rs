@@ -7,6 +7,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Point, Prepared, Result,
     noise::{Injection, Sink, Source},
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::TaylorCapability,
     trial::TrialCapabilities,
 };
@@ -91,6 +92,41 @@ impl Layout {
             },
             equations,
         )
+    }
+
+    fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
+        let d = self.drain;
+        let s = self.source;
+        let mut terms = vec![
+            Incidence::branch(d, s),
+            Incidence::branch(d, BODY),
+            Incidence::branch(s, BODY),
+            Incidence::branch(BODY, s),
+            Incidence::branch(d, BODY),
+            Incidence::branch(BODY, d),
+            Incidence::branch(s, BODY),
+        ];
+        for (external, prime) in [(DRAIN, d), (SOURCE, s)] {
+            if external != prime {
+                terms.push(Incidence::branch(external, prime));
+            }
+        }
+        terms.push(Incidence::Owned { row: THERMAL });
+        if let Some(branch) = self.constraint {
+            terms.extend([
+                Incidence::Owned { row: THERMAL },
+                Incidence::Owned { row: branch },
+            ]);
+        } else {
+            let thermal = &self.thermal[..self.stages];
+            for pair in thermal.windows(2) {
+                terms.push(Incidence::branch(pair[0], pair[1]));
+            }
+            terms.push(Incidence::Owned {
+                row: thermal[self.stages - 1],
+            });
+        }
+        ResidualLayout::new(equations, terms)
     }
 }
 
@@ -211,6 +247,7 @@ struct Rows<'a> {
     values: &'a mut [f64],
     jacobian: &'a mut [f64],
     width: usize,
+    residual: Option<std::slice::IterMut<'a, f64>>,
 }
 
 impl Rows<'_> {
@@ -222,20 +259,48 @@ impl Rows<'_> {
         }
     }
 
-    fn branch(&mut self, ends: [usize; 2], value: f64, partials: &[(usize, f64)], scale: f64) {
-        self.add(ends[0], value, partials, scale);
-        self.add(ends[1], value, partials, -scale);
+    fn record(&mut self, value: f64) -> Result<()> {
+        if let Some(terms) = &mut self.residual {
+            *terms.next().ok_or(Error::Shape("SOI3 residual terms"))? = value;
+        }
+        Ok(())
     }
 
-    fn linear(&mut self, ends: [usize; 2], x: &[f64], coefficient: f64) {
+    fn owned(
+        &mut self,
+        row: usize,
+        value: f64,
+        partials: &[(usize, f64)],
+        scale: f64,
+    ) -> Result<()> {
+        self.record(value * scale)?;
+        self.add(row, value, partials, scale);
+        Ok(())
+    }
+
+    fn branch(
+        &mut self,
+        ends: [usize; 2],
+        value: f64,
+        partials: &[(usize, f64)],
+        scale: f64,
+    ) -> Result<()> {
+        self.record(value * scale)?;
+        self.add(ends[0], value, partials, scale);
+        self.add(ends[1], value, partials, -scale);
+        Ok(())
+    }
+
+    fn linear(&mut self, ends: [usize; 2], x: &[f64], coefficient: f64) -> Result<()> {
         if ends[0] != ends[1] {
             self.branch(
                 ends,
                 x[ends[0]] - x[ends[1]],
                 &[(ends[0], 1.0), (ends[1], -1.0)],
                 coefficient,
-            );
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -259,12 +324,23 @@ impl Stamp {
         ]
     }
 
-    fn channel_branch(self, rows: &mut Rows<'_>, ends: [usize; 2], p: Soi3ChannelDifferential) {
-        rows.branch(ends, p.value, &self.channel_partials(p), self.sign * self.m);
+    fn channel_branch(
+        self,
+        rows: &mut Rows<'_>,
+        ends: [usize; 2],
+        p: Soi3ChannelDifferential,
+    ) -> Result<()> {
+        rows.branch(ends, p.value, &self.channel_partials(p), self.sign * self.m)
     }
 
-    fn channel_row(self, rows: &mut Rows<'_>, row: usize, p: Soi3ChannelDifferential, scale: f64) {
-        rows.add(row, p.value, &self.channel_partials(p), scale * self.m);
+    fn channel_row(
+        self,
+        rows: &mut Rows<'_>,
+        row: usize,
+        p: Soi3ChannelDifferential,
+        scale: f64,
+    ) -> Result<()> {
+        rows.owned(row, p.value, &self.channel_partials(p), scale * self.m)
     }
 
     fn junction(
@@ -273,7 +349,7 @@ impl Stamp {
         ends: [usize; 2],
         controlled: usize,
         p: Soi3JunctionDifferential,
-    ) {
+    ) -> Result<()> {
         rows.branch(
             ends,
             p.value,
@@ -283,7 +359,7 @@ impl Stamp {
                 (THERMAL, self.thermal_slope * p.temperature),
             ],
             self.sign * self.m,
-        );
+        )
     }
 }
 
@@ -293,16 +369,23 @@ fn stamp_overlap(
     overlap: Soi3OverlapCapacitances,
     x: &[f64],
     m: f64,
-) {
+) -> Result<()> {
     for (gate, caps) in [(FRONT, overlap.front), (BACK, overlap.back)] {
         for (node, cap) in [layout.source, layout.drain, BODY].into_iter().zip(caps) {
-            rows.linear([gate, node], x, m * cap);
+            rows.linear([gate, node], x, m * cap)?;
         }
     }
+    Ok(())
 }
 
 impl Device {
-    fn stamp_electrical(&self, eval: &Evaluation, x: &[f64], f: &mut Rows<'_>, q: &mut Rows<'_>) {
+    fn stamp_electrical(
+        &self,
+        eval: &Evaluation,
+        x: &[f64],
+        f: &mut Rows<'_>,
+        q: &mut Rows<'_>,
+    ) -> Result<()> {
         let p = self.junction.instance();
         let d = self.layout.drain;
         let s = self.layout.source;
@@ -313,14 +396,14 @@ impl Device {
             thermal_slope: eval.bias.thermal_slope,
         };
         let c = &eval.channel;
-        stamp.channel_branch(f, [d, s], c.current);
-        stamp.channel_branch(f, [d, BODY], c.drain_impact);
-        stamp.channel_branch(f, [s, BODY], c.source_impact);
+        stamp.channel_branch(f, [d, s], c.current)?;
+        stamp.channel_branch(f, [d, BODY], c.drain_impact)?;
+        stamp.channel_branch(f, [s, BODY], c.source_impact)?;
         for (node, opposite, junction) in [(s, d, &eval.source), (d, s, &eval.drain)] {
-            stamp.junction(f, [BODY, node], node, junction.diode);
-            stamp.junction(f, [opposite, BODY], node, junction.bipolar);
-            stamp.junction(q, [BODY, node], node, junction.depletion);
-            stamp.junction(q, [BODY, node], node, junction.bipolar_storage);
+            stamp.junction(f, [BODY, node], node, junction.diode)?;
+            stamp.junction(f, [opposite, BODY], node, junction.bipolar)?;
+            stamp.junction(q, [BODY, node], node, junction.depletion)?;
+            stamp.junction(q, [BODY, node], node, junction.bipolar_storage)?;
         }
         // Use the body as the explicit return, rather than independently summing
         // four rounded charges into a potentially nonconserving residual.
@@ -329,29 +412,38 @@ impl Device {
             (d, c.charge.drain),
             (s, c.charge.source),
         ] {
-            stamp.channel_branch(q, [row, BODY], charge);
+            stamp.channel_branch(q, [row, BODY], charge)?;
         }
-        stamp_overlap(q, self.layout, p.overlap(), x, self.multiplier);
-        f.linear([DRAIN, d], x, self.multiplier * p.drain().conductance_s);
-        f.linear([SOURCE, s], x, self.multiplier * p.source().conductance_s);
+        stamp_overlap(q, self.layout, p.overlap(), x, self.multiplier)?;
+        f.linear([DRAIN, d], x, self.multiplier * p.drain().conductance_s)?;
+        f.linear([SOURCE, s], x, self.multiplier * p.source().conductance_s)?;
+        Ok(())
     }
 
-    fn stamp_thermal(&self, eval: &Evaluation, x: &[f64], f: &mut Rows<'_>, q: &mut Rows<'_>) {
+    fn stamp_thermal(
+        &self,
+        eval: &Evaluation,
+        x: &[f64],
+        f: &mut Rows<'_>,
+        q: &mut Rows<'_>,
+    ) -> Result<()> {
         let stamp = Stamp {
             layout: self.layout,
             sign: self.sign,
             m: self.multiplier,
             thermal_slope: eval.bias.thermal_slope,
         };
-        stamp.channel_row(f, THERMAL, eval.channel.heat, -1.0);
+        stamp.channel_row(f, THERMAL, eval.channel.heat, -1.0)?;
         if let Some(branch) = self.layout.constraint {
-            f.add(THERMAL, x[branch], &[(branch, 1.0)], self.multiplier);
-            f.add(
+            f.owned(THERMAL, x[branch], &[(branch, 1.0)], self.multiplier)?;
+            // The physical constraint is temperature rise, not the
+            // difference of two independent absolute-temperature sources.
+            f.owned(
                 branch,
                 x[THERMAL] - self.ambient,
                 &[(THERMAL, 1.0)],
                 self.multiplier,
-            );
+            )?;
         } else {
             let thermal = &self.layout.thermal[..self.layout.stages];
             let stages = self.junction.instance().thermal_stages();
@@ -360,15 +452,16 @@ impl Device {
                 let conductance = self.multiplier / stage.resistance;
                 let capacitance = self.multiplier * stage.capacitance;
                 if let Some(&next) = thermal.get(i + 1) {
-                    f.linear([row, next], x, conductance);
-                    q.linear([row, next], x, capacitance);
+                    f.linear([row, next], x, conductance)?;
+                    q.linear([row, next], x, capacitance)?;
                 } else {
                     let rise = x[row] - self.ambient;
-                    f.add(row, rise, &[(row, 1.0)], conductance);
+                    f.owned(row, rise, &[(row, 1.0)], conductance)?;
                     q.add(row, rise, &[(row, 1.0)], capacitance);
                 }
             }
         }
+        Ok(())
     }
 
     fn noise_density(&self, eval: &Evaluation, x: &[f64], frequency: f64) -> [f64; 4] {
@@ -444,18 +537,31 @@ impl Kernel for Soi3DeviceKernel {
         out.conductance.fill(0.0);
         out.charge.fill(0.0);
         out.capacitance.fill(0.0);
+        out.residual.electrical();
+        for row in d.layout.thermal[..d.layout.stages.max(1)]
+            .iter()
+            .copied()
+            .chain(d.layout.constraint)
+        {
+            out.residual.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
+        }
         let mut f = Rows {
             values: out.current,
             jacobian: out.conductance,
             width: n,
+            residual: Some(out.residual.values.iter_mut()),
         };
         let mut q = Rows {
             values: out.charge,
             jacobian: out.capacitance,
             width: n,
+            residual: None,
         };
-        d.stamp_electrical(&eval, coordinates, &mut f, &mut q);
-        d.stamp_thermal(&eval, coordinates, &mut f, &mut q);
+        d.stamp_electrical(&eval, coordinates, &mut f, &mut q)?;
+        d.stamp_thermal(&eval, coordinates, &mut f, &mut q)?;
+        if f.residual.is_some_and(|mut terms| terms.next().is_some()) {
+            return Err(Error::Shape("SOI3 residual terms"));
+        }
         Ok(())
     }
 
@@ -537,6 +643,7 @@ pub fn soi3_artifacts(
             let p = junction.instance();
             let card = model.parameters();
             let (layout, equations) = Layout::new(&junction);
+            let residual = layout.residual(&equations)?;
             let device = Arc::new(Device {
                 channel: prepare_soi3_channel(model, p).map_err(domain)?,
                 noise: NoiseLaw {
@@ -560,6 +667,7 @@ pub fn soi3_artifacts(
                     fingerprint: *fingerprint,
                     abi: ABI_VERSION,
                     equations,
+                    residual,
                     parameters: Vec::new(),
                     charge: Capability::Computed,
                     noise: Capability::Computed,

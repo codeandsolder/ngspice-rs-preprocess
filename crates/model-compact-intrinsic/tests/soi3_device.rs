@@ -5,7 +5,9 @@ use model_compact_intrinsic::{
 };
 use model_kernel_api::{
     Binding, EquationKind, PointBuffer,
+    batch::{BatchOutput, PreparedTile},
     noise::{Sink, Source},
+    residual::{AbsoluteTolerance, Incidence},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -75,10 +77,12 @@ struct Evaluation {
     q: Vec<f64>,
     g: Vec<f64>,
     c: Vec<f64>,
+    contributions: Vec<f64>,
+    tolerances: Vec<AbsoluteTolerance>,
 }
 
 fn evaluate(device: &Soi3Artifact, x: &[f64]) -> Result<Evaluation, model_kernel_api::Error> {
-    let mut buffer = PointBuffer::new(x.len())?;
+    let mut buffer = PointBuffer::new(device.0.descriptor())?;
     let mut point = buffer.point();
     device.0.evaluate(&device.1, x, &mut point)?;
     Ok(Evaluation {
@@ -86,6 +90,8 @@ fn evaluate(device: &Soi3Artifact, x: &[f64]) -> Result<Evaluation, model_kernel
         q: point.charge.to_vec(),
         g: point.conductance.to_vec(),
         c: point.capacitance.to_vec(),
+        contributions: point.residual.values.to_vec(),
+        tolerances: point.residual.tolerances.to_vec(),
     })
 }
 
@@ -201,6 +207,41 @@ fn topology_and_physical_residual_jacobians() -> TestResult {
     close("thermal stage 1", point.f[8], -0.1 + 0.05, 1e-12, 0.0);
     close("thermal storage stage 1", point.q[8], 1e-11, 1e-12, 0.0);
     close("last thermal storage", point.q[11], 6e-11, 1e-12, 0.0);
+    let descriptor = dev.0.descriptor();
+    let mut flows = Vec::new();
+    for (&incidence, &value) in descriptor.residual.terms().iter().zip(&point.contributions) {
+        for (row, value) in incidence
+            .bind(|row| Some(Some(row)), value)?
+            .into_iter()
+            .flatten()
+        {
+            if row == 8 {
+                flows.push(value);
+            }
+        }
+    }
+    assert_eq!(flows.len(), 2);
+    close("incoming heat", flows[0], -0.1, 1e-12, 0.0);
+    close("outgoing heat", flows[1], 0.05, 1e-12, 0.0);
+    assert_eq!(point.tolerances[6], AbsoluteTolerance::KCL);
+    assert_eq!(
+        point.tolerances[8],
+        AbsoluteTolerance::Physical { floor: 0. }
+    );
+    let tile = PreparedTile::new(&dev.0, &[(&[][..], CIRCUIT.temperature_kelvin); 2])?;
+    let mut output = BatchOutput::new(descriptor, 2)?;
+    let coordinates = [x, reverse].concat();
+    tile.evaluate(&coordinates, &mut output)?;
+    for (lane, bias) in [x, reverse].into_iter().enumerate() {
+        let scalar = evaluate(&dev, &bias)?;
+        let batch = output.point(lane)?;
+        assert_eq!(scalar.f, batch.current);
+        assert_eq!(scalar.q, batch.charge);
+        assert_eq!(scalar.g, batch.conductance);
+        assert_eq!(scalar.c, batch.capacitance);
+        assert_eq!(scalar.contributions, batch.residual.values);
+        assert_eq!(scalar.tolerances, batch.residual.tolerances);
+    }
     Ok(())
 }
 
@@ -224,10 +265,29 @@ fn disabled_thermal_constraint_and_batch_identity() -> TestResult {
     assert_eq!(actual.g[5 * 7 + 6], 1.0);
     let mut solved = x;
     solved[6] = -actual.f[5];
-    close("heat balance", evaluate(a, &solved)?.f[5], 0.0, 0.0, 1e-20);
+    let balanced = evaluate(a, &solved)?;
+    close("heat balance", balanced.f[5], 0.0, 0.0, 1e-20);
+    let descriptor = a.0.descriptor();
+    let mut thermal = Vec::new();
+    for (&term, &value) in descriptor
+        .residual
+        .terms()
+        .iter()
+        .zip(&balanced.contributions)
+    {
+        if term == (Incidence::Owned { row: 5 }) {
+            thermal.push(value);
+        }
+        if term == (Incidence::Owned { row: 6 }) {
+            assert_eq!(value, 0.);
+        }
+    }
+    assert_eq!(thermal.len(), 2);
+    assert!(thermal[0].abs() > 0.);
+    assert_eq!(thermal[0], -thermal[1]);
     verify_derivatives(a, &solved)?;
     assert!(a.0.prepare(&[], 301.15).is_err());
-    let mut buffer = PointBuffer::new(x.len())?;
+    let mut buffer = PointBuffer::new(a.0.descriptor())?;
     assert!(
         a.0.evaluate(&devices[1].1, &x, &mut buffer.point())
             .is_err()
@@ -429,6 +489,78 @@ mod oracle {
 
     #[test]
     #[ignore = "requires installed ngspice 47"]
+    fn native_complete_terminal_admittance() -> TestResult {
+        use std::fmt::Write as _;
+        const NODES: [&str; 6] = ["d", "g", "s", "bg", "b", "t"];
+        const FREQUENCY: f64 = 1e6;
+        let omega = std::f64::consts::TAU * FREQUENCY;
+        for sign in [1.0, -1.0] {
+            for (drain, source) in [(0.6, 0.1), (0.1, 0.6)] {
+                let dev = device(&[("psoi", Flag(sign < 0.0))], &[])?;
+                let x = [
+                    sign * drain,
+                    sign * 1.7,
+                    sign * source,
+                    -sign * 0.3,
+                    0.0,
+                    330.15,
+                ];
+                let p = evaluate(&dev, &x)?;
+                let polarity = if sign > 0.0 { "nsoi" } else { "psoi" };
+                for col in 0..NODES.len() {
+                    let mut deck = format!(
+                        "* stdin wrapper\nSOI3 admittance oracle\n.model xsoi {polarity} level=60 tof=20n tob=300n tb=500n nsub=1e16 betabjt=1e-12 tauf=1n taur=2n kf=1e-25 af=1.2\n"
+                    );
+                    for (i, (node, bias)) in NODES.into_iter().zip(x).enumerate() {
+                        let dc = if i == 5 {
+                            bias - CIRCUIT.temperature_kelvin
+                        } else {
+                            bias
+                        };
+                        let ac = u8::from(col == i);
+                        writeln!(deck, "V{node} {node} 0 DC {dc} AC {ac}")?;
+                    }
+                    writeln!(
+                        deck,
+                        "M1 d g s bg b t xsoi l=2u w=10u m=2 rt=100 ct=1p\n.options gmin=1e-12 reltol=1e-9 abstol=1e-18 vntol=1e-12\n.control\nset numdgt=16\nac lin 1 {FREQUENCY} {FREQUENCY}"
+                    )?;
+                    for node in NODES {
+                        writeln!(
+                            deck,
+                            "let real_{node} = -real(v{node}#branch)\nlet imag_{node} = -imag(v{node}#branch)\nprint real_{node} imag_{node}"
+                        )?;
+                    }
+                    deck.push_str("quit\n.endc\n.end\n");
+                    let result = simulate(&deck)?;
+                    for (row, node) in NODES.into_iter().enumerate() {
+                        let index = row * NODES.len() + col;
+                        close(
+                            &format!(
+                                "native G sign={sign} d={drain} s={source} row={row} col={col}"
+                            ),
+                            p.g[index],
+                            value(&result, &format!("real_{node}"))?,
+                            2e-6,
+                            2e-12,
+                        );
+                        close(
+                            &format!(
+                                "native C sign={sign} d={drain} s={source} row={row} col={col}"
+                            ),
+                            p.c[index],
+                            value(&result, &format!("imag_{node}"))? / omega,
+                            2e-6,
+                            1e-23,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed ngspice 47"]
     fn native_channel_and_flicker_noise() -> TestResult {
         for sign in [1.0, -1.0] {
             for mode in [0, 1, 2] {
@@ -445,28 +577,28 @@ mod oracle {
                 ];
                 for frequency in [1000.0, 3000.0] {
                     let control = format!(
-                        "set sqrnoise\nnoise v(out) Vg lin 1 {frequency} {frequency} 1\nsetplot noise1\nprint onoise_m1_id[0] onoise_m1_1over[0] onoise_m1[0]"
+                        "set sqrnoise\nnoise v(out) Vg lin 1 {frequency} {frequency} 1\nsetplot noise1\nprint onoise_m1_id onoise_m1_1overf onoise_m1"
                     );
                     let r = simulate(&deck(sign, 0.6, 0.1, false, mode, &control))?;
                     let n = noise(&dev, &x, frequency)?;
                     close(
                         "native thermal channel noise",
                         n.0[0].1,
-                        value(&r, "onoise_m1_id[0]")?,
+                        value(&r, "onoise_m1_id")?,
                         2e-7,
                         0.0,
                     );
                     close(
                         "native flicker noise",
                         n.0[1].1,
-                        value(&r, "onoise_m1_1over[0]")?,
+                        value(&r, "onoise_m1_1overf")?,
                         2e-7,
                         0.0,
                     );
                     close(
                         "native total noise",
                         n.0[0].1 + n.0[1].1,
-                        value(&r, "onoise_m1[0]")?,
+                        value(&r, "onoise_m1")?,
                         2e-7,
                         0.0,
                     );

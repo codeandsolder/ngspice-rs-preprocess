@@ -9,7 +9,7 @@ Rust MIT license. See the package [`LICENSE`](LICENSE) and the repository's
 ## Exact scope
 
 The crate binds **source-defined model and instance parameters** and implements family-specific physical subkernels. BSIM1 and BSIM2 provide nonlinear intrinsic currents, conservative terminal charges, and analytic Jacobians; their complete generalized residual/charge/noise assembly is in [model-kernel-bsim](../model-kernel-bsim/). Other families have their own explicitly documented implementation boundaries. Source-derived
-**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** and **SOI3 nominal-model preparation** are implemented.
+**BSIMSOI 4.x and HiSIM-HV1/HV2 model setup defaults** and **SOI3 model preparation and electrothermal physical artifacts** are implemented.
 HiSIM-HV1/HV2 additionally have source-derived **instance defaults, binning,
 metallurgical channel geometry and leading temperature-dependent bandgap,
 thermal-voltage and carrier-density inputs**. Legacy BSIM1/2 have complete model defaults, size-dependent preparation and intrinsic constitutive laws. BSIM3 v3.2.x and v3.3 have shared, release-selected physical preparation and constitutive laws; the v3.2 qualification covers all four physical revisions, including their distinct setup and temperature histories. A recognized source schema is not itself a capability declaration; downstream must use the actual prepared kernel's advertised capabilities rather than substitute generic MOS laws.
@@ -109,13 +109,24 @@ partition, saturated-region charge sharing, and accumulation are conserved
 across front gate, drain, source and body. STAG's partially depleted
 intrinsic back-gate charge is zero; the back-gate overlap is separate.
 
-This is not a solver-capable SOI3 kernel. Full electrothermal residual assembly and noise remain separate. The model's
-obsolete upstream status is unchanged.
+`soi3_artifacts` binds a model's complete ordered occurrence batch into
+native F/Q kernels, with independent electrical current and thermal-power
+contributions for physical residual scaling, conserved charge and Jacobians,
+series-resistance prime nodes and the source's zero-to-five-stage thermal
+ladder. Thermal coordinates are absolute kelvin in the artifact; the original
+source thermal potential is relative to circuit ambient. The disabled ladder
+uses a hidden heat-flow constraint, not a conductance approximation. Noise
+includes independent drain/source resistance, channel and all three source
+flicker selectors. Scalar and homogeneous batch evaluation share the physical
+contract. Independent ngspice 47 comparisons cover DC currents, intrinsic
+charges, thermal topology and noise; finite differences verify full F/Q
+Jacobians. Generic solver registration and additional source qualification
+remain separate; the obsolete upstream status is unchanged.
 
 On Linux with ngspice 47 installed, the independent model preparation oracle is:
 
 ```sh
-cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction --test soi3_channel -- --include-ignored --nocapture
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance --test soi3_junction --test soi3_channel --test soi3_device -- --include-ignored --nocapture
 ```
 
 ## BSIMSOI 4.x source-derived model preparation
@@ -812,7 +823,7 @@ cargo fmt --all -- --check
 
 1. Expand representative *actual PDK* model-card/mode/selector coverage, then
    prioritize HiSIM-HV and BSIMSOI numerical packages against measured usage.
-2. Extend defaults and selector checks to HiSIM2 and BSIM3SOI, and continue SOI3 occurrence preparation;
+2. Extend defaults and selector checks to HiSIM2 and BSIM3SOI; qualify SOI3 artifact integration;
    implement BSIMSOI per-instance preparation, and **temperature-dependent,
    remaining electrothermal and topology/state preparation** for both
    source-backed HiSIM-HV families. Verify real selector/parameter batches
