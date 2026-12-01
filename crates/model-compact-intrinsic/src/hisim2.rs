@@ -23,6 +23,8 @@ mod coupled;
 pub use coupled::{HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint};
 mod electrostatic;
 pub use electrostatic::{HiSim2BiasDifferential, HiSim2GateElectrostatics, HiSim2GatePoint};
+mod impact;
+pub use impact::{HiSim2ImpactInput, HiSim2ImpactIonization, HiSim2ImpactPoint};
 mod instance;
 mod junction;
 pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};

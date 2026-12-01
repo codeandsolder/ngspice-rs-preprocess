@@ -6,6 +6,7 @@ use super::{
     HiSim2ChannelChargePoint, HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint,
     HiSim2ConfinedBodyBias, HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint,
     HiSim2Resistance, HiSim2Sti, HiSim2StiInput, HiSim2StiPoint, HiSim2SurfaceZone,
+    HiSim2SymmetryAddition,
     electrostatic::{compose, jet},
 };
 use crate::{ModelError, differential::Jet};
@@ -59,6 +60,8 @@ impl HiSim2ChannelInput {
 /// normalized internal bias coordinates, before the series-resistance map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2IntrinsicChannelPoint {
+    /// Voltage symmetry addition at the converged internal point.
+    pub symmetry: HiSim2SymmetryAddition,
     /// Coupled source/drain electrostatics.
     pub electrostatics: HiSim2EnhancementPoint,
     /// Intrinsic channel charge densities and local coordinate partials.
@@ -254,6 +257,7 @@ impl HiSim2EnhancementChannel {
             ));
         }
         Ok(HiSim2IntrinsicChannelPoint {
+            symmetry,
             electrostatics,
             charge,
             conduction,

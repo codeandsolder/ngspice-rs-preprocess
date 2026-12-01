@@ -1968,3 +1968,173 @@ fn intrinsic_terminal_charge_integration() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn native_impact_ionization_and_bulk_feedback() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2BiasDifferential, HiSim2EnhancementInput, HiSim2ImpactInput, HiSim2SurfaceZone,
+        HiSim2SymmetryAddition,
+    };
+    let mut comparisons = 0;
+    let mut max_error = [0_f64; 5];
+    for fixture in [
+        include_str!("fixtures/hisim2/impact_plain.txt"),
+        include_str!("fixtures/hisim2/impact_disabled.txt"),
+        include_str!("fixtures/hisim2/impact_no_feedback.txt"),
+        include_str!("fixtures/hisim2/impact_low_density.txt"),
+        include_str!("fixtures/hisim2/impact_binned.txt"),
+        include_str!("fixtures/hisim2/impact_quantum_pmos.txt"),
+        include_str!("fixtures/hisim2/impact_series_sti.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 40);
+            let d = |value| HiSim2BiasDifferential {
+                value,
+                gradient: [0.; 3],
+            };
+            let zone = if v[11] != 0. {
+                HiSim2SurfaceZone::Depletion
+            } else if v[12] == 2. {
+                HiSim2SurfaceZone::Transition
+            } else {
+                HiSim2SurfaceZone::Inversion
+            };
+            let input = HiSim2ImpactInput {
+                bias: HiSim2EnhancementInput {
+                    bias: [v[13], v[14], v[15]],
+                    symmetry: HiSim2SymmetryAddition {
+                        voltage: v[16],
+                        drain_slope: v[17],
+                        body_slope: 0.,
+                    },
+                },
+                effective_gate: d(v[18]),
+                source: d(v[19]),
+                symmetric_surface: d(v[20]),
+                difference: d(v[21]),
+                threshold_reduction: d(v[22]),
+                current: d(v[23]),
+                mobility: d(v[24]),
+                channel_length: d(v[25]),
+                zone,
+            };
+            let actual = if let Some(law) = instance.impact() {
+                let p = law.evaluate(&input)?;
+                [
+                    p.saturation.value,
+                    p.ionization_voltage.value,
+                    p.substrate_current.value,
+                    p.body_shift.value,
+                    p.channel_correction.value,
+                ]
+            } else {
+                [0.; 5]
+            };
+            let expected = [v[26], v[27], v[28], v[29], v[30]];
+            for (i, (a, b)) in actual.into_iter().zip(expected).enumerate() {
+                let error = (a - b).abs();
+                max_error[i] = max_error[i].max(error);
+                // Native moment subtraction in IBPC can lose relative precision
+                // for tiny surface drops. Its absolute rounding scale is set
+                // by the two un-subtracted moment terms and their coefficient.
+                let floor = if i < 2 {
+                    2e-13
+                } else if i == 4 {
+                    if v[31] > 0. && v[32] > 0. && v[25] > 0. {
+                        32. * f64::EPSILON
+                            * (v[35] / v[31]).abs().max((v[36] / v[32]).abs())
+                            * (v[29] * v[37] * v[24] * v[39] / v[25]).abs()
+                    } else {
+                        0.
+                    }
+                } else {
+                    0.
+                };
+                assert!(
+                    error <= 5e-9 * a.abs().max(b.abs()) + floor,
+                    "impact {i}: {a:e} != {b:e}, bound {floor:e}: {line}"
+                );
+                comparisons += 1;
+            }
+        }
+    }
+    println!("{comparisons} native impact values, maximum errors {max_error:?}");
+    Ok(())
+}
+
+#[test]
+fn impact_coupled_bias_derivatives() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation};
+    let mut comparisons = 0;
+    let mut max_error = 0_f64;
+    for fixture in [
+        include_str!("fixtures/hisim2/impact_plain.txt"),
+        include_str!("fixtures/hisim2/impact_low_density.txt"),
+        include_str!("fixtures/hisim2/impact_binned.txt"),
+        include_str!("fixtures/hisim2/impact_quantum_pmos.txt"),
+        include_str!("fixtures/hisim2/impact_series_sti.txt"),
+    ] {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let channel = instance.enhancement_channel().unwrap();
+        let impact = instance.impact().unwrap();
+        for orientation in [HiSim2Orientation::Normal, HiSim2Orientation::Reverse] {
+            let eval = |bias: [f64; 3]| -> Result<_, ModelError> {
+                let state = channel.evaluate(HiSim2ChannelInput {
+                    body: instance.bias().confine_body(bias[0])?,
+                    drain_v: bias[1],
+                    gate_v: bias[2],
+                    orientation,
+                })?;
+                let p = impact.evaluate_channel(&state)?;
+                Ok([
+                    p.saturation,
+                    p.ionization_voltage,
+                    p.substrate_current,
+                    p.body_shift,
+                    p.channel_correction,
+                ])
+            };
+            for bias in [
+                [-0.3, 0.07, -0.6],
+                [-0.3, 0.5, 1.7],
+                [0., 0.4, 1.],
+                [0., 1.5, 2.5],
+                [0., 0.001, 2.],
+                [-0.6, 4., 5.],
+            ] {
+                let actual = eval(bias)?;
+                for i in 0..3 {
+                    let step = 1e-7 * bias[i].abs().max(0.01);
+                    let mut plus = bias;
+                    let mut minus = bias;
+                    plus[i] += step;
+                    minus[i] -= step;
+                    let hi = eval(plus)?;
+                    let lo = eval(minus)?;
+                    for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                        let slope = (hi.value - lo.value) / (2. * step);
+                        let scale = field.gradient[i]
+                            .abs()
+                            .max(field.value.abs() / bias[i].abs().max(0.01))
+                            .max(1e-280);
+                        let error = (slope - field.gradient[i]).abs() / scale;
+                        max_error = max_error.max(error);
+                        assert!(
+                            error <= 5e-5,
+                            "impact derivative {j}:{i} {bias:?} {orientation:?}: {slope:e} != {:e}; {error:e}",
+                            field.gradient[i]
+                        );
+                        comparisons += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{comparisons} coupled impact derivatives, maximum scaled error {max_error:e}");
+    Ok(())
+}
