@@ -73,15 +73,25 @@ distinguishes an explicitly supplied zero LAMBDA from an omitted LAMBDA.
 Model TNOM is represented in Kelvin. Missing CHID/CHID1 remain unbound until
 occurrence temperature is known; neither is an invented nominal default.
 
-This is not a solver-capable SOI3 kernel. Occurrence setup, temperature-dependent
-junction and transport coefficients, electrical/thermal topology, I/Q/noise
-laws and derivative qualification remain separate. The model's obsolete upstream
+Bind occurrence assignments with `bind_soi3_instance` to expand IC vectors
+in source order (VDS/VGFS/VGBS/VBS). `prepare_soi3_instance` resolves the
+source's distinct setup and temperature phases, including electrical prime
+node allocation versus resistance precedence, raw setup-area-dependent RT/CT,
+the active thermal ladder prefix, geometry/default dimensions, LD correction,
+ambient temperature, mobility, saturation current, limiting voltage and
+temperature-dependent depletion coefficients. Thermal and electrical
+coefficients are per device, before M scaling. Singular thermal geometry and
+nonfinite physical coefficients are rejected rather than entering the solver.
+
+This is not a solver-capable SOI3 kernel. Nonlinear I/Q/noise laws, model-wide
+temperature activation factor resolution, and derivative qualification remain
+separate. The model's obsolete upstream
 status is unchanged.
 
 On Linux with ngspice 47 installed, the independent model preparation oracle is:
 
 ```sh
-cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation -- --include-ignored --nocapture
+cargo test -p model-compact-intrinsic --offline --locked --test soi3_preparation --test soi3_instance -- --include-ignored --nocapture
 ```
 
 ## BSIMSOI 4.x source-derived model preparation
