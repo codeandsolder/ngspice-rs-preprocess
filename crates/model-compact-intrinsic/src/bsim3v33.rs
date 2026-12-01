@@ -303,20 +303,48 @@ impl<P: Scalar, J> PreparedInstance<P, J> {
     }
 }
 
-impl<P: Scalar, J: Copy> PreparedInstance<P, J> {
+trait JunctionLaw<P: Scalar> {
+    fn evaluate<S: Scalar + Lift<P>>(
+        &self,
+        voltage: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> std::result::Result<crate::MosJunctionPoint<S>, crate::ModelError>;
+}
+
+impl JunctionLaw<f64> for crate::PreparedMosJunction {
+    fn evaluate<S: Scalar + Lift<f64>>(
+        &self,
+        voltage: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> std::result::Result<crate::MosJunctionPoint<S>, crate::ModelError> {
+        self.evaluate_law(voltage, site, guards)
+    }
+}
+
+impl<P: Scalar> JunctionLaw<P> for crate::PreparedBsim3Junction<P> {
+    fn evaluate<S: Scalar + Lift<P>>(
+        &self,
+        voltage: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> std::result::Result<crate::MosJunctionPoint<S>, crate::ModelError> {
+        self.evaluate_law(voltage, site, guards)
+    }
+}
+
+impl<P: Scalar, J> PreparedInstance<P, J> {
     /// Common mode-selected DC and junction evaluation.
-    fn evaluate_dc_with<S: Scalar + Lift<P>, const PHYSICAL: bool>(
+    fn evaluate_dc<S: Scalar + Lift<P>, const PHYSICAL: bool>(
         &self,
         bias: Bias<S>,
         gmin: f64,
         guards: &mut GuardRecorder<'_>,
-        evaluate: impl Fn(
-            J,
-            S,
-            u16,
-            &mut GuardRecorder<'_>,
-        ) -> std::result::Result<crate::MosJunctionPoint<S>, crate::ModelError>,
-    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
+    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])>
+    where
+        J: JunctionLaw<P>,
+    {
         if ![bias.vbs, bias.vgs, bias.vds]
             .into_iter()
             .all(Scalar::is_finite)
@@ -327,10 +355,10 @@ impl<P: Scalar, J: Copy> PreparedInstance<P, J> {
                 "invalid BSIM3 bias or junction regularization".into(),
             ));
         }
-        let [drain, source] = self.setup.junctions;
+        let [drain, source] = &self.setup.junctions;
         let junctions = [
-            evaluate(drain, bias.vbs - bias.vds, 160, guards)?,
-            evaluate(source, bias.vbs, 164, guards)?,
+            drain.evaluate(bias.vbs - bias.vds, 160, guards)?,
+            source.evaluate(bias.vbs, 164, guards)?,
         ];
         let dc = dc::DcModel {
             model: &self.model,
@@ -409,20 +437,6 @@ impl PreparedInstance {
         Ok(Point { dc, charge })
     }
 
-    fn evaluate_dc<S: Scalar, const PHYSICAL: bool>(
-        &self,
-        bias: Bias<S>,
-        gmin: f64,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<(DcEvaluation<S>, [crate::MosJunctionPoint<S>; 2])> {
-        self.evaluate_dc_with::<S, PHYSICAL>(
-            bias,
-            gmin,
-            guards,
-            |junction, voltage, site, guards| junction.evaluate_law(voltage, site, guards),
-        )
-    }
-
     /// Evaluate native noise generators consistently with the same bias and
     /// physical temperature used for the current/charge point.
     ///
@@ -463,12 +477,7 @@ impl ParameterInstance {
         include_charge: bool,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Point<Tangent>> {
-        let (dc, junctions) = self.evaluate_dc_with::<Tangent, true>(
-            bias,
-            gmin,
-            guards,
-            |junction, voltage, site, guards| junction.evaluate_law(voltage, site, guards),
-        )?;
+        let (dc, junctions) = self.evaluate_dc::<Tangent, true>(bias, gmin, guards)?;
         let charge = if include_charge {
             self.charge_mode().require_dynamic()?;
             Some(
