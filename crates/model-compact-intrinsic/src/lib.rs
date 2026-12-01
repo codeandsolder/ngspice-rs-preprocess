@@ -42,6 +42,7 @@ pub mod bsim3v32;
 pub mod bsim3v33;
 mod bsim4_bias;
 mod bsim4_channel_transport;
+mod bsim4_charge;
 mod bsim4_current;
 mod bsim4_electrostatics;
 mod bsim4_eot;
@@ -64,6 +65,7 @@ mod mos_junction;
 
 pub use bsim4_bias::{Bsim4Bias, Bsim4BiasPoint, PreparedBsim4Bias};
 pub use bsim4_channel_transport::{Bsim4ChannelTransportPoint, PreparedBsim4ChannelTransport};
+pub use bsim4_charge::{Bsim4ChargePoint, PreparedBsim4Charge};
 pub use bsim4_current::{Bsim4CurrentPoint, PreparedBsim4Current};
 pub use bsim4_electrostatics::{
     Bsim4BiasCoefficients, Bsim4BodyCoefficients, Bsim4Depletion, Bsim4Electrostatics,

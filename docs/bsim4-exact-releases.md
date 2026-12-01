@@ -307,3 +307,32 @@ subtraction of nearly equal terminal currents and exponential terms.
 A four-scale stencil convergence check independently identifies two
 PIGCD slopes requiring larger increments, which are refined separately.
 No comparison tolerance is relaxed.
+
+## Intrinsic terminal charge
+
+The prepared CV law shares native channel electrostatics and zero-overdrive
+bulk factors. CAPMOD=0 retains its original accumulation, depletion,
+linear and saturated charge laws. CAPMOD=1 uses separate smoothed CV
+overdrive and electrical oxide; CAPMOD=2 uses ordered model-wide
+physical oxide, accumulation centroid and the shared native inversion
+centroid, quantum surface-potential correction and charge partition.
+Releases 4.6.4 and 4.7.0 additionally select the ratio-form CV overdrive.
+All three XPART partitions retain their native equations and source/drain
+reversal; negative XPART suppresses intrinsic charge. Overlap and
+junction charge remain distinct laws. Charges include finger count,
+not parallel instance multiplicity. Source charge is the conservation
+residual in native mode-selected coordinates.
+
+Independent C witnesses cover 112 cases, 1,232 bias points and 19,264
+value and derivative comparisons. Native double scalar rows are retained.
+Derivative witnesses select converged four-point stencils; CAPMOD=0
+uses the local body-voltage continuation rather than differencing
+across a nearby branch. Both monotone body-limit maps fix zero exactly,
+so their mathematical sign equals the original mode-selected body
+voltage; the directional guard uses this equivalent surface rather
+than the sign of a rounded zero. A separate 24-case witness checks
+both one-sided derivatives (192 comparisons). Every scalar and
+Taylor evaluation is checked for terminal charge conservation.
+The smooth CV drain formula uses the conjugate near zero to preserve
+small-signal slopes without cancellation. No comparison tolerances
+were relaxed.
