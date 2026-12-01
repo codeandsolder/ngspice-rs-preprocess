@@ -17,8 +17,8 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4NativeLayout,
-    Bsim4PerimeterMode, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients, Bsim4Tunneling,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeLayout, Bsim4PerimeterMode,
+    Bsim4PreparedGeometry, Bsim4PrimaryCoefficients, Bsim4Revision, Bsim4Tunneling,
     MosDepletionShape, MosDepletionTemperatureCoefficients, MosDiffusionTerminal,
     MosJunctionBandgap, MosLinearReverseGeometry, MosLinearReverseModel,
     PreparedBsim4PhysicalJunction, PreparedBsim4PhysicalOccurrence,
@@ -83,7 +83,7 @@ const COMPONENT_NAMES: [Names; 3] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct NativeLayoutSettings {
-    revision: Bsim4JunctionRevision,
+    revision: Bsim4Revision,
     geometry_mode: u8,
     minimize_source: bool,
     perimeter_mode: Bsim4PerimeterMode,
@@ -280,17 +280,17 @@ impl HspiceBsim4PhysicalPolicy {
     }
 }
 
-fn revision(selection: &HspiceMosModel) -> Result<Bsim4JunctionRevision> {
+fn revision(selection: &HspiceMosModel) -> Result<Bsim4Revision> {
     Ok(match selection.kind {
         HspiceMosKind::Bsim4 {
             release: Bsim4Release::V450,
-        } => Bsim4JunctionRevision::V450,
+        } => Bsim4Revision::V450,
         HspiceMosKind::Bsim4 {
             release: Bsim4Release::V464,
-        } => Bsim4JunctionRevision::V464,
+        } => Bsim4Revision::V464,
         HspiceMosKind::Bsim4 {
             release: Bsim4Release::V470,
-        } => Bsim4JunctionRevision::V470,
+        } => Bsim4Revision::V470,
         _ => bail!("unqualified BSIM4 physical junction revision"),
     })
 }
@@ -338,9 +338,9 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
     fn trap_emissions(
         &mut self,
         names: &Names,
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
     ) -> Result<([f64; 2], [f64; 2])> {
-        if revision == Bsim4JunctionRevision::V450 {
+        if revision == Bsim4Revision::V450 {
             ensure!(
                 self.optional(&[names.trap_emission[0]])?.is_none()
                     && self.optional(&[names.trap_emission_tc[0]])?.is_none(),
@@ -362,7 +362,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         &mut self,
         index: usize,
         scale: f64,
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
         sidewall: Option<&[Bsim4JunctionComponent; 2]>,
     ) -> Result<[Bsim4JunctionComponent; 2]> {
         let names = &COMPONENT_NAMES[index];
@@ -424,9 +424,9 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         }))
     }
 
-    fn diode_laws(&mut self, revision: Bsim4JunctionRevision) -> Result<[Bsim4DiodeLaw; 2]> {
+    fn diode_laws(&mut self, revision: Bsim4Revision) -> Result<[Bsim4DiodeLaw; 2]> {
         let selector = selector(self.real(&["DIOMOD"], 1.)?, 2, "DIOMOD")?;
-        let reset = if revision == Bsim4JunctionRevision::V450 {
+        let reset = if revision == Bsim4Revision::V450 {
             0.1
         } else {
             0.
@@ -440,12 +440,12 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
                 forward.map(|forward_limit_a| Bsim4DiodeLaw::ForwardLimited { forward_limit_a })
             );
         }
-        let reset_bv = if revision == Bsim4JunctionRevision::V450 {
+        let reset_bv = if revision == Bsim4Revision::V450 {
             10.
         } else {
             0.
         };
-        let reset_xjbv = if revision == Bsim4JunctionRevision::V450 {
+        let reset_xjbv = if revision == Bsim4Revision::V450 {
             1.
         } else {
             0.
@@ -481,13 +481,13 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         }))
     }
 
-    fn bsim4_bandgap(&mut self, revision: Bsim4JunctionRevision) -> Result<MosJunctionBandgap> {
+    fn bsim4_bandgap(&mut self, revision: Bsim4Revision) -> Result<MosJunctionBandgap> {
         let material = selector(self.real(&["MTRLMOD"], 0.)?, 1, "MTRLMOD")?;
         if material == 0 {
             return Ok(MosJunctionBandgap::SILICON);
         }
         ensure!(
-            revision != Bsim4JunctionRevision::V450,
+            revision != Bsim4Revision::V450,
             "BSIM4 4.5.0 does not support MTRLMOD"
         );
         Ok(MosJunctionBandgap {
@@ -499,7 +499,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 
     fn bsim4_models(
         &mut self,
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
         options: HspiceJunctionSourceOptions,
         scale: f64,
     ) -> Result<[Bsim4JunctionModel; 2]> {
@@ -513,7 +513,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
         let gate = self.components(2, scale, revision, Some(&side))?;
         let width = self.real(&["JTWEFF"], 0.)? * scale;
         ensure!(
-            revision != Bsim4JunctionRevision::V450 || width == 0.,
+            revision != Bsim4Revision::V450 || width == 0.,
             "BSIM4 4.5.0 does not support JTWEFF"
         );
         Ok(std::array::from_fn(|i| Bsim4JunctionModel {
@@ -530,7 +530,7 @@ impl<F: FnMut(&str) -> Result<f64>> Coefficients<'_, F> {
 
     fn native_layout(
         &mut self,
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
         scale: f64,
         instance: &[MosParameter],
         mut evaluate_instance: impl FnMut(&str) -> Result<f64>,

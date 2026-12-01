@@ -382,7 +382,7 @@ impl PreparedMosLinearReverseLaw {
         self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
     }
 
-    fn evaluate_law<S: Scalar>(
+    pub(super) fn evaluate_law<S: Scalar>(
         &self,
         voltage_v: S,
         site: u16,
