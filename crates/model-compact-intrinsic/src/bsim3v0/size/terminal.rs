@@ -6,7 +6,10 @@ use crate::{
     ModelError, MosPolarity,
     bsim3_common::terminal::{TerminalPoint, TerminalStorage, branch, oriented_gradient},
 };
-use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardRecorder,
+    arithmetic::{DifferentiableScalar, Scalar},
+};
 
 /// One constitutive sample, including the unscaled normalized observations
 /// and physical terminal residual. All terminal values include multiplicity.
@@ -46,7 +49,7 @@ impl Bsim3V0InstanceSetup {
     ///
     /// # Errors
     /// Invalid terminal voltage or nonrepresentable physical output.
-    pub fn terminal_sample<S: Scalar>(
+    pub fn terminal_sample<S: DifferentiableScalar>(
         &self,
         voltage: [S; 4],
         guards: &mut GuardRecorder<'_>,

@@ -4,13 +4,15 @@
 //! with `Series` values yields the normalized physical Jacobian series, not
 //! derivatives of an interpolation or a Newton linearization.
 
-use model_kernel_api::taylor::arithmetic::Scalar;
+use model_kernel_api::taylor::arithmetic::{DifferentiableScalar, Scalar, Series};
 use std::{
     cmp::Ordering,
     ops::{Add, Div, Mul, Neg, Sub},
 };
 
-#[derive(Clone, Copy)]
+/// First-order coordinate derivatives of a scalar or normalized time germ.
+#[must_use = "coordinate arithmetic returns a new differentiated value"]
+#[derive(Clone, Copy, Debug)]
 pub struct Jet<S = f64, const N: usize = 3> {
     pub value: S,
     pub gradient: [S; N],
@@ -28,6 +30,10 @@ impl<S: Scalar, const N: usize> Jet<S, N> {
         }
     }
 
+    /// Seed one independent physical coordinate.
+    ///
+    /// # Panics
+    /// If the coordinate index is outside the fixed gradient width.
     pub fn coordinate(value: S, index: usize) -> Self {
         let mut point = Self::constant_value(value);
         point.gradient[index] = S::constant(1.);
@@ -178,5 +184,135 @@ impl<S: Scalar, const N: usize> Neg for Jet<S, N> {
     type Output = Self;
     fn neg(self) -> Self {
         self.unary(-self.value, S::constant(-1.))
+    }
+}
+
+impl<S: Scalar, const N: usize> Default for Jet<S, N> {
+    fn default() -> Self {
+        Self::constant(0.)
+    }
+}
+
+impl<S: DifferentiableScalar, const N: usize> Scalar for Jet<S, N> {
+    fn constant(value: f64) -> Self {
+        Self::constant(value)
+    }
+
+    fn value(self) -> f64 {
+        self.value.value()
+    }
+
+    fn compare(self, boundary: f64) -> Option<Ordering> {
+        // Select the physical branch using the primal right-hand germ, not
+        // a coordinate derivative (which is not a time direction).
+        self.value.compare(boundary)
+    }
+
+    fn compare_to(self, rhs: Self) -> Option<Ordering> {
+        self.value.compare_to(rhs.value)
+    }
+
+    fn is_zero(self) -> bool {
+        self.value.is_zero() && self.gradient.into_iter().all(Scalar::is_zero)
+    }
+
+    fn is_finite(self) -> bool {
+        self.finite()
+    }
+
+    fn exp(self) -> Self {
+        self.exp()
+    }
+
+    fn exp_m1(self) -> Self {
+        self.exp_m1()
+    }
+
+    fn ln(self) -> Self {
+        self.ln()
+    }
+
+    fn ln_1p(self) -> Self {
+        self.ln_1p()
+    }
+
+    fn sqrt(self) -> Self {
+        if self.is_zero() { self } else { self.sqrt() }
+    }
+
+    fn powf(self, exponent: f64) -> Self {
+        self.powf(exponent)
+    }
+
+    fn mul_add(self, multiplier: Self, addend: Self) -> Self {
+        self.mul_add(multiplier, addend)
+    }
+
+    fn midpoint(self, other: Self) -> Self {
+        Self {
+            value: self.value.midpoint(other.value),
+            gradient: std::array::from_fn(|i| self.gradient[i].midpoint(other.gradient[i])),
+        }
+    }
+
+    fn abs(self) -> Self {
+        if self.value.compare(0.) == Some(Ordering::Less) {
+            -self
+        } else {
+            self
+        }
+    }
+
+    fn tanh(self) -> Self {
+        self.tanh()
+    }
+
+    fn atan(self) -> Self {
+        let slope = if self.value.value().abs() > 1. {
+            let inverse = self.value.recip();
+            let square = inverse * inverse;
+            square / square.offset(1.)
+        } else {
+            (self.value * self.value).offset(1.).recip()
+        };
+        self.unary(self.value.atan(), slope)
+    }
+
+    fn exp_with_value(self, value: f64) -> Self {
+        let lifted = self.value.exp_with_value(value);
+        self.unary(lifted, lifted)
+    }
+
+    fn exprel(self) -> Self {
+        self.unary(self.value.exprel(), self.value.exprel_slope())
+    }
+
+    fn exprel_slope(self) -> Self {
+        self.unary(self.value.exprel_slope(), self.value.exprel_curvature())
+    }
+
+    fn degree(self) -> usize {
+        self.value.degree()
+    }
+
+    fn into_series(self) -> Series {
+        self.value.into_series()
+    }
+
+    fn with_value(mut self, value: f64) -> Self {
+        self.value = self.value.with_value(value);
+        self
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        Self {
+            value: self.value.scale(factor),
+            gradient: self.gradient.map(|d| d.scale(factor)),
+        }
+    }
+
+    fn offset(mut self, value: f64) -> Self {
+        self.value = self.value.offset(value);
+        self
     }
 }

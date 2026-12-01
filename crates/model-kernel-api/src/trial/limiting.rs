@@ -172,3 +172,51 @@ pub fn restrict_step(scale: f64, raw: f64, previous: f64, limited: f64) -> f64 {
     };
     scale.min(fraction.clamp(0., 1.))
 }
+
+/// Berkeley PN-junction trial limiter used by the native BSIM4 releases.
+///
+/// The reference voltage scale and critical voltage are supplied by the
+/// selected family's numerical policy, not the physical junction law.
+#[must_use = "the returned junction voltage bounds the local iteration"]
+pub fn pnjlim(proposed: f64, previous: f64, thermal: f64, critical: f64) -> f64 {
+    let delta = proposed - previous;
+    if proposed > critical && delta.abs() > 2. * thermal {
+        if previous > 0. {
+            let ratio = delta / thermal;
+            let logarithm = if ratio.is_finite() {
+                if ratio > 0. {
+                    (ratio - 2.).ln()
+                } else {
+                    (2. - ratio).ln()
+                }
+            } else {
+                // Finite endpoints can overflow either subtraction or
+                // division. Compute log(abs(delta)/thermal) without either.
+                let log_delta = if delta.is_finite() {
+                    delta.abs().ln()
+                } else {
+                    previous.mul_add(-0.5, proposed * 0.5).abs().ln() + std::f64::consts::LN_2
+                };
+                log_delta - thermal.ln()
+            };
+            thermal.mul_add((2. + logarithm) * delta.signum(), previous)
+        } else {
+            let ratio = proposed / thermal;
+            thermal
+                * if ratio.is_finite() {
+                    ratio.ln()
+                } else {
+                    proposed.ln() - thermal.ln()
+                }
+        }
+    } else if proposed < 0. {
+        let minimum = if previous > 0. {
+            -previous - 1.
+        } else {
+            2_f64.mul_add(previous, -1.)
+        };
+        proposed.max(minimum)
+    } else {
+        proposed
+    }
+}
