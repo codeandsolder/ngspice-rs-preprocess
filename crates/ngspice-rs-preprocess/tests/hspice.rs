@@ -164,47 +164,7 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
         2.0_f64.mul_add(-100_f64.ln(), actual).abs() < 1e-10,
         "{actual} {text}"
     );
-    let Provenance::Native {
-        lines,
-        source_graph: Some(graph),
-    } = &cached.primary.provenance
-    else {
-        anyhow::bail!("missing native spans and catalog graph");
-    };
-    let Provenance::Native {
-        lines: raw_lines,
-        source_graph: Some(raw_graph),
-    } = &raw.primary.provenance
-    else {
-        anyhow::bail!("missing raw catalog graph");
-    };
-    assert_eq!(lines, raw_lines);
-    assert_eq!(graph, raw_graph);
-    assert_eq!(graph.visits.len(), 3);
-    assert_eq!(graph.scopes.len(), 3);
-    let child_origin = lines
-        .iter()
-        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
-        .context("missing child physical origin")?;
-    let child_location = child_origin.linked.context("missing child location")?;
-    let child_visit = &graph.visits[child_location.visit];
-    assert_eq!(child_visit.parent, Some(1));
-    assert_eq!(child_location.scope, 0);
-    let model_scope = graph
-        .scopes
-        .iter()
-        .position(|scope| scope.name.as_deref() == Some("test"))
-        .context("missing catalog lexical scope")?;
-    assert_eq!(model_scope, 2);
-    assert_eq!(graph.scopes[model_scope].parent, Some(0));
-    assert_eq!(
-        graph.scopes[model_scope]
-            .declaration
-            .as_ref()
-            .context("missing catalog scope declaration")?
-            .visit,
-        1
-    );
+    verify_catalog_origins(&cached.primary.provenance, &raw.primary.provenance)?;
     Ok(())
 }
 
@@ -1946,20 +1906,12 @@ M2 pm g 0 0 pmos L=1u W=2u
 ",
         script,
     )?;
-    for file in ["actual.dat", "dc.dat", "ac.dat"] {
-        let actual = values(dir.path(), file)?;
-        let expected = values(reference.path(), file)?;
-        assert_eq!(actual.len(), expected.len());
-        for (row, reference) in actual.iter().zip(expected) {
-            assert_eq!(row.len(), reference.len());
-            for (&a, e) in row.iter().zip(reference) {
-                ensure!(
-                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                    "{file}: {a:e} != {e:e}\n{native}"
-                );
-            }
-        }
-    }
+    compare_reference_outputs(
+        dir.path(),
+        reference.path(),
+        &["actual.dat", "dc.dat", "ac.dat"],
+        &format!("mixed junctions\n{native}"),
+    )?;
     Ok(())
 }
 
@@ -2050,8 +2002,11 @@ Rf2 f2 ref 1k
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "SPICE model expressions use literal braced parameter names, not Rust interpolation"
+)]
 fn pspice_passive_models_bind_declared_values_and_initialization_per_occurrence() -> Result<()> {
-    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
     use model_preprocess_simplis::source_dialect::model_mapping::Device;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
@@ -2132,27 +2087,7 @@ X2 r2 c2 l2 0 cell factor=3
             }
         }
     }
-    let policy = bundle
-        .initial_conditions
-        .context("missing PSpice initialization")?;
-    assert_eq!(policy.devices.len(), 4);
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
-    for device in &policy.devices {
-        assert_eq!(device.scope.len(), 1);
-        assert_eq!(device.mode.as_deref(), Some("2"));
-        let target = device.target.as_deref().context("missing explicit IC")?;
-        coordinates
-            .entry(device.scope[0].clone())
-            .or_default()
-            .push(library.evaluate_scalar(0, target, &[])?);
-    }
-    assert_eq!(coordinates.len(), 2);
-    let mut groups = coordinates.into_values().collect::<Vec<_>>();
-    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
-    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
-        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
-    }
+    verify_pspice_passive_initialization(&bundle)?;
     Ok(())
 }
 
@@ -2272,10 +2207,7 @@ fn oracle_projection_preserves_static_phase_rounding() -> Result<()> {
 
 #[test]
 fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
-    use model_normalize_ngspice::{
-        linked_source::{RootKind, SourceDialect},
-        parameter_scope::ModelLibrary,
-    };
+    use model_normalize_ngspice::NormalizationPass;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     let child = dir.path().join("lt.lib");
@@ -2318,7 +2250,6 @@ Rw2 w2 0 1k
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
-    use model_normalize_ngspice::NormalizationPass;
     assert!(
         bundle
             .normalization
@@ -2334,88 +2265,7 @@ Rw2 w2 0 1k
             .normalization
             .contains(&NormalizationPass::PspiceSource)
     );
-    let Provenance::Native {
-        lines,
-        source_graph: Some(graph),
-    } = &bundle.primary.provenance
-    else {
-        anyhow::bail!("missing source graph");
-    };
-    assert_eq!(native.lines().count(), lines.len());
-    let path = child.canonicalize()?;
-    // The occurrence-dependent LTspice passive contract now preserves the
-    // original device instead of generating a series resistor in the producer.
-    // Check every bound coefficient, including phase-specific leakage and
-    // port-current policy, before constructing independent C-ngspice witnesses.
-    assert!(!native.contains("R__L1_RSER"));
-    let parasitics = native
-        .lines()
-        .zip(lines)
-        .filter(|(line, _)| line.starts_with("L1 p o "))
-        .collect::<Vec<_>>();
-    assert_eq!(parasitics.len(), 2, "{native}");
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let oracle = project_root_phase_bindings(native, &library)?;
-    let mut ac_deck = oracle.clone();
-    let mut op_deck = oracle;
-    let mut physical = Vec::new();
-    for (line, origin) in parasitics {
-        assert_eq!(origin.source, path);
-        assert_eq!(origin.line, 5);
-        let location = origin.linked.context("missing parasitic source location")?;
-        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
-        let spans = model_normalize_ngspice::statement_token_spans(line)?;
-        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
-        let fields =
-            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
-        let coefficients = fields
-            .iter()
-            .map(|field| {
-                Ok((
-                    field.name.as_str(),
-                    library.evaluate_scalar(
-                        0,
-                        field
-                            .expression
-                            .as_deref()
-                            .context("missing passive coefficient")?,
-                        &[],
-                    )?,
-                ))
-            })
-            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        let resistance = coefficients["pn_rseries"];
-        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
-        assert_eq!(
-            coefficients,
-            std::collections::BTreeMap::from([
-                ("pn_rseries", resistance),
-                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
-                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
-                ("pn_report_dc", 1.),
-                ("pn_report_ac_rparallel_factor", 0.),
-                ("pn_control", 0.),
-            ])
-        );
-        physical.push((inductance, resistance));
-        // Test-only realization of this fixture's explicit series RL and
-        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
-        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
-        ac_deck = ac_deck.replace(line, &series);
-        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
-    }
-    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
-    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
-    let mut resolved = Vec::new();
-    for waveform in &bundle.waveforms {
-        assert_eq!(waveform.scope.len(), 1);
-        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
-        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
-        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
-        resolved.push((value.startup()?, value.dc));
-    }
-    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
-    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    let (op_deck, ac_deck) = ltspice_reference_decks(&bundle, &child, native)?;
     measure_native(
         dir.path(),
         &op_deck,
@@ -3094,20 +2944,12 @@ D2 pd 0 pdiode AREA=2
                 ),
                 script,
             )?;
-            for file in ["actual.dat", "dc.dat", "ac.dat"] {
-                let actual = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(actual.len(), expected.len());
-                for (row, reference) in actual.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                            "{format:?} {file}: {a:e} != {e:e}\n{native}"
-                        );
-                    }
-                }
-            }
+            compare_reference_outputs(
+                dir.path(),
+                reference.path(),
+                &["actual.dat", "dc.dat", "ac.dat"],
+                &format!("{format:?}\n{native}"),
+            )?;
         }
     }
     Ok(())
@@ -3337,47 +3179,14 @@ M2 d2 gb 0 0 ma L=2u W=3u
                 ),
                 script,
             )?;
-            for file in ["op.dat", "ac.dat"] {
-                let observed = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(observed.len(), expected.len());
-                for (row, reference) in observed.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
-                            "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
-                        );
-                    }
-                }
-            }
+            compare_reference_outputs(
+                dir.path(),
+                reference.path(),
+                &["op.dat", "ac.dat"],
+                &format!("{format:?} {rg}\n{actual}"),
+            )?;
         }
-        for coordinates in [
-            vec![ModelSweepCoordinate {
-                binding: 1,
-                value: 0.,
-            }],
-            vec![ModelSweepCoordinate {
-                binding: 0,
-                value: f64::NAN,
-            }],
-            vec![
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 0.,
-                },
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 1.,
-                },
-            ],
-        ] {
-            assert!(
-                recipe
-                    .prepare_candidate(&coordinates, &options, &cancellation)
-                    .is_err()
-            );
-        }
+        verify_invalid_sweep_coordinates(&recipe, &options, &cancellation);
     }
     Ok(())
 }
@@ -3799,4 +3608,227 @@ fn catalog_file_waveform_uses_receiving_simulation_root_and_remapped_scope() -> 
     );
     assert!(visit.reference.visit > 0);
     Ok(())
+}
+
+fn verify_catalog_origins(cached: &Provenance, raw: &Provenance) -> Result<()> {
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = cached
+    else {
+        anyhow::bail!("missing native spans and catalog graph");
+    };
+    let Provenance::Native {
+        lines: raw_lines,
+        source_graph: Some(raw_graph),
+    } = raw
+    else {
+        anyhow::bail!("missing raw catalog graph");
+    };
+    assert_eq!(lines, raw_lines);
+    assert_eq!(graph, raw_graph);
+    assert_eq!(graph.visits.len(), 3);
+    assert_eq!(graph.scopes.len(), 3);
+    let child_origin = lines
+        .iter()
+        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
+        .context("missing child physical origin")?;
+    let child_location = child_origin.linked.context("missing child location")?;
+    let child_visit = &graph.visits[child_location.visit];
+    assert_eq!(child_visit.parent, Some(1));
+    assert_eq!(child_location.scope, 0);
+    let model_scope = graph
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("test"))
+        .context("missing catalog lexical scope")?;
+    assert_eq!(model_scope, 2);
+    assert_eq!(graph.scopes[model_scope].parent, Some(0));
+    assert_eq!(
+        graph.scopes[model_scope]
+            .declaration
+            .as_ref()
+            .context("missing catalog scope declaration")?
+            .visit,
+        1
+    );
+    Ok(())
+}
+
+fn compare_reference_outputs(
+    actual: &Path,
+    reference: &Path,
+    files: &[&str],
+    context: &str,
+) -> Result<()> {
+    for &file in files {
+        let observed = values(actual, file)?;
+        let expected = values(reference, file)?;
+        assert_eq!(observed.len(), expected.len());
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&a, e) in row.iter().zip(reference) {
+                ensure!(
+                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
+                    "{file}: {a:e} != {e:e}\n{context}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_pspice_passive_initialization(bundle: &PreparedBundle) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    let policy = bundle
+        .initial_conditions
+        .as_ref()
+        .context("missing PSpice initialization")?;
+    assert_eq!(policy.devices.len(), 4);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for device in &policy.devices {
+        assert_eq!(device.scope.len(), 1);
+        assert_eq!(device.mode.as_deref(), Some("2"));
+        let target = device.target.as_deref().context("missing explicit IC")?;
+        coordinates
+            .entry(device.scope[0].clone())
+            .or_default()
+            .push(library.evaluate_scalar(0, target, &[])?);
+    }
+    assert_eq!(coordinates.len(), 2);
+    let mut groups = coordinates.into_values().collect::<Vec<_>>();
+    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
+    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
+        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
+    }
+    Ok(())
+}
+
+fn ltspice_reference_decks(
+    bundle: &PreparedBundle,
+    child: &Path,
+    native: &str,
+) -> Result<(String, String)> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing source graph");
+    };
+    assert_eq!(native.lines().count(), lines.len());
+    let path = child.canonicalize()?;
+    // The occurrence-dependent LTspice passive contract now preserves the
+    // original device instead of generating a series resistor in the producer.
+    // Check every bound coefficient, including phase-specific leakage and
+    // port-current policy, before constructing independent C-ngspice witnesses.
+    assert!(!native.contains("R__L1_RSER"));
+    let parasitics = native
+        .lines()
+        .zip(lines)
+        .filter(|(line, _)| line.starts_with("L1 p o "))
+        .collect::<Vec<_>>();
+    assert_eq!(parasitics.len(), 2, "{native}");
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let oracle = project_root_phase_bindings(native, &library)?;
+    let mut ac_deck = oracle.clone();
+    let mut op_deck = oracle;
+    let mut physical = Vec::new();
+    for (line, origin) in parasitics {
+        assert_eq!(origin.source, path);
+        assert_eq!(origin.line, 5);
+        let location = origin.linked.context("missing parasitic source location")?;
+        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
+        let spans = model_normalize_ngspice::statement_token_spans(line)?;
+        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
+        let fields =
+            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
+        let coefficients = fields
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        0,
+                        field
+                            .expression
+                            .as_deref()
+                            .context("missing passive coefficient")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let resistance = coefficients["pn_rseries"];
+        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
+        assert_eq!(
+            coefficients,
+            std::collections::BTreeMap::from([
+                ("pn_rseries", resistance),
+                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
+                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
+                ("pn_report_dc", 1.),
+                ("pn_report_ac_rparallel_factor", 0.),
+                ("pn_control", 0.),
+            ])
+        );
+        physical.push((inductance, resistance));
+        // Test-only realization of this fixture's explicit series RL and
+        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
+        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
+        ac_deck = ac_deck.replace(line, &series);
+        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
+    }
+    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
+    let mut resolved = Vec::new();
+    for waveform in &bundle.waveforms {
+        assert_eq!(waveform.scope.len(), 1);
+        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
+        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
+        let value = waveform.resolve(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        resolved.push((value.startup()?, value.dc));
+    }
+    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    Ok((op_deck, ac_deck))
+}
+
+fn verify_invalid_sweep_coordinates(
+    recipe: &ngspice_rs_preprocess::ModelSweepRecipe,
+    options: &Options,
+    cancellation: &Cancellation,
+) {
+    use ngspice_rs_preprocess::ModelSweepCoordinate;
+    for coordinates in [
+        vec![ModelSweepCoordinate {
+            binding: 1,
+            value: 0.,
+        }],
+        vec![ModelSweepCoordinate {
+            binding: 0,
+            value: f64::NAN,
+        }],
+        vec![
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 0.,
+            },
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 1.,
+            },
+        ],
+    ] {
+        assert!(
+            recipe
+                .prepare_candidate(&coordinates, options, cancellation)
+                .is_err()
+        );
+    }
 }
