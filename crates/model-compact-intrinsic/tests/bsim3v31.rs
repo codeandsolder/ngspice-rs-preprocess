@@ -842,3 +842,56 @@ fn native_nqs_charge_rate_and_fixed_partition() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn native_noise_source_laws() -> TestResult {
+    use model_compact_intrinsic::bsim3v31::{Bias, ModelSetup};
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for case in include_str!("fixtures/bsim3v31/noise.txt")
+        .split("case ")
+        .skip(1)
+    {
+        let (header, samples) = case
+            .strip_suffix("end\n")
+            .ok_or("missing noise case end")?
+            .split_once("sample ")
+            .ok_or("missing noise samples")?;
+        let case = SizeCase::parse(header)?;
+        let mut setup = ModelSetup::new(case.model, case.kelvin)?;
+        let prepared = setup.prepare_instance(&case.source)?;
+        for row in samples.lines() {
+            let values = row
+                .trim_start_matches("sample ")
+                .split_ascii_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [vds, vgs, vbs, frequency, rd, rs, channel, flicker] =
+                <[f64; 8]>::try_from(values).map_err(|_| "invalid noise sample length")?;
+            let result = prepared.noise_densities(Bias { vds, vgs, vbs })?;
+            let spectrum = result.flicker_numerator
+                / frequency.powf(result.flicker_exponent)
+                / result.flicker_factors.into_iter().product::<f64>();
+            for (name, actual, expected) in [
+                ("rd", result.drain_conductance, rd),
+                ("rs", result.source_conductance, rs),
+                ("channel", result.channel, channel),
+                ("flicker", spectrum, flicker),
+            ] {
+                let tolerance = 8e-8 * actual.abs().max(expected.abs());
+                if !actual.is_finite() || (actual - expected).abs() > tolerance {
+                    failures.push(format!("{}/{name} ({vds},{vgs},{vbs}) f={frequency} {actual:.17e} vs {expected:.17e}; tolerance {tolerance:.3e}",case.label));
+                }
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 1728 * 4);
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
+}

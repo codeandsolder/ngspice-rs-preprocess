@@ -164,3 +164,21 @@ charge, small-signal deficit-node diagonal and D/G/S/B deficit-column
 stamps, retained terminal storage and independently perturbed rate and
 equilibrium derivatives on 576 points. All 10,656 comparisons pass
 (288 active and 288 electrically inactive points).
+
+
+## Noise source law
+
+The shared BSIM3 spectral evaluator selects the exact v3.1 release.
+NOIMOD 1/3 uses the native transconductance sum including body
+transconductance, while 2/4 uses the native DC inversion charge,
+effective mobility and squared channel length, without an additional
+channel-resistance correction. NOI 1/4 SPICE flicker raises the total
+native drain current (including the drain junction and multiplicity)
+to AF; it does not multiply the single-device power law by M.
+NOI 2/3 uses the early Berkeley strong/weak inversion law and
+mode-selected uncorrected gate voltage. Its thermal factor uses
+actual Kelvin temperature, unlike v3.0's historical additional
+Celsius offset. The CLM term is active above saturation even when
+EM is negative. The v3.1 model exposes only the four native selectors;
+invalid selectors are not silently replaced during evaluation.
+The independent C source fixture passes all 6,912 observations.

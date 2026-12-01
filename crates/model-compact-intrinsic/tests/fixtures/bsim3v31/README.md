@@ -26,7 +26,7 @@ gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld,noi}.c \
   /path/to/b3v1ld-observed.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-oracle
 # Separate stable cutoff diagnostic, not the native baseline.
@@ -36,7 +36,7 @@ gcc -O2 -ffunction-sections -fdata-sections \
   -I/path/to/obj/src/include -I/path/to/ngspice/src/include \
   -I/path/to/ngspice/src/spicelib/devices/bsim3v1 \
   crates/model-compact-intrinsic/tools/bsim3v31_prepare_oracle.c \
-  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld}.c \
+  /path/to/ngspice/src/spicelib/devices/bsim3v1/b3v1{,mpar,par,set,temp,check,acld,noi}.c \
   /path/to/b3v1ld-stable.c \
   -Wl,--gc-sections -lm -o /path/to/bsim3v31-stable-oracle
 uv run --no-project python .github/scripts/generate_bsim3v31_oracle.py \
@@ -97,3 +97,13 @@ integrator restricted to MODEINITSMSIG (no transient history). CAPMOD=0
 and negative XPART cases have an electrically unobservable deficit
 node, and retain their native quasi-static terminal storage. The
 physical equation layout omits the unobservable node.
+
+
+`noise.txt` contains 1,728 samples from 24 cards, four NOI selectors,
+two polarities, three field/multiplicity combinations and three
+frequencies. The native harness calls the original b3v1noi.c with
+unity transfer gain and observes the thermal-source conductance
+arguments before conversion to PSD. Row columns: normalized VDS,
+VGS, VBS, frequency, drain-prime conductance, source-prime conductance,
+channel thermal conductance and flicker current PSD. All 6,912
+observations are checked independently.

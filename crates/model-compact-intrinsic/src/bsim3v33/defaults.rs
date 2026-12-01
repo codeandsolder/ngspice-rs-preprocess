@@ -399,6 +399,9 @@ impl ModelDefaults {
         revision: Bsim3Revision,
         overlap_defaults: OverlapDefaults,
     ) -> Result<Self> {
+        if revision == Bsim3Revision::V31 {
+            return Err(ModelError::WrongModelScope.into());
+        }
         if source.variant() != revision.variant() || source.scope() != ParameterScope::Model {
             return Err(ModelError::WrongModelScope.into());
         }
@@ -433,6 +436,7 @@ impl ModelDefaults {
             version: match version {
                 Some(ParameterValue::Text(value)) => value.clone(),
                 None => match revision {
+                    Bsim3Revision::V31 => return Err(ModelError::WrongModelScope.into()),
                     Bsim3Revision::V32(_) => "3.2.4",
                     Bsim3Revision::V33 => "3.3.0",
                 }

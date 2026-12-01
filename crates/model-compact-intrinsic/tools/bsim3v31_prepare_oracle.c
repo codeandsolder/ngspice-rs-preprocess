@@ -10,6 +10,7 @@
 #include "ngspice/cpextern.h"
 #include "ngspice/sperror.h"
 #include "ngspice/smpdefs.h"
+#include "ngspice/noisedef.h"
 #include "bsim3v1def.h"
 #include "bsim3v1ext.h"
 #include <stdarg.h>
@@ -121,7 +122,42 @@ void bsim3v31_capture_charge(double gate, double bulk, double drain) {
 static double captured_cv_sat;
 void bsim3v31_capture_cv_sat(double saturation) { captured_cv_sat = saturation; }
 
-static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt, char **argv) {
+/* Source-level observation: unity transfer and unscaled thermal
+ * conductance. Native flicker evaluation retains its actual frequency. */
+void NevalSrc(double *density, double *log_density, CKTcircuit *ckt,
+              int type, int node1, int node2, double param) {
+    (void)ckt; (void)node1; (void)node2;
+    if (type == N_GAIN) *density = 1.;
+    else if (type == THERMNOISE) *density = param;
+    else abort();
+    if (log_density) *log_density = log(fmax(*density, N_MINLOG));
+}
+double Nintegrate(double a, double b, double c, Ndata *data) {
+    (void)a; (void)b; (void)c; (void)data; abort();
+}
+void *trealloc(const void *p, size_t size) { (void)p; (void)size; abort(); }
+char *tprintf(const char *format, ...) { (void)format; abort(); }
+
+static int noise_at(BSIM3v1model *model, CKTcircuit *ckt, double frequency) {
+    double density[BSIM3v1NSRCS] = {0};
+    NOISEAN job = {0};
+    Ndata data = {0};
+    double total = 0.;
+    job.NstartFreq = frequency;
+    ckt->CKTcurJob = (JOB *)&job;
+    data.freq = frequency;
+    data.prtSummary = 1;
+    data.outpVector = density;
+    if (BSIM3v1noise(N_DENS, N_CALC, (GENmodel *)model, ckt, &data, &total)) return 1;
+    if (data.outNumber != BSIM3v1NSRCS) return 1;
+    OUT("noise_rd", density[BSIM3v1RDNOIZ]);
+    OUT("noise_rs", density[BSIM3v1RSNOIZ]);
+    OUT("noise_id", density[BSIM3v1IDNOIZ]);
+    OUT("noise_flicker", density[BSIM3v1FLNOIZ]);
+    return 0;
+}
+
+static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt, int argc, char **argv) {
     double state[BSIM3v1numStates] = {0};
     ckt->CKTstate0 = state;
     ckt->CKTmode = MODEINITSMSIG;
@@ -134,6 +170,7 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
     state[device->BSIM3v1vbs] = vbs;
     state[device->BSIM3v1vbd] = vbs - vds;
     if (BSIM3v1load((GENmodel *)model, ckt)) return 1;
+    if (argc == 6) return noise_at(model, ckt, strtod(argv[5], NULL));
     OUT("dc_ids", captured_ids);
     OUT("dc_gm", device->BSIM3v1gm); OUT("dc_gds", device->BSIM3v1gds);
     OUT("dc_gmbs", device->BSIM3v1gmbs);
@@ -179,7 +216,7 @@ static int load_at(BSIM3v1model *model, BSIM3v1instance *device, CKTcircuit *ckt
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 && argc != 5) return 1;
+    if (argc != 2 && argc != 5 && argc != 6) return 1;
     BSIM3v1model model = {0};
     BSIM3v1instance device = { .BSIM3v1dNode = 1, .BSIM3v1gNode = 2,
         .BSIM3v1sNode = 3, .BSIM3v1bNode = 4 };
@@ -197,7 +234,7 @@ int main(int argc, char **argv) {
     DEVICE("pd", drainPerimeter); DEVICE("ps", sourcePerimeter);
     DEVICE("nrd", drainSquares); DEVICE("nrs", sourceSquares);
     if (BSIM3v1temp((GENmodel *)&model, &ckt)) return 1;
-    if (argc == 5) return load_at(&model, &device, &ckt, argv);
+    if (argc >= 5) return load_at(&model, &device, &ckt, argc, argv);
     const struct bsim3v1SizeDependParam *p = device.pParam;
     DEVICE("checked_pd", drainPerimeter); DEVICE("checked_ps", sourcePerimeter);
     PARAM("leff", leff); PARAM("weff", weff);

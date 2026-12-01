@@ -647,6 +647,57 @@ def native_nqs(oracle: str, directory: Path) -> None:
     (DEST / "nqs.txt").write_text("".join(lines))
 
 
+def native_noise(oracle: str, directory: Path) -> None:
+    lines: list[str] = []
+    names = ["noise_rd", "noise_rs", "noise_id", "noise_flicker"]
+    for mode in range(1, 5):
+        for polarity, kelvin in [("nmos", 300.15), ("pmos", 345.15)]:
+            for field, multiplicity in [(4.1e7, 1.0), (4.1e7, 3.0), (-1e6, 3.0)]:
+                label = f"{polarity}-noi{mode}-em{field}-m{multiplicity}"
+                model = (
+                    f"{polarity}=1 noimod={mode} em={field} kf=2e-25 af=1.2 ef=.9 "
+                    "tox=8e-9 k1=.5 k2=-.02 ngate=5e19 dvt0=2 dvt1=.4 "
+                    "noia=1e20 noib=5e4 noic=1e-12 rsh=100 js=1e-4"
+                )
+                instance = f"l=7e-7 w=2e-6 m={multiplicity} ad=2e-12 as=3e-12 pd=5e-6 ps=6e-6 nrd=2 nrs=3"
+                inputs = "".join(
+                    f"{scope} {field.replace('=', ' ')}\n"
+                    for scope, fields in [("m", model), ("i", instance)]
+                    for field in fields.split()
+                )
+                lines.extend([f"case {label} {kelvin}\n", inputs])
+                for vg in [-1.0, 0.8, 2.5]:
+                    for vd in [-1.2, -0.04, 0.04, 1.2]:
+                        for vb in [-0.8, 0.13]:
+                            for frequency in [13.0, 1234.0, 1e6]:
+                                args = [vd, vg, vb, frequency]
+                                result = subprocess.run(
+                                    [oracle, str(kelvin), *map(str, args)],
+                                    input=inputs,
+                                    cwd=directory,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    text=True,
+                                    check=True,
+                                )
+                                found = dict(
+                                    re.findall(
+                                        r"^(noise_\w+)\t(\S+)$",
+                                        result.stdout,
+                                        re.MULTILINE,
+                                    )
+                                )
+                                assert set(found) == set(names), (args, result.stdout)
+                                values = [float(found[name]) for name in names]
+                                lines.append(
+                                    "sample "
+                                    + " ".join(map(str, [*args, *values]))
+                                    + "\n"
+                                )
+                lines.append("end\n")
+    (DEST / "noise.txt").write_text("".join(lines))
+
+
 if __name__ == "__main__":
     ngspice, oracle, stable_oracle = (str(Path(arg).resolve()) for arg in sys.argv[1:])
     DEST.mkdir(parents=True, exist_ok=True)
@@ -659,3 +710,4 @@ if __name__ == "__main__":
         native_channel(oracle, Path(directory))
         native_charge(oracle, stable_oracle, Path(directory))
         native_nqs(oracle, Path(directory))
+        native_noise(oracle, Path(directory))

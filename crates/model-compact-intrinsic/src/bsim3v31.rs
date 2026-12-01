@@ -5,7 +5,9 @@
 //! Copyright 1990 Regents of the University of California. See LICENSE.
 
 mod junction;
+mod noise;
 mod nqs;
+pub use crate::bsim3_noise::NoiseDensities;
 pub use crate::bsim3v33::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 
 use crate::{
