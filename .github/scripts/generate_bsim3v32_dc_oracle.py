@@ -25,8 +25,12 @@ ASKS = ("id", "gm", "gds", "gmbs", "vth", "vdsat", "ibd", "ibs", "gbd", "gbs")
 
 
 def main(binary: str, directory: Path) -> None:
-    print("# ngspice 47 native intrinsic DC, terminal currents in physical D G S B order")
-    print("# revision sign temperature case normalized_vds vgs vbs id gm gds gmbs von vdsat ibd ibs gbd gbs iD iG iS iB length")
+    print(
+        "# ngspice 47 native intrinsic DC, terminal currents in physical D G S B order"
+    )
+    print(
+        "# revision sign temperature case normalized_vds vgs vbs id gm gds gmbs von vdsat ibd ibs gbd gbs iD iG iS iB length"
+    )
     for revision, sign, temp, case_index in itertools.product(
         REVISIONS, (1, -1), (27, 85), range(len(CASES))
     ):
@@ -44,14 +48,21 @@ def main(binary: str, directory: Path) -> None:
                 f"nrd=0 nrs=0 m=2 delvto={shift * sign:.17g} mulu0=0.9"
             )
         lines += [
-            f".model mm {family} level=8 version={revision} vth0={sign * 0.6} "
-            f"k1=0.5 k2=-0.02 tox=8n mobmod={mobility} rdsw={rdsw} "
-            f"lmlt={lmlt} lint={lint:.17g} wint=10n dlc=20n dwc=15n "
-            "lvth0=0.03 wvth0=-0.02 pvth0=0.004 alpha0=1e-8 beta0=0.1 "
-            "js=1e-4 jsw=2e-9 ijth=1e-5",
-            f".options temp={temp} tnom=27 bypass=0 reltol=1e-10 "
-            "abstol=1e-15 vntol=1e-12 gmin=1e-12",
-            ".control", "set numdgt=17", "set num_threads=1", "op",
+            (
+                f".model mm {family} level=8 version={revision} vth0={sign * 0.6} "
+                f"k1=0.5 k2=-0.02 tox=8n mobmod={mobility} rdsw={rdsw} "
+                f"lmlt={lmlt} lint={lint:.17g} wint=10n dlc=20n dwc=15n "
+                "lvth0=0.03 wvth0=-0.02 pvth0=0.004 alpha0=1e-8 beta0=0.1 "
+                "js=1e-4 jsw=2e-9 ijth=1e-5"
+            ),
+            (
+                f".options temp={temp} tnom=27 bypass=0 reltol=1e-10 "
+                "abstol=1e-15 vntol=1e-12 gmin=1e-12"
+            ),
+            ".control",
+            "set numdgt=17",
+            "set num_threads=1",
+            "op",
         ]
         names = []
         for index in range(len(BIASES)):
@@ -65,8 +76,14 @@ def main(binary: str, directory: Path) -> None:
         outputs = run_deck(binary, directory, "\n".join(lines) + "\n", names)
         size = len(ASKS) + 5
         for index, bias in enumerate(BIASES):
-            values = outputs[index * size:(index + 1) * size]
-            print(revision, sign, temp, case_index, *(f"{v:.17g}" for v in (*bias, *values)))
+            values = outputs[index * size : (index + 1) * size]
+            print(
+                revision,
+                sign,
+                temp,
+                case_index,
+                *(f"{v:.17g}" for v in (*bias, *values)),
+            )
 
 
 if __name__ == "__main__":
