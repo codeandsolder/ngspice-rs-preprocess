@@ -4,6 +4,7 @@ members = [
     "crates/model-alb-experimental",
     "crates/model-analysis-plan",
     "crates/model-kernel-api",
+    "crates/model-kernel-mixed-signal",
     "crates/model-import-ltspice",
     "crates/model-prepare-osdi",
     "crates/model-prepare-mos",
@@ -25,6 +26,7 @@ members = [
 default-members = [
     "crates/model-analysis-plan",
     "crates/model-kernel-api",
+    "crates/model-kernel-mixed-signal",
     "crates/model-import-ltspice",
     "crates/model-prepare-osdi",
     "crates/model-prepare-mos",
