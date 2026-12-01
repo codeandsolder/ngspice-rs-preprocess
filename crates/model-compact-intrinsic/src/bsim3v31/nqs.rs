@@ -4,10 +4,7 @@ use super::{
     AcAdmittance, ChargeEvaluation, DcEvaluation, Error, NqsPoint, PreparedInstance, Result,
 };
 use crate::{
-    bsim3_common::{
-        nqs::{FixedRelaxation, Relaxation, ac_relaxation, augmented},
-        terminal::oriented_gradient,
-    },
+    bsim3_common::nqs::{FixedRelaxation, Relaxation, ac_relaxation, augmented},
     bsim3v33::terminal::{assemble_current, extrinsic_storage},
 };
 use model_kernel_api::taylor::{
@@ -30,15 +27,14 @@ impl PreparedInstance {
         let reverse = dc.mode < 0;
         let orientation = if reverse { [2, 0] } else { [0, 2] };
         let [gate, drain, body] = charge.qinv_gradient;
-        let equilibrium_gradient = oriented_gradient(orientation, drain, gate, body);
         FixedRelaxation {
             sign: self.sign(),
-            drift_per_charge: mobility * adjusted.binned.elm / cox_wl / l2,
-            diffusion: 16. * mobility * dc.cv.vtm / l2,
+            drift_per_charge: S::constant(mobility * adjusted.binned.elm / cox_wl / l2),
+            diffusion: S::constant(16. * mobility * dc.cv.vtm / l2),
             reverse,
             guard_site: 180,
         }
-        .evaluate(charge.qinv, equilibrium_gradient, guards)
+        .evaluate(charge.qinv, [drain, gate, body], orientation, guards)
         .ok_or_else(|| Error::Domain("invalid BSIM3 v3.1 relaxation rate".into()))
     }
 

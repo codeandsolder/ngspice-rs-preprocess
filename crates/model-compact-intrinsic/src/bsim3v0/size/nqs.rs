@@ -2,9 +2,8 @@
 use super::{Bsim3V0InstanceSetup, Bsim3V0TerminalSample};
 use crate::{
     ModelError,
-    bsim3_common::{
-        nqs::{AcAdmittance, FixedRelaxation, NqsPoint, Relaxation, ac_relaxation, augmented},
-        terminal::oriented_gradient,
+    bsim3_common::nqs::{
+        AcAdmittance, FixedRelaxation, NqsPoint, Relaxation, ac_relaxation, augmented,
     },
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
@@ -17,17 +16,20 @@ impl Bsim3V0InstanceSetup {
     ) -> Result<Relaxation<S>, ModelError> {
         let q = sample.charge.mobile;
         let [drain, gate, bulk] = sample.charge.mobile_gradient;
-        let equilibrium_gradient = oriented_gradient([0, 2], drain, gate, bulk);
         let length_squared = self.geometry.leff_cv.powi(2);
         let cox_wl = self.channel_model.cox * self.geometry.weff_cv * self.geometry.leff_cv;
         FixedRelaxation {
             sign: self.sign(),
-            drift_per_charge: self.thermal.u0temp * self.binned.elm / cox_wl / length_squared,
-            diffusion: 16. * self.thermal.u0temp * self.thermal_voltage / length_squared,
+            drift_per_charge: S::constant(
+                self.thermal.u0temp * self.binned.elm / cox_wl / length_squared,
+            ),
+            diffusion: S::constant(
+                16. * self.thermal.u0temp * self.thermal_voltage / length_squared,
+            ),
             reverse: sample.channel.reverse,
             guard_site: 60,
         }
-        .evaluate(q, equilibrium_gradient, guards)
+        .evaluate(q, [drain, gate, bulk], [0, 2], guards)
         .ok_or(ModelError::InvalidPhysicalParameter(
             "BSIM3v0 relaxation rate",
         ))
