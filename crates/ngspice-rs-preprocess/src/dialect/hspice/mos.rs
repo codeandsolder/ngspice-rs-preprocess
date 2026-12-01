@@ -232,6 +232,7 @@ pub(super) struct ModelAlias<'a> {
     pub alias: String,
     pub selection: &'a ModelSelection,
     pub instance_temperature: Option<String>,
+    pub declaration_order: usize,
 }
 
 pub(super) struct Candidate<'a> {
@@ -563,11 +564,14 @@ fn bind_instance(
 }
 
 pub(super) fn source_bsim3(selection: &ModelSelection) -> bool {
-    selection.context.language == SourceDialect::Hspice
-        && matches!(
+    match selection.context.language {
+        SourceDialect::Hspice => matches!(
             selection.mapping.device,
             Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction
-        )
+        ),
+        SourceDialect::Ltspice => selection.mapping.device == Device::LtspiceBsim3,
+        _ => false,
+    }
 }
 
 fn nominal_context(
@@ -948,6 +952,23 @@ fn project_model_declaration(
     Ok(())
 }
 
+/// Resolve the generated model alias at either supported MOS terminal arity.
+fn occurrence_binding<'a, 'b>(
+    row: &str,
+    requests: &'a BTreeMap<String, Pending<'b>>,
+) -> Result<(std::ops::Range<usize>, &'a Pending<'b>)> {
+    statement_token_spans(row)?
+        .into_iter()
+        .skip(4)
+        .take(2)
+        .find_map(|range| {
+            requests
+                .get(&row[range.clone()])
+                .map(|pending| (range, pending))
+        })
+        .context("unbound MOS occurrence")
+}
+
 pub(super) fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
@@ -1001,11 +1022,7 @@ pub(super) fn finish(
         budget.charge(Resource::ScannedBytes, row.len())?;
         let command = super::analysis_plan::command(row);
         if command.starts_with('M') {
-            let ranges = statement_token_spans(row)?;
-            let range = ranges.get(5).context("missing HSPICE MOS model")?;
-            let pending = requests
-                .get(&row[range.clone()])
-                .context("unbound HSPICE MOS occurrence")?;
+            let (range, pending) = occurrence_binding(row, requests)?;
             match pending {
                 Pending::Hspice(binding) => {
                     if binding
@@ -1032,7 +1049,7 @@ pub(super) fn finish(
                         *row = bind_instance(row, range.end, binding, &models, context)?;
                     }
                 }
-                Pending::Native(model) => native.lower_instance(row, range.clone(), model)?,
+                Pending::Native(model) => native.lower_instance(row, range, model)?,
             }
         } else if command == ".MODEL"
             && let Some(selection) = selections.get(declaration)
