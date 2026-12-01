@@ -559,3 +559,301 @@ fn vendor_finite_ramp_transient_references() -> Result<()> {
     assert_eq!(count, 100);
     Ok(())
 }
+
+fn reduced_ac_column(
+    artifact: &HspiceBsim3Artifact,
+    bias: [f64; 4],
+    omega: f64,
+    column: usize,
+) -> Result<[[f64; 2]; 4]> {
+    let n = artifact.artifact.descriptor().equations.len();
+    let mut coordinates = bias.to_vec();
+    coordinates.resize(n, 0.);
+    let mut real = vec![0.; n * n];
+    let mut imaginary = vec![0.; n * n];
+    artifact.artifact.evaluate_ac(
+        &artifact.prepared,
+        &coordinates,
+        omega,
+        &mut AcPoint {
+            real: &mut real,
+            imaginary: &mut imaginary,
+        },
+    )?;
+    let metadata = artifact.artifact.metadata(&artifact.prepared)?;
+    let mut result = [[0.; 2]; 4];
+    for (row, value) in result.iter_mut().enumerate() {
+        let index = row * n + column;
+        *value = [real[index], imaginary[index]];
+        if let Some(state) = metadata.deficit_row {
+            let a = state * n + state;
+            let b = state * n + column;
+            let c = row * n + state;
+            let denominator = real[a].mul_add(real[a], imaginary[a] * imaginary[a]);
+            ensure!(
+                denominator > 0. && denominator.is_finite(),
+                "invalid NQS AC state pole"
+            );
+            let re = real[b].mul_add(real[a], imaginary[b] * imaginary[a]) / denominator;
+            let im = imaginary[b].mul_add(real[a], -real[b] * imaginary[a]) / denominator;
+            value[0] -= real[c].mul_add(re, -imaginary[c] * im);
+            value[1] -= real[c].mul_add(im, imaginary[c] * re);
+        }
+    }
+    Ok(result)
+}
+
+#[test]
+fn vendor_nqs_ac_gate_response() -> Result<()> {
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/nqs-ac.tsv").lines() {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [name, frequency, d, g, s, b] = fields.as_slice() else {
+            anyhow::bail!("invalid NQS witness {row}");
+        };
+        let parts = name.split('_').collect::<Vec<_>>();
+        let [polarity, nqs, acnqs] = parts.as_slice() else {
+            anyhow::bail!("invalid NQS mode {name}");
+        };
+        let (polarity, sign) = match *polarity {
+            "NMOS" => (SourcePolarity::Nmos, 1.),
+            "PMOS" => (SourcePolarity::Pmos, -1.),
+            _ => anyhow::bail!("invalid NQS polarity"),
+        };
+        let model = format!(
+            "LEVEL=7 TOX=10n VTH0={} U0=400 NCH=1e17 NQSMOD={nqs} ACNQSMOD={acnqs}",
+            sign * 0.5
+        );
+        let case = Case {
+            name,
+            polarity,
+            temperature: 300.15,
+            bias: [sign, sign * 1.2, 0., sign * (-0.2)],
+            instance: "L=1u W=10u",
+            model: &model,
+        };
+        let artifact = case.compile()?;
+        let meta = artifact.artifact.metadata(&artifact.prepared)?;
+        assert_eq!(meta.charge_mode.transient_nqs(), *nqs == "1");
+        assert_eq!(meta.charge_mode.ac_nqs(), *acnqs == "1");
+        assert_eq!(meta.deficit_row.is_some(), *nqs == "1");
+        let frequency = complex(frequency)?[0];
+        let response =
+            reduced_ac_column(&artifact, case.bias, std::f64::consts::TAU * frequency, 1)?;
+        for (index, (actual, raw)) in response.into_iter().zip([d, g, s, b]).enumerate() {
+            let expected = complex(raw)?;
+            for (part, (a, b)) in actual.into_iter().zip(expected).enumerate() {
+                close_derivative(
+                    a,
+                    -b,
+                    1e-11,
+                    1e-6,
+                    &format!("{name} f={frequency:e} row={index} part={part}"),
+                );
+            }
+        }
+        count += 1;
+    }
+    assert_eq!(count, 48);
+    Ok(())
+}
+
+#[test]
+fn vendor_nqs_pole_geometry_and_elm() -> Result<()> {
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/nqs-poles.tsv").lines() {
+        let (name, expected) = row.split_once('\t').context("invalid pole witness")?;
+        let parts = name.split('_').collect::<Vec<_>>();
+        let [polarity, length, width, elm] = parts.as_slice() else {
+            anyhow::bail!("invalid pole geometry {name}");
+        };
+        let (polarity, sign) = match *polarity {
+            "NMOS" => (SourcePolarity::Nmos, 1.),
+            "PMOS" => (SourcePolarity::Pmos, -1.),
+            _ => anyhow::bail!("invalid pole polarity"),
+        };
+        let instance = format!("L={length} W={width}");
+        let model = format!(
+            "LEVEL=7 TOX=10n VTH0={} U0=400 NCH=1e17 NQSMOD=1 ACNQSMOD=0 ELM={elm}",
+            sign * 0.5
+        );
+        let case = Case {
+            name,
+            polarity,
+            temperature: 300.15,
+            bias: [sign, sign * 1.2, 0., sign * (-0.2)],
+            instance: &instance,
+            model: &model,
+        };
+        let artifact = case.compile()?;
+        let meta = artifact.artifact.metadata(&artifact.prepared)?;
+        let state = meta.deficit_row.context("missing NQS state")?;
+        let mut voltage = case.bias.to_vec();
+        let n = artifact.artifact.descriptor().equations.len();
+        voltage.resize(n, 0.);
+        let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
+        let mut point = buffer.point();
+        artifact
+            .artifact
+            .evaluate(&artifact.prepared, &voltage, &mut point)?;
+        let diagonal = state * n + state;
+        let pole = point.conductance[diagonal] / point.capacitance[diagonal];
+        close_derivative(pole, expected.parse()?, 1e-3, 1e-8, name);
+        count += 1;
+    }
+    assert_eq!(count, 48);
+    Ok(())
+}
+
+struct NqsTransientWitness {
+    time: f64,
+    supply: [f64; 4],
+}
+
+fn nqs_transient_witnesses(
+    source: &'static str,
+) -> Result<BTreeMap<&'static str, Vec<NqsTransientWitness>>> {
+    let mut cases = BTreeMap::<_, Vec<_>>::new();
+    for row in source.lines() {
+        let mut fields = row.split('\t');
+        let name = fields.next().context("missing NQS transient case")?;
+        let values = fields
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [time, d, g, s, b]: [f64; 5] = values
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid NQS transient width"))?;
+        let samples = cases.entry(name).or_default();
+        if samples.last().is_none_or(|last| last.time < time) {
+            samples.push(NqsTransientWitness {
+                time,
+                supply: [d, g, s, b],
+            });
+        } else {
+            anyhow::bail!("unordered NQS transient samples");
+        }
+    }
+    Ok(cases)
+}
+
+fn nqs_transient_trajectory(name: &str, witnesses: &[NqsTransientWitness]) -> Result<()> {
+    let fields = name.split('_').collect::<Vec<_>>();
+    let ["tran", polarity, acnqs, capmod, xpart, temperature] = fields.as_slice() else {
+        anyhow::bail!("invalid NQS transient name {name}");
+    };
+    let (polarity, sign) = match *polarity {
+        "NMOS" => (SourcePolarity::Nmos, 1.),
+        "PMOS" => (SourcePolarity::Pmos, -1.),
+        _ => anyhow::bail!("invalid NQS polarity"),
+    };
+    let start = [0.85, 0.9, 0., -0.3].map(|v| sign * v);
+    let rate = [0.3e9, 0.6e9, 0., 0.2e9].map(|v| sign * v);
+    let model = format!(
+        "LEVEL=7 TOX=10n VTH0={} U0=400 NCH=1e17 NQSMOD=1 ACNQSMOD={acnqs} CAPMOD={capmod} XPART={xpart}",
+        sign * 0.5
+    );
+    let case = Case {
+        name,
+        polarity,
+        temperature: temperature.parse::<f64>()? + 273.15,
+        bias: start,
+        instance: "L=1u W=10u",
+        model: &model,
+    };
+    let artifact = case.compile()?;
+    let metadata = artifact.artifact.metadata(&artifact.prepared)?;
+    let state_row = metadata
+        .deficit_row
+        .context("missing transient NQS state")?;
+    let n = artifact.artifact.descriptor().equations.len();
+    assert_eq!(n, 5);
+    let mut coordinates = start.to_vec();
+    coordinates.resize(n, 0.);
+    let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
+    let mut point = buffer.point();
+    artifact
+        .artifact
+        .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+    let mut previous_q = point.charge[state_row];
+    let mut previous_f = point.current[state_row];
+    let diagonal = state_row * n + state_row;
+    let mut time = 0.;
+    let mut state = 0.;
+    for witness in witnesses {
+        while time < witness.time {
+            let next = (time + 0.125e-12_f64).min(witness.time);
+            ensure!(next > time, "unrepresentable transient reference step");
+            let half_step = (next - time) * 0.5;
+            for (i, (v, dv)) in start.into_iter().zip(rate).enumerate() {
+                coordinates[i] = dv.mul_add(next, v);
+            }
+            coordinates[state_row] = 0.;
+            artifact
+                .artifact
+                .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+            let g = point.conductance[diagonal];
+            let c = point.capacitance[diagonal];
+            // Independent trapezoidal integration of the affine deficit
+            // equation. No simulator time-step implementation is reused.
+            state = half_step.mul_add(-previous_f, previous_q - point.charge[state_row])
+                / half_step.mul_add(g, c);
+            previous_q = c.mul_add(state, point.charge[state_row]);
+            previous_f = g * state;
+            time = next;
+        }
+        coordinates[state_row] = state;
+        artifact
+            .artifact
+            .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+        let state_rate = point.capacitance[state_row * n..state_row * n + 4]
+            .iter()
+            .zip(rate)
+            .fold(-point.current[state_row], |value, (c, dv)| {
+                (-c).mul_add(dv, value)
+            })
+            / point.capacitance[diagonal];
+        for row in 0..n {
+            let current = point.capacitance[row * n..row * n + 4]
+                .iter()
+                .zip(rate)
+                .fold(point.current[row], |sum, (c, dv)| c.mul_add(dv, sum));
+            let current = point.capacitance[row * n + state_row].mul_add(state_rate, current);
+            let expected = witness.supply.get(row).map_or(0., |i| -i);
+            close_derivative(
+                current,
+                expected,
+                2e-10,
+                1e-5,
+                &format!("{name} t={:e} row={row}", witness.time),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn vendor_nqs_transient_trajectories() -> Result<()> {
+    let mut coarse =
+        nqs_transient_witnesses(include_str!("fixtures/ltspice-bsim3/nqs-transient-t1.tsv"))?;
+    let fine =
+        nqs_transient_witnesses(include_str!("fixtures/ltspice-bsim3/nqs-transient-t2.tsv"))?;
+    let mut count = 0;
+    for (name, samples) in fine {
+        let coarse = coarse
+            .remove(name)
+            .context("missing coarse NQS trajectory")?;
+        assert_eq!(samples.len(), 9);
+        assert_eq!(coarse.len(), samples.len());
+        for (a, b) in coarse.iter().zip(&samples) {
+            assert_eq!(a.time.to_bits(), b.time.to_bits());
+            for (a, b) in a.supply.into_iter().zip(b.supply) {
+                close_derivative(a, b, 3e-11, 1e-6, name);
+            }
+        }
+        nqs_transient_trajectory(name, &samples)?;
+        count += samples.len();
+    }
+    ensure!(coarse.is_empty());
+    assert_eq!(count, 144);
+    Ok(())
+}

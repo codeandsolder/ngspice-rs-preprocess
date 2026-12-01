@@ -19,7 +19,7 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
-use super::defaults::{ExplicitSeriesResistance, ModelDefaults, ModelValues};
+use super::defaults::{ExplicitSeriesResistance, ModelDefaults, ModelValues, NqsDriftGeometry};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
 use crate::bsim3_common::BinningFactors;
@@ -143,7 +143,7 @@ pub struct InstanceSetup {
     pub vfbzb: f64,
     /// Temperature-adjusted mobility times `mulu0`.
     pub u0temp: f64,
-    /// C's recomputed `tconst` (see `InstanceSetup::new` for its quirk).
+    /// Source-selected drift coefficient of the NQS relaxation law.
     pub tconst: f64,
     /// Gate-source overlap capacitance (F).
     pub cgso: f64,
@@ -1904,9 +1904,20 @@ impl InstanceSetup {
         let vfb = f64::mul_add(polarity, delvto, binned.vfb);
         let vfbzb = f64::mul_add(polarity, delvto, derived.vfbzb);
         let u0temp_instance = thermal.u0temp * mulu0;
-        // C recomputes `tconst` here with `T0 = sqrt(1 + nlx/leff)` from above.
-        let tconst_quirk = u0temp_instance * binned.elm
-            / (model.oxide_capacitance * weff_cv * leff_cv * sqrt_length_factor);
+        // The native implementation historically recomputes tconst with
+        // T0 = sqrt(1 + nlx/leff). Other source policies preserve the
+        // size-law factor L_cv² (independently observable in the NQS pole).
+        let drift_factor = match model.nqs_drift_geometry {
+            NqsDriftGeometry::NativeRecomputed => sqrt_length_factor,
+            NqsDriftGeometry::EffectiveCvLengthSquared => leff_cv.powi(2),
+        };
+        let tconst = u0temp_instance * binned.elm
+            / (model.oxide_capacitance * weff_cv * leff_cv * drift_factor);
+        if !tconst.is_finite() {
+            return Err(Error::Domain(
+                "nonfinite BSIM3 NQS drift coefficient".into(),
+            ));
+        }
 
         let junctions = if let Some(prepare) = prepare {
             prepare.prepare_junctions(
@@ -1976,7 +1987,7 @@ impl InstanceSetup {
             vfb,
             vfbzb,
             u0temp: u0temp_instance,
-            tconst: tconst_quirk,
+            tconst,
             cgso,
             cgdo,
             drain_conductance,

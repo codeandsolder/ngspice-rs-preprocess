@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, MosPolarity, ParameterScope, ParameterType, ParameterValue,
     bsim3v33::{
-        ExplicitSeriesResistance, ModelDefaults, ModelSetup, OccurrenceModifiers, SelectedVersion,
+        ExplicitSeriesResistance, ModelDefaults, ModelSetup, NqsDriftGeometry, OccurrenceModifiers,
+        SelectedVersion,
     },
 };
 
@@ -104,7 +105,8 @@ pub(super) fn bind_model(
         nominal_temperature_k,
         SelectedVersion::select(Some("3.3.0"))?,
     )?
-    .with_explicit_resistance(ExplicitSeriesResistance::SheetOrTerminal);
+    .with_explicit_resistance(ExplicitSeriesResistance::SheetOrTerminal)
+    .with_nqs_drift_geometry(NqsDriftGeometry::EffectiveCvLengthSquared);
     Ok(SourceBsim3Model {
         context: ModelSetup::new(model, nominal_temperature_k)?,
         junctions: None,

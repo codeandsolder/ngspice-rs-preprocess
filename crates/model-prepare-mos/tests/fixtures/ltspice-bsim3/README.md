@@ -53,3 +53,26 @@ rates are reconstructed by Ohm's law from the independently measured
 external currents. The Rust test checks conductive current plus physical
 charge derivative times voltage rate against every external terminal and
 zero residual at each hidden series node.
+
+`nqs-ac.tsv` contains both polarities and all four combinations of NQSMOD
+and ACNQSMOD with default CAPMOD and XPART at 27°C. The bias is
+D/G/S/B = [1, 1.2, 0, -0.2] V (negated for PMOS), L=1u, W=10u,
+TOX=10n, |VTH0|=0.5, U0=400, NCH=1e17. Gate drive AC 1,
+.ac dec 1 1Meg 100Gig; four signed voltage-source currents as complex pairs.
+
+`nqs-poles.tsv`: independent pole extraction from the real gate admittance
+at 1 GHz and 10 GHz. For a single relaxation pole with real response
+A(w) = K w²/(r²+w²), solve r²=(A2-A1)/(A1/w1²-A2/w2²).
+Same bias as above, NQSMOD=1 ACNQSMOD=0, 27°C. Both polarities,
+L=0.5/1/2 µm, W=2/10 µm, ELM=0/1/5/10. No fit parameters from Rust.
+
+`nqs-transient-t1.tsv` / `nqs-transient-t2.tsv`: 16 independent
+LTspice 24.0.12 NQSMOD=1 trajectories, both ACNQSMOD selections,
+both polarities, CAPMOD/XPART/temperature tuples (3,0.5,27),
+(2,0,-40), (1,1,125), (0,0.5,85). L=1u, W=10u, same model as
+the gate AC witnesses. PWL terminal voltages start at [0.85,0.9,0,-0.3] V
+and end at [1.15,1.5,0,-0.1] V at 1 ns (PMOS negates all voltages).
+Trapezoid, maxstep 0.5/0.25 ps, reltol=1e-7, abstol=1e-13, vntol=1e-9,
+uncompressed ASCII raw. Nine interpolated samples from 100 to 900 ps,
+all four signed supply currents. Test integrates the artifact's affine
+deficit equation from zero equilibrium state, with no simulator integrator.
