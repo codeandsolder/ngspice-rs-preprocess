@@ -1,5 +1,6 @@
 //! Exact-release gate tunneling: channel partitions, overlap edges and bulk.
 
+use crate::bsim4_numeric::{EXP_LIMIT, MIN_LOG_ARGUMENT, bounded_exp, positive};
 use crate::{
     Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision,
     Bsim4SaturationPoint, ModelError, MosPolarity, PreparedBsim4Saturation,
@@ -8,11 +9,6 @@ use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar
 
 type Result<T> = std::result::Result<T, ModelError>;
 
-const EXP_LIMIT: f64 = 34.;
-const EXP_MIN: f64 = 1.713_908_431e-15;
-const EXP_MAX: f64 = 5.834_617_425e14;
-// Native rounded floor, not the mathematical log1p value.
-const MIN_LOG_ARGUMENT: f64 = 1. + EXP_MIN;
 const FLATBAND_DELTA: f64 = 0.02;
 const PARTITION_DELTA: f64 = 1e-4;
 
@@ -99,11 +95,9 @@ impl Bsim4InstanceDefaults<'_> {
     /// # Errors
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gate_current(&self, temperature_k: f64) -> Result<PreparedBsim4GateCurrent> {
-        let native = self.prepare_native_channel(temperature_k)?;
-        Ok(PreparedBsim4GateCurrent {
-            saturation: PreparedBsim4Saturation::new(self.model(), &native)?,
-            law: GateLaw::new(self.model(), &native)?,
-        })
+        let (saturation, law) =
+            self.prepare_native_pair(temperature_k, PreparedBsim4Saturation::new, GateLaw::new)?;
+        Ok(PreparedBsim4GateCurrent { saturation, law })
     }
 }
 
@@ -119,14 +113,6 @@ impl PreparedBsim4GateCurrent {
     ) -> Result<Bsim4GateCurrentPoint<S>> {
         let saturation = self.saturation.evaluate(voltages, guards)?;
         self.law.evaluate(voltages, saturation, guards)
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
     }
 }
 
@@ -181,28 +167,6 @@ impl Barrier {
             .mul_add(shifted, S::constant(PARTITION_DELTA))
             .sqrt();
         self.evaluate(magnitude, voltage * magnitude, site, guards)
-    }
-}
-
-fn bounded_exp<S: Scalar>(argument: S, site: u16, guards: &mut GuardRecorder<'_>) -> S {
-    if guards.select(
-        site,
-        GuardPredicate::Greater,
-        argument,
-        S::constant(EXP_LIMIT),
-        true,
-    ) {
-        S::constant(EXP_MAX)
-    } else if guards.select(
-        site + 1,
-        GuardPredicate::Less,
-        argument,
-        S::constant(-EXP_LIMIT),
-        true,
-    ) {
-        S::constant(EXP_MIN)
-    } else {
-        argument.exp()
     }
 }
 

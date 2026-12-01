@@ -3,6 +3,7 @@
 //! Charges use original terminal ordering and polarity-normalized voltages.
 //! Gate overlap and diffusion junction charges are separate physical laws.
 
+use crate::bsim4_numeric::{EXP_LIMIT, MIN_LOG_ARGUMENT, bounded_exp};
 use crate::{
     Bsim4Bias, Bsim4ChannelTransportPoint, Bsim4InstanceDefaults, Bsim4ModelDefaults,
     Bsim4NativeChannel, Bsim4PhysicalOxide, Bsim4Revision, ModelError,
@@ -12,10 +13,6 @@ use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar
 
 type Result<T> = std::result::Result<T, ModelError>;
 
-const EXP_LIMIT: f64 = 34.;
-const EXP_MIN: f64 = 1.713_908_431e-15;
-const EXP_MAX: f64 = 5.834_617_425e14;
-const MIN_LOG_ARGUMENT: f64 = 1. + EXP_MIN;
 const FLATBAND_DELTA: f64 = 0.02;
 const DRAIN_DELTA: f64 = 0.02;
 const CHARGE_DENOMINATOR_OFFSET: f64 = 1e-20;
@@ -474,28 +471,6 @@ fn activation<S: Scalar>(voltage: S, thermal: S, site: u16, guards: &mut GuardRe
         thermal.scale(MIN_LOG_ARGUMENT.ln())
     } else {
         thermal * argument.exp().offset(1.).ln()
-    }
-}
-
-fn bounded_exp<S: Scalar>(argument: S, site: u16, guards: &mut GuardRecorder<'_>) -> S {
-    if guards.select(
-        site,
-        GuardPredicate::Greater,
-        argument,
-        S::constant(EXP_LIMIT),
-        true,
-    ) {
-        S::constant(EXP_MAX)
-    } else if guards.select(
-        site + 1,
-        GuardPredicate::Less,
-        argument,
-        S::constant(-EXP_LIMIT),
-        true,
-    ) {
-        S::constant(EXP_MIN)
-    } else {
-        argument.exp()
     }
 }
 

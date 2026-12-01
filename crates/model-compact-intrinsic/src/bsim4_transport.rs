@@ -4,6 +4,7 @@
 //! native older-release temperature routine uses circuit temperature;
 //! source-specific occurrence temperature policies belong upstream.
 
+use crate::bsim4_numeric::finite;
 use crate::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4Revision, ModelError};
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -116,14 +117,6 @@ impl ThermalContext {
             ThermalLaw::Ratio => slope.mul_add(self.ratio - 1., base),
             ThermalLaw::Linear | ThermalLaw::Power => base * slope.mul_add(self.delta, 1.),
         }
-    }
-}
-
-const fn finite(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
     }
 }
 

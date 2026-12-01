@@ -5,6 +5,7 @@
 //! neither caller-side limiting nor terminal current scaling belongs in
 //! this constitutive stage.
 
+use crate::bsim4_numeric::{EXP_LIMIT, EXP_MAX, EXP_MIN, MIN_LOG_ARGUMENT, finite, positive};
 use crate::{
     Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision, ModelError,
     MosPolarity, bsim4_material::EPS0,
@@ -13,11 +14,6 @@ use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar
 
 type Result<T> = std::result::Result<T, ModelError>;
 
-const EXP_LIMIT: f64 = 34.;
-const EXP_MAX: f64 = 5.834_617_425e14;
-const EXP_MIN: f64 = 1.713_908_431e-15;
-// The reference rounds this sum before evaluating its logarithm.
-const MIN_LOG_ARGUMENT: f64 = 1. + EXP_MIN;
 const DEPLETION_CHARGE: f64 = 1.602_19e-19;
 const POLY_CHARGE: f64 = 1.602_176_620_8e-19;
 const SILICON_PERMITTIVITY: f64 = 1.035_94e-10;
@@ -122,22 +118,6 @@ pub struct PreparedBsim4Bias {
     threshold: Threshold,
     inversion: Inversion,
     poly: Option<Poly>,
-}
-
-const fn finite(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
 }
 
 impl Bsim4InstanceDefaults<'_> {

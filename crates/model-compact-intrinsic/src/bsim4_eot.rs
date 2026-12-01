@@ -4,6 +4,7 @@
 //! instance. Preparation therefore resolves a complete ordered model
 //! group and shares the final occurrence's extracted oxide.
 
+use crate::bsim4_numeric::positive;
 use crate::{
     Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4PhysicalOxide,
     Bsim4Revision, ModelError, MosPolarity,
@@ -60,14 +61,6 @@ impl Centroid {
     pub(crate) fn evaluate<S: Scalar>(self, overdrive: S, thickness: f64) -> S {
         let argument = overdrive.scale(1. / (2e8 * thickness));
         S::constant(self.amplitude) / argument.ln().scale(self.exponent).exp().offset(1.)
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
     }
 }
 

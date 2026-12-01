@@ -4,6 +4,7 @@
 //! Finger multiplicity is applied to terminal currents but not intermediate
 //! per-finger conductances. Device multiplicity belongs to circuit stamping.
 
+use crate::bsim4_numeric::{EXP_LIMIT, EXP_MAX, EXP_MIN};
 use crate::{
     Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4PhysicalOxide,
     Bsim4Revision, Bsim4SaturationPoint, ModelError, PreparedBsim4Saturation, bsim4_eot::Centroid,
@@ -11,10 +12,6 @@ use crate::{
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 type Result<T> = std::result::Result<T, ModelError>;
-
-const EXP_LIMIT: f64 = 34.;
-const EXP_MAX: f64 = 5.834_617_425e14;
-const EXP_MIN: f64 = 1.713_908_431e-15;
 
 /// Intermediate intrinsic current law and resulting mode-selected currents.
 /// Source/drain remapping and polarity sign are left to terminal assembly.

@@ -4,6 +4,7 @@
 //! The physical oxide in noncompatibility material mode is calculated
 //! later by the reference's bias-dependent EOT extraction, not here.
 
+use crate::bsim4_numeric::{finite, positive};
 use crate::{Bsim4ModelDefaults, Bsim4Revision, ModelError};
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -13,22 +14,6 @@ pub const EPS0: f64 = 8.854_18e-12;
 const EPSSI: f64 = 1.035_94e-10;
 const KBOQ: f64 = 8.617_087e-5;
 const REFERENCE_TEMPERATURE: f64 = 300.15;
-
-const fn finite(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
 
 /// Oxide thickness and capacitance used by the electrical equations.
 #[derive(Clone, Copy, Debug, PartialEq)]

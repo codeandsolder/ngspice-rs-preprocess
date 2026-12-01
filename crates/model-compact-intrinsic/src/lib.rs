@@ -60,6 +60,7 @@ mod bsim4_native_junction;
 mod bsim4_native_nqs;
 mod bsim4_native_series;
 mod bsim4_noise;
+mod bsim4_numeric;
 mod bsim4_occurrence;
 mod bsim4_overlap;
 mod bsim4_saturation;

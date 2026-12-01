@@ -59,11 +59,9 @@ impl Bsim4InstanceDefaults<'_> {
     /// # Errors
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gidl(&self, temperature_k: f64) -> Result<PreparedBsim4Gidl> {
-        let native = self.prepare_native_channel(temperature_k)?;
-        Ok(PreparedBsim4Gidl {
-            bias: PreparedBsim4Bias::new(self.model(), &native)?,
-            edges: Edges::new(self.model(), &native)?,
-        })
+        let (bias, edges) =
+            self.prepare_native_pair(temperature_k, PreparedBsim4Bias::new, Edges::new)?;
+        Ok(PreparedBsim4Gidl { bias, edges })
     }
 }
 

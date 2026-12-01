@@ -5,6 +5,7 @@
 mod body;
 mod dependent;
 
+use crate::bsim4_numeric::{finite, positive};
 use crate::{
     Bsim4BinnedModel, Bsim4Material, Bsim4ModelDefaults, Bsim4Revision, Bsim4ThermalTransport,
     ModelError, MosPolarity, bsim4_material::EPS0,
@@ -17,22 +18,6 @@ type Result<T> = std::result::Result<T, ModelError>;
 
 const CHARGE_Q: f64 = 1.602_19e-19;
 const REFERENCE_PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
-
-const fn finite(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
 
 fn binned(model: &Bsim4BinnedModel, field: &'static str) -> Result<f64> {
     model

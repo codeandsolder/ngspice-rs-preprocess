@@ -1,6 +1,7 @@
 //! Frequency-independent preparation and spectral evaluation of native
 //! BSIM4 intrinsic noise. Extrinsic resistor sources remain topology-owned.
 
+use crate::bsim4_numeric::positive;
 use crate::{
     Bsim4IntrinsicPoint, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4Revision, ModelError,
 };
@@ -113,14 +114,6 @@ pub struct Bsim4NoiseState {
     series_partition: Option<f64>,
     revision: Bsim4Revision,
     reverse: bool,
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
 }
 
 fn nonnegative(value: f64, field: &'static str) -> Result<f64> {

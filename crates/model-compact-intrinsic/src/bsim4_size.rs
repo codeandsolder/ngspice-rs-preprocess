@@ -4,6 +4,7 @@
 
 mod catalog;
 
+use crate::bsim4_numeric::{finite, positive};
 use crate::{Bsim4Revision, ModelError};
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -101,22 +102,6 @@ pub struct Bsim4EffectiveSize {
     pub cv_width_per_finger_m: f64,
     pub junction_width_per_finger_m: f64,
     pub fingers: f64,
-}
-
-fn positive(value: f64, name: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(name))
-    }
-}
-
-const fn finite(value: f64, name: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(name))
-    }
 }
 
 impl Bsim4SizeModel {

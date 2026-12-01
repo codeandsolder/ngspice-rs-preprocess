@@ -5,27 +5,12 @@
 
 mod layout;
 
+use crate::bsim4_numeric::{finite, positive};
 use crate::{
     Bsim4Electrostatics, Bsim4InstanceDefaults, Bsim4ModelDefaults, ModelError, MosPolarity,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
-
-const fn finite(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
-
-fn positive(value: f64, field: &'static str) -> Result<f64> {
-    if value.is_finite() && value > 0. {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(field))
-    }
-}
 
 /// Native local coefficients after layout stress, WPE and instance inputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,6 +134,17 @@ fn local(
 }
 
 impl Bsim4InstanceDefaults<'_> {
+    pub(super) fn prepare_native_pair<P, L>(
+        &self,
+        temperature_k: f64,
+        prepare_stage: impl FnOnce(&Bsim4ModelDefaults, &Bsim4NativeChannel) -> Result<P>,
+        prepare_law: impl FnOnce(&Bsim4ModelDefaults, &Bsim4NativeChannel) -> Result<L>,
+    ) -> Result<(P, L)> {
+        let native = self.prepare_native_channel(temperature_k)?;
+        let model = self.model();
+        Ok((prepare_stage(model, &native)?, prepare_law(model, &native)?))
+    }
+
     /// Resolve native occurrence-local channel coefficients from its original
     /// model and the requested circuit temperature.
     ///
