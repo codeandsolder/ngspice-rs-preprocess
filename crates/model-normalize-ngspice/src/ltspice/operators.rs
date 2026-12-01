@@ -443,7 +443,7 @@ fn grouped_output(text: &[u8], fields: &[Range<usize>]) -> Result<Option<Range<u
     if lexical::tokens(inner)?.len() == 2
         && !inner
             .iter()
-            .any(|byte| matches!(byte, b',' | b'(' | b')' | b'{' | b'}' | b'\'' | b'"'))
+            .any(|byte| matches!(byte, b',' | b'=' | b'(' | b')' | b'{' | b'}' | b'\'' | b'"'))
     {
         Ok(Some(field.clone()))
     } else {
@@ -795,7 +795,7 @@ mod value_form_tests {
 
     #[test]
     fn compact_and_grouped_forms_preserve_expression_and_terminal_identity() -> Result<()> {
-        let input = b"E1 (out 0) VaLuE{if(v(in)>0,2,0)}\nG1 (other\n+ 0) VALUE'2m'\nE2 (third 0) VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\n";
+        let input = b"E1 (out 0) VaLuE{if(v(in)>0,2,0)}\nG1 (other\n+ 0) VALUE'2m'\nE2 (third 0) VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\nE4 (p=) VALUE {2}\nE5 (bus[1] 0) VALUE = {3}\n";
         let origins =
             (1..=input.split_inclusive(|byte| *byte == b'\n').count()).collect::<Vec<_>>();
         let output = normalize_value_forms(
@@ -805,7 +805,7 @@ mod value_form_tests {
             &WorkBudget::default(),
         )?
         .context("missing VALUE normalization")?;
-        assert_eq!(output, b"E1 out 0 VALUE={if(v(in)>0,2,0)}\nG1 other\n+ 0 VALUE='2m'\nE2 third 0 VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\n");
+        assert_eq!(output, b"E1 out 0 VALUE={if(v(in)>0,2,0)}\nG1 other\n+ 0 VALUE='2m'\nE2 third 0 VALUE={3}\nG2 (fourth,0) VALUE {2m}\nE3 out 0 VALUE IF(v(in)>0,2,0)\nE4 (p=) VALUE {2}\nE5 bus[1] 0 VALUE = {3}\n");
         Ok(())
     }
 

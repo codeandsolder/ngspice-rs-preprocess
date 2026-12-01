@@ -1216,6 +1216,32 @@ mod tests {
     use std::process::Command;
 
     #[test]
+    fn controlled_source_expression_boundary_preserves_positional_node_names() -> Result<()> {
+        for designator in ["E1", "g1"] {
+            for keyword in ["VALUE", "VoL", "CUR", "VALUEextra"] {
+                let linear = format!("{designator} out 0 {keyword} sense-1 {{2**2}}");
+                let offset = expression_start(linear.as_bytes(), designator.as_bytes())?
+                    .context("missing linear gain")?;
+                assert_eq!(&linear[offset..], "{2**2}");
+            }
+            for keyword in ["VALUE", "VoL", "CUR"] {
+                for separator in ["=", " = ", " "] {
+                    let law = format!("{designator} out 0 {keyword}{separator}{{v(in)}}");
+                    if separator == " " && keyword != "VALUE" {
+                        // Only VALUE has a source-qualified separator-free form.
+                        assert!(expression_start(law.as_bytes(), designator.as_bytes())?.is_none());
+                        continue;
+                    }
+                    let offset = expression_start(law.as_bytes(), designator.as_bytes())?
+                        .context("missing controlled law")?;
+                    assert_eq!(&law[offset..], format!("{keyword}{separator}{{v(in)}}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rewrites_only_targeted_syntax() -> Result<()> {
         let input = b"* hdr\n  wrapped prose\n.subckt x a b\n+ PARAMS:\n+ gain 2\nL1 a b 2u Rser=30m\nB1 x 0 v=arctan(v(a))\n.ends x\n.END\n";
         let normalized = normalize_ngspice(input)?;

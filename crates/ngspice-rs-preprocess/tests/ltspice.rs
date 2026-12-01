@@ -195,7 +195,7 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
             };
             near(*base, 27.)?;
             // Use the actual solved input, not the nominal sweep coordinate.
-            // At the discontinuity C'signed_power Newton trial can lie one ULP on
+            // At the discontinuity C's Newton trial can lie one ULP on
             // either side of the final printed voltage. Check both output
             // states there, and exact strict threshold for the static base.
             if (*input - 0.5).abs() > 8. * f64::EPSILON {
@@ -361,7 +361,7 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
     let (pairs, remainder) = row[1..].as_chunks::<2>();
-    assert_eq!(remainder, []);
+    assert!(remainder.is_empty());
     for (actual, expected) in pairs.iter().zip([
         1.,
         -2.,
