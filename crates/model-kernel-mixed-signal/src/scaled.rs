@@ -26,17 +26,7 @@ pub fn ratio(numerators: &[f64], denominators: &[f64]) -> f64 {
     }
     let (mantissa, power) = split(mantissa);
     exponent += power;
-    if exponent > 1023 {
-        f64::INFINITY.copysign(mantissa)
-    } else if exponent >= -1022 {
-        mantissa * power_of_two(exponent)
-    } else if exponent >= -1075 {
-        // The intermediate is normal and exactly power-of-two scaled.
-        // The last multiply rounds once to the desired subnormal.
-        (mantissa * power_of_two(exponent + 1074)) * f64::from_bits(1)
-    } else {
-        0_f64.copysign(mantissa)
-    }
+    compose(mantissa, exponent)
 }
 
 fn split(value: f64) -> (f64, i32) {
@@ -54,4 +44,122 @@ fn split(value: f64) -> (f64, i32) {
 
 fn power_of_two(exponent: i32) -> f64 {
     f64::from_bits(u64::from((exponent + 1023).cast_unsigned()) << 52)
+}
+
+/// Extended-exponent value for intermediate constitutive quantities.
+/// Ordinary representable products use binary64 directly; only intermediate
+/// overflow or underflow needs an exponent offset. No final value is widened.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wide {
+    value: f64,
+    exponent: i32,
+}
+
+impl Wide {
+    pub(super) const ZERO: Self = Self::new(0.);
+
+    pub(super) const fn new(value: f64) -> Self {
+        Self { value, exponent: 0 }
+    }
+
+    fn parts(self) -> (f64, i32) {
+        let (part, exponent) = split(self.value);
+        (part, self.exponent + exponent)
+    }
+
+    fn normalized(value: f64, exponent: i32) -> Self {
+        if value == 0. {
+            return Self::new(value);
+        }
+        let (part, power) = split(value);
+        let exponent = exponent + power;
+        let ordinary = compose(part, exponent);
+        if ordinary.is_normal() {
+            Self::new(ordinary)
+        } else {
+            Self {
+                value: part,
+                exponent,
+            }
+        }
+    }
+
+    pub(super) fn value(self) -> f64 {
+        if self.exponent == 0 {
+            self.value
+        } else {
+            let (part, exponent) = self.parts();
+            compose(part, exponent)
+        }
+    }
+
+    pub(super) fn product(self, other: Self) -> Self {
+        if self.value == 0. || other.value == 0. {
+            return Self::new(self.value * other.value);
+        }
+        let value = self.value * other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_normal() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        Self::normalized(a * b, ea + eb)
+    }
+
+    pub(super) fn quotient(self, other: Self) -> Self {
+        if self.value == 0. {
+            return Self::new(self.value / other.value);
+        }
+        let value = self.value / other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_normal() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        Self::normalized(a / b, ea - eb)
+    }
+
+    pub(super) fn times(self, value: f64) -> Self {
+        self.product(Self::new(value))
+    }
+
+    pub(super) fn sum(self, other: Self) -> Self {
+        if self.value == 0. {
+            return other;
+        }
+        if other.value == 0. {
+            return self;
+        }
+        let value = self.value + other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_finite() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        let exponent = ea.max(eb);
+        Self::normalized(
+            compose(a, ea - exponent) + compose(b, eb - exponent),
+            exponent,
+        )
+    }
+
+    pub(super) fn multiply_add(self, other: Self, addend: f64) -> f64 {
+        if self.exponent == 0 && other.exponent == 0 {
+            self.value.mul_add(other.value, addend)
+        } else {
+            self.product(other).sum(Self::new(addend)).value()
+        }
+    }
+}
+
+fn compose(mantissa: f64, exponent: i32) -> f64 {
+    if exponent > 1023 {
+        f64::INFINITY.copysign(mantissa)
+    } else if exponent >= -1022 {
+        mantissa * power_of_two(exponent)
+    } else if exponent >= -1075 {
+        (mantissa * power_of_two(exponent + 1074)) * f64::from_bits(1)
+    } else {
+        0_f64.copysign(mantissa)
+    }
 }
