@@ -385,3 +385,82 @@ fn native_transport_preparation() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_bias_confinement_and_symmetry() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    for fixture in [
+        include_str!("fixtures/hisim2/bias_nmos.txt"),
+        include_str!("fixtures/hisim2/bias_pmos.txt"),
+        include_str!("fixtures/hisim2/bias_depletion.txt"),
+        include_str!("fixtures/hisim2/bias_low_doping.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [
+                body,
+                drain,
+                confined,
+                slope,
+                curvature,
+                region,
+                voltage,
+                drain_slope,
+                body_slope,
+            ] = values.as_slice()
+            else {
+                panic!("unexpected bias fixture row");
+            };
+            let b = instance.bias().confine_body(*body)?;
+            let s = instance.bias().symmetry(b, *drain)?;
+            compare(b.confined_v, *confined, "confined body voltage");
+            compare(b.evaluation_slope, *slope, "native body evaluation slope");
+            compare(b.curvature, *curvature, "body confinement curvature");
+            let flag = match b.region {
+                HiSim2BodyBiasRegion::ReverseExtrapolation => -1.,
+                HiSim2BodyBiasRegion::Direct => 0.,
+                HiSim2BodyBiasRegion::ForwardConfinement => 1.,
+            };
+            assert_eq!(flag, *region);
+            compare(s.voltage, *voltage, "symmetry voltage");
+            compare(s.drain_slope, *drain_slope, "symmetry drain derivative");
+            compare(s.body_slope, *body_slope, "native symmetry body derivative");
+            count += 1;
+        }
+        assert_eq!(count, 11);
+    }
+    Ok(())
+}
+
+#[test]
+fn body_confinement_and_symmetry_derivatives_follow_their_laws() -> TestResult {
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/bias_depletion.txt"))?;
+    let bias = instance.bias();
+    let step = 1e-5;
+    for v in [-12., -2., 0.5, 0.8, 1.2] {
+        let b = bias.confine_body(v)?;
+        let upper = bias.confine_body(v + step)?;
+        let lower = bias.confine_body(v - step)?;
+        let numerical = (upper.confined_v - lower.confined_v) / (2. * step);
+        assert!((numerical - b.slope).abs() < 1e-7);
+        let numerical = (upper.slope - lower.slope) / (2. * step);
+        assert!((numerical - b.curvature).abs() < 1e-6);
+        for drain in [0.02, 0.1, 0.4] {
+            let s = bias.symmetry(b, drain)?;
+            let plus = bias.symmetry(b, drain + step)?;
+            let minus = bias.symmetry(b, drain - step)?;
+            let numerical = (plus.voltage - minus.voltage) / (2. * step);
+            assert!((numerical - s.drain_slope).abs() < 1e-7);
+            let plus = bias.symmetry(upper, drain)?;
+            let minus = bias.symmetry(lower, drain)?;
+            let numerical = (plus.voltage - minus.voltage) / (2. * step);
+            assert!((numerical - s.body_slope).abs() < 1e-7);
+        }
+    }
+    Ok(())
+}
