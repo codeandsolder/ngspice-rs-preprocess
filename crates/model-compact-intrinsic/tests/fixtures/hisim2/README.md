@@ -1,0 +1,25 @@
+# HiSIM2 2.8.0 occurrence preparation reference
+
+The fixtures were produced by the original ngspice HSM2setup and HSM2temp
+functions at source revision fa6c2a236507fd440c671de237cad4f49a4e6b68.
+They contain independent model/instance inputs, circuit temperature in kelvin,
+and 93 numerical outputs per case. The dense binning case exercises every
+length, width and cross-term coefficient. The harness stubs matrix/node
+allocation only; it does not solve a circuit.
+
+Compile with the configured reference's ngspice/config.h include directory,
+the source include directory, and the original HiSIM2 device directory:
+
+```sh
+cc -std=gnu11 -O2 -ffp-contract=off -ffunction-sections -fdata-sections \
+  -Wl,--gc-sections -I /path/to/configured/src/include \
+  -I /path/to/ngspice/src/include -I /path/to/hisim2 \
+  tools/hisim2_prepare_oracle.c \
+  /path/to/hisim2/{hsm2.c,hsm2mpar.c,hsm2par.c,hsm2set.c,hsm2temp.c} \
+  -lm -o /path/to/build/hisim2_prepare_oracle
+```
+
+Pass the temperature as the command argument and the input rows between the
+first line and the separator on stdin. The VALUE output lines are the
+reference results. No simulator implementation is redistributed by the
+harness.
