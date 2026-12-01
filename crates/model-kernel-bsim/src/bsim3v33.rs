@@ -612,53 +612,16 @@ impl ObservedNoiseKernel for Bsim3V33Kernel {
     }
 }
 
-impl ObservedKernel for Bsim3V33Kernel {
-    type Metadata = Bsim3V33Metadata;
-    type Observations = Bsim3Observations;
-
-    fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
-        let setup = prepared.physical.setup();
-        Bsim3V33Metadata {
-            revision: prepared.physical.revision(),
-            intrinsic_rows: self.rows(),
-            polarity: setup.polarity,
-            multiplier: setup.multiplier,
-            vth0: setup.vth0,
-            vcrit: prepared.physical.critical_voltage(),
-            charge_mode: self.charge_mode,
-            deficit_row: self.deficit_row(),
-            temperature_k: prepared.physical.temperature_k(),
-            nominal_temperature_k: prepared.physical.nominal_temperature_k(),
-            geometry: OccurrenceGeometry {
-                drawn_length: setup.length,
-                drawn_width: setup.width,
-                effective_length: setup.leff,
-                effective_width: setup.weff,
-                cv_length: setup.leff_cv,
-                cv_width: setup.weff_cv,
-                drain_area: setup.drain_area,
-                source_area: setup.source_area,
-                drain_perimeter: setup.drain_perimeter,
-                source_perimeter: setup.source_perimeter,
-                drain_conductance: setup.drain_conductance * setup.multiplier,
-                source_conductance: setup.source_conductance * setup.multiplier,
-                reported_length: prepared.physical.reported_length(),
-            },
-        }
-    }
-
-    fn evaluate_observed(
+impl Bsim3V33Kernel {
+    fn scatter_intrinsic_observed(
         &self,
-        prepared: &Self::Prepared,
+        prepared: &Bsim3V33Prepared,
         coordinates: &[f64],
         out: &mut Point<'_>,
-    ) -> Result<Self::Observations> {
+    ) -> Result<model_compact_intrinsic::bsim3v33::Point> {
         let rows = self.rows();
         let voltage = rows.map(|row| coordinates[row]);
         let width = coordinates.len();
-        out.current.fill(0.);
-        out.conductance.fill(0.);
-        out.residual.electrical();
         let observation = if let Some(deficit) = self.deficit_row() {
             let (point, observation, components) = prepared
                 .physical
@@ -733,6 +696,57 @@ impl ObservedKernel for Bsim3V33Kernel {
             }
             observation
         };
+        Ok(observation)
+    }
+}
+
+impl ObservedKernel for Bsim3V33Kernel {
+    type Metadata = Bsim3V33Metadata;
+    type Observations = Bsim3Observations;
+
+    fn metadata(&self, prepared: &Self::Prepared) -> Self::Metadata {
+        let setup = prepared.physical.setup();
+        Bsim3V33Metadata {
+            revision: prepared.physical.revision(),
+            intrinsic_rows: self.rows(),
+            polarity: setup.polarity,
+            multiplier: setup.multiplier,
+            vth0: setup.vth0,
+            vcrit: prepared.physical.critical_voltage(),
+            charge_mode: self.charge_mode,
+            deficit_row: self.deficit_row(),
+            temperature_k: prepared.physical.temperature_k(),
+            nominal_temperature_k: prepared.physical.nominal_temperature_k(),
+            geometry: OccurrenceGeometry {
+                drawn_length: setup.length,
+                drawn_width: setup.width,
+                effective_length: setup.leff,
+                effective_width: setup.weff,
+                cv_length: setup.leff_cv,
+                cv_width: setup.weff_cv,
+                drain_area: setup.drain_area,
+                source_area: setup.source_area,
+                drain_perimeter: setup.drain_perimeter,
+                source_perimeter: setup.source_perimeter,
+                drain_conductance: setup.drain_conductance * setup.multiplier,
+                source_conductance: setup.source_conductance * setup.multiplier,
+                reported_length: prepared.physical.reported_length(),
+            },
+        }
+    }
+
+    fn evaluate_observed(
+        &self,
+        prepared: &Self::Prepared,
+        coordinates: &[f64],
+        out: &mut Point<'_>,
+    ) -> Result<Self::Observations> {
+        let rows = self.rows();
+        let voltage = rows.map(|row| coordinates[row]);
+        out.current.fill(0.);
+        out.conductance.fill(0.);
+        out.residual.electrical();
+        let observation = self.scatter_intrinsic_observed(prepared, coordinates, out)?;
         let intrinsic = IntrinsicTerminals {
             voltage,
             current: rows.map(|row| out.current[row]),
