@@ -27,18 +27,29 @@ fn body_dependent<S: Scalar>(dc: &DcEvaluation<S>, value: S, slope: S) -> Jet<S>
     }
 }
 
-/// Flatband smoothing used by CAPMOD=2.
+/// Flatband smoothing used by CAPMOD=2. Earlier releases supply a
+/// bias-dependent flatband, while later releases supply a constant.
 fn flatband_drop<S: Scalar>(
     gate: Jet<S>,
     body: Jet<S>,
-    flatband: f64,
+    flatband: Jet<S>,
+    variable: bool,
     guards: &mut GuardRecorder<'_>,
 ) -> Jet<S> {
-    let offset = body - gate + (flatband - DELTA_3);
-    let addend = 4. * DELTA_3 * flatband.abs();
-    // For zero flatband the exact formula is max(offset, 0), with
-    // the same one-sided convention as the hard accumulation branch.
-    if addend == 0. {
+    let offset = body - gate + flatband - DELTA_3;
+    let magnitude = if guards.select(
+        108,
+        GuardPredicate::Greater,
+        flatband.value,
+        S::constant(0.),
+        variable,
+    ) {
+        flatband
+    } else {
+        -flatband
+    };
+    let addend = magnitude * (4. * DELTA_3);
+    if !variable && addend.value.is_zero() {
         return if guards.select(
             104,
             GuardPredicate::Less,
@@ -53,10 +64,18 @@ fn flatband_drop<S: Scalar>(
     }
     let root = (offset * offset + addend).sqrt();
     if offset.value.compare(0.) == Some(Ordering::Less) {
-        Jet::constant(0.5 * addend) / (root - offset)
+        addend * 0.5 / (root - offset)
     } else {
         (offset + root) * 0.5
     }
+}
+
+#[derive(Clone, Copy)]
+struct EarlierLaw {
+    phi: f64,
+    k1: f64,
+    cox: f64,
+    xpart: f64,
 }
 
 impl ChargeModel<'_> {
@@ -135,6 +154,35 @@ impl ChargeModel<'_> {
         capmod: i32,
         guards: &mut GuardRecorder<'_>,
     ) -> EarlierCharge<S> {
+        EarlierLaw {
+            phi: self.setup.derived.phi,
+            k1: self.setup.derived.k1ox,
+            cox: self.oxide_area(),
+            xpart: self.model.values.xpart.value,
+        }
+        .evaluate(
+            values,
+            Jet::constant(if capmod == 0 {
+                self.setup.binned.vfbcv
+            } else {
+                self.setup.vfbzb
+            }),
+            capmod,
+            false,
+            guards,
+        )
+    }
+}
+
+impl EarlierLaw {
+    fn evaluate<S: Scalar>(
+        self,
+        values: EarlierBias<S>,
+        flatband: Jet<S>,
+        capmod: i32,
+        variable_flatband: bool,
+        guards: &mut GuardRecorder<'_>,
+    ) -> EarlierCharge<S> {
         let EarlierBias {
             gate: g,
             body,
@@ -143,16 +191,13 @@ impl ChargeModel<'_> {
             drain,
             overdrive,
         } = values;
-        let flatband = if capmod == 0 {
-            self.setup.binned.vfbcv
-        } else {
-            self.setup.vfbzb
-        };
-        let k1 = self.setup.derived.k1ox;
-        let cox = self.oxide_area();
-        let xpart = self.model.values.xpart.value;
+        let Self {
+            phi,
+            k1,
+            cox,
+            xpart,
+        } = self;
         if capmod == 0 {
-            let phi = self.setup.derived.phi;
             let overdrive = g - (flatband + phi) - sqrt_phis * k1;
             let arg = g - body - flatband;
             let accumulation = !guards.select(
@@ -224,7 +269,7 @@ impl ChargeModel<'_> {
                 arg
             }
         } else {
-            let drop = flatband_drop(g, body, flatband, guards);
+            let drop = flatband_drop(g, body, flatband, variable_flatband, guards);
             let arg = g - flatband + drop - body - overdrive;
             let sub = if k1 == 0. {
                 Jet::constant(0.)
@@ -265,6 +310,139 @@ impl ChargeModel<'_> {
             inversion: qinv,
         }
     }
+}
+
+/// Native v3.1 storage uses a bias-dependent flatband in CAPMOD 1/2
+/// and reuses the DC overdrive outside the strict exponential interior.
+pub(super) fn v31<S: Scalar>(
+    instance: &crate::bsim3v31::PreparedInstance,
+    dc: &DcEvaluation<S>,
+    bias: Bias<S>,
+    capmod: i32,
+    guards: &mut GuardRecorder<'_>,
+) -> ChannelCharge<S> {
+    let adjusted = &instance.size.adjusted;
+    let binned = &adjusted.binned;
+    let cv = &dc.cv;
+    let law = EarlierLaw {
+        phi: cv.phi,
+        k1: binned.k1,
+        cox: instance.model.oxide_capacitance
+            * adjusted.geometry.weff_cv
+            * adjusted.geometry.leff_cv,
+        xpart: instance.model.values.xpart.value,
+    };
+    if law.xpart < 0. {
+        return ChannelCharge::differentiated(
+            Jet::constant(0.),
+            Jet::constant(0.),
+            Jet::constant(0.),
+            Jet::constant(0.),
+            Jet::constant(0.),
+        );
+    }
+    let negative_body = guards.select(107, GuardPredicate::Less, cv.vbseff, S::constant(0.), true);
+    let body = if negative_body {
+        if capmod == 0 {
+            Jet::coordinate(
+                if dc.mode >= 0 {
+                    bias.vbs
+                } else {
+                    bias.vbs - bias.vds
+                },
+                2,
+            )
+        } else {
+            body_dependent(dc, cv.vbseff, S::constant(1.))
+        }
+    } else {
+        body_dependent(dc, S::constant(cv.phi) - cv.phis, -cv.d_phis_dvb)
+    };
+    let sqrt_phis = body_dependent(dc, cv.sqrt_phis, cv.d_sqrt_phis_dvb);
+    let gate = gate(dc);
+    let threshold = Jet {
+        value: cv.vth,
+        gradient: [
+            S::constant(0.),
+            cv.d_vth_dvd,
+            cv.d_vth_dvb * cv.d_vbseff_dvb,
+        ],
+    };
+    let flatband = if capmod == 0 {
+        Jet::constant(binned.vfbcv)
+    } else {
+        threshold - cv.phi - sqrt_phis * binned.k1
+    };
+    let n = Jet {
+        value: cv.n,
+        gradient: [S::constant(0.), cv.d_n_dvd, cv.d_n_dvb * cv.d_vbseff_dvb],
+    };
+    let thermal = n * cv.vtm;
+    let vgst = gate - threshold;
+    let normalized = vgst / (thermal * 2.);
+    let overdrive = if capmod == 0 {
+        Jet::constant(0.)
+    } else if guards.select(
+        81,
+        GuardPredicate::Greater,
+        normalized.value,
+        S::constant(-super::EXP_THRESHOLD),
+        true,
+    ) && guards.select(
+        82,
+        GuardPredicate::Less,
+        normalized.value,
+        S::constant(super::EXP_THRESHOLD),
+        true,
+    ) {
+        // The native load squares the previously computed exponential.
+        // When the DC deep-subthreshold branch was selected (possible with
+        // positive VOFF), its exponent is (Vgst-VOFF)/(n*Vtm), not Vgst/(2*n*Vtm).
+        let exp_arg = (Jet::constant(2. * binned.voff) - vgst) / (thermal * 2.);
+        let voltage = if guards.select(
+            83,
+            GuardPredicate::Greater,
+            exp_arg.value,
+            S::constant(super::EXP_THRESHOLD),
+            true,
+        ) {
+            (vgst - binned.voff) * 2.
+        } else {
+            vgst
+        };
+        let (value, dv, dt) = super::super::dc::scaled_softplus(voltage.value, thermal.value);
+        Jet {
+            value,
+            gradient: std::array::from_fn(|i| {
+                dv.mul_add(voltage.gradient[i], dt * thermal.gradient[i])
+            }),
+        }
+    } else {
+        Jet {
+            value: cv.vgsteff,
+            gradient: [
+                cv.d_vgsteff_dvg,
+                cv.d_vgsteff_dvd,
+                cv.d_vgsteff_dvb * cv.d_vbseff_dvb,
+            ],
+        }
+    };
+    let factor = adjusted.thermal.abulkcvfactor;
+    law.evaluate(
+        EarlierBias {
+            gate,
+            body,
+            sqrt_phis,
+            bulk_factor: body_dependent(dc, cv.abulk0.scale(factor), cv.d_abulk0_dvb.scale(factor)),
+            drain: Jet::coordinate(dc.vds, 1),
+            overdrive,
+        },
+        flatband,
+        capmod,
+        capmod != 0,
+        guards,
+    )
+    .point()
 }
 
 /// Mode-selected physical intermediates and their local voltage partials.
@@ -435,7 +613,13 @@ mod tests {
             let gate = Jet::coordinate(Series::from_coefficients([-DELTA_3, slope, 0.])?, 0);
             let body = Jet::constant(0.);
             let mut trace = GuardTrace::default();
-            let result = flatband_drop(gate, body, 0., &mut GuardRecorder::new(&mut trace));
+            let result = flatband_drop(
+                gate,
+                body,
+                Jet::constant(0.),
+                false,
+                &mut GuardRecorder::new(&mut trace),
+            );
             let [guard] = trace.records() else {
                 panic!("expected one flatband guard")
             };

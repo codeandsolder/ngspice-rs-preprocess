@@ -1,0 +1,10 @@
+zero-tox tox 0
+zero-nch nch 0
+negative-dvt1 dvt1 -1
+negative-dsub dsub -1
+negative-delta delta -1
+negative-clc clc -1e-7
+zero-u0 u0 0
+zero-vsat vsat 0
+zero-pclm pclm 0
+negative-drout drout -1

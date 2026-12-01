@@ -109,7 +109,8 @@ impl NoiseParameters {
             _ => {
                 let mobility_charge = point.mobility * point.inversion_charge.abs();
                 let resistance = match self.revision {
-                    Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323) => 0.,
+                    Bsim3Revision::V31
+                    | Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323) => 0.,
                     _ => point.channel_resistance,
                 };
                 self.multiplier * mobility_charge
@@ -118,10 +119,15 @@ impl NoiseParameters {
             }
         };
         let (flicker_numerator, flicker_factors) = if matches!(self.mode, 1 | 4 | 5) {
+            let (current, count) = if self.revision == Bsim3Revision::V31 {
+                (point.drain_current.abs() * self.multiplier, 1.)
+            } else {
+                (point.drain_current.abs(), self.multiplier)
+            };
             (
-                self.multiplier
+                count
                     * self.flicker_coefficient
-                    * (self.current_exponent * point.drain_current.abs().max(MIN_LOG).ln()).exp(),
+                    * (self.current_exponent * current.max(MIN_LOG).ln()).exp(),
                 [
                     self.effective_length,
                     self.effective_length,
@@ -159,7 +165,8 @@ impl NoiseParameters {
     fn inversion(self, point: NoisePoint, gate_voltage: f64) -> Inversion {
         let old = matches!(
             self.revision,
-            Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323)
+            Bsim3Revision::V31
+                | Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323)
         );
         let (source_density, drain_density, density_drop, bulk_factor, effective_drain) = if old {
             let overdrive = gate_voltage - point.threshold;
@@ -189,7 +196,7 @@ impl NoiseParameters {
         let no_field = self.field_em <= 0.
             && !matches!(
                 self.revision,
-                Bsim3Revision::V32(Revision::V320 | Revision::V322)
+                Bsim3Revision::V31 | Bsim3Revision::V32(Revision::V320 | Revision::V322)
             );
         let channel_extension = if no_field
             || (old && point.drain_voltage <= point.saturation_voltage)
@@ -255,7 +262,8 @@ impl NoiseParameters {
     fn flicker(self, point: NoisePoint) -> f64 {
         let old = matches!(
             self.revision,
-            Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323)
+            Bsim3Revision::V31
+                | Bsim3Revision::V32(Revision::V320 | Revision::V322 | Revision::V323)
         );
         let boundary = point.threshold + 0.1;
         if old && point.gate_voltage >= boundary {

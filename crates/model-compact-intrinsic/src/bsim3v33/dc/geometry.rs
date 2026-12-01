@@ -72,8 +72,7 @@ impl DcModel<'_> {
         guards: &mut GuardRecorder<'_>,
     ) -> TransportGeometry<S> {
         let p = self.setup;
-        let m = self.model;
-        let tox = m.values.tox.value;
+        let tox = self.tox;
         let leff = p.leff;
         let Electrostatics {
             vbseff,
@@ -155,7 +154,7 @@ impl DcModel<'_> {
         let (mut abulk, slope) = bulk_factor(raw_abulk, 15, active, guards);
         dabulk0_dvb = dabulk0_dvb * slope0;
         dabulk_dvb = dabulk_dvb * slope;
-        if PHYSICAL || m.revision() != crate::Bsim3Revision::V32(crate::bsim3v32::Revision::V320) {
+        if PHYSICAL || !self.revision.historical_newton() {
             dabulk_dvg = dabulk_dvg * slope;
         }
         let noise_abulk = abulk;
@@ -169,7 +168,7 @@ impl DcModel<'_> {
         abulk0 = abulk0 * t0k;
 
         // The three native mobility selectors share the same continuation.
-        let (t5m, mut denomi_dvg, mut denomi_dvd, mut denomi_dvb) = match m.values.mobmod.value {
+        let (t5m, mut denomi_dvg, mut denomi_dvd, mut denomi_dvb) = match self.mobmod {
             1 => {
                 let t0 = vgsteff + vth + vth;
                 let t2 = S::constant(p.binned.uc).mul_add(vbseff, S::constant(p.binned.ua));
