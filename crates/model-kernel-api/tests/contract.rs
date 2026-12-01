@@ -1043,7 +1043,7 @@ impl Kernel for SparseWitness {
         input: model_kernel_api::taylor::TaylorInput<'_>,
         out: &mut model_kernel_api::taylor::TaylorPoint<'_>,
     ) -> Result<()> {
-        for (degree, x) in input.coefficients.chunks_exact(3).enumerate() {
+        for (degree, x) in input.coefficients.as_chunks::<3>().0.iter().enumerate() {
             let v = x[0] - x[1];
             let current = g * v;
             out.current[3 * degree..3 * degree + 3].copy_from_slice(&[current, -current, x[2]]);
@@ -1122,10 +1122,10 @@ fn sparse_storage_and_validation_across_evaluation_modes() -> Result<()> {
         let expected = |result: Result<()>| match witness {
             SparseWitness::Valid => assert!(result.is_ok(), "{result:?}"),
             SparseWitness::Incomplete => {
-                assert!(matches!(result, Err(Error::Domain(_))), "{result:?}")
+                assert!(matches!(result, Err(Error::Domain(_))), "{result:?}");
             }
             SparseWitness::Nonconserving | SparseWitness::Nongauge => {
-                assert_eq!(result, Err(Error::Conservation))
+                assert_eq!(result, Err(Error::Conservation));
             }
         };
         expected(artifact.evaluate(&candidate, &coords, &mut scalar.point()));
