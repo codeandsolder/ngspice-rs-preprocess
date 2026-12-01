@@ -90,7 +90,7 @@ fn numbers(line: &str) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-fn input(row: &[f64]) -> HiSim2DepletionConductionInput {
+const fn input(row: &[f64]) -> HiSim2DepletionConductionInput {
     HiSim2DepletionConductionInput {
         drain_v: row[0],
         drain_symmetry_v: row[1],
@@ -122,7 +122,7 @@ const fn sheets(s: &HiSim2DepletionSheets) -> [HiSim2ConductionDifferential; 7] 
     ]
 }
 
-fn fields(p: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferential; 30] {
+const fn fields(p: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferential; 30] {
     let [a, b, c, d, e, f, g] = sheets(&p.endpoints[0]);
     let [h, i, j, k, l, m, n] = sheets(&p.endpoints[1]);
     [
@@ -162,12 +162,41 @@ fn fields(p: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferential; 
 // The full reference is evaluated at exact binary64 coordinates; coefficients
 // in the native setup differ by rounding. Keep a dimensioned absolute floor
 // only for cancellation of independently rounded charge/current contributions.
-fn floor(field: usize) -> f64 {
+const fn floor(field: usize) -> f64 {
     match field {
         16 | 17 => 1e-45,
         18 => 1e-25,
         22..=27 => 1e-24,
         _ => 1e-25,
+    }
+}
+
+fn residual_roundoff(row: &[f64]) -> [f64; 4] {
+    let sheet = 8. * f64::EPSILON * row[48];
+    let charge = row[15 + 14].abs();
+    let residual_current = row[15 + 23].abs();
+    // The local mobility changes with density as well as current's explicit
+    // charge factor. For the nonnegative scattering controls in these cards,
+    // a factor two bounds the resulting current sensitivity.
+    let current = if charge > 0. {
+        2. * sheet * residual_current / charge
+    } else {
+        0.
+    };
+    let total = row[15 + 26];
+    let corrected = row[15 + 27];
+    let correction = if total == 0. { 1. } else { corrected / total };
+    [sheet, current, current, current * correction * correction]
+}
+
+fn value_roundoff(row: &[f64], field: usize) -> f64 {
+    let bounds = residual_roundoff(row);
+    match field {
+        14 => bounds[0],
+        23 => bounds[1],
+        26 => bounds[2],
+        27 => bounds[3],
+        _ => 0.,
     }
 }
 
@@ -186,7 +215,7 @@ fn native_projected_channel_values() -> TestResult {
         assert_eq!(rows.lines().count(), expected_rows);
         for line in rows.lines() {
             let row = numbers(line)?;
-            assert_eq!(row.len(), 48);
+            assert_eq!(row.len(), 49);
             let point = law
                 .evaluate(input(&row))
                 .map_err(|e| format!("card {card}: {line}: {e}"))?;
@@ -195,14 +224,14 @@ fn native_projected_channel_values() -> TestResult {
                 let scale = field.value.abs().max(expected.abs());
                 worst = worst.max(error / scale.max(floor(j)));
                 worst_absolute[j] = worst_absolute[j].max(error);
-                let limit = 5e-10_f64.mul_add(scale, floor(j));
+                let limit = 5e-10_f64.mul_add(scale, floor(j) + value_roundoff(&row, j));
                 if error > limit {
                     failures[j] += 1;
                     if error / limit > worst_failure[j] {
                         worst_failure[j] = error / limit;
                         eprintln!(
                             "value card {card} external {:?} field {j}: actual {:.17e}, expected {expected:.17e}, error {error:.17e}, limit {limit:.17e}",
-                            &row[45..],
+                            &row[45..48],
                             field.value
                         );
                     }
@@ -233,12 +262,12 @@ fn projected_channel_independent_partials() -> TestResult {
             .ok_or("missing depletion conduction law")?;
         for line in rows.lines() {
             let row = numbers(line)?;
-            assert_eq!(row.len(), 438);
+            assert_eq!(row.len(), 439);
             let actual = fields(&law.evaluate(input(&row))?);
             for axis in 0..13 {
                 let coordinate_scale = row[axis].abs().max(if axis == 4 { 1e-3 } else { 0.1 });
                 for (j, field) in actual.iter().enumerate() {
-                    let expected = row[48 + axis * 30 + j];
+                    let expected = row[49 + axis * 30 + j];
                     let derivative = field.partials[axis];
                     let error = (derivative - expected).abs();
                     let scale = expected

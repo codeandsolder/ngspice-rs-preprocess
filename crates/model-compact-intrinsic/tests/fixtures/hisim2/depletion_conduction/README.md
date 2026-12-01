@@ -18,7 +18,14 @@ projection flags, thirty outputs (source seven sheets, drain seven sheets,
 residual and back sheets, surface drop, smoothed drop, drift/diffusion balance,
 three mobilities, three conduction currents, parasitic current, total and
 series-corrected current, bulk and inversion sheets), and three external
-normalized bias values. For cards with no parasitic term, the unused VDSZ
+normalized bias values followed by full ionized film sheet charge (q N t).
+The latter supplies a dimensioned eight-epsilon roundoff bound solely for
+the remaining-width subtraction and its propagated residual current; all
+other value/derivative tolerances are unchanged. For cards with no parasitic term, the unused VDSZ
 coordinate is zero. The .jac witnesses select every sixteenth bias row and
 append 390 high-precision central or right-germ derivatives (axis major,
 then field order), keeping the native branch and all other coordinates fixed.
+The rational intrinsic series correction and the fractional-power velocity
+saturation germ at exactly zero resistive drain use exact analytic reference
+derivatives, since the finite-difference step cannot resolve the native
+1e-50 guards.
