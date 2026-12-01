@@ -142,6 +142,9 @@ impl<'a> Manifest<'a> {
             model_analysis_plan::graph::validate(plan)?;
             model_analysis_plan::retention::validate(plan)?;
         }
+        for identity in self.device_identities.iter() {
+            identity.validate()?;
+        }
         let primary = self
             .artifacts
             .iter()

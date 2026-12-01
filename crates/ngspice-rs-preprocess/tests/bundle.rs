@@ -467,3 +467,53 @@ fn initialization_and_mos_metadata_cannot_reference_absent_targets() -> Result<(
     reject(&output, &invalid, "missing prepared model binding")?;
     Ok(())
 }
+
+#[test]
+fn simetrix_retention_preserves_source_pin_names_and_scope_kinds() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("retention.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        b"* Retention metadata\n*#SIMETRIX sep=:\nV1 supply 0 1\nX:stage supply out stage pinnames: Input Output\nR1 out 0 1k\n.subckt stage a b\n*#hierarchy\nX:internal a b cell pinnames: Left Right\n.ends stage\n.subckt cell p n\nR:part p n 1k\n.ends cell\n.keep stage#Input stage.internal#Left out\n.op\n.end\n",
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    for (name, scope, pins) in [
+        ("stage", Vec::new(), Some(vec!["Input", "Output"])),
+        ("internal", vec![true], Some(vec!["Left", "Right"])),
+        ("part", vec![false], None),
+    ] {
+        let identity = bundle
+            .device_identities
+            .iter()
+            .find(|id| id.displayed == name)
+            .context("missing device identity")?;
+        let metadata = identity
+            .simetrix
+            .as_ref()
+            .context("missing retention metadata")?;
+        assert_eq!(metadata.separator, Some(':'));
+        assert_eq!(metadata.schematic_scopes, scope);
+        assert_eq!(
+            metadata
+                .pin_names
+                .as_ref()
+                .map(|pins| pins.iter().map(String::as_str).collect::<Vec<_>>()),
+            pins
+        );
+    }
+    let mut invalid = bundle;
+    let identity = invalid
+        .device_identities
+        .iter_mut()
+        .find(|id| id.displayed == "stage")
+        .context("missing stage")?;
+    identity
+        .simetrix
+        .as_mut()
+        .context("missing metadata")?
+        .pin_names = Some(vec!["Input".into(), "INPUT".into()]);
+    assert!(validate(&invalid).is_err());
+    Ok(())
+}
