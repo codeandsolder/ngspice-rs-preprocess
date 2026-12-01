@@ -318,3 +318,75 @@ fn prepared_bsim4_nested_scope_keeps_source_dimensions_and_temperature() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn mixed_bsim3_revision_bins_rebind_schema_after_geometry_selection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("revision-bins.cir");
+    fs::write(&root, b"* BSIM3 release bins\n.param width=3u\n.model n.1 nmos level=49 version=3.2.4 lmin=1u lmax=2u wmin=1u wmax=5u lmlt=.8 wmlt=2 nqsmod=1\n.model n.2 nmos level=53 version=3.3 lmin=1u lmax=2u wmin=5u wmax=10u lmlt=1.2 wmlt=.5 capmod=1\nM1 d g 0 0 n L=1u W={width} IC=(0.2,0.9,-0.1) NRD=0 NRS=0\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    assert!(compile(&root, ModelTarget::NativeNgspice).is_err());
+    let bundle = compile(&root, ModelTarget::PreparedSolverV1)?;
+    let roundtrip: HspiceMosDeck = serde_json::from_slice(&serde_json::to_vec(&bundle.bsim3)?)?;
+    assert_eq!(roundtrip, bundle.bsim3);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let (anchor, recipe) = roundtrip
+        .occurrences
+        .first_key_value()
+        .context("missing occurrence")?;
+    let width_expression = recipe
+        .fields
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case("w"))
+        .and_then(|f| f.expression.as_deref())
+        .context("missing width expression")?;
+    let mut before = None;
+    for (width, idx, family, length, physical_width, deficit) in [
+        (3e-6, 0, "bsim3v324", 0.8e-6, 6e-6, Some(4)),
+        (5e-6, 1, "bsim3v33", 1.2e-6, 2.5e-6, None),
+        (3e-6, 0, "bsim3v324", 0.8e-6, 6e-6, Some(4)),
+    ] {
+        let mut width_reads = 0;
+        let result = roundtrip.compile_bsim3_candidate(context(), |raw| {
+            if raw == width_expression {
+                width_reads += 1;
+            }
+            library.evaluate_scalar(0, raw, &[(0, "width", width)])
+        })?;
+        assert_eq!(width_reads, 1);
+        let (name, artifact) = &result[anchor];
+        assert_eq!(*name, recipe.candidates[idx].model);
+        assert_eq!(artifact.artifact.descriptor().family, family);
+        assert_eq!(
+            artifact.artifact.metadata(&artifact.prepared)?.deficit_row,
+            deficit
+        );
+        let geometry = |name| {
+            artifact
+                .artifact
+                .descriptor()
+                .parameters
+                .iter()
+                .find(|slot| slot.name == name)
+                .map(|p| p.default)
+        };
+        assert!((geometry("l").context("length")? - length).abs() < 1e-18);
+        assert!((geometry("w").context("width")? - physical_width).abs() < 1e-18);
+        if idx == 0 {
+            if let Some(old) = before.as_ref() {
+                assert_eq!(artifact.artifact.descriptor(), old);
+            } else {
+                before = Some(artifact.artifact.descriptor().clone());
+            }
+        }
+    }
+    assert!(
+        roundtrip
+            .compile_bsim3_candidate(context(), |raw| library.evaluate_scalar(
+                0,
+                raw,
+                &[(0, "width", 10e-6)]
+            ))
+            .is_err()
+    );
+    Ok(())
+}
