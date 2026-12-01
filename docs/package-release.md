@@ -72,9 +72,9 @@ managed target and sccache.
 
 Inventory the live public registry before authorizing a release:
 
-\`\`\`sh
+```sh
 bash .github/scripts/registry-status.sh
-\`\`\`
+```
 
 This read-only command derives the production package names and exact versions
 from Cargo metadata. It checks every equivalent hyphen/underscore spelling

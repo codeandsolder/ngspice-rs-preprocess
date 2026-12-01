@@ -48,9 +48,15 @@ inspect_spelling() {
         404) printf 'null\n' ;;
         200)
             entries=$(jq -ces --arg name "$spelling" '
+                def semver:
+                    type=="string" and
+                    test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-([0-9]*[A-Za-z-][0-9A-Za-z-]*|0|[1-9][0-9]*)(\\.([0-9]*[A-Za-z-][0-9A-Za-z-]*|0|[1-9][0-9]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z");
                 select(length>0 and all(.[];
                     (.name|type)=="string" and (.name|ascii_downcase)==$name and
-                    (.vers|type)=="string" and (.yanked|type)=="boolean"))
+                    (.vers|semver) and
+                    (.yanked|type)=="boolean") and
+                    (map(.name)|unique|length)==1 and
+                    (map(.vers)|unique|length)==length)
             ' <<<"${response%$'\n'*}") || return
             canonical=$(jq -er '.[0].name' <<<"$entries") || return
             response=$(get "https://crates.io/api/v1/crates/$canonical/owners") || return
@@ -59,7 +65,13 @@ inspect_spelling() {
                 printf 'Registry owners unavailable for %s (HTTP %s)\n' "$spelling" "$status" >&2
                 return 1
             fi
-            owners=$(jq -ce '.users | select(type=="array" and length>0 and all(.[]; (.login|type)=="string")) | map({login,kind})' <<<"${response%$'\n'*}") || return
+            owners=$(jq -ces '
+                select(length==1) | .[0].users |
+                select(type=="array" and length>0 and all(.[];
+                    (.login|type)=="string" and (.login|length)>0 and
+                    (.kind=="user" or .kind=="team"))) |
+                map({login,kind})
+            ' <<<"${response%$'\n'*}") || return
             jq -cn --arg name "$canonical" --argjson entries "$entries" --argjson owners "$owners" '
                 {name:$name,versions:[$entries[]|{vers,yanked}],owners:$owners}'
             ;;
@@ -89,20 +101,23 @@ inspect() {
 }
 
 main() {
-    [[ $# == 0 ]]
-    local selection name version row
+    [[ $# == 0 ]] || return 2
+    local selection names name version row revision checked_at
     local -a rows=()
     selection=$(cargo metadata --locked --no-deps --format-version 1 |
         jq -ce '. as $ws | [.packages[] |
             select(.id as $id | $ws.workspace_default_members | index($id)) |
-            {name,version}] | sort_by(.name) | select(length > 0)')
+            {name,version}] | sort_by(.name) | select(length > 0)') || return
+    names=$(jq -er 'select(all(.[]; (.name|type)=="string" and (.version|type)=="string")) | .[] | [.name,.version] | @tsv' <<<"$selection") || return
     # Emit a complete inventory only after every query succeeds.
     while IFS=$'\t' read -r name version; do
         row=$(inspect "$name" "$version") || return
         rows+=("$row")
-    done < <(jq -r '.[]|[.name,.version]|@tsv' <<<"$selection")
-    printf '%s\n' "${rows[@]}" | jq -s --arg revision "$(git rev-parse HEAD)" \
-        --arg checked_at "$(date -u +%FT%TZ)" \
+    done <<<"$names"
+    revision=$(git rev-parse HEAD) || return
+    checked_at=$(date -u +%FT%TZ) || return
+    printf '%s\n' "${rows[@]}" | jq -s --arg revision "$revision" \
+        --arg checked_at "$checked_at" \
         '{revision:$revision,checked_at:$checked_at,packages:.}'
 }
 
