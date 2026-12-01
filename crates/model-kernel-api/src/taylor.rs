@@ -213,9 +213,11 @@ impl<K: Kernel> Artifact<K> {
             .kernel
             .evaluate_taylor(data, input, out)
             .and_then(|()| {
+                out.check(shape)?;
                 out.guards.validate(input.order)?;
                 for degree in 0..=input.order {
-                    out.point(shape, degree).validate(descriptor)?;
+                    out.point(shape, degree)
+                        .validate(&descriptor.residual, descriptor.charge)?;
                 }
                 Ok(())
             });

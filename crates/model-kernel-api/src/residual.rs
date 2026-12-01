@@ -111,12 +111,45 @@ impl AbsoluteTolerance {
     }
 }
 
+/// Electrical coordinates are either the entire contiguous equation space
+/// or an ordered subset of it. The dense case requires no ordinal lookup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ElectricalRows {
+    All,
+    Subset(Vec<usize>),
+}
+
+impl ElectricalRows {
+    fn new(kinds: &[EquationKind]) -> Result<Self> {
+        if kinds.iter().all(|kind| *kind == EquationKind::Electrical) {
+            return Ok(Self::All);
+        }
+        Ok(Self::Subset(indices(kinds, EquationKind::Electrical)?))
+    }
+}
+
+fn indices(kinds: &[EquationKind], target: EquationKind) -> Result<Vec<usize>> {
+    let count = kinds.iter().filter(|&&kind| kind == target).count();
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count)
+        .map_err(|_| Error::Allocation)?;
+    rows.extend(
+        kinds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &kind)| (kind == target).then_some(i)),
+    );
+    Ok(rows)
+}
+
 /// Validated, immutable contribution incidence. Build once per artifact;
 /// both scalar and batched points can then use the same fixed term order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Layout {
     terms: Vec<Incidence>,
     kinds: Vec<EquationKind>,
+    electrical: ElectricalRows,
+    thermal: Vec<usize>,
     rows: Vec<Vec<(usize, bool)>>,
 }
 
@@ -174,7 +207,15 @@ impl Layout {
                 }
             }
         }
-        Ok(Self { terms, kinds, rows })
+        let electrical = ElectricalRows::new(&kinds)?;
+        let thermal = indices(&kinds, EquationKind::Thermal)?;
+        Ok(Self {
+            terms,
+            kinds,
+            electrical,
+            thermal,
+            rows,
+        })
     }
 
     pub(crate) fn matches(&self, equations: &[Equation]) -> bool {
@@ -184,6 +225,45 @@ impl Layout {
                 .iter()
                 .zip(equations)
                 .all(|(&kind, equation)| kind == equation.kind)
+    }
+
+    pub(crate) fn thermal_rows(&self) -> &[usize] {
+        &self.thermal
+    }
+
+    /// Check electrical KCL or charge conservation without rediscovering
+    /// coordinate roles. Input dimensions and finiteness are checked by the
+    /// enclosing point contract.
+    pub(crate) fn balanced_vector(&self, values: &[f64]) -> bool {
+        match &self.electrical {
+            ElectricalRows::All => crate::balanced(values.iter().copied()),
+            ElectricalRows::Subset(rows) => crate::balanced(rows.iter().map(|&row| values[row])),
+        }
+    }
+
+    /// Both column conservation and row reference invariance are necessary,
+    /// including derivatives between different physical domains. Preserve
+    /// the original row/column and term traversal order and scaled sum.
+    pub(crate) fn balanced_matrix(&self, matrix: &[f64]) -> bool {
+        let n = self.kinds.len();
+        if n == 0 {
+            return true;
+        }
+        match &self.electrical {
+            ElectricalRows::All => {
+                (0..n).all(|column| crate::balanced(matrix[column..].iter().step_by(n).copied()))
+                    && matrix
+                        .chunks_exact(n)
+                        .all(|row| crate::balanced(row.iter().copied()))
+            }
+            ElectricalRows::Subset(rows) => {
+                (0..n)
+                    .all(|column| crate::balanced(rows.iter().map(|&row| matrix[row * n + column])))
+                    && matrix
+                        .chunks_exact(n)
+                        .all(|row| crate::balanced(rows.iter().map(|&column| row[column])))
+            }
+        }
     }
 
     /// Fixed local incidence order for one lane's evaluated values.
@@ -212,10 +292,22 @@ impl Layout {
         {
             return Err(Error::Shape("physical contribution dimensions"));
         }
-        if values
-            .iter()
-            .chain(residual)
-            .any(|value| !value.is_finite())
+        if residual.iter().any(|value| !value.is_finite()) {
+            return Err(Error::Domain(
+                "incomplete physical contribution or invalid tolerance".into(),
+            ));
+        }
+        self.validate_contributions(residual, values, tolerances)
+    }
+
+    // The point validator has already established shape and finite static F.
+    pub(crate) fn validate_contributions(
+        &self,
+        residual: &[f64],
+        values: &[f64],
+        tolerances: &[AbsoluteTolerance],
+    ) -> Result<()> {
+        if values.iter().any(|value| !value.is_finite())
             || tolerances
                 .iter()
                 .zip(&self.kinds)
@@ -385,6 +477,84 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+    #[test]
+    fn prebound_roles_match_reference_traversal_with_extreme_and_interleaved_domains() -> Result<()>
+    {
+        for width in [2, 3, 7, 10, 64] {
+            for mixed in [false, true] {
+                let equations: Vec<_> = (0..width)
+                    .map(|row| {
+                        let kind = if mixed {
+                            match row % 4 {
+                                1 => EquationKind::Thermal,
+                                3 => EquationKind::Internal,
+                                _ => EquationKind::Electrical,
+                            }
+                        } else {
+                            EquationKind::Electrical
+                        };
+                        equation(&format!("x{row}"), kind)
+                    })
+                    .collect();
+                let layout = Layout::new(&equations, Vec::new())?;
+                let electrical = || {
+                    equations
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, row)| row.kind == EquationKind::Electrical)
+                        .map(|(index, _)| index)
+                };
+                let mut values = vec![0.; width];
+                let mut matrix = vec![0.; width * width];
+                let first = 0;
+                let last = electrical()
+                    .last()
+                    .ok_or(Error::Shape("test electrical rows"))?;
+                for value in [
+                    f64::from_bits(1),
+                    f64::MIN_POSITIVE,
+                    1e-100,
+                    1.,
+                    1e100,
+                    f64::MAX,
+                ] {
+                    values.fill(0.);
+                    matrix.fill(0.);
+                    if first != last {
+                        values[first] = value;
+                        values[last] = -value;
+                        for (row, sign) in [(first, 1.), (last, -1.)] {
+                            matrix[row * width + first] = sign * value;
+                            matrix[row * width + last] = -sign * value;
+                        }
+                    }
+                    assert!(layout.balanced_vector(&values));
+                    assert!(layout.balanced_matrix(&matrix));
+                    // Include both electrical and cross-domain violations,
+                    // separately exercising column conservation and row gauge.
+                    for row in (0..width).step_by((width / 8).max(1)) {
+                        for column in (0..width).step_by((width / 8).max(1)) {
+                            let index = row * width + column;
+                            let previous = matrix[index];
+                            matrix[index] = if previous == 0. { value } else { 0. };
+                            let expected = (0..width).all(|c| {
+                                crate::balanced(electrical().map(|r| matrix[r * width + c]))
+                            }) && (0..width).all(|r| {
+                                crate::balanced(electrical().map(|c| matrix[r * width + c]))
+                            });
+                            assert_eq!(
+                                layout.balanced_matrix(&matrix),
+                                expected,
+                                "{width} {mixed} {row} {column} {value:e}"
+                            );
+                            matrix[index] = previous;
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
