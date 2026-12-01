@@ -2,14 +2,13 @@
 
 use super::{
     binding,
-    device::{self, Layout, Node},
+    device::{self, Structure},
 };
 use crate::Temperature;
 use model_kernel_api::{
-    ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Parameter, Point, Result,
+    ABI_VERSION, Artifact, Capability, Descriptor, Error, Kernel, Parameter, Point, Result,
     noise::Sink,
-    residual::{AbsoluteTolerance, Layout as ResidualLayout, Output},
+    residual::{AbsoluteTolerance, Output},
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -17,51 +16,12 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub struct VbicKernel {
     model: binding::Model,
-    layout: Layout,
+    structure: Arc<Structure>,
     temperature_override: bool,
 }
 
 fn domain(error: impl std::fmt::Display) -> Error {
     Error::Domain(error.to_string())
-}
-
-fn equations(layout: Layout) -> Result<Vec<Equation>> {
-    let mut slots = vec![None; layout.count()];
-    for node in Node::ALL {
-        let row = layout.node(node);
-        slots[row].get_or_insert_with(|| Equation {
-            name: node.name().into(),
-            kind: EquationKind::Electrical,
-            binding: if row < 4 {
-                Binding::Terminal
-            } else {
-                Binding::Hidden
-            },
-        });
-    }
-    if let Some(rows) = layout.phase_rows() {
-        for (row, name) in rows
-            .into_iter()
-            .zip(["excess_phase_first", "excess_phase_second"])
-        {
-            slots[row] = Some(Equation {
-                name: name.into(),
-                kind: EquationKind::Internal,
-                binding: Binding::Hidden,
-            });
-        }
-    }
-    if let Some(row) = layout.thermal_row() {
-        slots[row] = Some(Equation {
-            name: "junction_temperature".into(),
-            kind: EquationKind::Thermal,
-            binding: Binding::Terminal,
-        });
-    }
-    slots
-        .into_iter()
-        .map(|slot| slot.ok_or(Error::Shape("unbound VBIC row")))
-        .collect()
 }
 
 /// Create one stable physical artifact for the resolved nominal model.
@@ -77,7 +37,7 @@ pub fn artifact(
         reference,
         model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
     )?;
-    let layout = prepared.layout();
+    let structure = prepared.structure();
     let mut parameters = vec![
         ("area", reference.area()),
         ("multiplicity", reference.multiplicity()),
@@ -96,10 +56,8 @@ pub fn artifact(
     }
     let mut fingerprint = [0; 16];
     fingerprint.copy_from_slice(&hash.finalize()[..16]);
-    let equations = equations(layout)?;
-    let mut terms = Vec::new();
-    layout.visit_residual(|term| terms.push(term));
-    let residual = ResidualLayout::dense(&equations, terms, false)?;
+    let equations = structure.equations()?;
+    let residual = structure.residual.clone();
     Artifact::new(
         Descriptor {
             family: "vbic".into(),
@@ -122,7 +80,7 @@ pub fn artifact(
         },
         VbicKernel {
             model: *model,
-            layout,
+            structure,
             temperature_override: reference.temperature_celsius().is_some(),
         },
     )
@@ -141,7 +99,12 @@ impl Kernel for VbicKernel {
             _ => return Err(Error::Shape("VBIC parameters")),
         };
         let instance = binding::Instance::new(area, m, temp, delta).map_err(domain)?;
-        device::Prepared::new(&self.model, instance, temperature)
+        device::Prepared::with_structure(
+            &self.model,
+            instance,
+            temperature,
+            Arc::clone(&self.structure),
+        )
     }
     fn evaluate(
         &self,
@@ -160,7 +123,7 @@ impl Kernel for VbicKernel {
         sink: &mut dyn Sink,
     ) -> Result<()> {
         // Fixed-size stack storage for all possible electrical, phase and thermal rows.
-        let n = self.layout.count();
+        let n = self.structure.layout.count();
         let mut current = [0.; 14];
         let mut charge = [0.; 14];
         let mut conductance = [0.; 196];
@@ -170,15 +133,15 @@ impl Kernel for VbicKernel {
         let mut point = Point {
             current: &mut current[..n],
             charge: &mut charge[..n],
-            conductance: &mut conductance[..n * n],
-            capacitance: &mut capacitance[..n * n],
+            conductance: &mut conductance[..self.structure.residual.conductance().slots()],
+            capacitance: &mut capacitance[..self.structure.residual.capacitance().slots()],
             residual: Output {
-                values: &mut residual[..self.layout.residual_count()],
+                values: &mut residual[..self.structure.residual.terms().len()],
                 tolerances: &mut tolerances[..n],
             },
         };
         let op = prepared.evaluate(coordinates, &mut point)?;
         let spectrum = prepared.noise(op, frequency).map_err(domain)?;
-        device::inject_noise(self.layout, spectrum, sink)
+        device::inject_noise(self.structure.layout, spectrum, sink)
     }
 }

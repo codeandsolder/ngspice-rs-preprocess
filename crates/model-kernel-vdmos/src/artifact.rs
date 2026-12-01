@@ -9,7 +9,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
-    derivative::{Pattern, Patterns},
+    derivative::{Builder, Pattern, Patterns},
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
@@ -84,21 +84,23 @@ impl Layout {
         let [de, ge, se] = self.external;
         let body = self.diode;
         let temperature = self.thermal.map(|[junction, _]| junction);
-        let mut g = Support::default();
-        let mut c = Support::default();
+        let mut g = Builder::new(self.width)?;
+        let mut c = Builder::new(self.width)?;
         let channel = [drain, gate, source].into_iter().chain(temperature);
-        g.branch(drain, source, channel.clone());
+        g.branch(drain, source, channel.clone())?;
         let diode = [body, de].into_iter().chain(temperature);
-        g.branch(body, de, diode.clone().chain(self.recovery));
-        c.branch(body, de, diode.clone());
+        g.branch(body, de, diode.clone().chain(self.recovery))?;
+        c.branch(body, de, diode.clone())?;
         // Gate charges depend on terminal voltage only, not temperature.
-        c.branch(gate, source, [gate, source]);
-        c.branch(gate, drain, [gate, drain]);
+        c.branch(gate, source, [gate, source])?;
+        c.branch(gate, drain, [gate, drain])?;
         if let Some(recovery) = self.recovery {
-            g.row(recovery, diode.clone().chain([recovery]));
-            c.row(recovery, std::iter::once(recovery).chain(temperature));
+            g.row(recovery, diode.clone().chain([recovery]))?;
+            c.row(recovery, std::iter::once(recovery).chain(temperature))?;
         }
-        let mut heat_support = Support::mask(channel.chain(diode));
+        if let Some(junction) = temperature {
+            g.row(junction, channel.chain(diode))?;
+        }
         for (outer, inner, dissipates, quasi) in [
             (de, drain, true, quasi_saturation),
             (ge, gate, false, false),
@@ -114,21 +116,20 @@ impl Layout {
                 .into_iter()
                 .chain(temperature)
                 .chain(quasi.then_some([de, se]).into_iter().flatten());
-            g.branch(outer, inner, dependencies.clone());
-            if dissipates {
-                heat_support |= Support::mask(dependencies);
+            g.branch(outer, inner, dependencies.clone())?;
+            if dissipates && let Some(junction) = temperature {
+                g.row(junction, dependencies)?;
             }
         }
-        g.branch(de, se, [de, se]);
+        g.branch(de, se, [de, se])?;
         if let Some([junction, case]) = self.thermal {
-            g.branch(junction, case, [junction, case]);
-            g.rows[junction] |= heat_support;
-            g.row(case, [case]);
-            c.row(junction, [junction]);
+            g.branch(junction, case, [junction, case])?;
+            g.row(case, [case])?;
+            c.row(junction, [junction])?;
         }
         Ok(Patterns {
-            conductance: g.pattern(self.width)?,
-            capacitance: c.pattern(self.width)?,
+            conductance: g.finish(),
+            capacitance: c.finish(),
             admittance: None,
         })
     }
@@ -177,51 +178,6 @@ impl Layout {
                 width,
             },
             equations,
-        )
-    }
-}
-
-// A small construction-only support bitmap also coalesces aliased nodes.
-#[derive(Default)]
-struct Support {
-    rows: [u16; MAX_ROWS],
-}
-
-impl Support {
-    fn mask(columns: impl IntoIterator<Item = usize>) -> u16 {
-        columns
-            .into_iter()
-            .fold(0, |mask, column| mask | (1 << column))
-    }
-
-    fn row(&mut self, row: usize, columns: impl IntoIterator<Item = usize>) {
-        self.rows[row] |= Self::mask(columns);
-    }
-
-    fn branch(
-        &mut self,
-        positive: usize,
-        negative: usize,
-        columns: impl IntoIterator<Item = usize>,
-    ) {
-        if positive != negative {
-            let mask = Self::mask(columns);
-            self.rows[positive] |= mask;
-            self.rows[negative] |= mask;
-        }
-    }
-
-    fn pattern(&self, width: usize) -> Result<Pattern> {
-        Pattern::sparse(
-            width,
-            self.rows[..width]
-                .iter()
-                .enumerate()
-                .flat_map(|(row, &mask)| {
-                    (0..width)
-                        .filter(move |&column| mask & (1 << column) != 0)
-                        .map(move |column| (row, column))
-                }),
         )
     }
 }

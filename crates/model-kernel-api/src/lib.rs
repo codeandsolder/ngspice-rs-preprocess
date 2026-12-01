@@ -407,23 +407,21 @@ impl PointBuffer {
     /// # Errors
     /// Dimension overflow or allocation failure.
     pub fn new(descriptor: &Descriptor) -> Result<Self> {
-        Self::with_slots(
-            descriptor.equations.len(),
-            descriptor.residual.terms().len(),
-            descriptor.residual.conductance().slots(),
-            descriptor.residual.capacitance().slots(),
-        )
+        Self::for_layout(&descriptor.residual)
     }
 
-    /// Allocate a native point workspace from a fixed physical topology.
+    /// Allocate directly from a validated native physical layout, without
+    /// reconstructing an artifact descriptor or allocating unused cells.
     ///
     /// # Errors
-    /// Dimension overflow or allocation failure.
-    pub fn dense(width: usize, terms: usize) -> Result<Self> {
-        let n = width
-            .checked_mul(width)
-            .ok_or(Error::Shape("point dimensions"))?;
-        Self::with_slots(width, terms, n, n)
+    /// Allocation failure.
+    pub fn for_layout(layout: &residual::Layout) -> Result<Self> {
+        Self::with_slots(
+            layout.conductance().width(),
+            layout.terms().len(),
+            layout.conductance().slots(),
+            layout.capacitance().slots(),
+        )
     }
 
     fn with_slots(

@@ -44,25 +44,11 @@ impl Pattern {
         width: usize,
         coordinates: impl IntoIterator<Item = (usize, usize)>,
     ) -> Result<Self> {
-        let square = width
-            .checked_mul(width)
-            .ok_or(Error::Shape("derivative dimensions"))?;
-        let mut positions = Vec::new();
+        let mut builder = Builder::new(width)?;
         for (row, column) in coordinates {
-            if row >= width || column >= width {
-                return Err(Error::Shape("derivative coordinate"));
-            }
-            positions.try_reserve(1).map_err(|_| Error::Allocation)?;
-            positions.push(row * width + column);
+            builder.insert(row, column)?;
         }
-        positions.sort_unstable();
-        positions.dedup();
-        let storage = if positions.len() == square {
-            Storage::Dense
-        } else {
-            Storage::Sparse(positions)
-        };
-        Ok(Self { width, storage })
+        Ok(builder.finish())
     }
 
     /// Number of physical coordinates (including internal and thermal rows).
@@ -121,6 +107,97 @@ impl Pattern {
             return Err(Error::Shape("derivative value"));
         }
         Ok(self.slot(row, column).map_or(0., |slot| values[slot]))
+    }
+}
+
+/// Construction-only union of physical derivative dependencies. The final
+/// immutable representation retains only unique, sorted structural slots.
+#[derive(Debug)]
+pub struct Builder {
+    width: usize,
+    positions: Vec<usize>,
+}
+
+impl Builder {
+    /// # Errors
+    /// The square dimension overflows.
+    pub fn new(width: usize) -> Result<Self> {
+        width
+            .checked_mul(width)
+            .ok_or(Error::Shape("derivative dimensions"))?;
+        Ok(Self {
+            width,
+            positions: Vec::new(),
+        })
+    }
+
+    /// # Errors
+    /// A coordinate is out of range or allocation fails.
+    pub fn insert(&mut self, row: usize, column: usize) -> Result<()> {
+        if row >= self.width || column >= self.width {
+            return Err(Error::Shape("derivative coordinate"));
+        }
+        self.positions
+            .try_reserve(1)
+            .map_err(|_| Error::Allocation)?;
+        self.positions.push(row * self.width + column);
+        Ok(())
+    }
+
+    /// Include the dependencies of one residual row.
+    ///
+    /// # Errors
+    /// An invalid coordinate or allocation failure.
+    pub fn row(&mut self, row: usize, columns: impl IntoIterator<Item = usize>) -> Result<()> {
+        if row >= self.width {
+            return Err(Error::Shape("derivative row"));
+        }
+        for column in columns {
+            self.insert(row, column)?;
+        }
+        Ok(())
+    }
+
+    /// Include both signs of an oriented physical branch, after exact
+    /// topology reduction. A collapsed branch contributes no derivatives.
+    ///
+    /// # Errors
+    /// An invalid coordinate or allocation failure.
+    pub fn branch(
+        &mut self,
+        positive: usize,
+        negative: usize,
+        columns: impl IntoIterator<Item = usize>,
+    ) -> Result<()> {
+        if positive >= self.width || negative >= self.width {
+            return Err(Error::Shape("derivative branch"));
+        }
+        for column in columns {
+            if column >= self.width {
+                return Err(Error::Shape("derivative coordinate"));
+            }
+            if positive != negative {
+                self.insert(positive, column)?;
+                self.insert(negative, column)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finalize the canonical pattern without another allocation.
+    #[must_use = "the finished pattern defines numerical derivative slots"]
+    pub fn finish(mut self) -> Pattern {
+        self.positions.sort_unstable();
+        self.positions.dedup();
+        let storage = if self.positions.len() == self.width * self.width {
+            Storage::Dense
+        } else {
+            Storage::Sparse(self.positions)
+        };
+        Pattern {
+            width: self.width,
+            storage,
+        }
     }
 }
 
