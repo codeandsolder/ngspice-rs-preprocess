@@ -528,7 +528,7 @@ R2 z 0 1k
         let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
         let text = std::str::from_utf8(&bound.bytes)?;
         assert_eq!(bound.digital.len(), 6);
-        assert!(bound.event_graph.interfaces.is_empty());
+        assert_eq!(bound.event_graph.interfaces, [] as [graph::Interface; 0]);
         assert_eq!(bound.event_graph.explicit.len(), 4);
         assert_eq!(text.matches("preprocess_logic_range(").count(), 2);
         assert_eq!(text.matches("preprocess_logic_conductance(").count(), 4);
@@ -612,6 +612,7 @@ R2 z 0 1k
     }
     #[test]
     fn actual_connections_keep_root_locals_globals_and_constants_disjoint() -> Result<()> {
+        use PinRole::{Ground, Input, Output, Power};
         let source = "digital connections witness
 .model t UGATE(TPLHTY=1n TPHLTY=1n)
 .model io UIO()
@@ -656,7 +657,6 @@ Xtop c leaf
                 .connection
                 .clone())
         };
-        use PinRole::{Ground, Input, Output, Power};
         let root = Connection::Electrical(Node::Global("foo".to_owned()));
         assert_eq!(pin(&["Uroot"], Output)?, root);
         for call in ["X1", "X2"] {
@@ -705,6 +705,7 @@ Xtop c leaf
     }
     #[test]
     fn mixed_domain_incidence_tracks_physical_occurrences_and_forward_probes() -> Result<()> {
+        use PinRole::{Input, Output};
         let source = "digital incidence witness
 .model t UGATE(TPLHTY=1n TPHLTY=1n)
 .model io UIO()
@@ -753,7 +754,6 @@ R1 b 0 1k
                     }
             }))
         };
-        use PinRole::{Input, Output};
         assert!(analog(&["X1", "U1"], Input)?);
         assert!(!analog(&["X2", "U1"], Input)?);
         assert!(analog(&["X1", "U2"], Output)?);
@@ -817,7 +817,7 @@ U5 PULLUP(2) p g a b io
         let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
         let graph = &bound.event_graph;
         assert_eq!(graph.lanes.len(), 11);
-        assert!(graph.interfaces.is_empty());
+        assert_eq!(graph.interfaces, [] as [graph::Interface; 0]);
         let lanes = |occurrence| {
             graph
                 .lanes
@@ -925,6 +925,7 @@ U3 BUF $G_DPWR $G_DGND $D_HI r t io
 
     #[test]
     fn emitted_models_retain_selected_timing_and_complementary_initialization() -> Result<()> {
+        use model_normalize_ngspice::model_card::parse_model_card;
         let source = "digital emission witness
 .model t UEFF(TPCLKQLHMN=1n TPCLKQLHTY=2n TPCLKQLHMX=3n TPCLKQHLMN=4n TPCLKQHLTY=5n TPCLKQHLMX=6n TSUDCLKMN=1n TSUDCLKTY=2n TSUDCLKMX=3n THDCLKTY=-1n)
 .model io UIO(INLD=2p OUTLD=3p DRVL=25 DRVH=100 TPWRT=2n)
@@ -941,7 +942,6 @@ U1 DFFDE(1) p g $D_HI $D_HI clk $D_HI $D_LO d q qb t io MNTYMXDLY=4
             .filter(|line| line.contains("preprocess_logic_event("))
             .collect::<Vec<_>>();
         assert_eq!(models.len(), 2);
-        use model_normalize_ngspice::model_card::parse_model_card;
         for (index, row) in models.iter().enumerate() {
             let card = parse_model_card(row, 1, &[])?;
             let field = |name: &str| -> Result<&str> {

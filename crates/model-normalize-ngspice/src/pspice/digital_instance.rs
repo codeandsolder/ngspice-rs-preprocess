@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_dimensions_pin_counts_and_selectors() -> Result<()> {
+    fn rejects_wrong_dimensions_pin_counts_and_selectors() {
         let budget = WorkBudget::default();
         for text in [
             "U1 AND(0) P G a y T IO",
@@ -729,6 +729,5 @@ mod tests {
         ] {
             assert!(DigitalInstance::parse(text, 1, &budget).is_err(), "{text}");
         }
-        Ok(())
     }
 }

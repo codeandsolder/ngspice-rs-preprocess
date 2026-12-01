@@ -453,7 +453,7 @@ mod tests {
                     Ok(10.)
                 }
                 Some("{duration}") => {
-                    assert!(location.scope.is_empty());
+                    assert_eq!(location.scope, [] as [String; 0]);
                     Ok(4e-9)
                 }
                 _ => scalar(location, field),
