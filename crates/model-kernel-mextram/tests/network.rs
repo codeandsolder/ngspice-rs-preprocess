@@ -139,7 +139,7 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
             assert_eq!(reference[row][2], name);
             coordinates[row] = reference[row][3].parse()?;
         }
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut point = buffer.point();
         artifact.evaluate(&instance, &coordinates[..width], &mut point)?;
         let electrical = |values: &[f64]| {

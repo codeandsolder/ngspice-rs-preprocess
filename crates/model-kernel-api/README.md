@@ -5,7 +5,7 @@ An artifact holds immutable model-specific data and its validated descriptor;
 the circuit engine binds coordinates and owns Newton iteration, numerical
 integration, limiting, accepted/rejected trial state and matrix assembly.
 
-## ABI version 6
+## ABI version 7
 
 The producer supplies a stable content fingerprint and an ordered descriptor.
 Every coordinate declares its physical domain and terminal/hidden binding.
@@ -90,3 +90,16 @@ contract and supported constitutive kernels.
 ABI 6 extends the physical Taylor output with bounded executed constitutive
 guards. The producer selects and reports the same physical branch; the
 consumer owns event localization. See [prepared Taylor contract](../../docs/prepared-taylor.md).
+
+ABI 7 requires the static physical contributions alongside the assembled
+residual. The immutable descriptor enumerates the incidence of every
+contribution. A branch contributes equal and opposite quantities to its
+endpoint rows; an owned term contributes to a single non-electrical
+equation. Consumers bind both endpoints before accumulating a scale so
+that aliased endpoints cancel exactly. The point reports every evaluated
+contribution and the physical absolute-tolerance mapping for every row.
+Neither a net residual nor a Jacobian times a coordinate is a substitute
+for the individual terms. Scalar and batch buffers are sized from the
+descriptor, and the same finite, completeness, conservation and domain
+checks apply to both. The numerical tolerance policy remains with the
+consumer. Taylor coefficients retain the separate series contract.

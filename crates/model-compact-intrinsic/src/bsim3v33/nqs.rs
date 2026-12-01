@@ -24,6 +24,9 @@ pub const NQS_STATE_SCALE: f64 = 1e-9;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NqsPoint<S = f64> {
     pub current: [S; 5],
+    /// Five intrinsic currents, owned deficit relaxation, D->G and S->G
+    /// partitioned relaxation currents, before nodal cancellation.
+    pub static_components: [S; 8],
     pub charge: [S; 5],
     pub conductance: [[S; 5]; 5],
     pub capacitance: [[S; 5]; 5],
@@ -352,6 +355,16 @@ fn augmented<S: Scalar>(
     let relaxation_gradient = r.rate_gradient.map(|v| z.scale(m) * v);
     let mut result = NqsPoint {
         current: [S::constant(0.); 5],
+        static_components: [
+            terminal.static_components[0],
+            terminal.static_components[1],
+            terminal.static_components[2],
+            terminal.static_components[3],
+            terminal.static_components[4],
+            relaxation_current,
+            r.partition[0] * relaxation_current,
+            r.partition[2] * relaxation_current,
+        ],
         charge: [S::constant(0.); 5],
         conductance: [[S::constant(0.); 5]; 5],
         capacitance: [[S::constant(0.); 5]; 5],

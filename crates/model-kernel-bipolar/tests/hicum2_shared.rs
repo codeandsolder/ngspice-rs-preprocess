@@ -98,7 +98,7 @@ fn every_reduced_topology_reuses_native_physics() -> TestResult {
                     }
                 }
                 let expected = direct.prepare(0.)?.evaluate(Trial { unknowns: &x })?.local;
-                let mut buffer = PointBuffer::new(x.len())?;
+                let mut buffer = PointBuffer::new(artifact.descriptor())?;
                 let mut point = buffer.point();
                 artifact.evaluate(&instance, &x, &mut point)?;
                 let n = x.len();
@@ -330,9 +330,9 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                             }
                         }
                         x[thermal] = kelvin;
-                        let mut center = PointBuffer::new(width)?;
-                        let mut above = PointBuffer::new(width)?;
-                        let mut below = PointBuffer::new(width)?;
+                        let mut center = PointBuffer::new(artifact.descriptor())?;
+                        let mut above = PointBuffer::new(artifact.descriptor())?;
+                        let mut below = PointBuffer::new(artifact.descriptor())?;
                         let mut point = center.point();
                         artifact.evaluate(&instance, &x, &mut point)?;
                         let mut high = x.clone();
@@ -454,7 +454,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         let artifact = shared::artifact(&model, ambient, Options::default())?;
         let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
         let mut x = [1.2, 0.68, 0., -0.1, ambient.kelvin()];
-        let mut buffer = PointBuffer::new(x.len())?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut previous_time = 0.;
         let mut previous_heat = 0.;
         let mut previous_energy = 0.;

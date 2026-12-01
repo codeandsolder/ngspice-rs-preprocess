@@ -182,10 +182,11 @@ impl Circuit {
             .collect::<Vec<_>>();
         let candidate = artifact.prepare(&values, 300.15)?;
         let width = artifact.descriptor().equations.len();
+        let point = PointBuffer::new(artifact.descriptor())?;
         Ok(Self {
             artifact,
             candidate,
-            point: PointBuffer::new(width)?,
+            point,
             coordinates: vec![0.; width],
         })
     }

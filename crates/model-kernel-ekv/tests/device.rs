@@ -127,7 +127,7 @@ fn independent_device_matrices() -> std::result::Result<(), Box<dyn std::error::
         for model in [device(polarity), source_device(polarity)?] {
             let artifact = model.artifact(GEOMETRY, [3; 16])?;
             let prepared = artifact.prepare(&SLOTS, 300.15)?;
-            let mut buffer = PointBuffer::new(8)?;
+            let mut buffer = PointBuffer::new(artifact.descriptor())?;
             let mut point = buffer.point();
             artifact.evaluate(&prepared, &voltage, &mut point)?;
             for r in 0..8 {
@@ -199,7 +199,7 @@ fn structural_nodes_and_noise() -> Result<()> {
         let mut voltage = vec![0.; width];
         voltage[0] = 1.;
         voltage[1] = 0.7;
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&prepared, &voltage, &mut buffer.point())?;
         let mut sink = NoiseCollector::default();
         artifact.evaluate_noise(&prepared, &voltage, 1000., &mut sink)?;
@@ -240,7 +240,7 @@ fn trial_limiting_preserves_series_nodes_and_exact_residuals() -> Result<()> {
             assert!(actual[i].abs() < raw[i].abs());
             assert!(actual[i] * sign < 0.);
         }
-        let mut point = PointBuffer::new(8)?;
+        let mut point = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&prepared, &actual, &mut point.point())?;
         let outcome = artifact.linearize_trial(
             &prepared,

@@ -6,8 +6,9 @@ use super::{
 };
 use crate::{EvaluationError, Temperature};
 use model_kernel_api::{
-    Error, Point,
+    Error, Point, PointBuffer,
     noise::{Injection, Sink, Source},
+    residual::{AbsoluteTolerance, Incidence},
 };
 
 /// Physical source nodes, before nominal exact-short reduction.
@@ -163,6 +164,74 @@ const RE: Pair = Pair(E, Ei);
 const RBP: Pair = Pair(Bp, Cx);
 const RS: Pair = Pair(S, Si);
 
+/// Maximum number of independent static terms over all VBIC topologies.
+pub(super) const MAX_RESIDUAL_TERMS: usize = 40;
+
+impl Layout {
+    pub(super) fn visit_residual(self, mut visit: impl FnMut(Incidence)) {
+        let thermal = self.thermal_row();
+        fn pair_terms(
+            layout: Layout,
+            pair: Pair,
+            count: usize,
+            heat: bool,
+            visit: &mut impl FnMut(Incidence),
+        ) {
+            let (positive, negative) = pair.slots(layout);
+            if positive != negative {
+                if heat && let Some(row) = layout.thermal_row() {
+                    for _ in 0..count {
+                        visit(Incidence::Owned { row });
+                    }
+                }
+                for _ in 0..count {
+                    visit(Incidence::branch(positive, negative));
+                }
+            }
+        }
+        for pair in [BEI, BEX, BEP, BCP] {
+            pair_terms(self, pair, 1, true, &mut visit);
+        }
+        pair_terms(self, BCI, 2, true, &mut visit);
+        if let Some([first, second]) = self.phase_rows() {
+            for row in [first, second] {
+                for _ in 0..2 {
+                    visit(Incidence::Owned { row });
+                }
+            }
+            pair_terms(self, CEI, 1, false, &mut visit);
+            if let Some(row) = thermal {
+                for _ in 0..2 {
+                    visit(Incidence::Owned { row });
+                }
+            }
+            pair_terms(self, CEI, 1, false, &mut visit);
+        } else {
+            pair_terms(self, CEI, 2, true, &mut visit);
+        }
+        for pair in [CCP, RCX, RBX, RE, RS, RCI, RBI, RBP] {
+            pair_terms(self, pair, 1, true, &mut visit);
+        }
+        if let Some(row) = thermal {
+            visit(Incidence::Owned { row });
+        }
+    }
+
+    pub(super) fn residual_count(self) -> usize {
+        let mut count = 0;
+        self.visit_residual(|_| count += 1);
+        count
+    }
+
+    /// Allocate caller-owned point storage for this native topology.
+    ///
+    /// # Errors
+    /// Allocation failure.
+    pub fn point_buffer(self) -> Result<PointBuffer, Error> {
+        PointBuffer::with_dimensions(self.count(), self.residual_count())
+    }
+}
+
 /// Prepared nominal source equations and fixed geometry.
 /// Thermal coordinates use absolute kelvin; the native temperature-rise voltage
 /// is the difference from the instance effective ambient temperature.
@@ -217,16 +286,41 @@ struct Stamps<'a, 'b> {
     sign: f64,
     point: &'a mut Point<'b>,
     coordinates: &'a [f64],
+    next_term: usize,
 }
 
 impl Stamps<'_, '_> {
+    fn record(&mut self, value: f64) {
+        // The entire output shape is checked against the fixed topology
+        // before any stamp is executed.
+        if let Some(term) = self.point.residual.values.get_mut(self.next_term) {
+            *term = value;
+        }
+        self.next_term += 1;
+    }
+
     fn branch(&mut self, pair: Pair, contribution: &Contribution<'_>, kind: StampKind) {
+        self.branch_components(pair, contribution, kind, &[contribution.value]);
+    }
+
+    fn branch_components(
+        &mut self,
+        pair: Pair,
+        contribution: &Contribution<'_>,
+        kind: StampKind,
+        components: &[f64],
+    ) {
         let (from, to) = pair.slots(self.layout);
         if from == to {
             return;
         }
         if kind == StampKind::Current {
-            self.heat(pair, contribution);
+            self.heat(pair, contribution, components);
+        }
+        if kind != StampKind::Charge {
+            for &component in components {
+                self.record(self.sign * self.scale * component);
+            }
         }
         let width = self.layout.count();
         let (values, matrix) = if kind == StampKind::Charge {
@@ -259,7 +353,7 @@ impl Stamps<'_, '_> {
     // Negative source heat is part of the heat-balance residual. This uses
     // undelayed transport even when an excess-phase state is present, as
     // specified by the native VBIC heat-generation law.
-    fn heat(&mut self, pair: Pair, contribution: &Contribution<'_>) {
+    fn heat(&mut self, pair: Pair, contribution: &Contribution<'_>, components: &[f64]) {
         let Some(row) = self.layout.thermal_row() else {
             return;
         };
@@ -270,6 +364,9 @@ impl Stamps<'_, '_> {
         let width = self.layout.count();
         let voltage = pair.voltage(self.layout, self.coordinates, self.sign);
         let power_scale = -self.scale * voltage;
+        for &component in components {
+            self.record(power_scale * component);
+        }
         self.point.current[row] = power_scale.mul_add(contribution.value, self.point.current[row]);
         let gradient = &mut self.point.conductance[row * width..(row + 1) * width];
         let direct = -self.scale * self.sign * contribution.value;
@@ -304,6 +401,7 @@ impl Stamps<'_, '_> {
             let rise = self.coordinates[row] - baseline;
             let conductance = self.scale / rth;
             let capacity = self.scale * cth;
+            self.record(conductance * rise);
             self.point.current[row] = conductance.mul_add(rise, self.point.current[row]);
             self.point.conductance[row * width + row] += conductance;
             self.point.charge[row] = capacity * rise;
@@ -320,6 +418,11 @@ impl Stamps<'_, '_> {
     ) {
         let [first, second] = rows;
         let width = self.layout.count();
+        self.record(coordinates[second]);
+        self.record(-self.scale * transport.forward.value);
+        self.record(coordinates[second]);
+        self.record(-coordinates[first]);
+        self.record(self.sign * coordinates[second]);
         // Internal states are normalized forward currents, not terminal voltages.
         self.point.current[first] += self
             .scale
@@ -408,7 +511,7 @@ impl Stamps<'_, '_> {
             );
         }
         let av = source.avalanche;
-        self.branch(
+        self.branch_components(
             BCI,
             &Contribution {
                 value: av.ibc,
@@ -416,6 +519,7 @@ impl Stamps<'_, '_> {
                 temperature: av.d_temperature,
             },
             StampKind::Current,
+            &[source.diode.ibcj.amperes, -av.igc],
         );
         let transport = source.phys.transport;
         let net_branch = Contribution {
@@ -425,7 +529,11 @@ impl Stamps<'_, '_> {
         };
         let net = if let Some(rows) = self.layout.phase_rows() {
             self.phase(rows, x, transport, delay);
-            self.heat(CEI, &net_branch);
+            self.heat(
+                CEI,
+                &net_branch,
+                &[transport.forward.value, -transport.reverse.value],
+            );
             self.branch(
                 CEI,
                 &Contribution {
@@ -440,7 +548,12 @@ impl Stamps<'_, '_> {
             );
             self.scale.mul_add(-transport.reverse.value, x[rows[1]])
         } else {
-            self.branch(CEI, &net_branch, StampKind::Current);
+            self.branch_components(
+                CEI,
+                &net_branch,
+                StampKind::Current,
+                &[transport.forward.value, -transport.reverse.value],
+            );
             self.scale * transport.net.value
         };
         let parasitic = source.phys.parasitic;
@@ -578,11 +691,17 @@ impl Prepared {
             || point.charge.len() != n
             || point.conductance.len() != n * n
             || point.capacitance.len() != n * n
+            || point.residual.values.len() != self.layout.residual_count()
+            || point.residual.tolerances.len() != n
         {
             return Err(Error::Shape("VBIC point"));
         }
         if !x.iter().all(|x| x.is_finite()) {
             return Err(domain(EvaluationError::NonFiniteBias));
+        }
+        point.residual.electrical();
+        if let Some(row) = self.layout.thermal_row() {
+            point.residual.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
         }
         point.current.fill(0.0);
         point.charge.fill(0.0);
@@ -604,16 +723,21 @@ impl Prepared {
             sign: self.sign,
             point,
             coordinates: x,
+            next_term: 0,
         };
         let net = stamp.electrical(&source, x, self.delay);
         stamp.storage(source.phys.charge);
         stamp.thermal_storage(baseline, self.rth, self.cth);
+        if stamp.next_term != stamp.point.residual.values.len() {
+            return Err(Error::Shape("VBIC residual term count"));
+        }
         if !point
             .current
             .iter()
             .chain(point.charge.iter())
             .chain(point.conductance.iter())
             .chain(point.capacitance.iter())
+            .chain(point.residual.values.iter())
             .all(|value| value.is_finite())
         {
             return Err(domain(EvaluationError::NonFiniteResult));

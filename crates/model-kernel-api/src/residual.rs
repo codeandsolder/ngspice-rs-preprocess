@@ -17,6 +17,12 @@ pub enum Incidence {
 }
 
 impl Incidence {
+    /// Construct an oriented physical branch in local row order.
+    #[must_use = "the branch specifies the contribution's incidence"]
+    pub const fn branch(positive: usize, negative: usize) -> Self {
+        Self::Branch { positive, negative }
+    }
+
     /// Bind an individual physical contribution. Coincident endpoints
     /// vanish before either residual accumulation or magnitude measurement.
     /// A missing binding represents a fixed reference row.
@@ -174,6 +180,15 @@ impl Layout {
         Ok(Self { terms, kinds, rows })
     }
 
+    pub(crate) fn matches(&self, equations: &[Equation]) -> bool {
+        self.kinds.len() == equations.len()
+            && self
+                .kinds
+                .iter()
+                .zip(equations)
+                .all(|(&kind, equation)| kind == equation.kind)
+    }
+
     /// Fixed local incidence order for one lane's evaluated values.
     #[must_use = "the immutable incidence order determines the evaluated term slots"]
     pub fn terms(&self) -> &[Incidence] {
@@ -222,6 +237,43 @@ impl Layout {
                 return Err(Error::Conservation);
             }
         }
+        Ok(())
+    }
+}
+
+/// Borrowed physical contributions of one evaluated lane.
+///
+/// These are written by the constitutive evaluator alongside F and G.
+/// The descriptor fixes the term order; incomplete writes are rejected.
+pub struct Output<'a> {
+    pub values: &'a mut [f64],
+    pub tolerances: &'a mut [AbsoluteTolerance],
+}
+
+impl Output<'_> {
+    pub(crate) fn reset(&mut self) {
+        self.values.fill(f64::NAN);
+        self.tolerances
+            .fill(AbsoluteTolerance::Physical { floor: f64::NAN });
+    }
+
+    /// Initialize ordinary electrical KCL tolerance mappings.
+    ///
+    /// Kernels with owned or thermal rows must replace those mappings with
+    /// the appropriate physical normalization before returning the point.
+    pub fn electrical(&mut self) {
+        self.tolerances.fill(AbsoluteTolerance::KCL);
+    }
+
+    /// Write one contribution in descriptor order.
+    ///
+    /// # Errors
+    /// The term index is outside the allocated output.
+    pub fn set(&mut self, index: usize, value: f64) -> Result<()> {
+        *self
+            .values
+            .get_mut(index)
+            .ok_or(Error::Shape("physical contribution slot"))? = value;
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
     noise::{Injection, Sink, Source},
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
 };
 use sha2::{Digest, Sha256};
 
@@ -112,6 +113,82 @@ fn equations(layout: Layout) -> Result<Vec<Equation>> {
         .collect()
 }
 
+fn residual_layout(layout: Layout, equations: &[Equation]) -> Result<ResidualLayout> {
+    let mut terms = Vec::new();
+    for branch in Branch::ALL {
+        let (p, n) = layout.topology().ends(branch);
+        if p != n {
+            terms.push(Incidence::branch(usize::from(p), usize::from(n)));
+        }
+    }
+    for i in 0..3 {
+        if let Some(row) = layout.nqs_slot(i) {
+            terms.extend([Incidence::Owned { row }; 2]);
+        }
+    }
+    if let Some(row) = layout.thermal_slot() {
+        terms.extend([Incidence::Owned { row }; 12]);
+    }
+    ResidualLayout::new(equations, terms)
+}
+
+fn residual_components(layout: Layout, frame: &Frame, out: &mut Point<'_>) -> Result<()> {
+    out.residual.electrical();
+    let mut term = 0;
+    for branch in Branch::ALL {
+        let (p, n) = layout.topology().ends(branch);
+        if p != n {
+            out.residual
+                .set(term, frame.source.branch(branch).current.value)?;
+            term += 1;
+        }
+    }
+    for i in 0..3 {
+        if let Some(row) = layout.nqs_slot(i) {
+            for value in frame.source.auxiliary[i].static_components {
+                out.residual.set(term, value)?;
+                term += 1;
+            }
+            out.residual.tolerances[row] = if i == 2 {
+                AbsoluteTolerance::Physical { floor: 0. }
+            } else {
+                AbsoluteTolerance::Current {
+                    factor: frame
+                        .operating
+                        .nqs
+                        .second_current
+                        .d_state
+                        .current_second
+                        .abs(),
+                }
+            };
+        }
+    }
+    if let Some(row) = layout.thermal_slot() {
+        let heat = frame.operating.thermal;
+        let p = heat.electrical;
+        for value in [
+            heat.cooling_watts,
+            -p.transport.watts,
+            -p.avalanche.watts,
+            -p.intrinsic_emitter.watts,
+            -p.intrinsic_collector.watts,
+            -p.peripheral_emitter.watts,
+            -p.peripheral_collector.watts,
+            -p.substrate.watts,
+            -p.intrinsic_base.watts,
+            -p.external_emitter.watts,
+            -p.external_collector.watts,
+            -p.external_base.watts,
+        ] {
+            out.residual.set(term, value)?;
+            term += 1;
+        }
+        out.residual.tolerances[row] = AbsoluteTolerance::Physical { floor: 0. };
+    }
+    Ok(())
+}
+
 /// Bind a source model to a stable shared ABI descriptor. Initial voltage and
 /// OFF settings are solver initial conditions, not physical model parameters.
 ///
@@ -144,13 +221,16 @@ pub fn artifact(
     let digest = hash.finalize();
     let mut fingerprint = [0; 16];
     fingerprint.copy_from_slice(&digest[..16]);
+    let equations = equations(layout)?;
+    let residual = residual_layout(layout, &equations)?;
     Artifact::new(
         Descriptor {
             family: "hicum2".into(),
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
-            equations: equations(layout)?,
+            equations,
+            residual,
             parameters,
             charge: Capability::Computed,
             noise: Capability::Computed,
@@ -290,6 +370,7 @@ impl Kernel for HicumKernel {
             return Err(Error::Shape("HICUM point"));
         }
         let (_, frame) = prepared.evaluate(coordinates)?;
+        residual_components(self.layout, &frame, out)?;
         out.current.copy_from_slice(&frame.local.current[..n]);
         out.charge.copy_from_slice(&frame.local.charge[..n]);
         for (row, (conductance, capacitance)) in out

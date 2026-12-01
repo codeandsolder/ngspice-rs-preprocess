@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
-    Point, Result, noise::Sink, trial::TrialCapabilities,
+    Point, Result,
+    noise::Sink,
+    residual::{Incidence, Layout},
+    trial::TrialCapabilities,
 };
 
 use super::{branch, domain, noise_branch, parameter};
@@ -110,12 +113,26 @@ pub fn artifact(
     if absolute_temperature {
         parameters.push(parameter("absolute_temperature", reference.temperature));
     }
+    let mut terms = Vec::new();
+    for (branch, node) in [
+        (topology.bulk, topology.bulk_node()),
+        (topology.sidewall, topology.side_node()),
+    ] {
+        if branch != BranchTopology::Absent {
+            terms.push(Incidence::branch(node, 1));
+            if branch.has_series() {
+                terms.push(Incidence::branch(0, node));
+            }
+        }
+    }
+    let residual = Layout::new(&equations, terms)?;
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
+            residual,
             equations,
             parameters,
             charge: Capability::Computed,
@@ -200,6 +217,8 @@ impl Kernel for SemiconductorKernel {
         out.charge.fill(0.);
         out.conductance.fill(0.);
         out.capacitance.fill(0.);
+        out.residual.electrical();
+        let mut term = 0;
         for (junction, node, _) in self.junctions(instance) {
             let Some(junction) = junction else {
                 continue;
@@ -208,6 +227,8 @@ impl Kernel for SemiconductorKernel {
                 .evaluate(coordinates[node] - coordinates[1])
                 .map_err(domain)?
                 .total;
+            out.residual.set(term, value.current)?;
+            term += 1;
             branch(
                 out.current,
                 out.conductance,
@@ -226,14 +247,10 @@ impl Kernel for SemiconductorKernel {
             );
             if junction.resistance() != 0. {
                 let g = junction.resistance().recip();
-                branch(
-                    out.current,
-                    out.conductance,
-                    0,
-                    node,
-                    (coordinates[0] - coordinates[node]) * g,
-                    g,
-                );
+                let current = (coordinates[0] - coordinates[node]) * g;
+                out.residual.set(term, current)?;
+                term += 1;
+                branch(out.current, out.conductance, 0, node, current, g);
             }
         }
         Ok(())

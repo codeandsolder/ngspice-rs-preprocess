@@ -1,6 +1,8 @@
 //! Physical Taylor coefficients in normalized local time. No integration,
 //! history or numerical trial limiting crosses this interface.
-use crate::{Artifact, Capability, EquationKind, Error, Kernel, Point, Prepared, Result, allocate};
+use crate::{
+    Artifact, Capability, EquationKind, EquationOutput, Error, Kernel, Prepared, Result, allocate,
+};
 
 pub mod arithmetic;
 mod guards;
@@ -115,10 +117,10 @@ impl TaylorPoint<'_> {
         Ok(())
     }
 
-    fn point(&mut self, shape: Shape, degree: usize) -> Point<'_> {
+    fn point(&mut self, shape: Shape, degree: usize) -> EquationOutput<'_> {
         let row = degree * shape.width;
         let matrix = degree * shape.square;
-        Point {
+        EquationOutput {
             current: &mut self.current[row..row + shape.width],
             charge: &mut self.charge[row..row + shape.width],
             conductance: &mut self.conductance[matrix..matrix + shape.square],

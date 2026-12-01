@@ -9,6 +9,7 @@ use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Point, Result,
     noise::Sink,
+    residual::{Incidence, Layout},
     trial::{TrialCapabilities, TrialPolicy, TrialReference},
 };
 
@@ -41,20 +42,23 @@ pub fn artifact(
     // Validate the model itself, not a hypothetical default occurrence.
     // The actual instance may override either dimension or multiplicity.
     model.validate().map_err(domain)?;
+    let equations: Vec<_> = ["anode", "cathode"]
+        .into_iter()
+        .map(|name| Equation {
+            name: name.into(),
+            kind: EquationKind::Electrical,
+            binding: Binding::Terminal,
+        })
+        .collect();
+    let residual = Layout::new(&equations, vec![Incidence::branch(0, 1)])?;
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),
             fingerprint,
             abi: ABI_VERSION,
             taylor: model_kernel_api::taylor::TaylorCapability::Unavailable,
-            equations: ["anode", "cathode"]
-                .into_iter()
-                .map(|name| Equation {
-                    name: name.into(),
-                    kind: EquationKind::Electrical,
-                    binding: Binding::Terminal,
-                })
-                .collect(),
+            residual,
+            equations,
             parameters: [
                 ("l", model.length),
                 ("w", model.width),
@@ -131,6 +135,8 @@ impl Kernel for FowlerNordheimKernel {
         }
         // Every element is overwritten so raw Kernel calls and Artifact
         // calls have the same behavior on reused workspaces.
+        out.residual.electrical();
+        out.residual.set(0, value.current)?;
         out.current.fill(0.);
         out.charge.fill(0.);
         out.conductance.fill(0.);

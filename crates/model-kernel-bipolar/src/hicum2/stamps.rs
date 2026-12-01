@@ -36,6 +36,7 @@ pub struct PhysicalBranch {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Auxiliary {
+    pub static_components: [f64; 2],
     pub current: Quantity,
     pub charge: Quantity,
 }
@@ -131,6 +132,9 @@ pub fn assemble(
             polarity_sign,
         ),
     ];
+    for (aux, components) in out.auxiliary.iter_mut().zip(delay.static_components) {
+        aux.static_components = components;
+    }
     if !out.is_finite() {
         return Err(EvaluationError::NonFiniteResult);
     }
@@ -469,6 +473,7 @@ fn auxiliary(residual: nqs::Residual, charge: nqs::DynamicCharge, sign: f64) -> 
     current.gradient.states = residual.d_state;
     current.gradient.d_tf = residual.d_tf;
     Auxiliary {
+        static_components: [0.; 2],
         current,
         charge: Quantity {
             value: charge.coulombs,

@@ -19,6 +19,7 @@ use model_kernel_api::{
     ObservedKernel, ObservedNoiseKernel, Parameter, Point, Prepared, Result,
     ac::{AcKernel, AcPoint},
     noise::Sink,
+    residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
         GuardRecorder, MAX_ORDER, TaylorCapability, TaylorInput, TaylorPoint,
         arithmetic::{Scalar, Series},
@@ -333,6 +334,22 @@ fn compile(
             binding: Binding::Hidden,
         });
     }
+    let mut terms = vec![
+        Incidence::branch(layout.drain, layout.source),
+        Incidence::branch(layout.drain, 3),
+        Incidence::branch(layout.source, 3),
+        Incidence::branch(3, layout.drain),
+        Incidence::branch(3, layout.source),
+    ];
+    if dynamic && charge_mode.transient_nqs() {
+        terms.extend([
+            Incidence::Owned { row: layout.width },
+            Incidence::branch(layout.drain, 1),
+            Incidence::branch(layout.source, 1),
+        ]);
+    }
+    layout.append_series(&mut terms);
+    let residual = ResidualLayout::new(&equations, terms)?;
     let descriptor = Descriptor {
         family: reference.revision().artifact_family().into(),
         fingerprint,
@@ -345,6 +362,7 @@ fn compile(
             TaylorCapability::Unavailable
         },
         equations,
+        residual,
         parameters,
         charge: if charge_mode.available() || dynamic {
             Capability::Computed
@@ -516,6 +534,13 @@ impl Kernel for Bsim3V33Kernel {
             };
             model_compact_intrinsic::bsim3v33::NqsPoint {
                 current: pad(terminal.current),
+                static_components: std::array::from_fn(|i| {
+                    terminal
+                        .static_components
+                        .get(i)
+                        .copied()
+                        .unwrap_or_default()
+                }),
                 charge: pad(storage.charge),
                 conductance: pad_matrix(terminal.conductance),
                 capacitance: pad_matrix(storage.capacitance),
@@ -643,11 +668,18 @@ impl ObservedKernel for Bsim3V33Kernel {
         let width = coordinates.len();
         out.current.fill(0.);
         out.conductance.fill(0.);
+        out.residual.electrical();
         let observation = if let Some(deficit) = self.deficit_row() {
             let (point, observation) = prepared
                 .physical
                 .nqs_point_observed(voltage, coordinates[deficit], prepared.gmin)
                 .map_err(|error| physical_error(&error))?;
+            out.residual
+                .values
+                .get_mut(..8)
+                .ok_or(Error::Shape("BSIM3 NQS components"))?
+                .copy_from_slice(&point.static_components);
+            out.residual.tolerances[deficit] = AbsoluteTolerance::KCL;
             out.charge.fill(0.);
             out.capacitance.fill(0.);
             let [d, g, s, b] = rows;
@@ -680,6 +712,11 @@ impl ObservedKernel for Bsim3V33Kernel {
                     .terminal_point_observed(voltage, prepared.gmin)
             }
             .map_err(|error| physical_error(&error))?;
+            out.residual
+                .values
+                .get_mut(..5)
+                .ok_or(Error::Shape("BSIM3 components"))?
+                .copy_from_slice(&point.static_components);
             scatter(
                 out.current,
                 out.conductance,
@@ -703,19 +740,18 @@ impl ObservedKernel for Bsim3V33Kernel {
             observation
         };
         let setup = prepared.physical.setup();
+        let mut term = if self.deficit_row().is_some() { 8 } else { 5 };
         for (external, inner, conductance) in [
             (0, self.layout.drain, setup.drain_conductance),
             (2, self.layout.source, setup.source_conductance),
         ] {
             let g = setup.multiplier * conductance;
-            branch(
-                out.current,
-                out.conductance,
-                external,
-                inner,
-                g * (coordinates[external] - coordinates[inner]),
-                g,
-            );
+            let current = g * (coordinates[external] - coordinates[inner]);
+            if external != inner {
+                out.residual.set(term, current)?;
+                term += 1;
+            }
+            branch(out.current, out.conductance, external, inner, current, g);
         }
         Ok(observation)
     }

@@ -296,6 +296,7 @@ pub struct Trial<'a> {
 pub struct Frame {
     pub operating: device::Output,
     pub local: nodal::Complete,
+    pub source: super::stamps::Output,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -362,7 +363,11 @@ impl Prepared {
             .layout
             .reduce(&source)?
             .complete_from_operating(&operating, thermal)?;
-        Ok(Frame { operating, local })
+        Ok(Frame {
+            operating,
+            local,
+            source,
+        })
     }
 
     /// Homogeneous borrowed batch; source trial states are never accepted

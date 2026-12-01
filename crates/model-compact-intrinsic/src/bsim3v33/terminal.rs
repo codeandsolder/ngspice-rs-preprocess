@@ -13,6 +13,8 @@ use model_kernel_api::taylor::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalPoint<S = f64> {
     pub current: [S; 4],
+    /// D->S transport, D->B and S->B substrate, B->D and B->S junctions.
+    pub static_components: [S; 5],
     pub conductance: [[S; 4]; 4],
     pub storage: Option<TerminalStorage<S>>,
 }
@@ -73,6 +75,22 @@ pub(super) fn assemble_current<S: Scalar>(
     let [high, low] = if d.mode >= 0 { [0, 2] } else { [2, 0] };
     let mut result = TerminalPoint {
         current: [S::constant(0.); 4],
+        static_components: [
+            d.ids
+                .scale(channel_scale * sign * m * if high == 0 { 1. } else { -1. }),
+            if high == 0 {
+                d.isub.scale(sign * m)
+            } else {
+                S::constant(0.)
+            },
+            if high == 2 {
+                d.isub.scale(sign * m)
+            } else {
+                S::constant(0.)
+            },
+            d.cbd.scale(sign * m),
+            d.cbs.scale(sign * m),
+        ],
         conductance: [[S::constant(0.); 4]; 4],
         storage: None,
     };

@@ -158,7 +158,7 @@ fn occurrence_geometry_and_parasitic_binding() -> Result<()> {
     let artifact = bound.artifact([1; 16])?;
     assert!(artifact.prepare(&[2e-6, 4e-6, 2., 3.], 300.).is_err());
     let prepared = artifact.prepare(&bound.slots(), 300.)?;
-    let mut buffer = PointBuffer::new(artifact.descriptor().equations.len())?;
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
     artifact.evaluate(
         &prepared,
         &[1., 0.7, 0., 0., 0.65, 0., 0.],
@@ -221,7 +221,7 @@ fn absolute_and_relative_temperature_affect_actual_artifact() -> Result<()> {
     let currents = |bound: model_kernel_ekv::pspice::BoundDevice, ambient| -> Result<[f64; 4]> {
         let artifact = bound.artifact([6; 16])?;
         let prepared = artifact.prepare(&bound.slots(), ambient)?;
-        let mut buffer = PointBuffer::new(4)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut point = buffer.point();
         artifact.evaluate(&prepared, &bias, &mut point)?;
         point

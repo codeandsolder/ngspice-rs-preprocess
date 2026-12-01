@@ -43,7 +43,7 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
             .collect::<Vec<_>>();
         assert_eq!(data.len(), 49 * width);
         assert_eq!(coarse.len(), data.len());
-        let mut buffer = PointBuffer::new(width)?;
+        let mut buffer = PointBuffer::new(artifact.descriptor())?;
         for (sample, coarse_sample) in data.chunks_exact(width).zip(coarse.chunks_exact(width)) {
             let mut x = Vec::with_capacity(width);
             let mut rate = Vec::with_capacity(width);

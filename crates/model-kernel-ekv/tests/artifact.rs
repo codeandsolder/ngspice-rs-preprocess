@@ -40,7 +40,7 @@ fn intrinsic_contract() -> Result<()> {
         assert_eq!(kernel.descriptor().noise, Capability::Zero);
         let prepared = kernel.prepare(&SLOTS, 300.15)?;
         let sign = if polarity == Polarity::N { 1. } else { -1. };
-        let mut buffer = PointBuffer::new(4)?;
+        let mut buffer = PointBuffer::new(kernel.descriptor())?;
         for drain in [-1., -0.1, 0., 0.1, 1., 3.] {
             for gate in [-0.5, 0.1, 0.5, 1., 2.] {
                 kernel.evaluate(

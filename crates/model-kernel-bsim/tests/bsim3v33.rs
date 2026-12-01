@@ -119,7 +119,7 @@ fn sample(
     candidate: &Prepared<Bsim3V33Kernel>,
     bias: &[f64],
 ) -> TestResult<Sample> {
-    let mut buffer = PointBuffer::new(bias.len())?;
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
     let mut out = buffer.point();
     artifact.evaluate(candidate, bias, &mut out)?;
     Ok(Sample {
@@ -1523,7 +1523,7 @@ fn native_observations_share_the_terminal_evaluation() -> TestResult {
             assert_eq!(meta.vth0.to_bits(), physical.setup().vth0.to_bits());
             assert_eq!(meta.vcrit.to_bits(), physical.critical_voltage().to_bits());
             let width = model.descriptor().equations.len();
-            let mut buffer = PointBuffer::new(width)?;
+            let mut buffer = PointBuffer::new(model.descriptor())?;
             for vds in [-0.8_f64, 0.8] {
                 let mut x = vec![0.; width];
                 x[0] = sign * vds;
@@ -1555,10 +1555,10 @@ fn check_static_bias(
     qs_candidate: &Prepared<Bsim3V33Kernel>,
     x: [f64; 6],
 ) -> TestResult {
-    let mut buffer = PointBuffer::new(x.len())?;
+    let mut buffer = PointBuffer::new(static_model.descriptor())?;
     let point = static_model.evaluate_observed(prepared, &x, &mut buffer.point())?;
     assert!(point.charge.is_none());
-    let mut reference = PointBuffer::new(x.len())?;
+    let mut reference = PointBuffer::new(qs.descriptor())?;
     let expected = qs.evaluate_observed(qs_candidate, &x, &mut reference.point())?;
     assert_eq!(point.dc, expected.dc);
     let out = buffer.point();

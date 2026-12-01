@@ -64,6 +64,8 @@ pub struct DynamicCharge {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Output {
     pub active: bool,
+    /// Uncancelled terms of the three normalized auxiliary equations.
+    pub static_components: [[f64; 2]; 3],
     /// Itxf replaces the forward transport current at (ci,ei).
     pub delayed_current: transport::Value2,
     pub delayed_current_d_state: State,
@@ -214,6 +216,17 @@ impl Prepared {
         let charge_filter = self.p.alqf * self.p.t0;
         Output {
             active: true,
+            static_components: [
+                [
+                    state.current_second * factor,
+                    -transport.forward_current.value * factor,
+                ],
+                [state.current_second * factor, -state.current_first * factor],
+                [
+                    state.stored_charge * factor,
+                    -transport.forward_diffusion_charge.value * factor,
+                ],
+            ],
             delayed_current: transport::Value2 {
                 value: state.current_second,
                 ..transport::Value2::default()
@@ -292,6 +305,11 @@ impl Prepared {
 
     fn inactive_network(transport: &transport::Output, state: State) -> Output {
         Output {
+            static_components: [
+                [state.current_first, 0.],
+                [state.current_second, 0.],
+                [state.stored_charge, 0.],
+            ],
             delayed_current: transport.forward_current,
             delayed_charge: transport.forward_diffusion_charge,
             first_current: Residual {
