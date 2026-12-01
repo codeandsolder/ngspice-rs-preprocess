@@ -9,28 +9,31 @@ use super::{
     Bsim3JunctionTemperature, MosBottomMeasure, MosDepletionComponent, MosDepletionPoint,
     MosDepletionTemperatureCoefficients, MosDiffusionGeometry, MosDiffusionRule,
     MosJunctionDepletion, MosJunctionOccurrence, MosJunctionPoint, MosJunctionSaturation,
-    MosSaturationFallback, MosSeriesResistanceRule, MosSidewallRule, depletion_law, finite,
-    finite_law, nonnegative, nonnegative_law, positive, prepare_mos_diffusion,
+    MosSaturationFallback, MosSeriesResistanceRule, MosSidewallRule, depletion_law, finite_law,
+    nonnegative, nonnegative_law, positive, prepare_mos_diffusion,
 };
 use crate::ModelError;
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ForwardKnee {
-    pub voltage_v: f64,
-    pub current_a: f64,
-    pub conductance_s: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForwardKnee<P = f64> {
+    pub voltage_v: P,
+    pub current_a: P,
+    pub conductance_s: P,
 }
 
 /// Berkeley BSIM3 conduction with an optional forward-current knee.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bsim3BerkeleyJunction {
-    saturation_current_a: f64,
-    emission_thermal_voltage_v: f64,
-    knee: Option<ForwardKnee>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bsim3BerkeleyJunction<P = f64> {
+    saturation_current_a: P,
+    emission_thermal_voltage_v: P,
+    knee: Option<ForwardKnee<P>>,
 }
 
-impl Bsim3BerkeleyJunction {
+impl<P: Scalar> Bsim3BerkeleyJunction<P> {
     /// Prepare a single-device current law. Zero IJTH disables the knee.
     /// A distinct reference saturation current reproduces the native 3.3
     /// explicit-geometry knee, including its non-tangent discontinuity.
@@ -38,15 +41,20 @@ impl Bsim3BerkeleyJunction {
     /// # Errors
     /// Invalid physical parameters or nonrepresentable knee coefficients.
     pub fn new(
-        saturation_current_a: f64,
-        emission_thermal_voltage_v: f64,
-        limiting_current_a: f64,
-        reference_saturation_a: f64,
+        saturation_current_a: P,
+        emission_thermal_voltage_v: P,
+        limiting_current_a: P,
+        reference_saturation_a: P,
     ) -> Result<Self, ModelError> {
         let saturation = nonnegative(saturation_current_a, "BSIM3 saturation current")?;
         let thermal = positive(emission_thermal_voltage_v, "BSIM3 emission thermal voltage")?;
         let limit = nonnegative(limiting_current_a, "BSIM3 forward limiting current")?;
-        let knee = if saturation > 0. && limit > 0. {
+        if saturation.value() > 0. && limit.value() == 0. && !limit.is_zero() {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM3 sensitivity crosses disabled forward knee",
+            ));
+        }
+        let knee = if saturation.value() > 0. && limit.value() > 0. {
             let reference = positive(
                 reference_saturation_a,
                 "BSIM3 knee reference saturation current",
@@ -59,7 +67,7 @@ impl Bsim3BerkeleyJunction {
             };
             Some(ForwardKnee {
                 voltage_v: nonnegative(thermal * log, "BSIM3 forward knee voltage")?,
-                current_a: finite(
+                current_a: finite_law(
                     limit + (reference - saturation),
                     "BSIM3 forward knee current",
                 )?,
@@ -80,24 +88,24 @@ impl Bsim3BerkeleyJunction {
 
     /// Physical saturation current prior to parallel multiplicity.
     #[must_use = "the value describes the prepared junction"]
-    pub const fn saturation_current_a(&self) -> f64 {
+    pub const fn saturation_current_a(&self) -> P {
         self.saturation_current_a
     }
 
     /// Forward continuation coefficients, absent when limiting is disabled.
     #[must_use = "the option distinguishes the physical knee from an unlimited exponential"]
-    pub const fn forward_knee(&self) -> Option<ForwardKnee> {
+    pub const fn forward_knee(&self) -> Option<ForwardKnee<P>> {
         self.knee
     }
 
-    fn conduction<S: Scalar>(
+    fn conduction<S: Scalar + Lift<P>>(
         self,
         voltage_v: S,
         site: u16,
         guards: &mut GuardRecorder<'_>,
     ) -> (S, S) {
-        let saturation = self.saturation_current_a;
-        if saturation == 0. {
+        let saturation = S::lift(self.saturation_current_a);
+        if saturation.is_zero() {
             return (S::constant(0.), S::constant(0.));
         }
         if let Some(knee) = self.knee
@@ -105,57 +113,49 @@ impl Bsim3BerkeleyJunction {
                 site,
                 GuardPredicate::Less,
                 voltage_v,
-                S::constant(knee.voltage_v),
+                S::lift(knee.voltage_v),
                 true,
             )
         {
             return (
-                S::constant(knee.conductance_s).mul_add(
-                    voltage_v.offset(-knee.voltage_v),
-                    S::constant(knee.current_a),
-                ),
-                S::constant(knee.conductance_s),
+                S::lift(knee.conductance_s)
+                    .mul_add(voltage_v - S::lift(knee.voltage_v), S::lift(knee.current_a)),
+                S::lift(knee.conductance_s),
             );
         }
-        let exponent = voltage_v / S::constant(self.emission_thermal_voltage_v);
+        let exponent = voltage_v / S::lift(self.emission_thermal_voltage_v);
         let constant = exponent.value();
         let exponential = constant.exp();
         // Avoid unweighted overflow and reverse cancellation. Seed the
         // actual weighted exponential, rather than forming exp(germ) first.
+        let scale = if saturation.value() == 0. {
+            // A zero base with a nonzero admissible parameter germ still
+            // has a diode derivative. Normalize by its largest coefficient.
+            let series = saturation.into_series();
+            (1..=series.order())
+                .map(|n| series.coefficient(n).abs())
+                .fold(0., f64::max)
+        } else {
+            saturation.value()
+        };
         let weighted_value = if exponential.is_finite() && exponential > 0. {
-            saturation * exponential
+            scale * exponential
         } else {
-            (saturation.ln() + constant).exp()
+            (scale.ln() + constant).exp()
         };
+        let weighted = exponent.exp_with_value(weighted_value) * (saturation / S::constant(scale));
         let current = if constant.abs() < 0.5 {
-            saturation * constant.exp_m1()
+            saturation * exponent.exp_m1()
         } else {
-            weighted_value - saturation
+            weighted - saturation
         };
-        let weighted = exponent.exp_with_value(weighted_value);
-        (
-            weighted.with_value(current),
-            weighted / S::constant(self.emission_thermal_voltage_v),
-        )
+        (current, weighted / S::lift(self.emission_thermal_voltage_v))
     }
 
-    /// Evaluate conduction and the supplied depletion contributions. No diffusion
-    /// transit-time charge is part of the Berkeley BSIM3 junction model.
-    ///
-    /// # Errors
-    /// Nonfinite voltage or nonrepresentable outputs.
-    pub fn evaluate(
-        self,
-        voltage_v: f64,
-        depletion: &[MosDepletionComponent],
-    ) -> Result<MosJunctionPoint, ModelError> {
-        self.evaluate_law(voltage_v, depletion, 0, &mut GuardRecorder::disabled())
-    }
-
-    fn evaluate_law<S: Scalar>(
+    fn evaluate_law<S: Scalar + Lift<P>>(
         self,
         voltage_v: S,
-        depletion: &[MosDepletionComponent],
+        depletion: &[MosDepletionComponent<P>],
         site: u16,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<MosJunctionPoint<S>, ModelError> {
@@ -177,6 +177,21 @@ impl Bsim3BerkeleyJunction {
             charge_c: finite_law(stored.charge_c, "BSIM3 junction charge")?,
             capacitance_f: nonnegative_law(stored.capacitance_f, "BSIM3 junction capacitance")?,
         })
+    }
+}
+
+impl Bsim3BerkeleyJunction {
+    /// Evaluate conduction and the supplied depletion contributions. No diffusion
+    /// transit-time charge is part of the Berkeley BSIM3 junction model.
+    ///
+    /// # Errors
+    /// Nonfinite voltage or nonrepresentable outputs.
+    pub fn evaluate(
+        self,
+        voltage_v: f64,
+        depletion: &[MosDepletionComponent],
+    ) -> Result<MosJunctionPoint, ModelError> {
+        self.evaluate_law(voltage_v, depletion, 0, &mut GuardRecorder::disabled())
     }
 }
 
@@ -212,11 +227,11 @@ pub struct Bsim3JunctionModel {
 }
 
 /// Immutable per-terminal physical coefficients, before polarity and multiplicity.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreparedBsim3Junction {
-    conduction: Bsim3BerkeleyJunction,
-    depletion: [MosDepletionComponent; 3],
-    resistance_ohm: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreparedBsim3Junction<P = f64> {
+    conduction: Bsim3BerkeleyJunction<P>,
+    depletion: [MosDepletionComponent<P>; 3],
+    resistance_ohm: P,
 }
 
 /// Model-wide operating coefficients shared by every terminal and occurrence.
@@ -439,16 +454,16 @@ impl PreparedBsim3JunctionModel {
     }
 }
 
-impl PreparedBsim3Junction {
+impl<P: Scalar> PreparedBsim3Junction<P> {
     /// Compose already temperature-adjusted physical junction coefficients.
     /// This also serves native models whose temperature pass owns diagnostics.
     ///
     /// # Errors
     /// Invalid terminal resistance.
     pub fn from_coefficients(
-        conduction: Bsim3BerkeleyJunction,
-        depletion: [MosDepletionComponent; 3],
-        resistance_ohm: f64,
+        conduction: Bsim3BerkeleyJunction<P>,
+        depletion: [MosDepletionComponent<P>; 3],
+        resistance_ohm: P,
     ) -> Result<Self, ModelError> {
         Ok(Self {
             conduction,
@@ -459,25 +474,17 @@ impl PreparedBsim3Junction {
 
     /// Actual prepared current law, including its saturation and knee.
     #[must_use = "the returned law describes the prepared physical junction"]
-    pub const fn conduction_law(&self) -> Bsim3BerkeleyJunction {
+    pub const fn conduction_law(&self) -> Bsim3BerkeleyJunction<P> {
         self.conduction
     }
 
     /// Single-device series resistance, to be divided by parallel multiplicity.
     #[must_use = "the solver uses the resistance to select and stamp series topology"]
-    pub const fn resistance_ohm(&self) -> f64 {
+    pub const fn resistance_ohm(&self) -> P {
         self.resistance_ohm
     }
 
-    /// Evaluate the bound junction at forward-positive voltage.
-    ///
-    /// # Errors
-    /// Nonfinite bias or nonrepresentable physical output.
-    pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
-        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
-    }
-
-    pub(super) fn evaluate_law<S: Scalar>(
+    pub(crate) fn evaluate_law<S: Scalar + Lift<P>>(
         &self,
         voltage_v: S,
         site: u16,
@@ -485,5 +492,15 @@ impl PreparedBsim3Junction {
     ) -> Result<MosJunctionPoint<S>, ModelError> {
         self.conduction
             .evaluate_law(voltage_v, &self.depletion, site, guards)
+    }
+}
+
+impl PreparedBsim3Junction {
+    /// Evaluate the bound junction at forward-positive voltage.
+    ///
+    /// # Errors
+    /// Nonfinite bias or nonrepresentable physical output.
+    pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
     }
 }

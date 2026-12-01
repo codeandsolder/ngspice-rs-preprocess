@@ -31,7 +31,13 @@ impl Bsim3V0InstanceSetup {
         );
         let direction = if positive { 1. } else { -1. };
         let rate = q.scale(direction * tconst).offset(diffusion);
-        let rate_gradient = equilibrium_gradient.map(|v| v.scale(direction * self.sign() * tconst));
+        let scale = direction * self.sign() * tconst;
+        let rate_gradient = oriented_gradient(
+            [0, 2],
+            drain.scale(scale),
+            gate.scale(scale),
+            bulk.scale(scale),
+        );
         if !rate.is_finite() || rate.value() <= 0. {
             return Err(ModelError::InvalidPhysicalParameter(
                 "BSIM3v0 relaxation rate",

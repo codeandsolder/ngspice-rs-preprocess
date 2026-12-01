@@ -7,7 +7,10 @@ use crate::{
     bsim3_common::charge::{channel, depletion, saturated, smooth_drain},
     differential::Jet,
 };
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{Lift, Scalar},
+};
 use std::cmp::Ordering;
 
 use super::{Bias, ChannelCharge, ChargeModel, CvPreamble, DELTA_3, DcEvaluation};
@@ -28,17 +31,17 @@ fn body_dependent<S: Scalar>(dc: &DcEvaluation<S>, value: S, slope: S) -> Jet<S>
 }
 
 /// Flatband smoothing used by CAPMOD=2.
-fn flatband_drop<S: Scalar>(
+fn flatband_drop<S: Scalar + Lift<P>, P: Scalar>(
     gate: Jet<S>,
     body: Jet<S>,
-    flatband: f64,
+    flatband: P,
     guards: &mut GuardRecorder<'_>,
 ) -> Jet<S> {
-    let offset = body - gate + (flatband - DELTA_3);
-    let addend = 4. * DELTA_3 * flatband.abs();
+    let offset = body - gate + Jet::constant_value(S::lift(flatband.offset(-DELTA_3)));
+    let addend = flatband.abs().scale(4. * DELTA_3);
     // For zero flatband the exact formula is max(offset, 0), with
     // the same one-sided convention as the hard accumulation branch.
-    if addend == 0. {
+    if addend.is_zero() {
         return if guards.select(
             104,
             GuardPredicate::Less,
@@ -51,29 +54,29 @@ fn flatband_drop<S: Scalar>(
             offset
         };
     }
-    let root = (offset * offset + addend).sqrt();
+    let root = (offset * offset + Jet::constant_value(S::lift(addend))).sqrt();
     if offset.value.compare(0.) == Some(Ordering::Less) {
-        Jet::constant(0.5 * addend) / (root - offset)
+        Jet::constant_value(S::lift(addend.scale(0.5))) / (root - offset)
     } else {
         (offset + root) * 0.5
     }
 }
 
-impl ChargeModel<'_> {
-    fn oxide_area(&self) -> f64 {
+impl<P: Scalar, J> ChargeModel<'_, P, J> {
+    fn oxide_area(&self) -> P {
         self.model.oxide_capacitance * self.setup.weff_cv * self.setup.leff_cv
     }
 
-    fn bulk_factor<S: Scalar>(&self, dc: &DcEvaluation<S>) -> Jet<S> {
+    fn bulk_factor<S: Scalar + Lift<P>>(&self, dc: &DcEvaluation<S>) -> Jet<S> {
         let factor = self.setup.thermal.abulkcvfactor;
         body_dependent(
             dc,
-            dc.cv.abulk0.scale(factor),
-            dc.cv.d_abulk0_dvb.scale(factor),
+            dc.cv.abulk0.scale_by(factor),
+            dc.cv.d_abulk0_dvb.scale_by(factor),
         )
     }
 
-    pub(super) fn capmod_zero<S: Scalar>(
+    pub(super) fn capmod_zero<S: Scalar + Lift<P>>(
         &self,
         dc: &DcEvaluation<S>,
         bias: Bias<S>,
@@ -91,7 +94,7 @@ impl ChargeModel<'_> {
                 2,
             )
         } else {
-            body_dependent(dc, S::constant(cv.phi) - cv.phis, -cv.d_phis_dvb)
+            body_dependent(dc, cv.phi - cv.phis, -cv.d_phis_dvb)
         };
         let values = EarlierBias {
             gate: g,
@@ -104,7 +107,7 @@ impl ChargeModel<'_> {
         self.earlier_law(values, 0, guards).point()
     }
 
-    pub(super) fn capmod_one_two<S: Scalar>(
+    pub(super) fn capmod_one_two<S: Scalar + Lift<P>>(
         &self,
         dc: &DcEvaluation<S>,
         cv: CvPreamble<S>,
@@ -129,7 +132,7 @@ impl ChargeModel<'_> {
         self.earlier_law(values, capmod, guards).point()
     }
 
-    fn earlier_law<S: Scalar>(
+    fn earlier_law<S: Scalar + Lift<P>>(
         &self,
         values: EarlierBias<S>,
         capmod: i32,
@@ -149,12 +152,14 @@ impl ChargeModel<'_> {
             self.setup.vfbzb
         };
         let k1 = self.setup.derived.k1ox;
-        let cox = self.oxide_area();
-        let xpart = self.model.values.xpart.value;
+        let cox = Jet::constant_value(S::lift(self.oxide_area()));
+        let xpart = self.model.values.xpart.value.value();
         if capmod == 0 {
             let phi = self.setup.derived.phi;
-            let overdrive = g - (flatband + phi) - sqrt_phis * k1;
-            let arg = g - body - flatband;
+            let overdrive = g
+                - Jet::constant_value(S::lift(flatband + phi))
+                - sqrt_phis * Jet::constant_value(S::lift(k1));
+            let arg = g - body - Jet::constant_value(S::lift(flatband));
             let accumulation = !guards.select(
                 100,
                 GuardPredicate::Greater,
@@ -198,7 +203,8 @@ impl ChargeModel<'_> {
             };
             // CAPMOD=0 uses a hard threshold rather than the independent
             // accumulation/depletion term of the later models.
-            let qgate = (g_channel + g - (flatband + phi) - overdrive) * cox;
+            let qgate =
+                (g_channel + g - Jet::constant_value(S::lift(flatband + phi)) - overdrive) * cox;
             let total = mobile * cox;
             let qbulk = -qgate - total;
             let qsrc = source * cox;
@@ -211,7 +217,7 @@ impl ChargeModel<'_> {
             };
         }
         let qbase = if capmod == 1 {
-            let arg = g - body - flatband - overdrive;
+            let arg = g - body - Jet::constant_value(S::lift(flatband)) - overdrive;
             if guards.select(
                 103,
                 GuardPredicate::Greater,
@@ -225,8 +231,8 @@ impl ChargeModel<'_> {
             }
         } else {
             let drop = flatband_drop(g, body, flatband, guards);
-            let arg = g - flatband + drop - body - overdrive;
-            let sub = if k1 == 0. {
+            let arg = g - Jet::constant_value(S::lift(flatband)) + drop - body - overdrive;
+            let sub = if k1.is_zero() {
                 Jet::constant(0.)
             } else if guards.select(105, GuardPredicate::Less, arg.value, S::constant(0.), true) {
                 arg
