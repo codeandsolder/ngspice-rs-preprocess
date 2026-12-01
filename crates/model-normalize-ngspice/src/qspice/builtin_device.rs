@@ -1,11 +1,25 @@
 //! Source-only specialized built-in declarations, before physical binding.
 use super::{Feature, reject};
+mod amplifier;
+mod attributes;
+mod dac;
+mod transformer;
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
     linked_source::{LinkedSource, RootKind, SourceOrigin},
 };
+pub use amplifier::{
+    AmplifierControl, AmplifierCurrentLimit, AmplifierDriveLaw, AmplifierInputLimit,
+    AmplifierInputNetwork, AmplifierKind, AmplifierLayout, AmplifierNoise, AmplifierParameter,
+    AmplifierRecipe, AmplifierStage, BoundAmplifier, MultGmSettings, RrOpAmpSettings,
+};
 use anyhow::{Context, Result, ensure};
+pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe};
 use model_preprocess_command::{Resource, WorkBudget};
+pub use transformer::{
+    BoundTransformer, Magnetization, PREPARED_TRANSFORMER_MODEL, PhysicalTransformer, Saturation,
+    SeriesWinding, TransformerParameter, TransformerRecipe, TransformerWindingBinding,
+};
 
 /// Fixed-width QSPICE built-in device designator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
