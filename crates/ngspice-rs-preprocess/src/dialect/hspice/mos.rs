@@ -952,6 +952,23 @@ fn project_model_declaration(
     Ok(())
 }
 
+/// Resolve the generated model alias at either supported MOS terminal arity.
+fn occurrence_binding<'a, 'b>(
+    row: &str,
+    requests: &'a BTreeMap<String, Pending<'b>>,
+) -> Result<(std::ops::Range<usize>, &'a Pending<'b>)> {
+    statement_token_spans(row)?
+        .into_iter()
+        .skip(4)
+        .take(2)
+        .find_map(|range| {
+            requests
+                .get(&row[range.clone()])
+                .map(|pending| (range, pending))
+        })
+        .context("unbound MOS occurrence")
+}
+
 pub(super) fn finish(
     rows: &mut Vec<(String, usize)>,
     requests: &BTreeMap<String, Pending<'_>>,
@@ -1005,17 +1022,7 @@ pub(super) fn finish(
         budget.charge(Resource::ScannedBytes, row.len())?;
         let command = super::analysis_plan::command(row);
         if command.starts_with('M') {
-            let ranges = statement_token_spans(row)?;
-            let (range, pending) = ranges
-                .iter()
-                .skip(4)
-                .take(2)
-                .find_map(|range| {
-                    requests
-                        .get(&row[range.clone()])
-                        .map(|pending| (range, pending))
-                })
-                .context("unbound MOS occurrence")?;
+            let (range, pending) = occurrence_binding(row, requests)?;
             match pending {
                 Pending::Hspice(binding) => {
                     if binding

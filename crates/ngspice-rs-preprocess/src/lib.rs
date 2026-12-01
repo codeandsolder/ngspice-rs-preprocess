@@ -586,7 +586,7 @@ fn requires_ltspice_bsim3(
         // comment text. Leave its encoding policy to the source projector.
         if !row
             .text
-            .split(|byte| byte.is_ascii_whitespace())
+            .split(u8::is_ascii_whitespace)
             .find(|word| !word.is_empty())
             .is_some_and(|word| word.eq_ignore_ascii_case(b".model"))
         {
