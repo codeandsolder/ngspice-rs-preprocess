@@ -160,7 +160,7 @@ pub const MAX_CAPACITANCE: usize = FULL.capacitance.len();
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Slots {
     rows: [u16; MAX_UNKNOWN],
-    starts: [u8; MAX_UNKNOWN + 1],
+    starts: [u32; MAX_UNKNOWN + 1],
     width: usize,
 }
 
@@ -169,7 +169,7 @@ impl Slots {
         let mut starts = [0; MAX_UNKNOWN + 1];
         let mut row = 0;
         while row < MAX_UNKNOWN {
-            starts[row + 1] = starts[row] + rows[row].count_ones() as u8;
+            starts[row + 1] = starts[row] + rows[row].count_ones();
             row += 1;
         }
         Self {
@@ -183,7 +183,7 @@ impl Slots {
         self.starts[MAX_UNKNOWN] as usize
     }
 
-    const fn slot(self, row: usize, column: usize) -> Option<usize> {
+    const fn slot(&self, row: usize, column: usize) -> Option<usize> {
         if row >= self.width || column >= self.width {
             return None;
         }

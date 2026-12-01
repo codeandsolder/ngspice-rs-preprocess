@@ -173,10 +173,10 @@ fn solve(
             return Ok((op, system));
         }
         let mut dense = [[0.0; 6]; 5];
-        for row in 0..hidden {
-            dense[row][hidden] = -system.current[4 + row];
-            for col in 0..hidden {
-                dense[row][col] = system.conductance.value(4 + row, 4 + col)?;
+        for (row, entries) in dense.iter_mut().take(hidden).enumerate() {
+            entries[hidden] = -system.current[4 + row];
+            for (col, entry) in entries[..hidden].iter_mut().enumerate() {
+                *entry = system.conductance.value(4 + row, 4 + col)?;
             }
         }
         let step = solve_linear(dense, hidden)?;

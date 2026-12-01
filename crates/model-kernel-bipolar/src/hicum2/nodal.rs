@@ -320,21 +320,29 @@ impl Partials {
             if !gradient.iter().all(|v| v.is_finite()) {
                 return Err(EvaluationError::NonFiniteBias);
             }
+            // HICCR Tf has only intrinsic BE/BC controls. Reject a
+            // malformed externally supplied named gradient even if a
+            // coincident row/column happens to exist for another law.
             for node in Node::ALL {
+                if !matches!(node, Node::Ci | Node::Ei | Node::Bi) && gradient[node.index()] != 0. {
+                    return Err(EvaluationError::InvalidPhysicalDomain);
+                }
+            }
+            // Only rows with an actual independent Tf contribution need
+            // the rank-one correction. Preserve the original named-node
+            // accumulation order, including exact terminal aliases.
+            for node in [Node::Ci, Node::Ei, Node::Bi] {
                 let col = self.layout.node(node);
+                let value = gradient[node.index()];
                 for row in 0..n {
-                    self.conductance.accumulate(
-                        row,
-                        col,
-                        self.d_current_d_tf[row],
-                        gradient[node.index()],
-                    )?;
-                    self.capacitance.accumulate(
-                        row,
-                        col,
-                        self.d_charge_d_tf[row],
-                        gradient[node.index()],
-                    )?;
+                    let current = self.d_current_d_tf[row];
+                    let charge = self.d_charge_d_tf[row];
+                    if current != 0. {
+                        self.conductance.accumulate(row, col, current, value)?;
+                    }
+                    if charge != 0. {
+                        self.capacitance.accumulate(row, col, charge, value)?;
+                    }
                 }
             }
         }

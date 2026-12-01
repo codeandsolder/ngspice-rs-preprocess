@@ -155,6 +155,30 @@ fn all_32_resistor_short_combinations_reduce_and_conserve_kcl_and_charge() -> Te
 }
 
 #[test]
+fn rejects_unbound_derivative_and_nonphysical_transit_controls() -> TestResult {
+    let model = model();
+    let layout = Layout::new(model.physical_topology()?);
+    let mut invalid = stamps::Output::default();
+    let gradient = &mut invalid.branches[Branch::Rcx.index()].current.gradient;
+    gradient.nodes[Node::S.index()] = 1.;
+    assert!(matches!(
+        layout.reduce(&invalid),
+        Err(EvaluationError::InvalidPhysicalDomain)
+    ));
+    invalid.branches[Branch::Rcx.index()].current.gradient.nodes[Node::S.index()] = f64::NAN;
+    assert!(layout.reduce(&invalid).is_err());
+    let prepared = model.prepare(Temperature::new(300.15)?, 0.)?;
+    let (_, partial) = stamp(&prepared.device_kernel()?, layout, &input())?;
+    let mut invalid_tf = [0.; Node::COUNT];
+    invalid_tf[Node::S.index()] = 1.;
+    assert!(matches!(
+        partial.complete(Some(invalid_tf), None),
+        Err(EvaluationError::InvalidPhysicalDomain)
+    ));
+    Ok(())
+}
+
+#[test]
 fn missing_thermal_or_transit_derivative_is_explicitly_rejected() -> TestResult {
     let mut p = model();
     let layout = Layout::new(p.physical_topology()?);
