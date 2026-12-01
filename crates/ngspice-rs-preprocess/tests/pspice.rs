@@ -1076,7 +1076,8 @@ fn bsim3_standalone_projection_retains_source_and_selected_revision() -> Result<
     }
     fs::write(&path, ".model base NMOS(LEVEL=7)\n")?;
     let error = prepare_source(&path, InputFormat::PspiceLibrary)
-        .expect_err("PSpice defaults to unqualified v3.1");
+        .err()
+        .context("PSpice defaults to unqualified v3.1")?;
     assert!(format!("{error:#}").contains("3.1"), "{error:#}");
     Ok(())
 }
