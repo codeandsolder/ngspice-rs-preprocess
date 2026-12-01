@@ -9,7 +9,7 @@ use model_compact_intrinsic::{
         OccurrencePreparation, SelectedVersion, bind_instance,
     },
 };
-use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared};
+use model_kernel_api::{Artifact, Capability, PointBuffer, Prepared, TemperatureContext};
 use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_policy};
 use model_normalize_ngspice::model_card::parse_spice_constant;
 use model_prepare_mos::{
@@ -311,10 +311,7 @@ fn verify_artifact(
         .iter()
         .map(|p| p.default)
         .collect();
-    let a = artifact.prepare(
-        &initial,
-        model_kernel_api::TemperatureContext::uniform(325.15),
-    )?;
+    let a = artifact.prepare(&initial, TemperatureContext::uniform(325.15))?;
     let sign = if polarity == MosPolarity::Nmos {
         1.
     } else {
@@ -336,10 +333,7 @@ fn verify_artifact(
         .position(|p| p.name == "w")
         .context("width slot")?;
     edited[width] *= 1.3;
-    let b = artifact.prepare(
-        &edited,
-        model_kernel_api::TemperatureContext::uniform(365.15),
-    )?;
+    let b = artifact.prepare(&edited, TemperatureContext::uniform(365.15))?;
     let after = sample(&artifact, &b, &voltage)?;
     assert_ne!(before, after);
     // Compare the edited candidate against a freshly prepared physical
@@ -379,10 +373,7 @@ fn verify_artifact(
         before,
         sample(
             &artifact,
-            &artifact.prepare(
-                &initial,
-                model_kernel_api::TemperatureContext::uniform(325.15)
-            )?,
+            &artifact.prepare(&initial, TemperatureContext::uniform(325.15))?,
             &voltage
         )?
     );
@@ -425,10 +416,7 @@ fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
         .context("nrd slot")?;
     edited[nrd] = 0.;
     assert!(matches!(
-        artifact.prepare(
-            &edited,
-            model_kernel_api::TemperatureContext::uniform(325.15)
-        ),
+        artifact.prepare(&edited, TemperatureContext::uniform(325.15)),
         Err(model_kernel_api::Error::Unsupported(_))
     ));
     Ok(())

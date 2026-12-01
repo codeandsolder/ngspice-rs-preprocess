@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use model_compact_intrinsic::{ModelVariant, ParameterScope, ParameterValue};
-use model_kernel_api::{Capability, PointBuffer};
+use model_kernel_api::{Capability, PointBuffer, TemperatureContext};
 use model_normalize_ngspice::model_card::parse_spice_constant;
 use model_prepare_mos::{
     HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model, HspiceBsim3OccurrenceOptions,
@@ -92,10 +92,9 @@ fn values(artifact: &HspiceBsim3Artifact) -> Vec<f64> {
 }
 
 fn sample(artifact: &HspiceBsim3Artifact, temperature: f64, voltage: &[f64]) -> Result<Vec<f64>> {
-    let candidate = artifact.artifact.prepare(
-        &values(artifact),
-        model_kernel_api::TemperatureContext::uniform(temperature),
-    )?;
+    let candidate = artifact
+        .artifact
+        .prepare(&values(artifact), TemperatureContext::uniform(temperature))?;
     let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
     let mut out = buffer.point();
     artifact.artifact.evaluate(&candidate, voltage, &mut out)?;
