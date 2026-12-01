@@ -108,6 +108,7 @@ pub struct BoundDac<'a> {
 }
 
 /// Exact three-terminal reduction of a terminated binary R-2R ladder.
+///
 /// Positive current flows from the first named terminal to the second.
 /// The fields may be signed when the source explicitly selects negative R.
 ///
@@ -145,9 +146,9 @@ impl R2rLadder {
         // output coefficient and a nonnegative reference-return term.
         for bit in 0..width {
             let high = word & (1_u64 << bit) != 0;
-            cross += reference * return_path * 0.5;
-            reference = (reference + f64::from(u8::from(high))) * 0.5;
-            return_path = (return_path + f64::from(u8::from(!high))) * 0.5;
+            cross = f64::mul_add(reference * return_path, 0.5, cross);
+            reference = f64::midpoint(reference, f64::from(u8::from(high)));
+            return_path = f64::midpoint(return_path, f64::from(u8::from(!high)));
         }
         let scaled = |coefficient: f64| -> Result<f64> {
             let conductance = coefficient * scale;
@@ -220,9 +221,9 @@ impl R2rLadder {
         );
         let reference_ratio = (a / scale) / denominator;
         let series_ratio = (series / scale) / denominator;
-        self.reference_return += reference_ratio * b;
+        self.reference_return = reference_ratio.mul_add(b, self.reference_return);
         self.reference_output = a * series_ratio;
-        self.return_output = b * series_ratio + shunt;
+        self.return_output = b.mul_add(series_ratio, shunt);
         ensure!(
             [
                 self.reference_return,
@@ -253,10 +254,10 @@ impl BoundDac<'_> {
         } else {
             0.
         };
-        let threshold = self.parameters.get(&DacParameter::Threshold).map_or_else(
-            || positive * 0.5 + negative * 0.5,
-            |offset| negative + offset,
-        );
+        let threshold = self
+            .parameters
+            .get(&DacParameter::Threshold)
+            .map_or(positive.midpoint(negative), |offset| negative + offset);
         ensure!(threshold.is_finite(), "unrepresentable DAC logic threshold");
         let word = bits.iter().enumerate().fold(0_u16, |word, (index, value)| {
             word | (u16::from(
