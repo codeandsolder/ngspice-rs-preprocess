@@ -150,9 +150,12 @@ const fn drive(state: InterfaceState, ranks: [u8; 3]) -> (usize, u8) {
 }
 
 fn sample_stride(clock: f64, timestep: Option<f64>) -> Result<f64> {
+    // The consumer projects integer base ticks onto binary64 time.
+    // At 2^52 adjacent tick coordinates are no longer guaranteed distinct.
+    const TICK_LIMIT: f64 = 4_503_599_627_370_496.;
     let ticks = timestep.map_or(1., |step| (step * clock).round_ties_even().max(1.));
     ensure!(
-        ticks.is_finite() && (clock / ticks).is_finite() && clock / ticks > 0.,
+        (1. ..TICK_LIMIT).contains(&ticks) && (ticks / clock).is_finite(),
         "unrepresentable receiver observation lattice"
     );
     Ok(ticks)

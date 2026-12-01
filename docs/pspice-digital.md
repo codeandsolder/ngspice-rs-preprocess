@@ -48,7 +48,12 @@ The occurrence selector MNTYMXDLY delegates to DIGMNTYMX when
 absent or zero. DIGERRDEFAULT and DIGERRLIMIT retain the separate
 per-constraint and circuit-wide message limits (9.0, pp. 61, 308);
 zero means unlimited, not zero permitted messages. Unknown DIG-prefixed
-settings are rejected rather than passed to the native option parser.
+settings are rejected rather than passed to the native option parser. After successful
+prepared electrical emission, the manifest marks the timing, initialization,
+interface selection and strength options as materialized circuit settings.
+Diagnostic limits remain binding-required, retaining their original
+expressions for execution-side reporting policy. A source plan without
+emitted digital occurrences does not claim that these settings were applied.
 
 I/O binding retains source units: ohms, farads and seconds. IO_LEVEL
 selects AtoD/DtoA references (delegating to DIGIOLVL when absent or zero).

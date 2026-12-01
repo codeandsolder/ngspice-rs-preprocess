@@ -1337,6 +1337,76 @@ U2 INV $G_DPWR $G_DGND q z t io
 }
 
 #[test]
+fn prepared_digital_options_record_only_materialized_electrical_settings() -> Result<()> {
+    use model_analysis_plan::{Directive, Disposition};
+    use ngspice_rs_preprocess::ModelTarget;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("digital.cir");
+    fs::write(
+        &path,
+        b"Digital option materialization
+.param clock=1G
+V1 a 0 1
+R1 a 0 1k
+.model t UGATE(TPLHTY=1n TPHLTY=2n)
+.model io UIO()
+U1 BUF $G_DPWR $G_DGND $D_HI q t io
+.options DIGFREQ={unused} DIGMNTYMX=2
+.options DIGFREQ={clock} DIGERRLIMIT=0
+.options DIGERRDEFAULT=5
+.end
+",
+    )?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::PspiceDeck,
+            input: SourceInput::File(path),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    let plan = bundle
+        .analysis_plan
+        .as_ref()
+        .context("missing option plan")?;
+    let entries: Vec<_> = plan
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if let Directive::Options { settings } = &entry.directive {
+                Some((entry.disposition, settings))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].0, Disposition::Circuit);
+    assert_eq!(entries[1].0, Disposition::RequiresBinding);
+    assert_eq!(entries[2].0, Disposition::RequiresBinding);
+    for (_, settings) in entries {
+        for setting in settings {
+            let expected = if setting.name.starts_with("DIGERR") {
+                Disposition::RequiresBinding
+            } else {
+                Disposition::Circuit
+            };
+            assert_eq!(setting.disposition, expected, "{}", setting.name);
+        }
+    }
+    assert!(plan.requires_binding());
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(text.contains("delay_grid_frequency=1e9"), "{text}");
+    ngspice_rs_preprocess::bundle::validate(&bundle)?;
+    Ok(())
+}
+
+#[test]
 fn explicit_interface_only_deck_selects_occurrence_binding() -> Result<()> {
     use ngspice_rs_preprocess::ModelTarget;
     let directory = tempfile::tempdir()?;

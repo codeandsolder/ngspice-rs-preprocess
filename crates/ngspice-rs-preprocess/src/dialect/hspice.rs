@@ -1528,7 +1528,7 @@ fn prepare_expansion(
         options.output_bytes,
         budget,
     )?;
-    let analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
+    let mut analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
         let (electrical, plan) = analysis::extract(
             &bytes,
             &origins,
@@ -1543,6 +1543,9 @@ fn prepare_expansion(
     } else {
         captured
     };
+    if emitted_digital && let Some(plan) = &mut analysis_plan {
+        analysis_plan::materialize_pspice_digital_options(plan, budget)?;
+    }
     let mut bundle = native_bundle(
         root.to_owned(),
         format,

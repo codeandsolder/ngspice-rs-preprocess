@@ -17,6 +17,55 @@ use model_preprocess_command::{Resource, WorkBudget};
 use std::fmt::Write as _;
 use sweep::{CoordinateOrder, SweepAxis, SweepExecution};
 
+/// Mark only the digital options already represented by successfully
+/// bound and emitted electrical occurrences. Reporting limits still
+/// require execution-side handling; their original expressions remain
+/// in the ordered source plan.
+pub(crate) fn materialize_pspice_digital_options(
+    plan: &mut AnalysisPlan,
+    budget: &WorkBudget,
+) -> Result<()> {
+    for entry in &mut plan.entries {
+        budget.charge(Resource::EvaluationSteps, 1)?;
+        if entry.dialect != AnalysisDialect::Pspice
+            || entry.disposition != Disposition::RequiresBinding
+        {
+            continue;
+        }
+        let Directive::Options { settings } = &mut entry.directive else {
+            continue;
+        };
+        for setting in &mut *settings {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            if setting.disposition == Disposition::RequiresBinding
+                && matches!(
+                    DigitalOption::from_name(&setting.name),
+                    Some(
+                        DigitalOption::DelaySelection
+                            | DigitalOption::InterfaceLevel
+                            | DigitalOption::MinimumScale
+                            | DigitalOption::MaximumScale
+                            | DigitalOption::InitialState
+                            | DigitalOption::Frequency
+                            | DigitalOption::DriveMinimum
+                            | DigitalOption::DriveMaximum
+                            | DigitalOption::OverrideRatio
+                    )
+                )
+            {
+                setting.disposition = Disposition::Circuit;
+            }
+        }
+        if settings
+            .iter()
+            .all(|setting| setting.disposition == Disposition::Circuit)
+        {
+            entry.disposition = Disposition::Circuit;
+        }
+    }
+    Ok(())
+}
+
 // Select an actual member of a Monte Carlo sweep, not a nominal
 // substitute for the source analysis. Keep the original source statement
 // in the manifest and normalize only its selected electrical request.
