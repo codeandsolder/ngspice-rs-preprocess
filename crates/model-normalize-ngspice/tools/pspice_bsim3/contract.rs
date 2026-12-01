@@ -77,18 +77,18 @@ pub fn digest(tables: &[Table]) -> Result<String> {
     digest_bytes(&serde_json::to_vec(tables)?)
 }
 
-pub(super) const TEMPERATURES: [&str; 2] = ["27.000", "77.000"];
-pub(super) const PRINT_NUMBER_PATTERN: &str = r"^[+-]?\d+\.\d+E[+-]\d+$";
+pub const TEMPERATURES: [&str; 2] = ["27.000", "77.000"];
+pub const PRINT_NUMBER_PATTERN: &str = r"^[+-]?\d+\.\d+E[+-]\d+$";
 
-pub(super) struct Expected {
-    pub(super) analysis: &'static str,
-    pub(super) scale: &'static str,
-    pub(super) columns: &'static [&'static str],
-    pub(super) grid: Vec<String>,
+pub struct Expected {
+    pub analysis: &'static str,
+    pub scale: &'static str,
+    pub columns: &'static [&'static str],
+    pub grid: Vec<String>,
 }
 
 impl Expected {
-    pub(super) fn new(spec: &Spec) -> Result<Self> {
+    pub fn new(spec: &Spec) -> Result<Self> {
         let (analysis, scale, columns, grid) = match spec.analysis.as_str() {
             "admission" => {
                 let sign = if spec.polarity == "PMOS" { "-" } else { "" };
@@ -128,7 +128,7 @@ impl Expected {
         })
     }
 
-    pub(super) fn check_grid(&self, axis: &[&str]) -> Result<()> {
+    pub fn check_grid(&self, axis: &[&str]) -> Result<()> {
         ensure!(axis.len() == self.grid.len(), "incomplete grid");
         // Some NUMDGT=8 coordinates are rounded through binary32.
         // Match only the exact decimal target or its printed binary32
