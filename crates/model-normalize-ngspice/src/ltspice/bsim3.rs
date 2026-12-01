@@ -3,7 +3,7 @@
 //! LEVEL/VLEVEL and VERSION are ordered setters. The former selects a model
 //! implementation; the latter does not select a historical Berkeley kernel.
 use super::parse_parameter_literal;
-use crate::model_card::{ModelCard, ModelParameter};
+use crate::model_card::ModelCard;
 use anyhow::{Context, Result, ensure};
 
 /// The selected level and the source version diagnostic, independent of the
@@ -21,12 +21,24 @@ pub struct Bsim3Selection {
 /// # Errors
 /// Invalid, missing, unresolved or out-of-range selector value.
 pub fn mos_level(card: &ModelCard, mut evaluate: impl FnMut(&str) -> Result<f64>) -> Result<i32> {
-    let Some(field) = card.parameters.iter().rev().find(|field| {
-        field.name.eq_ignore_ascii_case("level") || field.name.eq_ignore_ascii_case("vlevel")
+    level_fields(
+        card.parameters
+            .iter()
+            .map(|p| (p.name.as_str(), p.expression.as_deref())),
+        &mut evaluate,
+    )
+}
+
+fn level_fields<'a>(
+    fields: impl DoubleEndedIterator<Item = (&'a str, Option<&'a str>)>,
+    mut evaluate: impl FnMut(&str) -> Result<f64>,
+) -> Result<i32> {
+    let Some((name, expression)) = fields.rev().find(|(name, _)| {
+        name.eq_ignore_ascii_case("level") || name.eq_ignore_ascii_case("vlevel")
     }) else {
         return Ok(1);
     };
-    let raw = required_value(field)?;
+    let raw = required_value(name, expression)?;
     let value = parse_parameter_literal(raw)
         .or_else(|_| evaluate(raw))?
         .round();
@@ -42,12 +54,10 @@ pub fn mos_level(card: &ModelCard, mut evaluate: impl FnMut(&str) -> Result<f64>
     Ok(level)
 }
 
-fn required_value(field: &ModelParameter) -> Result<&str> {
-    field
-        .expression
-        .as_deref()
+fn required_value<'a>(name: &str, expression: Option<&'a str>) -> Result<&'a str> {
+    expression
         .filter(|value| !value.trim().is_empty())
-        .with_context(|| format!("LTspice {} requires a value", field.name))
+        .with_context(|| format!("LTspice {name} requires a value"))
 }
 
 fn integer_prefix(component: &str) -> Result<i32> {
@@ -113,16 +123,30 @@ pub fn select_bsim3(
     if !card.family.eq_ignore_ascii_case("nmos") && !card.family.eq_ignore_ascii_case("pmos") {
         return Ok(None);
     }
-    let level = mos_level(card, &mut evaluate)?;
+    select_bsim3_fields(
+        card.parameters
+            .iter()
+            .map(|p| (p.name.as_str(), p.expression.as_deref())),
+        &mut evaluate,
+    )
+}
+
+/// Resolve source selectors on an already typed MOS recipe, without rebuilding text.
+///
+/// # Errors
+/// Invalid or unresolved ordered selectors.
+pub fn select_bsim3_fields<'a>(
+    fields: impl DoubleEndedIterator<Item = (&'a str, Option<&'a str>)> + Clone,
+    mut evaluate: impl FnMut(&str) -> Result<f64>,
+) -> Result<Option<Bsim3Selection>> {
+    let level = level_fields(fields.clone(), &mut evaluate)?;
     if !matches!(level, 7 | 8 | 49) {
         return Ok(None);
     }
-    let version = card
-        .parameters
-        .iter()
+    let version = fields
         .rev()
-        .find(|field| field.name.eq_ignore_ascii_case("version"))
-        .map(|field| version_value(required_value(field)?, &mut evaluate))
+        .find(|(name, _)| name.eq_ignore_ascii_case("version"))
+        .map(|(name, expression)| version_value(required_value(name, expression)?, &mut evaluate))
         .transpose()?;
     let unrecognized_version = version
         .as_deref()

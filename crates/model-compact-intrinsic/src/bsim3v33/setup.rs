@@ -19,7 +19,7 @@
     reason = "a complete translated C numerical routine remains contiguous for equation parity review"
 )]
 
-use super::defaults::{ModelDefaults, ModelValues};
+use super::defaults::{ExplicitSeriesResistance, ModelDefaults, ModelValues};
 use super::temperature::{METER2MICRON, TemperatureModel};
 use super::{Diagnostic, Error, Result};
 use crate::bsim3_common::BinningFactors;
@@ -1622,6 +1622,7 @@ fn native_junction(
     area: f64,
     perimeter: f64,
     squares: f64,
+    terminal_resistance: f64,
 ) -> Result<PreparedMosJunction> {
     let geometry = MosDiffusionGeometry {
         bottom: MosBottomMeasure::AreaM2(area),
@@ -1658,12 +1659,28 @@ fn native_junction(
         model.values.ijth.value,
         saturation,
     )?;
-    Ok(PreparedMosJunction::BerkeleyBsim3(
-        PreparedBsim3Junction::from_coefficients(
-            conduction,
-            depletion,
-            (model.values.rsh.value * squares).max(0.),
+    let resistance = match model.explicit_resistance {
+        ExplicitSeriesResistance::SheetOnly => (model.values.rsh.value * squares).max(0.),
+        ExplicitSeriesResistance::SheetOrTerminal => MosSeriesResistance {
+            terminal_resistance,
+            sheet_resistance_ohm_per_square: model.values.rsh.value,
+            contact_resistance_ohm: 0.,
+            squares: Some(squares),
+            default_squares: 0.,
+            light_path_m: 0.,
+        }
+        .prepare(
+            MosSeriesResistanceRule::Explicit,
+            MosDiffusionDimensions {
+                width_m: effective_width_m,
+                width_multiplier: 1.,
+                width_offset_m: 0.,
+                heavy_diffusion_m: 0.,
+            },
         )?,
+    };
+    Ok(PreparedMosJunction::BerkeleyBsim3(
+        PreparedBsim3Junction::from_coefficients(conduction, depletion, resistance)?,
     ))
 }
 
@@ -1911,6 +1928,7 @@ impl InstanceSetup {
                     drain_area,
                     drain_perimeter,
                     drain_squares,
+                    model.values.rd.value,
                 )?,
                 native_junction(
                     model,
@@ -1919,6 +1937,7 @@ impl InstanceSetup {
                     source_area,
                     source_perimeter,
                     source_squares,
+                    model.values.rs.value,
                 )?,
             ]
         };

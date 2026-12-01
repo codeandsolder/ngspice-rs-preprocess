@@ -43,6 +43,7 @@ pub enum Device {
     NativeDiode,
     Jfet1,
     LtspiceDiode,
+    LtspiceBsim3,
     LtspiceVoltageSwitch,
     NativeCapacitor,
     NativeInductor,
@@ -137,7 +138,7 @@ impl Device {
             Self::Diode3 | Self::Mos3 => 3,
             Self::Vbic => 4,
             Self::PspiceEkv26 => 5,
-            Self::Bsim3Pspice => 7,
+            Self::Bsim3Pspice | Self::LtspiceBsim3 => 7,
             Self::Bsim3Berkeley | Self::Hicum211 => 8,
             Self::Bsim4 => 14,
             Self::Mos17 => 17,
@@ -879,6 +880,7 @@ impl ModelSelection {
     /// Unsupported model kind, polarity or exact release.
     pub fn hspice_mos_model(&self) -> Result<HspiceMosModel> {
         let kind = match self.mapping.device {
+            Device::LtspiceBsim3 => HspiceMosKind::LtspiceBsim3,
             Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction => {
                 let release = match self.effective_version.as_deref() {
                     Some("3.24") => Bsim3Release::V324,
@@ -1004,25 +1006,43 @@ impl ModelSelection {
             "LTspice selection requires LTspice source"
         );
         let card = parse_model_card(&line.text, line.first_line, &[])?;
-        let device = match ModelKind::classify(&card.family)
-            .context("unqualified LTspice physical model family")?
-        {
-            ModelKind::Diode => Device::LtspiceDiode,
-            ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
-            ModelKind::Resistor => Device::Resistor,
-            ModelKind::Capacitor => Device::NativeCapacitor,
-            ModelKind::Inductor => Device::NativeInductor,
+        let mos = matches!(card.family.to_ascii_lowercase().as_str(), "nmos" | "pmos");
+        let mos_level = if mos {
+            model_normalize_ngspice::ltspice::bsim3::mos_level(&card, |raw| {
+                bail!("deferred LTspice LEVEL {raw}")
+            })
+            .ok()
+        } else {
+            None
         };
-        // The entire ordered source declaration, not a guessed integer
-        // LEVEL, identifies deferred LTspice dispatch. Retain the scalar
-        // summary only when the last setter is a closed integer.
-        let declared_level = card
-            .parameters
-            .iter()
-            .rev()
-            .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
-            .and_then(|field| field.expression.as_deref())
-            .and_then(|value| unsigned_level(value).ok());
+        let device = if mos {
+            match mos_level {
+                Some(7 | 8 | 49) | None => Device::LtspiceBsim3,
+                Some(level) => {
+                    bail!("unqualified LTspice MOS level {level} in prepared occurrence graph")
+                }
+            }
+        } else {
+            match ModelKind::classify(&card.family)
+                .context("unqualified LTspice physical model family")?
+            {
+                ModelKind::Diode => Device::LtspiceDiode,
+                ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
+                ModelKind::Resistor => Device::Resistor,
+                ModelKind::Capacitor => Device::NativeCapacitor,
+                ModelKind::Inductor => Device::NativeInductor,
+            }
+        };
+        let declared_level = if mos {
+            mos_level.and_then(|level| u16::try_from(level).ok())
+        } else {
+            card.parameters
+                .iter()
+                .rev()
+                .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
+                .and_then(|field| field.expression.as_deref())
+                .and_then(|value| unsigned_level(value).ok())
+        };
         let declared_version = card
             .parameters
             .iter()
@@ -1045,7 +1065,7 @@ impl ModelSelection {
             last_line: line.last_line,
             declared_level,
             declared_version,
-            effective_version: None,
+            effective_version: (device == Device::LtspiceBsim3).then(|| "3.3.0".to_owned()),
             mapping: Mapping {
                 key,
                 device,

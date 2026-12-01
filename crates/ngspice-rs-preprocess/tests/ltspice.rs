@@ -2607,3 +2607,92 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
     assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }
+
+#[test]
+fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_prepare_mos::{HspiceMosCandidateContext, HspiceMosKind};
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bsim3.cir");
+    fs::write(dir.path().join("cell.lib"), b".subckt cell d g s params: width=3u lev=8\n.model n nmos level=53 vlevel={lev} version=3.3.9 vth0=.5 tox=10n rsh=100\nM1 d g s s n L=1u W=2u W={width} NRD=2\n.ends cell\n")?;
+    fs::write(&root, b"* LTspice BSIM3 source bindings\n.include cell.lib\n.model p pmos level=49 version=3.2.4 vth0=-.5 tox=10n\nM0 d g 0 0 p\nX1 d g 0 cell width=3u lev=7\nX2 d g 0 cell width=6u lev=49\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    assert!(prepare(&request, &Options::default(), &Cancellation::default()).is_err());
+    let bundle = prepare(
+        &request,
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 3);
+    assert_eq!(bundle.bsim3.models.len(), 3);
+    assert!(
+        bundle
+            .bsim3
+            .models
+            .values()
+            .all(|model| model.kind == HspiceMosKind::LtspiceBsim3)
+    );
+    assert_eq!(
+        bundle
+            .model_bindings
+            .iter()
+            .filter(|binding| binding.kind == ModelBindingKind::PreparedBsim3)
+            .count(),
+        3
+    );
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .all(|selection| selection.effective_version.as_deref() == Some("3.3.0"))
+    );
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let candidates = bundle.bsim3.compile_bsim3_candidate(
+        HspiceMosCandidateContext {
+            temperature_k: 300.15,
+            nominal_temperature_k: 300.15,
+            gmin: 1e-12,
+            fingerprint: [2; 16],
+        },
+        |raw| library.evaluate_scalar(0, raw, &[]),
+    )?;
+    let mut geometries = Vec::new();
+    let mut levels = Vec::new();
+    for (_, (_, candidate)) in candidates {
+        let source = candidate
+            .ltspice_selection
+            .context("missing LTspice source selection")?;
+        let width = candidate.drawn_geometry_m[1];
+        geometries.push(width);
+        levels.push(source.level);
+        assert_eq!(
+            source.unrecognized_version,
+            source.version.as_deref() == Some("3.3.9")
+        );
+        assert_eq!(
+            source.version.as_deref(),
+            Some(if source.unrecognized_version {
+                "3.3.9"
+            } else {
+                "3.2.4"
+            })
+        );
+    }
+    geometries.sort_by(f64::total_cmp);
+    levels.sort_unstable();
+    assert_eq!(levels, [7, 49, 49]);
+    for (actual, expected) in geometries.into_iter().zip([3e-6, 5e-6, 6e-6]) {
+        assert!((actual - expected).abs() < 1e-18);
+    }
+    Ok(())
+}

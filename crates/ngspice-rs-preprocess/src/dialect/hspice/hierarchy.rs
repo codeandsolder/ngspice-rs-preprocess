@@ -1095,7 +1095,7 @@ fn mos_binding(
         selected == language,
         "MOS instance dialect {language:?} cannot yet use {selected:?} geometry semantics for {source_name}"
     );
-    if selected == SourceDialect::Hspice {
+    if selected == SourceDialect::Hspice || mos::source_bsim3(first.model.selection) {
         Ok(mos::Pending::Hspice(mos::BinBinding {
             source_name,
             candidates,

@@ -11,7 +11,7 @@ mod bsim4_recipe;
 pub use bsim4_recipe::BoundBsim4Occurrence;
 mod mos_linear_reverse;
 mod mos_recipe;
-pub use bsim3_device::{HspiceBsim3Artifact, HspiceBsim3CompileOptions, HspiceBsim3Model};
+pub use bsim3_device::{HspiceBsim3Artifact, HspiceBsim3CompileOptions, SourceBsim3Model};
 pub use bsim3_junction::{
     HspiceBsim3JunctionInput, HspiceBsim3JunctionPolicy, HspiceBsim3Junctions,
     HspiceBsim3OccurrenceOptions, HspiceJunctionSourceOptions,
@@ -76,6 +76,8 @@ pub enum Bsim4Release {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "family", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum HspiceMosKind {
+    /// Fixed LTspice BSIM3 v3.3.0 source policy.
+    LtspiceBsim3,
     Bsim3 {
         junction: Bsim3JunctionKind,
         release: Bsim3Release,

@@ -563,11 +563,14 @@ fn bind_instance(
 }
 
 pub(super) fn source_bsim3(selection: &ModelSelection) -> bool {
-    selection.context.language == SourceDialect::Hspice
-        && matches!(
+    match selection.context.language {
+        SourceDialect::Hspice => matches!(
             selection.mapping.device,
             Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction
-        )
+        ),
+        SourceDialect::Ltspice => selection.mapping.device == Device::LtspiceBsim3,
+        _ => false,
+    }
 }
 
 fn nominal_context(

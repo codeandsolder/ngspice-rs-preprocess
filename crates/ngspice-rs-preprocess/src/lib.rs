@@ -560,6 +560,49 @@ fn native(
     )
 }
 
+fn requires_ltspice_bsim3(
+    linked: &LinkedSource,
+    kind: RootKind,
+    budget: &WorkBudget,
+) -> Result<bool> {
+    use model_normalize_ngspice::{ltspice::bsim3::mos_level, model_card::parse_model_card};
+    if !linked
+        .visits
+        .iter()
+        .any(|visit| visit.dialect == SourceDialect::Ltspice)
+    {
+        return Ok(false);
+    }
+    let mut required = false;
+    for row in linked
+        .logical_statements(kind, budget)?
+        .into_iter()
+        .skip(usize::from(kind == RootKind::Deck))
+    {
+        if linked.dialect_at(row.first_line) != Some(SourceDialect::Ltspice) {
+            continue;
+        }
+        let text = std::str::from_utf8(&row.text)?;
+        if !text
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(".model"))
+        {
+            continue;
+        }
+        let card = parse_model_card(text, row.first_line, &[])?;
+        if !matches!(card.family.to_ascii_lowercase().as_str(), "nmos" | "pmos") {
+            continue;
+        }
+        match mos_level(&card, |raw| anyhow::bail!("deferred LTspice LEVEL {raw}")) {
+            Ok(7 | 8 | 49) | Err(_) => required = true,
+            Ok(53) => anyhow::bail!("unsupported LTspice MOS level 53"),
+            Ok(_) => (),
+        }
+    }
+    Ok(required)
+}
+
 fn prepare_native_linked(
     mut linked: LinkedSource,
     kind: RootKind,
@@ -570,6 +613,12 @@ fn prepare_native_linked(
     session: &mut SourceSession,
 ) -> Result<PreparedBundle> {
     let budget = session.budget();
+    let ltspice_bsim3 = requires_ltspice_bsim3(&linked, kind, budget)?;
+    ensure!(
+        !ltspice_bsim3
+            || (kind == RootKind::Deck && options.model_target == ModelTarget::PreparedSolverV1),
+        "LTspice BSIM3 requires a complete prepared solver deck"
+    );
     if kind == RootKind::Deck
         && linked.visits.first().is_some_and(|visit| {
             matches!(
@@ -577,12 +626,13 @@ fn prepare_native_linked(
                 SourceDialect::Pspice | SourceDialect::Ltspice
             )
         })
-        && linked.visits.iter().any(|visit| {
-            matches!(
-                visit.dialect,
-                SourceDialect::Hspice | SourceDialect::Simetrix
-            )
-        })
+        && (ltspice_bsim3
+            || linked.visits.iter().any(|visit| {
+                matches!(
+                    visit.dialect,
+                    SourceDialect::Hspice | SourceDialect::Simetrix
+                )
+            }))
     {
         return dialect::hspice::prepare_foreign_root(
             &origin, format, linked, origins, options, session,

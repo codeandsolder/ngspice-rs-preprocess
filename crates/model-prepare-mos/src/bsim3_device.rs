@@ -20,7 +20,9 @@ use model_compact_intrinsic::{
     },
 };
 use model_kernel_api::{Artifact, Prepared};
-use model_kernel_bsim::bsim3v33::{Bsim3V33Kernel, ChargeRequirement, artifact_with_policy};
+use model_kernel_bsim::bsim3v33::{
+    Bsim3V33Kernel, ChargeRequirement, artifact, artifact_with_policy,
+};
 use model_normalize_ngspice::model_card::{instance_vector_fields, parse_spice_constant};
 
 use sha2::{Digest, Sha256};
@@ -33,11 +35,14 @@ use super::{
 use super::mos_recipe::{bin_axis, evaluated_fields, integer, scalar};
 use super::{HspiceMosCandidateContext, HspiceMosDeck, MosBinAxis};
 
+mod ltspice;
+
 /// Resolved source-card parameters and the ordered physical model context.
 #[derive(Debug)]
-pub struct HspiceBsim3Model {
+pub struct SourceBsim3Model {
     context: ModelSetup,
-    junctions: HspiceBsim3Junctions,
+    junctions: Option<HspiceBsim3Junctions>,
+    ltspice_selection: Option<model_normalize_ngspice::ltspice::bsim3::Bsim3Selection>,
     lithography: [f64; 2],
     bins: [MosBinAxis; 2],
 }
@@ -60,6 +65,8 @@ pub struct HspiceBsim3Artifact {
     pub prepared: Prepared<Bsim3V33Kernel>,
     pub instance: BoundParameters,
     pub drawn_geometry_m: [f64; 2],
+    /// Resolved source version and diagnostic for LTspice candidates.
+    pub ltspice_selection: Option<model_normalize_ngspice::ltspice::bsim3::Bsim3Selection>,
 }
 
 fn channel_name(name: &str) -> &str {
@@ -336,7 +343,7 @@ impl HspiceMosModel {
         &self,
         options: HspiceJunctionSourceOptions,
         evaluate_model: impl FnMut(&str) -> Result<f64>,
-    ) -> Result<HspiceBsim3Model> {
+    ) -> Result<SourceBsim3Model> {
         let defaults = self
             .hspice_bsim3_defaults()
             .context("not an HSPICE BSIM3 source model")?;
@@ -380,9 +387,10 @@ impl HspiceMosModel {
                 OverlapDefaults::ZeroBulkNonnegative,
             )?,
         };
-        Ok(HspiceBsim3Model {
+        Ok(SourceBsim3Model {
             context: ModelSetup::new_with_policy(channel, options.nominal_temperature_k)?,
-            junctions: resolved.bind_hspice_bsim3_junctions(options, parse_spice_constant)?,
+            junctions: Some(resolved.bind_hspice_bsim3_junctions(options, parse_spice_constant)?),
+            ltspice_selection: None,
             lithography,
             bins: [
                 bin_axis(fields, scale, ["lmin", "lmax", "xl", "xlref"])?,
@@ -449,6 +457,7 @@ fn instance_parameter(
 fn project_drawn_geometry(
     fields: &[MosParameter],
     options: HspiceBsim3CompileOptions,
+    ordered: bool,
     mut evaluate: impl FnMut(&str) -> Result<f64>,
 ) -> Result<[f64; 2]> {
     let scale = options.occurrence.element_scale;
@@ -467,7 +476,7 @@ fn project_drawn_geometry(
             continue;
         };
         ensure!(
-            !seen[index],
+            ordered || !seen[index],
             "duplicate BSIM3 occurrence parameter {}",
             field.name
         );
@@ -544,7 +553,7 @@ fn project_instance(
     })
 }
 
-impl HspiceBsim3Model {
+impl SourceBsim3Model {
     /// Model-only physical defaults, after source default and unit projection.
     #[must_use = "these defaults identify the physical model behind the artifact"]
     pub fn defaults(&self) -> &ModelDefaults {
@@ -575,15 +584,39 @@ impl HspiceBsim3Model {
         evaluate_instance: impl FnMut(&str) -> Result<f64>,
     ) -> Result<HspiceBsim3Artifact> {
         let mut evaluate_instance = evaluate_instance;
-        let drawn = project_drawn_geometry(fields, options, &mut evaluate_instance)?;
-        let projected = project_instance(
-            self.defaults().revision().variant(),
+        let options = if self.junctions.is_none() {
+            ltspice::occurrence_options(options)
+        } else {
+            options
+        };
+        let drawn = project_drawn_geometry(
             fields,
-            drawn,
             options,
-            evaluate_instance,
+            self.junctions.is_none(),
+            &mut evaluate_instance,
         )?;
+        let projected = self.project_occurrence(fields, drawn, options, evaluate_instance)?;
         self.compile_projected(projected, options)
+    }
+
+    fn project_occurrence(
+        &self,
+        fields: &[MosParameter],
+        drawn: [f64; 2],
+        options: HspiceBsim3CompileOptions,
+        evaluate: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<InstanceProjection> {
+        if self.junctions.is_none() {
+            ltspice::project_instance(fields, drawn, evaluate)
+        } else {
+            project_instance(
+                self.defaults().revision().variant(),
+                fields,
+                drawn,
+                options,
+                evaluate,
+            )
+        }
     }
 
     fn compile_projected(
@@ -610,28 +643,39 @@ impl HspiceBsim3Model {
             ModelVariant::Bsim3V33 => bind_instance(projected.parameters)?,
             _ => bail!("invalid BSIM3 physical schema"),
         };
-        let policy = self.junctions.candidate_policy(
-            options.occurrence,
-            self.lithography[1],
-            projected.modifiers,
-        )?;
         let mut context = self
             .context
             .at_temperature(options.occurrence.temperature_k)?;
-        let (artifact, prepared) = artifact_with_policy(
-            &mut context,
-            &instance,
-            options.gmin,
-            options.fingerprint,
-            Arc::new(policy),
-            ChargeRequirement::Dynamic,
-        )?;
+        let (artifact, prepared) = if let Some(junctions) = &self.junctions {
+            let policy = junctions.candidate_policy(
+                options.occurrence,
+                self.lithography[1],
+                projected.modifiers,
+            )?;
+            artifact_with_policy(
+                &mut context,
+                &instance,
+                options.gmin,
+                options.fingerprint,
+                Arc::new(policy),
+                ChargeRequirement::Dynamic,
+            )?
+        } else {
+            artifact(
+                &mut context,
+                &instance,
+                options.gmin,
+                options.fingerprint,
+                ChargeRequirement::Dynamic,
+            )?
+        };
         self.context = context;
         Ok(HspiceBsim3Artifact {
             artifact,
             prepared,
             instance,
             drawn_geometry_m: projected.drawn,
+            ltspice_selection: self.ltspice_selection.clone(),
         })
     }
 }
@@ -652,7 +696,7 @@ impl HspiceMosDeck {
         mut evaluate: impl FnMut(&str) -> Result<f64>,
     ) -> Result<BTreeMap<String, (String, HspiceBsim3Artifact)>> {
         let (source, options) = self.resolve_options(context, &mut evaluate)?;
-        let mut models = BTreeMap::<&str, HspiceBsim3Model>::new();
+        let mut models = BTreeMap::<&str, SourceBsim3Model>::new();
         let mut result = BTreeMap::new();
         for (anchor, occurrence) in self.ordered()? {
             let mut local_options = options;
@@ -664,7 +708,24 @@ impl HspiceMosDeck {
             local_options
                 .fingerprint
                 .copy_from_slice(&digest.finalize()[..16]);
-            let drawn = project_drawn_geometry(&occurrence.fields, local_options, &mut evaluate)?;
+            let is_ltspice = |candidate: &super::HspiceMosBinCandidate| {
+                self.models
+                    .get(&candidate.model)
+                    .is_some_and(|model| model.kind == HspiceMosKind::LtspiceBsim3)
+            };
+            let ltspice = occurrence.candidates.first().is_some_and(is_ltspice);
+            ensure!(
+                occurrence
+                    .candidates
+                    .iter()
+                    .all(|candidate| is_ltspice(candidate) == ltspice),
+                "incompatible BSIM3 occurrence source policies"
+            );
+            if ltspice {
+                local_options = ltspice::occurrence_options(local_options);
+            }
+            let drawn =
+                project_drawn_geometry(&occurrence.fields, local_options, ltspice, &mut evaluate)?;
             let selected = occurrence.select(|candidate| {
                 let model = match models.entry(candidate.model.as_str()) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -673,7 +734,16 @@ impl HspiceMosDeck {
                             .models
                             .get(&candidate.model)
                             .context("missing prepared BSIM3 model")?;
-                        entry.insert(selection.bind_hspice_bsim3_model(source, &mut evaluate)?)
+                        let bound = if ltspice {
+                            ltspice::bind_model(
+                                selection,
+                                source.nominal_temperature_k,
+                                &mut evaluate,
+                            )?
+                        } else {
+                            selection.bind_hspice_bsim3_model(source, &mut evaluate)?
+                        };
+                        entry.insert(bound)
                     }
                 };
                 Ok((candidate.exact || model.matches_bin(drawn)?).then_some(()))
@@ -681,8 +751,7 @@ impl HspiceMosDeck {
             let model = models
                 .get_mut(selected.0.as_str())
                 .context("selected MOS model missing")?;
-            let projected = project_instance(
-                model.defaults().revision().variant(),
+            let projected = model.project_occurrence(
                 &occurrence.fields,
                 drawn,
                 local_options,

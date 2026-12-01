@@ -22,7 +22,9 @@ pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
 pub use dc::{Bias, CvIntermediates, DcEvaluation};
-pub use defaults::{ModelDefaults, ModelWarning, OverlapDefaults, SelectedVersion};
+pub use defaults::{
+    ExplicitSeriesResistance, ModelDefaults, ModelWarning, OverlapDefaults, SelectedVersion,
+};
 pub use noise::NoiseDensities;
 pub use nqs::{AcAdmittance, NQS_STATE_SCALE, NqsPoint};
 pub use setup::{
