@@ -67,10 +67,11 @@ pub struct HiSim2DepletionMode {
     pub velocity_m_s: f64,
     /// Length-dependent leakage coefficient.
     pub leakage: f64,
-    /// Length-corrected mobility coefficients (front, then back channel).
+    /// Length-corrected mobility coefficients (residual film, then back channel).
     pub mobility: [[f64; 2]; 2],
     /// Effective drain-bias coefficients.
     pub drain_bias: [f64; 2],
+    pub(super) conduction: super::depletion_conduction::ConductionPreparation,
 }
 
 /// Prepared electrostatic constants used by the surface-potential equations.
@@ -425,6 +426,7 @@ fn depletion_mode(
             scaled("depvdsef1", "depvdsef1l", "depvdsef1lp", 0.)?,
             scaled("depvdsef2", "depvdsef2l", "depvdsef2lp", 0.1)?,
         ],
+        conduction: super::depletion_conduction::ConductionPreparation::prepare(input)?,
     }))
 }
 

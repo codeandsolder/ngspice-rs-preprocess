@@ -1,4 +1,7 @@
 //! Independent source setup witnesses for `HiSIM2` occurrence preparation.
+#[path = "hisim2_instance/depletion_conduction.rs"]
+mod depletion_conduction;
+
 use model_compact_intrinsic::{
     BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterType, ParameterValue,
     PreparedHiSim2Instance, prepare_hisim2_instance, prepare_hisim2_model,

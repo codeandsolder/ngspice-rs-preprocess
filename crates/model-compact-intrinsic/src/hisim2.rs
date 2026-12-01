@@ -2,9 +2,15 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 mod channel;
+mod depletion_conduction;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Mobility,
+};
+pub use depletion_conduction::{
+    HISIM2_DEPLETION_CONDUCTION_COORDINATES, HiSim2ConductionDifferential,
+    HiSim2DepletionConduction, HiSim2DepletionConductionInput, HiSim2DepletionConductionPoint,
+    HiSim2DepletionSheets, HiSim2ProjectedEndpoint,
 };
 mod instance;
 mod junction;

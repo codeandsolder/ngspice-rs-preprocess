@@ -57,6 +57,11 @@ pub use bsim4_occurrence::{
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use hisim2::{
+    HISIM2_DEPLETION_CONDUCTION_COORDINATES, HiSim2ConductionDifferential,
+    HiSim2DepletionConduction, HiSim2DepletionConductionInput, HiSim2DepletionConductionPoint,
+    HiSim2DepletionSheets, HiSim2ProjectedEndpoint,
+};
+pub use hisim2::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Geometry, HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint,
     HiSim2JunctionTemperature, HiSim2Mobility, HiSim2Resistance, HiSim2Temperature,
