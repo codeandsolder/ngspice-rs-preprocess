@@ -3474,3 +3474,6 @@ fn discontinuous_parameter_enable_switches_are_not_derivatives() -> TestResult {
     }
     Ok(())
 }
+
+#[path = "bsim3v33/sensitivity_contract.rs"]
+mod sensitivity_contract;

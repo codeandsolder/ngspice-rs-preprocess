@@ -47,8 +47,14 @@ impl<S: Scalar> Relaxation<S> {
         if !rate.is_finite() || rate.value() <= 0. {
             return Err(Error::Domain("invalid BSIM3 charge relaxation rate".into()));
         }
-        let rate_gradient =
-            gradient.map(|v| (if positive { v } else { -v }).scale_by(setup.tconst.scale(sign)));
+        // Complete the dependent voltage column *after* scaling the
+        // independent partials. Parameter products can cancel at first
+        // order even when their primal values are large (e.g. width in
+        // the drift rate); scaling a pre-completed column independently
+        // then loses gauge invariance of the small mixed derivatives.
+        let [gate_rate, drain_rate, bulk_rate] = [gate, drain, bulk]
+            .map(|v| (if positive { v } else { -v }).scale_by(setup.tconst.scale(sign)));
+        let rate_gradient = oriented_gradient(orientation, drain_rate, gate_rate, bulk_rate);
         let cox_wl = model.model.oxide_capacitance * setup.weff_cv * setup.leff_cv;
         let (fraction, fraction_gradient) = partition(
             model.model.values.xpart.value.value(),
