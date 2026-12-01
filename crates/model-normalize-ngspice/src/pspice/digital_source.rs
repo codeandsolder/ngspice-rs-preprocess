@@ -1,7 +1,7 @@
 //! Lexical digital model binding, before physical occurrence elaboration.
 
 use super::{
-    digital_corners::{BoundPath, DelaySelection, SelectedTiming},
+    digital_corners::{BoundTiming, DelaySelection, SelectedTiming},
     digital_instance::{DigitalInstance, Primitive},
     digital_io::{BoundIo, IoModel},
     digital_options::{DigitalOptions, InitialState},
@@ -68,7 +68,7 @@ pub struct BoundDigital<'a> {
     /// Effective timing mode, absent for untimed pulls.
     pub selection: Option<DelaySelection>,
     /// Complete path corners before applying topology-dependent loading.
-    pub timing: Vec<BoundPath>,
+    pub timing: BoundTiming<'a>,
     /// Bound I/O characteristics and interface references.
     pub io: BoundIo,
     /// Requested sequential startup state, not the evaluated output state.
@@ -84,7 +84,7 @@ impl BoundDigital<'_> {
     pub fn selected_timing(
         &self,
     ) -> impl Iterator<Item = Result<(TimingPath, SelectedTiming)>> + '_ {
-        self.timing.iter().map(|path| {
+        self.timing.paths.iter().map(|path| {
             let mode = self
                 .selection
                 .context("timed path on an untimed PSpice primitive")?;
@@ -484,6 +484,8 @@ mod tests {
             },
             &budget,
         )?;
+        assert!(paths.adjustments.is_empty());
+        let paths = paths.paths;
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0].corners.typical.to_bits(), 10_f64.to_bits());
         assert_eq!(paths[1].corners.typical.to_bits(), 20_f64.to_bits());
@@ -666,6 +668,83 @@ U1 BUF p g a y t io IO_LEVEL=1 IO_LEVEL=2
         };
         assert_eq!(minimum.to_bits(), (10e-9_f64 * 0.4).to_bits());
         assert_eq!(maximum.to_bits(), (10e-9_f64 * 1.6).to_bits());
+        Ok(())
+    }
+
+    #[test]
+    fn negative_edge_check_fields_adjust_before_corner_completion() -> Result<()> {
+        use super::super::digital_corners::SelectedTiming;
+        use crate::model_card::parse_spice_constant;
+        let input = b".model base UEFF(TSUDCLKMN=-2n TSUDCLKTY=-1n THDCLKTY=-4n)\n.model t AKO:base UEFF(TSUDCLKTY=2n TWPCLMX=-3n)\n.model io UIO()\nU1 DFF(1) p g pre clr clk d q qb t io MNTYMXDLY=4\n";
+        let budget = WorkBudget::default();
+        let statements = lexical::statements_with_syntax(input, lexical::CommentSyntax::Pspice)?;
+        let origins = (1..=4).collect::<Vec<_>>();
+        let dialects = SourceDialects::Uniform(SourceDialect::Pspice);
+        let scopes = Scopes::collect(&statements, &origins, dialects, &budget)?;
+        let declarations = capture(&statements, &scopes, &origins, dialects)?;
+        let bound = declarations.digital[0].bind(
+            DigitalOptions::from_effective(&Default::default())?,
+            |_, field| {
+                parse_spice_constant(field.expression.as_deref().context("missing expression")?)
+            },
+            |_, _| anyhow::bail!("unexpected interface reference"),
+            &budget,
+        )?;
+        let mut fields = bound
+            .timing
+            .adjustments
+            .iter()
+            .map(|item| {
+                (
+                    item.field.name.to_ascii_uppercase(),
+                    item.requested.to_bits(),
+                    item.effective.to_bits(),
+                    *item.location.input_lines.start(),
+                )
+            })
+            .collect::<Vec<_>>();
+        fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            fields,
+            [
+                (
+                    "THDCLKTY".to_owned(),
+                    (-4e-9_f64).to_bits(),
+                    0_f64.to_bits(),
+                    1
+                ),
+                (
+                    "TSUDCLKMN".to_owned(),
+                    (-2e-9_f64).to_bits(),
+                    0_f64.to_bits(),
+                    1
+                ),
+                (
+                    "TWPCLMX".to_owned(),
+                    (-3e-9_f64).to_bits(),
+                    0_f64.to_bits(),
+                    2
+                ),
+            ]
+        );
+        let paths = bound.selected_timing().collect::<Result<Vec<_>>>()?;
+        for (path, maximum) in [
+            (TimingPath::DataClockSetup, 2e-9),
+            (TimingPath::DataClockHold, 0.),
+            (TimingPath::PresetClearLowWidth, 0.),
+        ] {
+            let (_, selected) = paths
+                .iter()
+                .find(|(kind, _)| *kind == path)
+                .context("missing check")?;
+            assert_eq!(
+                *selected,
+                SelectedTiming::Window {
+                    minimum: 0.,
+                    maximum
+                }
+            );
+        }
         Ok(())
     }
 

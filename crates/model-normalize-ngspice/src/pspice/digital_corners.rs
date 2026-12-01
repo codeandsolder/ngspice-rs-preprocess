@@ -249,6 +249,29 @@ pub struct BoundPath {
     pub corners: CornerValues,
 }
 
+/// A source model parameter outside the qualified timing-check domain.
+/// Preserve its actual value and declaration identity for a binding diagnostic.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct TimingAdjustment<'a> {
+    /// Source model declaration.
+    pub location: &'a Location,
+    /// Original source field including its expression and span.
+    pub field: &'a ModelParameter,
+    /// The resolved, unadjusted value in seconds.
+    pub requested: f64,
+    /// Effective value used for corner completion.
+    pub effective: f64,
+}
+
+/// Timing paths and source-domain adjustments for one actual occurrence.
+#[derive(Debug)]
+pub struct BoundTiming<'a> {
+    /// Completed path corners.
+    pub paths: Vec<BoundPath>,
+    /// Effective invalid fields normalized by the qualified source law.
+    pub adjustments: Vec<TimingAdjustment<'a>>,
+}
+
 impl DigitalDeclaration {
     /// Bind effective timing fields in their own lexical declaration context.
     ///
@@ -262,13 +285,16 @@ impl DigitalDeclaration {
         scales: TimingScales,
         mut resolve: impl FnMut(&Location, &ModelParameter) -> Result<f64>,
         budget: &WorkBudget,
-    ) -> Result<Vec<BoundPath>> {
+    ) -> Result<BoundTiming<'_>> {
         let Some(family) = self.instance.declaration.primitive.timing_family() else {
             ensure!(
                 self.timing.is_empty(),
                 "untimed pull has an unexpected timing model"
             );
-            return Ok(Vec::new());
+            return Ok(BoundTiming {
+                paths: Vec::new(),
+                adjustments: Vec::new(),
+            });
         };
         ensure!(!self.timing.is_empty(), "missing effective timing model");
         let mut effective = BTreeMap::new();
@@ -286,6 +312,7 @@ impl DigitalDeclaration {
             }
         }
         let mut written = BTreeMap::<TimingPath, WrittenCorners>::new();
+        let mut adjustments = Vec::new();
         for ((path, corner), (location, field)) in effective {
             budget.charge(Resource::EvaluationSteps, 1)?;
             let value = resolve(location, field)
@@ -300,9 +327,25 @@ impl DigitalDeclaration {
                 "negative PSpice propagation expression {}",
                 field.name
             );
+            // The independently measured UEFF law clamps each negative
+            // check field before omitted-corner completion. Do not silently
+            // apply the same law to propagation or an unqualified family.
+            let value = if value < 0. && family == super::digital_timing::TimingFamily::EdgeFlipFlop
+            {
+                budget.charge(Resource::GeneratedNodes, 1)?;
+                adjustments.push(TimingAdjustment {
+                    location,
+                    field,
+                    requested: value,
+                    effective: 0.,
+                });
+                0.
+            } else {
+                value
+            };
             written.entry(path).or_default().set(corner, value);
         }
-        family
+        let paths = family
             .paths()
             .map(|path| {
                 budget.charge(Resource::GeneratedNodes, 1)?;
@@ -312,7 +355,8 @@ impl DigitalDeclaration {
                     .complete(path, scales)?;
                 Ok(BoundPath { path, corners })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(BoundTiming { paths, adjustments })
     }
 }
 

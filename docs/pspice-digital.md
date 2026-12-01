@@ -40,7 +40,11 @@ specified-typical/minimum, and midpoint rules. Explicit zero differs
 from omission. Partial UDLY corners require independent qualification:
 the documented TP rule does not establish their behavior. Worst-case
 selection retains the minimum and maximum endpoints, not a nominal
-delay. The occurrence selector MNTYMXDLY delegates to DIGMNTYMX when
+delay. Independently measured PSpice 9.1 UEFF negative timing-check fields
+are adjusted individually to zero before corner completion; the binding
+retains the original declaration, resolved value and effective value for
+source diagnostics. Negative propagation is not covered by this policy.
+The occurrence selector MNTYMXDLY delegates to DIGMNTYMX when
 absent or zero. DIGERRDEFAULT and DIGERRLIMIT retain the separate
 per-constraint and circuit-wide message limits (9.0, pp. 61, 308);
 zero means unlimited, not zero permitted messages. Unknown DIG-prefixed
