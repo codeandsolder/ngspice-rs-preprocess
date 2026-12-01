@@ -112,15 +112,27 @@ sign of a source literal.
 
 The zero-hysteresis plateau anomaly persists with exact dyadic time
 coordinates and positive TD, but TD=0 uses the ordinary inclusive
-upper comparison at the same plateau. Nonzero TD also produces events
-when the plateau lies within 2^-20 V of VT on either side. Treat these
-observations as an unresolved vendor event-localization policy rather
-than changing the general threshold by an arbitrary epsilon.
+upper comparison at the same plateau. The accepted native crossing
+policy distinguishes threshold contact and departure, so a threshold
+plateau is not treated as an ordinary strict Schmitt crossing.
+Nonzero TD also produced near-miss events at plateaus within 2^-20 V
+of VT on either side. Further reference experiments found that these
+near misses depend on simulation stop time and RELTOL. They remain
+recorded in the source witness corpus as observed vendor behavior,
+not as a qualified physical threshold offset. Do not introduce a
+fixed voltage epsilon to reproduce them.
 
 The prepared projection emits `instantaneous=1 delay_policy=2
 threshold_policy=1`, the explicit native transport/crossing descriptor
-introduced in [solver #376](https://github.com/codeandsolder/ngspice-rs-fast/issues/376).
-It preserves VT/VH and TD as expressions. The producer does not choose
+introduced in [solver #376](https://github.com/codeandsolder/ngspice-rs-fast/issues/376)
+and accepted at
+[`e206227a`](https://github.com/codeandsolder/ngspice-rs-fast/commit/e206227adfed7e21fd3774590c4f64797a60bfa4).
+The native qualification covers 68 independent transient traces
+(197 edge brackets and analytic deadlines), 28 nonnegative-hysteresis
+DC sweeps, and eight continuous-law sweeps. This establishes the
+native crossing and transport contract, not yet the complete
+source-to-native bundle path. The source projection preserves VT/VH
+and TD as expressions. The producer does not choose
 continuous versus transport from source literals: native candidate-local
 material dispatch must handle negative voltage hysteresis and reject
 negative current hysteresis or delay, as required by
