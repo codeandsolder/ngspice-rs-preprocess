@@ -548,6 +548,14 @@ The three release families remain distinct.
   frequency-dependent complex weights on the same physical branches.
 - Correlated channel/gate noise is emitted as one coherent source with
   mode-dependent incidence and quadrature phase.
+  Independent full-network output noise qualification clamps all four
+  external terminals, solves the hidden-node complex adjoint, and compares
+  every named source and total power with ngspice. 3,232 projections passed
+  across 56 circuits/observations, both polarities and directions, four
+  frequencies and drain/gate current outputs. V450 uses direct-clamped
+  TNOIMOD=0 cases, avoiding its historical nonphysical native AC partials;
+  V464 and V470 exercise the extrinsic resistance and empirical noise modes,
+  including V470 correlated noise.
 - Independent live native qualification checks 3,108 DC/AC residual
   components across 144 circuits. For 4.5.0, DC is checked directly;
   its known nonphysical AC derivative is not substituted for the exact
