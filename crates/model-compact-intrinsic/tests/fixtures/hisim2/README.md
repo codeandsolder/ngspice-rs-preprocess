@@ -182,3 +182,8 @@ is compared at the actual evaluation coordinates, rather than a stale
 state. Native current and voltage convergence constants are 1e-10 relative,
 1e-15 A absolute current and 5e-13 V. The observed native implicit voltage
 residual is also included in the comparison budget.
+
+Series fixtures additionally retain the five integrated intrinsic charges:
+Qb, Qi, Qd, Qi-Qd, and -Qb-Qi, observed immediately after native
+metallurgical-area integration (before any overlap or NQS adjustment).
+The signed values precede multiplicity and polarity conversion.

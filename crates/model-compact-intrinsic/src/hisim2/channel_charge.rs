@@ -2,7 +2,9 @@
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
 use super::{
-    HiSim2CoordinateDifferential, HiSim2Electrostatics, HiSim2SurfaceZone, HiSim2Temperature,
+    HiSim2CoordinateDifferential, HiSim2Electrostatics, HiSim2EnhancementPoint, HiSim2SurfaceZone,
+    HiSim2Temperature,
+    electrostatic::jet,
     poisson::{POLYNOMIAL_LIMIT, WEAK_ZONE_LIMIT, bulk_component, charge_jets},
 };
 use crate::{ModelError, differential::Jet};
@@ -318,4 +320,17 @@ pub(super) fn prepare_charge(
         bulk_coefficient: electrostatics.bulk_charge[0],
         log_carrier_ratio: electrostatics.bulk_charge[1].ln(),
     }
+}
+
+pub(super) fn charge_coordinates(
+    body: f64,
+    electrostatics: &HiSim2EnhancementPoint,
+) -> [Jet<f64, 3>; 5] {
+    [
+        Jet::coordinate(body, 0),
+        jet(electrostatics.effective_gate),
+        jet(electrostatics.gate.oxide_capacitance_f_m2),
+        jet(electrostatics.source),
+        jet(electrostatics.difference),
+    ]
 }
