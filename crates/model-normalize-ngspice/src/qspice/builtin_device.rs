@@ -1,5 +1,6 @@
 //! Source-only specialized built-in declarations, before physical binding.
 use super::{Feature, reject};
+mod amplifier;
 mod attributes;
 mod dac;
 mod logic;
@@ -7,6 +8,10 @@ mod transformer;
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
     linked_source::{LinkedSource, RootKind, SourceOrigin},
+};
+pub use amplifier::{
+    AmplifierCurrentLimit, AmplifierInputLimit, AmplifierKind, AmplifierLayout, AmplifierParameter,
+    AmplifierRecipe, BoundAmplifier, MultGmSettings,
 };
 use anyhow::{Context, Result, ensure};
 pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe, R2rLadder};

@@ -1,15 +1,14 @@
 //! Occurrence binding for measured combinational logic declarations.
 use super::{
     BuiltinClass, BuiltinDeclaration, BuiltinLayout, BuiltinPort,
-    attributes::{StaticValue, assignments, source_error},
+    attributes::{StaticValue, compile_scalars, resolve_scalars, scalar_assignments, source_error},
 };
 use crate::{
-    lexical::waveform_tokens,
     param_expression::SpiceExpressionContext,
     qspice::{Feature, reject},
 };
 use anyhow::{Context, Result, ensure};
-use model_preprocess_command::{Resource, WorkBudget};
+use model_preprocess_command::WorkBudget;
 use std::collections::BTreeMap;
 
 /// Five-input combinational gate operation.
@@ -325,19 +324,7 @@ impl GateRecipe<'_> {
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
     ) -> Result<BoundGate<'_>> {
-        budget.charge(Resource::GeneratedNodes, self.parameters.len())?;
-        let parameters = self
-            .parameters
-            .iter()
-            .map(|(&key, value)| {
-                let value = value
-                    .expression
-                    .evaluate_with_budget(context, budget)
-                    .with_context(|| format!("gate parameter {key:?}"))?;
-                ensure!(value.is_finite(), "nonfinite gate parameter {key:?}");
-                Ok((key, value))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let parameters = resolve_scalars(&self.parameters, context, budget)?;
         let values = Values(&parameters);
         let output = values.output()?;
         let timing = values.timing();
@@ -429,33 +416,8 @@ impl BuiltinDeclaration {
             inputs: inputs.try_into()?,
             reserved: reserved.try_into()?,
         };
-        let text = &self.parameter_text;
-        budget.charge(Resource::ScannedBytes, text.len())?;
-        let fields = waveform_tokens(text.as_bytes())?;
-        budget.charge(Resource::GeneratedNodes, fields.len())?;
-        let mut selected = BTreeMap::new();
-        for assignment in assignments(text, &fields) {
-            let assignment = assignment?;
-            ensure!(
-                assignment.values.len() == 1,
-                "gate attribute {} requires one scalar",
-                assignment.name
-            );
-            selected.insert(
-                GateParameter::parse(assignment.name)?,
-                &text[fields[assignment.values.start].clone()],
-            );
-        }
-        let parameters = selected
-            .into_iter()
-            .map(|(key, text)| {
-                let value = StaticValue::compile(text, &self.origin, budget)?;
-                if let Some(known) = value.expression.known_value(budget)? {
-                    ensure!(known.is_finite(), "nonfinite gate parameter {key:?}");
-                }
-                Ok((key, value))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let selected = scalar_assignments(&self.parameter_text, budget, GateParameter::parse)?;
+        let parameters = compile_scalars(selected, &self.origin, budget)?;
         Ok(GateRecipe {
             declaration: self,
             layout,

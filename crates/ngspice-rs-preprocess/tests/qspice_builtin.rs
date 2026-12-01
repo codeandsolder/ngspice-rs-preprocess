@@ -998,3 +998,256 @@ fn gate_attributes_bind_per_occurrence_and_preserve_alias_precedence() -> Result
     assert!(prepare_library(&root).is_err());
     Ok(())
 }
+
+#[test]
+fn amplifier_material_binds_independent_occurrences_and_aliases() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::{AmplifierKind, AmplifierParameter as P};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    fs::write(
+        &root,
+        "\u{feff}.subckt amp dd ss out inn inp mp mm inn2 inp2 en g=.01 limit=.005\nÃG dd ss out inn inp mp mm inn2 inp2 en ¥ ¥ ¥ ¥ ¥ ¥ MULTGMAMP GM={g} IOUT=2m ISRC={limit} ISRCKNEE=.1 VCROSS=.1 VDSAT=.7 VDSAT1=.2 VOS1=.01 VOS2=-.02 VINLOW=0 VINLOWKNEE=-.2 VOUTMIN=0 ROUT=-100 IC=.25 FT=10k CAPINCM=2p CAPINNM=3p EN=1n IN=5p M=3 TEMP=85\n.ends amp\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected one amplifier");
+    };
+    let recipe = device.amplifier_recipe(&budget)?;
+    for (gm, limit, cross, knee) in [
+        (0.01, 0.005, 0.00001, 0.001),
+        (-0.02, 0.0001, 0.000001, 0.0001),
+        (0.005, -0.003, 0.000005, 0.0005),
+    ] {
+        let bound = recipe.resolve(
+            &mut |name: &str| match name {
+                "g" => Ok(gm),
+                "limit" => Ok(limit),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        assert_eq!(
+            bound.layout.kind,
+            AmplifierKind::MultiplyingTransconductance
+        );
+        assert_eq!(bound.layout.inverting, &BuiltinPort::Node("inn".into()));
+        assert_eq!(bound.layout.noninverting, &BuiltinPort::Node("inp".into()));
+        assert_eq!(
+            bound.layout.multiply_positive,
+            &BuiltinPort::Node("mp".into())
+        );
+        assert_eq!(
+            bound.layout.multiply_negative,
+            &BuiltinPort::Node("mm".into())
+        );
+        assert_eq!(
+            bound.layout.inverting_secondary,
+            &BuiltinPort::Node("inn2".into())
+        );
+        assert_eq!(
+            bound.layout.noninverting_secondary,
+            &BuiltinPort::Node("inp2".into())
+        );
+        assert_eq!(bound.layout.enable, &BuiltinPort::Node("en".into()));
+        assert!(
+            bound
+                .layout
+                .reserved
+                .iter()
+                .all(|port| *port == BuiltinPort::Unassigned)
+        );
+        let settings = bound.multgm_settings()?;
+        near(settings.transconductance, gm);
+        near(settings.crossover, cross);
+        near(settings.compliance[0], 0.2);
+        near(settings.compliance[1], 0.2);
+        for branch in settings.limits {
+            let branch = branch.context("missing measured current limit")?;
+            near(branch.maximum, limit.abs());
+            near(branch.knee, knee);
+        }
+        let low = settings
+            .input_low
+            .context("missing explicit zero input limit")?;
+        assert_eq!(low.offset, 0.);
+        near(low.knee, 0.2);
+        assert!(settings.input_high.is_none());
+        assert_eq!(settings.output_low, Some(0.));
+        assert_eq!(settings.initial, Some(0.25));
+        assert_eq!(settings.threshold, None);
+        near(settings.input_offset, 0.01);
+        near(settings.multiply_offset, -0.02);
+        near(settings.leakage(1e-8)?, -0.005 + 1e-11);
+        assert!(settings.leakage(-1.).is_err());
+        near(bound.parameters[&P::Bandwidth], 10_000.);
+        near(bound.parameters[&P::CapInputCommon], 2e-12);
+        near(bound.parameters[&P::CapInputDifferential], 3e-12);
+        near(bound.parameters[&P::VoltageNoise], 1e-9);
+        near(bound.parameters[&P::CurrentNoise], 5e-12);
+        assert_eq!(bound.parameters[&P::Multiplicity], 3.);
+        assert_eq!(bound.parameters[&P::Temperature], 85.);
+    }
+    assert!(prepare_library(&root).is_err());
+    Ok(())
+}
+
+#[test]
+fn amplifier_measured_defaults_keep_absent_and_explicit_zero_distinct() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::{AmplifierKind, AmplifierParameter as P};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let cases = [
+        ("GM=.01", [0.5, 0.5], 0.00001, false),
+        ("GM=.01 VDSAT=-.2 VCROSS=0", [0.2, 0.2], 0.00001, false),
+        (
+            "GM=.01 VDSAT1=.2 VDSAT=.4 VCROSS=.1",
+            [0.4, 0.4],
+            0.0005,
+            false,
+        ),
+        (
+            "GM=.01 VDSAT1=.2 VDSAT2=.1 VCROSS=-.1",
+            [0.2, 0.1],
+            0.0005,
+            false,
+        ),
+        ("GM=.01 ISNK=.005 ISNKKNEE=0", [0.5, 0.5], 0., true),
+    ];
+    for (attributes, compliance, cross, sink_limited) in cases {
+        fs::write(
+            &root,
+            format!("\u{feff}ÃG dd 0 out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ MULTGMAMP {attributes}\n"),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected one amplifier");
+        };
+        let bound = device.amplifier_recipe(&budget)?;
+        let bound = bound.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let settings = bound.multgm_settings()?;
+        assert_eq!(settings.compliance, compliance);
+        near(settings.crossover, cross);
+        assert!(settings.limits[0].is_none());
+        assert_eq!(settings.limits[1].is_some(), sink_limited);
+        assert_eq!(bound.layout.multiply_positive, &BuiltinPort::Unassigned);
+        assert_eq!(bound.layout.multiply_negative, &BuiltinPort::Unassigned);
+        assert!(settings.input_low.is_none());
+        assert!(settings.input_high.is_none());
+    }
+    fs::write(
+        &root,
+        "\u{feff}ÃG dd 0 out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP AVOL=1000 GBW=100k RLOAD=1k PHI=60 CMILLER=10p SLEW=1Meg ZX=20\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected one amplifier");
+    };
+    let recipe = device.amplifier_recipe(&budget)?;
+    let bound = recipe.resolve(
+        &mut |name: &str| bail!("unexpected parameter {name}"),
+        &budget,
+    )?;
+    assert_eq!(bound.layout.kind, AmplifierKind::RailToRailOpAmp);
+    assert_eq!(bound.parameters[&P::OpenLoopGain], 1000.);
+    assert_eq!(bound.parameters[&P::GainBandwidth], 100_000.);
+    assert_eq!(bound.parameters[&P::PhaseMargin], 60.);
+    near(bound.parameters[&P::CapMiller], 10e-12);
+    assert!(bound.multgm_settings().is_err());
+    assert!(prepare_library(&root).is_err());
+    Ok(())
+}
+
+#[test]
+fn amplifier_invalid_material_and_grammar_keep_source_diagnostics() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    for (ports, selector, attributes) in [
+        ("dd ss out inn inp", "MULTGMAMP", "GM=0"),
+        ("dd ss out inn inp", "MULTGMAMP", ""),
+        ("dd ss out inn inp", "MULTGMAMP", "GM=missing"),
+        ("dd ss out inn inp", "MULTGMAMP", "GM=1 GAIN=3"),
+        ("dd ss out inn inp", "MULTGMAMP", "GM=1 AVOL=2"),
+        ("dd ss out inn inp", "RROPAMP", "GBW=1 2"),
+        ("dd ss out ¥ inp", "MULTGMAMP", "GM=1"),
+    ] {
+        fs::write(
+            &root,
+            format!("\u{feff}ÃG {ports} ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ {selector} {attributes}\n"),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected one amplifier");
+        };
+        let error = device
+            .amplifier_recipe(&budget)
+            .and_then(|recipe| {
+                recipe
+                    .resolve(&mut |name: &str| bail!("unknown parameter {name}"), &budget)
+                    .map(|_| ())
+            })
+            .err()
+            .context("invalid amplifier accepted")?;
+        let diagnostic = error
+            .downcast_ref::<Unsupported>()
+            .context("missing physical source diagnostic")?;
+        assert_eq!(diagnostic.path, root.canonicalize()?);
+        assert_eq!(diagnostic.line, 1);
+        assert_eq!(diagnostic.feature, Feature::ModelLaw);
+    }
+    Ok(())
+}
+
+#[test]
+fn amplifier_explicit_zero_limits_distinguish_disabled_and_unlimited_branches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let cases = [
+        ("ISRC=0", [None, None]),
+        ("ISRC=0 ISNK=0", [None, None]),
+        ("ISRC=.005", [Some(0.005), Some(0.005)]),
+        ("ISRC=.005 ISNK=0", [Some(0.005), Some(0.)]),
+        ("ISRC=0 ISNK=.005", [Some(0.), Some(0.005)]),
+        ("ISNK=.005", [None, Some(0.005)]),
+    ];
+    for (attributes, expected) in cases {
+        fs::write(
+            &root,
+            format!(
+                "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ MULTGMAMP GM=.01 {attributes}\n"
+            ),
+        )?;
+        let linked = linker().link(&root)?;
+        let budget = WorkBudget::default();
+        let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [device] = devices.as_slice() else {
+            bail!("expected amplifier");
+        };
+        let recipe = device.amplifier_recipe(&budget)?;
+        let bound = recipe.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        let settings = bound.multgm_settings()?;
+        assert_eq!(
+            settings
+                .limits
+                .map(|limit| limit.map(|limit| limit.maximum)),
+            expected
+        );
+        if expected.contains(&Some(0.)) {
+            assert_eq!(settings.crossover, 0.);
+        }
+    }
+    Ok(())
+}

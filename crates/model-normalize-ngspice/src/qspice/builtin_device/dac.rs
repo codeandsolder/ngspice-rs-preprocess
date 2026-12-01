@@ -1,7 +1,7 @@
 //! QSPICE DAC declaration and independently measured resistive ladder.
 use super::{
     BuiltinClass, BuiltinDeclaration, BuiltinLayout, BuiltinPort,
-    attributes::{StaticValue, source_error},
+    attributes::{StaticValue, compile_scalars, resolve_scalars, source_error},
 };
 use crate::{
     lexical::waveform_tokens,
@@ -320,19 +320,7 @@ impl DacRecipe<'_> {
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
     ) -> Result<BoundDac<'_>> {
-        budget.charge(Resource::GeneratedNodes, self.parameters.len())?;
-        let parameters = self
-            .parameters
-            .iter()
-            .map(|(&key, value)| {
-                let value = value
-                    .expression
-                    .evaluate_with_budget(context, budget)
-                    .with_context(|| format!("DAC parameter {key:?}"))?;
-                ensure!(value.is_finite(), "nonfinite DAC parameter {key:?}");
-                Ok((key, value))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()
+        let parameters = resolve_scalars(&self.parameters, context, budget)
             .map_err(|error| source_error(self.declaration, &error))?;
         Ok(BoundDac {
             layout: self.layout,
@@ -438,16 +426,8 @@ impl BuiltinDeclaration {
                 .all(|port| matches!(port, BuiltinPort::Node(_))),
             "DAC return, output and reference require connected terminals"
         );
-        let parameters = selected_attributes(&self.parameter_text, budget)?
-            .into_iter()
-            .map(|(key, text)| {
-                let value = StaticValue::compile(text, &self.origin, budget)?;
-                if let Some(known) = value.expression.known_value(budget)? {
-                    ensure!(known.is_finite(), "nonfinite DAC parameter {key:?}");
-                }
-                Ok((key, value))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let selected = selected_attributes(&self.parameter_text, budget)?;
+        let parameters = compile_scalars(selected, &self.origin, budget)?;
         Ok(DacRecipe {
             declaration: self,
             layout,
