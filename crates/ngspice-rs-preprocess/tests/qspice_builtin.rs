@@ -5,14 +5,21 @@ use model_normalize_ngspice::{
     qspice::{
         Feature, Unsupported,
         builtin_device::{
-            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerParameter, TransformerWinding,
-            builtin_devices,
+            AmplifierCurrentLimit, AmplifierDriveLaw, BuiltinClass, BuiltinLayout, BuiltinPort,
+            TransformerParameter, TransformerWinding, builtin_devices,
         },
     },
 };
 use model_preprocess_command::WorkBudget;
 use ngspice_rs_preprocess::{Cancellation, InputFormat, Options, Request, SourceInput, prepare};
 use std::{fmt::Write as _, fs, path::Path};
+
+fn complementary(law: AmplifierDriveLaw) -> Result<([Option<AmplifierCurrentLimit>; 2], f64)> {
+    match law {
+        AmplifierDriveLaw::Complementary { limits, crossover } => Ok((limits, crossover)),
+        AmplifierDriveLaw::PoleLimited { .. } => bail!("expected ordinary complementary law"),
+    }
+}
 
 fn linker() -> SourceLinker {
     SourceLinker {
@@ -1060,10 +1067,11 @@ fn amplifier_material_binds_independent_occurrences_and_aliases() -> Result<()> 
         );
         let settings = bound.multgm_settings()?;
         near(settings.drive.transconductance * settings.polarity, gm);
-        near(settings.drive.crossover, cross);
+        let (limits, crossover) = complementary(settings.drive.law)?;
+        near(crossover, cross);
         near(settings.drive.compliance[0], 0.2);
         near(settings.drive.compliance[1], 0.2);
-        for branch in settings.drive.limits {
+        for branch in limits {
             let branch = branch.context("missing measured current limit")?;
             near(branch.maximum, limit.abs());
             near(branch.knee, knee);
@@ -1134,9 +1142,10 @@ fn amplifier_measured_defaults_keep_absent_and_explicit_zero_distinct() -> Resul
         )?;
         let settings = bound.multgm_settings()?;
         assert_eq!(settings.drive.compliance, compliance);
-        near(settings.drive.crossover, cross);
-        assert!(settings.drive.limits[0].is_none());
-        assert_eq!(settings.drive.limits[1].is_some(), sink_limited);
+        let (limits, crossover) = complementary(settings.drive.law)?;
+        near(crossover, cross);
+        assert!(limits[0].is_none());
+        assert_eq!(limits[1].is_some(), sink_limited);
         assert_eq!(bound.layout.multiply_positive, &BuiltinPort::Unassigned);
         assert_eq!(bound.layout.multiply_negative, &BuiltinPort::Unassigned);
         assert!(settings.control.input_low.is_none());
@@ -1240,15 +1249,13 @@ fn amplifier_explicit_zero_limits_distinguish_disabled_and_unlimited_branches() 
             &budget,
         )?;
         let settings = bound.multgm_settings()?;
+        let (limits, crossover) = complementary(settings.drive.law)?;
         assert_eq!(
-            settings
-                .drive
-                .limits
-                .map(|limit| limit.map(|limit| limit.maximum)),
+            limits.map(|limit| limit.map(|limit| limit.maximum)),
             expected
         );
         if expected.contains(&Some(0.)) {
-            assert_eq!(settings.drive.crossover, 0.);
+            assert_eq!(crossover, 0.);
         }
     }
     Ok(())
@@ -1593,26 +1600,24 @@ fn rropamp_slew_and_output_limits_share_the_complementary_driver_material() -> R
             gm1 * 0.0089 / (1000. * 0.0011) * 0.5 + 1e-11,
         );
         near(second.leakage(1e-8)?, 0.00005 + 1e-11);
-        if slew > 0. {
-            let maximum = 1e-12 * slew / (100. * 0.0089);
-            let knee = maximum.min(gm1 * 0.1);
-            for limit in first.limits {
-                let limit = limit.context("missing slew current limit")?;
-                near(limit.maximum, maximum);
-                near(limit.knee, knee);
-            }
-            near(first.crossover, (gm1 * 0.001).min(0.01 * knee));
-        } else {
-            assert_eq!(first.limits, [None, None]);
-            near(first.crossover, gm1 * 0.001);
+        let effective_slew = if slew > 0. { slew } else { 5e6 };
+        let maximum = 1e-12 * effective_slew / (100. * 0.0089);
+        let knee = maximum.min(gm1 * 0.1);
+        let (limits, crossover) = complementary(first.law)?;
+        for limit in limits {
+            let limit = limit.context("missing slew current limit")?;
+            near(limit.maximum, maximum);
+            near(limit.knee, knee);
         }
-        let source = second.limits[0].context("missing output source limit")?;
-        let sink = second.limits[1].context("missing output sink limit")?;
+        near(crossover, (gm1 * 0.001).min(0.01 * knee));
+        let (limits, crossover) = complementary(second.law)?;
+        let source = limits[0].context("missing output source limit")?;
+        let sink = limits[1].context("missing output sink limit")?;
         near(source.maximum, 0.001);
         near(sink.maximum, 0.0005);
         near(source.knee, 0.0089 * 0.02);
         near(sink.knee, 0.0089 * 0.03);
-        near(second.crossover, 0.01 * source.knee);
+        near(crossover, 0.01 * source.knee);
         let control = settings.control;
         near(control.input_offset, -0.001);
         near(control.multiply_offset, 0.1);
@@ -1622,5 +1627,87 @@ fn rropamp_slew_and_output_limits_share_the_complementary_driver_material() -> R
         assert_eq!(control.output_low, Some(1.));
         assert_eq!(control.output_high, Some(4.));
     }
+    Ok(())
+}
+
+#[test]
+fn rropamp_negative_derived_gain_preserves_pole_limited_stage_and_phase() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("amp.lib");
+    let budget = WorkBudget::default();
+    for (zx, phase, normalized_time) in [
+        (501., None, None),
+        (501., Some(90.), Some(0.0314085457833)),
+        (550., Some(45.), Some(0.153535591968)),
+        (1000., Some(60.), Some(0.104130888494)),
+        (2000., Some(-55.), Some(0.397908226285)),
+        (2000., Some(120.), None),
+    ] {
+        for slew in ["", "SLEW=0", "SLEW=-10k", "SLEW=5Meg", "SLEW=10k"] {
+            let phase = phase.map_or_else(String::new, |value| format!("PHI={value}"));
+            fs::write(
+                &root,
+                format!(
+                    "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP AVOL=1000 GBW=100k RLOAD=1k ROUT=1k ZX={zx} {phase} {slew}\n"
+                ),
+            )?;
+            let linked = linker().link(&root)?;
+            let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+            let [device] = devices.as_slice() else {
+                bail!("expected amplifier");
+            };
+            let recipe = device.amplifier_recipe(&budget)?;
+            let bound = recipe.resolve(
+                &mut |name: &str| bail!("unexpected parameter {name}"),
+                &budget,
+            )?;
+            let settings = bound.rropamp_settings()?;
+            assert_eq!(settings.polarity, -1.);
+            let magnitude = 0.002 - 1. / zx;
+            let gm1 = std::f64::consts::TAU * 1e-7 / (zx * magnitude);
+            near(settings.input_stage.transconductance, gm1);
+            near(settings.output_stage.transconductance, magnitude);
+            near(
+                settings.input_stage.passive_shunt * 2.,
+                gm1 * magnitude / 2.,
+            );
+            let AmplifierDriveLaw::PoleLimited {
+                pole,
+                negative_cutoff,
+            } = settings.input_stage.law
+            else {
+                bail!("expected signed pole limiter");
+            };
+            let effective_slew = if slew == "SLEW=10k" { 10_000. } else { 5e6 };
+            near(pole, 1e-12 * effective_slew / (zx * magnitude));
+            near(negative_cutoff, 0.01 * pole);
+            let (limits, crossover) = complementary(settings.output_stage.law)?;
+            assert_eq!(limits, [None, None]);
+            near(crossover, magnitude * 0.001);
+            match (settings.phase_time, normalized_time) {
+                (Some(time), Some(reference)) => {
+                    let normalized = time * std::f64::consts::TAU * 100_000.;
+                    assert!((normalized - reference).abs() <= 1e-7 * reference);
+                }
+                (None, None) => {}
+                _ => bail!("unexpected negative-gain phase topology"),
+            }
+        }
+    }
+    fs::write(
+        &root,
+        "\u{feff}ÃG dd ss out inn inp ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ RROPAMP RLOAD=1k ROUT=1k ZX=500\n",
+    )?;
+    let linked = linker().link(&root)?;
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected amplifier");
+    };
+    let recipe = device.amplifier_recipe(&budget)?;
+    let bound = recipe.resolve(
+        &mut |name: &str| bail!("unexpected parameter {name}"),
+        &budget,
+    )?;
+    assert!(bound.rropamp_settings().is_err());
     Ok(())
 }
