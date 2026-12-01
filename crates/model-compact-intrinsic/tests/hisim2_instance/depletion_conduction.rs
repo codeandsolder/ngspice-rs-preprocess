@@ -122,40 +122,40 @@ const fn sheets(s: &HiSim2DepletionSheets) -> [HiSim2ConductionDifferential; 7] 
     ]
 }
 
-const fn fields(p: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferential; 30] {
-    let [a, b, c, d, e, f, g] = sheets(&p.endpoints[0]);
-    let [h, i, j, k, l, m, n] = sheets(&p.endpoints[1]);
+const fn fields(point: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferential; 30] {
+    let source = sheets(&point.endpoints[0]);
+    let drain = sheets(&point.endpoints[1]);
     [
-        a,
-        b,
-        c,
-        d,
-        e,
-        f,
-        g,
-        h,
-        i,
-        j,
-        k,
-        l,
-        m,
-        n,
-        p.parallel_sheets[0],
-        p.parallel_sheets[1],
-        p.channel_drop,
-        p.smoothed_drop,
-        p.drift_diffusion,
-        p.mobility[0],
-        p.mobility[1],
-        p.mobility[2],
-        p.currents[0],
-        p.currents[1],
-        p.currents[2],
-        p.parasitic_current,
-        p.total_current,
-        p.corrected_current,
-        p.charge_density[0],
-        p.charge_density[1],
+        source[0],
+        source[1],
+        source[2],
+        source[3],
+        source[4],
+        source[5],
+        source[6],
+        drain[0],
+        drain[1],
+        drain[2],
+        drain[3],
+        drain[4],
+        drain[5],
+        drain[6],
+        point.parallel_sheets[0],
+        point.parallel_sheets[1],
+        point.channel_drop,
+        point.smoothed_drop,
+        point.drift_diffusion,
+        point.mobility[0],
+        point.mobility[1],
+        point.mobility[2],
+        point.currents[0],
+        point.currents[1],
+        point.currents[2],
+        point.parasitic_current,
+        point.total_current,
+        point.corrected_current,
+        point.charge_density[0],
+        point.charge_density[1],
     ]
 }
 
@@ -165,7 +165,6 @@ const fn fields(p: &HiSim2DepletionConductionPoint) -> [HiSim2ConductionDifferen
 const fn floor(field: usize) -> f64 {
     match field {
         16 | 17 => 1e-45,
-        18 => 1e-25,
         22..=27 => 1e-24,
         _ => 1e-25,
     }
