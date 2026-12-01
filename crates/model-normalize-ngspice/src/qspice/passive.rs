@@ -205,25 +205,7 @@ impl Card<'_> {
                 self.scalar_field(index, "pn_storage_tnom", false)?;
             }
             b"tc" => return self.coefficients(index),
-            b"tc1" | b"tc2" => {
-                let value = self.value(index)?;
-                let projected = scalar(
-                    &self.statement.text[value.clone()],
-                    self.origin,
-                    self.budget,
-                )?;
-                let coefficient = usize::from(key == b"tc2");
-                if let Some(vector) = &mut self.vector {
-                    if vector.len() <= coefficient {
-                        vector.resize(coefficient + 1, "0".to_owned());
-                    }
-                    vector[coefficient] = projected;
-                } else {
-                    self.thermal[coefficient] = Some(projected);
-                }
-                self.remove(self.fields[index].start..value.end);
-                self.physical = true;
-            }
+            b"tc1" | b"tc2" => self.thermal_coefficient(index, usize::from(key == b"tc2"))?,
             b"noiseless" => return self.noiseless(index),
             b"verbose" if self.inductor => return self.ignored_setter(index, key),
             // QSPICE warns about NOISY and ignores it. It is not the
@@ -251,6 +233,26 @@ impl Card<'_> {
             _ => return Ok(index + if self.assignment(index) { 3 } else { 1 }),
         }
         Ok(index + 3)
+    }
+
+    fn thermal_coefficient(&mut self, index: usize, coefficient: usize) -> Result<()> {
+        let value = self.value(index)?;
+        let projected = scalar(
+            &self.statement.text[value.clone()],
+            self.origin,
+            self.budget,
+        )?;
+        if let Some(vector) = &mut self.vector {
+            if vector.len() <= coefficient {
+                vector.resize(coefficient + 1, "0".to_owned());
+            }
+            vector[coefficient] = projected;
+        } else {
+            self.thermal[coefficient] = Some(projected);
+        }
+        self.remove(self.fields[index].start..value.end);
+        self.physical = true;
+        Ok(())
     }
 
     fn multiplicity(&mut self, index: usize) -> Result<()> {
