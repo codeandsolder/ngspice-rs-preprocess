@@ -6,6 +6,9 @@
 
 use crate::{EquationKind, Error, Result};
 
+mod slots;
+pub use slots::SmallSlots;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Storage {
     Dense,

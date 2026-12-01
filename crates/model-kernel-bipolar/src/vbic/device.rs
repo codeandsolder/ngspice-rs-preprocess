@@ -7,7 +7,7 @@ use super::{
 use crate::{EvaluationError, Temperature};
 use model_kernel_api::{
     Binding, Equation, EquationKind, Error, Point, PointBuffer, TemperatureContext,
-    derivative::{Builder, Pattern, Patterns},
+    derivative::{Builder, Patterns, SmallSlots},
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
 };
@@ -262,35 +262,7 @@ fn equations(layout: Layout) -> Result<Vec<Equation>, Error> {
 // VBIC has at most eleven electrical, two phase and one thermal row.
 const MAX_ROWS: usize = 14;
 
-// Compact, once-bound direct address map for this small physical topology.
-// Numerical storage never contains the absent entries. The sentinel cannot
-// alias a valid slot (14*14 < u8::MAX).
-#[derive(Debug)]
-struct SlotMap {
-    slots: [[u8; MAX_ROWS]; MAX_ROWS],
-}
-
-impl SlotMap {
-    fn bind(pattern: &Pattern) -> Result<Self, Error> {
-        let mut slots = [[u8::MAX; MAX_ROWS]; MAX_ROWS];
-        if pattern.width() > MAX_ROWS {
-            return Err(Error::Shape("VBIC derivative width"));
-        }
-        for (index, (row, column)) in pattern.coordinates().enumerate() {
-            slots[row][column] =
-                u8::try_from(index).map_err(|_| Error::Shape("VBIC derivative slot"))?;
-        }
-        Ok(Self { slots })
-    }
-
-    fn index(&self, row: usize, column: usize) -> Result<usize, Error> {
-        let slot = self.slots[row][column];
-        if slot == u8::MAX {
-            return Err(Error::Schema("undeclared VBIC derivative"));
-        }
-        Ok(usize::from(slot))
-    }
-}
+type SlotMap = SmallSlots<MAX_ROWS>;
 
 fn control_columns(layout: Layout, controls: &[Pair]) -> impl Iterator<Item = usize> + Clone + '_ {
     controls.iter().flat_map(move |pair| {

@@ -5,60 +5,29 @@
 use super::Layout;
 use model_kernel_api::{
     Error, Result,
-    derivative::{Builder, Pattern, Patterns},
+    derivative::{Builder, Pattern, Patterns, SmallSlots},
 };
 
 const MAX_WIDTH: usize = 7;
 
 #[derive(Debug)]
-pub struct Slots {
-    map: [[u8; MAX_WIDTH]; MAX_WIDTH],
-    count: usize,
-}
+pub struct Slots(SmallSlots<MAX_WIDTH>);
 
 impl Slots {
     pub(super) fn bind(pattern: &Pattern) -> Result<Self> {
-        if pattern.width() > MAX_WIDTH {
-            return Err(Error::Shape("BSIM derivative width"));
-        }
-        let mut map = [[u8::MAX; MAX_WIDTH]; MAX_WIDTH];
-        for (slot, (row, column)) in pattern.coordinates().enumerate() {
-            map[row][column] =
-                u8::try_from(slot).map_err(|_| Error::Shape("BSIM derivative slot"))?;
-        }
-        Ok(Self {
-            map,
-            count: pattern.slots(),
-        })
+        SmallSlots::bind(pattern).map(Self)
     }
 
     pub(super) fn row(&self, row: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.map[row]
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(column, slot)| (slot != u8::MAX).then_some((column, usize::from(slot))))
-    }
-
-    pub(super) fn index(&self, row: usize, column: usize) -> Result<usize> {
-        let slot = self.map[row][column];
-        if slot == u8::MAX {
-            return Err(Error::Schema("undeclared BSIM derivative"));
-        }
-        Ok(usize::from(slot))
+        self.0.row(row)
     }
 
     pub(super) const fn len(&self) -> usize {
-        self.count
+        self.0.slots()
     }
 
     pub(super) fn get(&self, matrix: &[f64], row: usize, column: usize) -> f64 {
-        let slot = self.map[row][column];
-        if slot == u8::MAX {
-            0.
-        } else {
-            matrix[usize::from(slot)]
-        }
+        self.0.slot(row, column).map_or(0., |slot| matrix[slot])
     }
 
     pub(super) fn set(
@@ -68,13 +37,10 @@ impl Slots {
         column: usize,
         value: f64,
     ) -> Result<()> {
-        let slot = self.map[row][column];
-        if slot == u8::MAX {
-            if value != 0. {
-                return Err(Error::Schema("undeclared BSIM derivative"));
-            }
-        } else {
-            matrix[usize::from(slot)] = value;
+        if let Some(slot) = self.0.slot(row, column) {
+            matrix[slot] = value;
+        } else if value != 0. {
+            return Err(Error::Schema("undeclared BSIM derivative"));
         }
         Ok(())
     }
@@ -103,7 +69,7 @@ impl Slots {
         column: usize,
         value: f64,
     ) -> Result<()> {
-        matrix[self.index(row, column)?] += value;
+        matrix[self.0.index(row, column)?] += value;
         Ok(())
     }
 
@@ -114,7 +80,7 @@ impl Slots {
         column: usize,
         value: f64,
     ) -> Result<()> {
-        matrix[self.index(row, column)?] -= value;
+        matrix[self.0.index(row, column)?] -= value;
         Ok(())
     }
 
