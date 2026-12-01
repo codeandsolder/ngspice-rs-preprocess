@@ -16,17 +16,18 @@ mod hierarchy;
 pub mod source_dialect;
 pub use hierarchy::{
     BoundExpression, FunctionAlias, IncludedSource, LibrarySimulator, LibrarySourceGraph,
-    LinkedGeneratedLibrary, LinkedPreprocessedNetlist, LinkedScopeBinding, NetlistPreprocessStats,
-    ParsedLibrary, PreprocessedNetlist, SubcircuitCatalog, active_statement_prefix,
-    bind_ordered_actuals, capacitor_charge_assignments, linked_library_filename,
-    lower_scoped_statements, lower_simetrix_source_view, lower_simetrix_source_view_with_budget,
-    lower_spice_expression, parse_init_statement, parse_init_target_path, parse_library,
-    parse_library_file, parse_library_for_simulator, parse_library_with_budget,
-    parse_scoped_library, parse_standalone_library, preprocess_netlist, preprocess_netlist_at,
-    preprocess_netlist_file, preprocess_netlist_linked, preprocess_netlist_linked_at,
-    preprocess_netlist_linked_file, project_resource, project_simetrix_source, project_source,
-    project_spice_resource, render_projection, rewrite_bound_symbols, rewrite_parameter_symbols,
-    source_include_target, subcircuit_port_count,
+    LinkedDeviceIdentity, LinkedGeneratedLibrary, LinkedPreprocessedNetlist, LinkedScopeBinding,
+    NetlistPreprocessStats, ParsedLibrary, PreprocessedNetlist, SubcircuitCatalog,
+    active_statement_prefix, bind_ordered_actuals, capacitor_charge_assignments,
+    linked_library_filename, lower_scoped_statements, lower_simetrix_source_view,
+    lower_simetrix_source_view_with_budget, lower_spice_expression, parse_init_statement,
+    parse_init_target_path, parse_library, parse_library_file, parse_library_for_simulator,
+    parse_library_with_budget, parse_scoped_library, parse_standalone_library, preprocess_netlist,
+    preprocess_netlist_at, preprocess_netlist_file, preprocess_netlist_linked,
+    preprocess_netlist_linked_at, preprocess_netlist_linked_file,
+    preprocess_netlist_linked_with_identities_at, project_resource, project_simetrix_source,
+    project_source, project_spice_resource, render_projection, rewrite_bound_symbols,
+    rewrite_parameter_symbols, source_include_target, subcircuit_port_count,
 };
 
 fn decode_simplis_text(input: &[u8]) -> Result<String> {
@@ -248,6 +249,7 @@ pub struct Preprocessed {
     pub bytes: Vec<u8>,
     pub environment: Environment,
     pub stats: PreprocessStats,
+    name_expansions: Vec<source_dialect::NameExpansion>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1317,6 +1319,7 @@ struct PreprocessState<'a, 'catalog> {
     evaluated_conditionals: &'a mut usize,
     substituted_expressions: &'a mut usize,
     parameter_names: &'a mut BTreeSet<String>,
+    name_expansions: &'a mut Vec<source_dialect::NameExpansion>,
     substitution: Substitution,
     evaluate_parameters: bool,
     includes: Option<&'a mut hierarchy::RootIncludes<'catalog>>,
@@ -1530,6 +1533,13 @@ fn process_range(
         let (rendered, count) = substitute_line(line, state.env, mode)
             .with_context(|| format!("SIMPLIS substitution at line {}", index + 1))?;
         *state.substituted_expressions = state.substituted_expressions.saturating_add(count);
+        if mode != Substitution::None
+            && (count != 0 || line.contains("%%"))
+            && let Some(expansion) =
+                source_dialect::NameExpansion::capture(line, &rendered, &state.env.budget)?
+        {
+            state.name_expansions.push(expansion);
+        }
         state
             .env
             .budget
@@ -1574,6 +1584,7 @@ fn run_preprocess_body_with_includes(
     let mut assigned_variables = 0usize;
     let mut evaluated_conditionals = 0usize;
     let mut substituted_expressions = 0usize;
+    let mut name_expansions = Vec::new();
     process_range(
         &lines,
         0,
@@ -1585,6 +1596,7 @@ fn run_preprocess_body_with_includes(
             evaluated_conditionals: &mut evaluated_conditionals,
             substituted_expressions: &mut substituted_expressions,
             parameter_names,
+            name_expansions: &mut name_expansions,
             substitution,
             evaluate_parameters,
             includes,
@@ -1593,6 +1605,7 @@ fn run_preprocess_body_with_includes(
     Ok(Preprocessed {
         bytes: output.into_bytes(),
         environment: env,
+        name_expansions,
         stats: PreprocessStats {
             assigned_variables,
             evaluated_conditionals,
@@ -2465,6 +2478,7 @@ pub struct SpecializedSubcircuit {
     pub bytes: Vec<u8>,
     pub environment: Environment,
     pub stats: SpecializedSubcircuitStats,
+    name_expansions: Vec<source_dialect::NameExpansion>,
 }
 
 /// Specialize one standalone SIMPLIS `.SUBCKT ... VARS:` definition to concrete
@@ -2609,6 +2623,7 @@ fn specialize_subcircuit_with_base_mode(
     Ok(SpecializedSubcircuit {
         bytes: output.into_bytes(),
         environment: body.environment,
+        name_expansions: body.name_expansions,
         stats: SpecializedSubcircuitStats {
             default_parameters,
             overridden_parameters,

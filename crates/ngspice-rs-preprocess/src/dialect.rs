@@ -19,7 +19,8 @@ use model_preprocess_simplis::source_dialect::{
 };
 use model_preprocess_simplis::{
     SubcircuitCatalog, lower_scoped_statements, parse_library_with_budget, parse_scoped_library,
-    preprocess_netlist_linked_at, project_resource, source_include_target,
+    preprocess_netlist_linked_at, preprocess_netlist_linked_with_identities_at, project_resource,
+    source_include_target,
 };
 use model_translate_simplis::{
     WholeModelTranslation, capture_artifact_initial_conditions, capture_artifact_waveforms,
@@ -975,19 +976,16 @@ fn linked(
                 model_selections,
             },
     } = resolve_deck(root, request, options, cancellation, session)?;
-    let mut linked =
-        preprocess_netlist_linked_at(&expanded_root, &catalog, Some(&root.path.to_string_lossy()))?;
-    for identity in &mut device_identities {
-        if let Some(metadata) = &mut identity.simetrix
-            && metadata.program_id.is_none()
-            && let Some(program_id) = &linked.root_program_id
-        {
-            session
-                .budget()
-                .charge(super::Resource::EmittedBytes, program_id.len())?;
-            metadata.program_id = Some(program_id.clone());
-        }
-    }
+    let mut linked = if request.format == InputFormat::SimetrixDeck {
+        preprocess_netlist_linked_with_identities_at(
+            &expanded_root,
+            &catalog,
+            Some(&root.path.to_string_lossy()),
+            &device_identities,
+        )?
+    } else {
+        preprocess_netlist_linked_at(&expanded_root, &catalog, Some(&root.path.to_string_lossy()))?
+    };
     extend_include_origins(
         &mut root_sources,
         &linked.included_sources,
@@ -1016,7 +1014,7 @@ fn linked(
         &linked,
         &mut translated_root,
         &mut translated_libraries,
-        &device_identities,
+        &mut device_identities,
         session.budget(),
     )?;
     let mut pwl_resistors = std::mem::take(&mut translated_root.pwl_resistors);

@@ -5368,7 +5368,14 @@ fn emit_deck_subcircuit(
     budget.charge(Resource::GeneratedNodes, 1)?;
     let scope = parent.child(block, budget)?;
     emit_deck_subcircuit_children(block, &scope, output, budget)?;
-    let dead_calls = dead_numeric_subcircuit_calls(block, budget)?;
+    // A disconnected source occurrence may still have retained internal
+    // currents or voltages. Do not remove its physical implementation from
+    // a source-qualified retention deck.
+    let dead_calls = if output.device_capture.is_some() {
+        std::collections::BTreeSet::new()
+    } else {
+        dead_numeric_subcircuit_calls(block, budget)?
+    };
     let repair_one_model_typo = repair_unambiguous_pspice_one_model_typo(&block.body)?;
     let models = ScopeAnalysis::analyze(&block.body, Some(&block.header), &scope, budget)?;
     output.flattened_subcircuits = output.flattened_subcircuits.saturating_add(1);
