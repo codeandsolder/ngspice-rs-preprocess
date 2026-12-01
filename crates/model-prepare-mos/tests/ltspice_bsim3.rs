@@ -440,3 +440,122 @@ fn source_defaults_and_ordered_series_resistance() -> Result<()> {
     }
     Ok(())
 }
+
+struct TransientWitness {
+    time: f64,
+    current: [f64; 4],
+    current_rate: [f64; 4],
+}
+
+fn transient_witnesses(
+    source: &'static str,
+) -> Result<BTreeMap<&'static str, Vec<TransientWitness>>> {
+    let mut cases = BTreeMap::<_, Vec<_>>::new();
+    for row in source.lines() {
+        let mut fields = row.split('\t');
+        let name = fields.next().context("missing transient case")?;
+        let values = fields
+            .map(str::parse::<f64>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [time, d, g, s, b, dd, dg, ds, db]: [f64; 9] = values
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid transient reference width"))?;
+        cases.entry(name).or_default().push(TransientWitness {
+            time,
+            current: [d, g, s, b],
+            current_rate: [dd, dg, ds, db],
+        });
+    }
+    Ok(cases)
+}
+
+fn compare_transient(
+    case: &Case<'_>,
+    artifact: &HspiceBsim3Artifact,
+    reference: &TransientWitness,
+) -> Result<()> {
+    let metadata = artifact.artifact.metadata(&artifact.prepared)?;
+    let n = artifact.artifact.descriptor().equations.len();
+    let sign = if case.polarity == SourcePolarity::Nmos {
+        1.
+    } else {
+        -1.
+    };
+    let delta = [0.2_f64, 0.3, -0.1, 0.1].map(|value| sign * value);
+    let offset = (reference.time - 1e-10) / 1e-9 - 0.5;
+    let mut coordinates = case
+        .bias
+        .into_iter()
+        .zip(delta)
+        .map(|(bias, delta)| delta.mul_add(offset, bias))
+        .collect::<Vec<_>>();
+    let mut rate = delta.map(|delta| delta * 1e9).to_vec();
+    coordinates.resize(n, 0.);
+    rate.resize(n, 0.);
+    // A series node has v_internal = v_external + R/M * I(Vterminal).
+    // Both its voltage and slope are reconstructed from the independent
+    // transient reference, not from a Rust-solved trajectory.
+    for (terminal, resistance) in [0, 2].into_iter().zip(case.series_resistance()) {
+        let internal = metadata.intrinsic_rows[terminal];
+        let factor = resistance / metadata.multiplier;
+        coordinates[internal] = reference.current[terminal].mul_add(factor, coordinates[terminal]);
+        rate[internal] = reference.current_rate[terminal].mul_add(factor, rate[terminal]);
+    }
+    let mut buffer = PointBuffer::new(artifact.artifact.descriptor())?;
+    let mut point = buffer.point();
+    artifact
+        .artifact
+        .evaluate(&artifact.prepared, &coordinates, &mut point)?;
+    for (row, current) in point.current.iter().copied().enumerate() {
+        let observed = point.capacitance[row * n..(row + 1) * n]
+            .iter()
+            .zip(&rate)
+            .fold(current, |sum, (c, dv)| c.mul_add(*dv, sum));
+        let expected = reference.current.get(row).map_or(0., |value| -*value);
+        let label = format!("{} t={:e} row={row}", case.name, reference.time);
+        close_derivative(observed, expected, 1e-10, 1e-4, &label);
+    }
+    Ok(())
+}
+
+#[test]
+fn vendor_finite_ramp_transient_references() -> Result<()> {
+    let mut coarse = transient_witnesses(include_str!("fixtures/ltspice-bsim3/transient-t1.tsv"))?;
+    let mut fine = transient_witnesses(include_str!("fixtures/ltspice-bsim3/transient-t2.tsv"))?;
+    let mut count = 0;
+    for row in include_str!("fixtures/ltspice-bsim3/cases.tsv").lines() {
+        let case = Case::parse(row)?;
+        let artifact = case.compile()?;
+        let coarse = coarse
+            .remove(case.name)
+            .context("missing coarse transient reference")?;
+        let fine = fine
+            .remove(case.name)
+            .context("missing fine transient reference")?;
+        assert_eq!(coarse.len(), 5);
+        assert_eq!(fine.len(), 5);
+        for (a, b) in coarse.into_iter().zip(fine) {
+            assert_eq!(a.time.to_bits(), b.time.to_bits());
+            for (a, b) in a.current.into_iter().zip(b.current) {
+                close_derivative(a, b, 1e-11, 1e-5, case.name);
+            }
+            // Only drain/source slopes influence the hidden series-node rates.
+            if case.series_resistance()[0] > 0. {
+                for terminal in [0, 2] {
+                    close_derivative(
+                        a.current_rate[terminal],
+                        b.current_rate[terminal],
+                        0.2,
+                        1e-5,
+                        case.name,
+                    );
+                }
+            }
+            compare_transient(&case, &artifact, &b)?;
+            count += 1;
+        }
+    }
+    ensure!(coarse.is_empty() && fine.is_empty());
+    assert_eq!(count, 100);
+    Ok(())
+}

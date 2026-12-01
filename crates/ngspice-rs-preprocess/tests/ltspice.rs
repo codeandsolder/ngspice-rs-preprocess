@@ -2786,10 +2786,14 @@ fn prepared_bsim3_bin_lookup_matches_source_declaration_precedence() -> Result<(
     )?;
     let bundle = prepare(&request, &options, &Cancellation::default())?;
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    for (width, threshold) in [(3e-6, 0.5), (5e-6, 0.8), (10e-6, 0.8)] {
-        let compiled = bundle.bsim3.compile_bsim3_candidate(context, |raw| {
-            library.evaluate_scalar(0, raw, &[(0, "width", width)])
-        })?;
+    for (raw_width, threshold) in [("3u", 0.5), ("5u", 0.8), ("10u", 0.8)] {
+        let width = model_normalize_ngspice::ltspice::parse_parameter_literal(raw_width)?;
+        let compiled = bundle
+            .bsim3
+            .compile_bsim3_candidate(context, |raw| {
+                library.evaluate_scalar(0, raw, &[(0, "width", width)])
+            })
+            .with_context(|| format!("swept width {raw_width} ({width:.17e})"))?;
         let (_, artifact) = compiled.values().next().context("missing swept bin")?;
         let actual = artifact.artifact.metadata(&artifact.prepared)?.vth0;
         assert!((actual - threshold).abs() < 1e-12, "width={width:e}");

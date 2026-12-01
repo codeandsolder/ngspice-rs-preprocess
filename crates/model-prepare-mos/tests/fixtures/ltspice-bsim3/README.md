@@ -34,3 +34,22 @@ reconstructing the intrinsic DC voltages from the separately recorded
 external OP current and the known series resistances; the test reinserts
 those exact resistors. This avoids treating the erroneous raw vendor AC
 body-clamp or charge stamp as a physical constitutive derivative.
+
+## Finite transient current witnesses
+
+`transient-t1.tsv` and `transient-t2.tsv` contain case, time, four
+voltage-source currents (A), four independently differentiated current slopes
+(A/s). All four voltages are PWL ramps: centered on the case DC bias, total
+swing [0.2, 0.3, -0.1, 0.1] V for NMOS and the negation for PMOS, starting at
+100 ps and ending at 1.1 ns. Samples at 250, 400, 550, 700 and 850 ps.
+Current slopes are five-point centered derivatives using 2 ps offsets.
+Most cases use Gear integration, maximum timestep 0.25/0.125 ps and
+reltol=1e-9, abstol=1e-16, vntol=1e-11. The high-series-resistance cases
+instead use trapezoidal integration, 0.5/0.25 ps maximum timestep,
+reltol=1e-5, abstol=1e-10, vntol=1e-7; the tight Gear configuration drove
+the vendor into millions of tiny steps before the ramp began. Convergence
+is checked across both reference resolutions. Series node voltages and
+rates are reconstructed by Ohm's law from the independently measured
+external currents. The Rust test checks conductive current plus physical
+charge derivative times voltage rate against every external terminal and
+zero residual at each hidden series node.
