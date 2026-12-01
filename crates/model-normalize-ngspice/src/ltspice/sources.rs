@@ -228,7 +228,7 @@ struct ParsedWaveform {
     spec: LtspiceWaveform,
     span: Span,
     ignored: Vec<Span>,
-    trigger: Option<TriggerClause>,
+    triggers: Vec<TriggerClause>,
 }
 
 struct TriggerClause {
@@ -273,18 +273,32 @@ fn source_fields(text: &[u8]) -> Result<(Vec<Span>, usize)> {
     Ok((fields, end))
 }
 
-fn trigger_clause(
+fn trigger_clauses(
     text: &[u8],
     fields: &[Span],
     after: usize,
     budget: &WorkBudget,
-) -> Result<Option<TriggerClause>> {
-    let Some((index, keyword)) = fields.iter().enumerate().find(|(_, field)| {
-        field.start >= after && text[(*field).clone()].eq_ignore_ascii_case(b"trigger")
-    }) else {
-        return Ok(None);
-    };
-    let mut first = index + 1;
+) -> Result<Vec<TriggerClause>> {
+    let mut clauses = Vec::new();
+    let mut remaining = &fields[fields.partition_point(|field| field.start < after)..];
+    while let Some(index) = remaining
+        .iter()
+        .position(|field| text[field.clone()].eq_ignore_ascii_case(b"trigger"))
+    {
+        let (clause, consumed) = parse_trigger(text, &remaining[index..], budget)?;
+        budget.charge(Resource::GeneratedNodes, 1)?;
+        clauses.push(clause);
+        remaining = &remaining[index + consumed..];
+    }
+    Ok(clauses)
+}
+
+fn parse_trigger(
+    text: &[u8],
+    fields: &[Span],
+    budget: &WorkBudget,
+) -> Result<(TriggerClause, usize)> {
+    let mut first = 1;
     if fields
         .get(first)
         .is_some_and(|field| text[field.clone()] == *b"=")
@@ -298,26 +312,24 @@ fn trigger_clause(
     // A named source option can follow an unquoted expression. Test the
     // expression prefix rather than splitting at a symbol of the same name.
     let mut last_error = None;
-    for end in fields
+    for (next, end) in fields
         .iter()
+        .enumerate()
         .skip(first + 1)
-        .filter(|field| source_option(&text[(*field).clone()]))
-        .map(|field| field.start)
-        .chain(std::iter::once(text.len()))
+        .filter(|(_, field)| source_option(&text[(*field).clone()]))
+        .map(|(index, field)| (index, field.start))
+        .chain(std::iter::once((fields.len(), text.len())))
     {
         let raw = std::str::from_utf8(&text[start..end])?.trim_end();
         match lower_ltspice(raw, LtspicePhase::Runtime, budget) {
             Ok(_) => {
-                let end = start + raw.len();
-                ensure!(
-                    !fields.iter().any(|field| field.start >= end
-                        && text[field.clone()].eq_ignore_ascii_case(b"trigger")),
-                    "duplicate LTspice source trigger"
-                );
-                return Ok(Some(TriggerClause {
-                    span: keyword.start..end,
-                    expression: raw.to_owned(),
-                }));
+                return Ok((
+                    TriggerClause {
+                        span: fields[0].start..start + raw.len(),
+                        expression: raw.to_owned(),
+                    },
+                    next,
+                ));
             }
             Err(error) => {
                 budget.check()?;
@@ -540,13 +552,13 @@ fn parse_pwl(
     let sections = parser.sequence(0)?;
     index = parser.index;
     let end = parser.end;
-    let trigger = trigger_clause(text, &tokens, end, budget)?;
+    let triggers = trigger_clauses(text, &tokens, end, budget)?;
     let mut ignored = Vec::new();
     // The vendor consumes trailing scale assignments without applying them.
     while let Some(field) = tokens.get(index) {
-        if trigger
-            .as_ref()
-            .is_some_and(|trigger| trigger.span.contains(&field.start))
+        if triggers
+            .iter()
+            .any(|trigger| trigger.span.contains(&field.start))
         {
             index += 1;
             continue;
@@ -582,7 +594,7 @@ fn parse_pwl(
         }),
         span: start..end,
         ignored,
-        trigger,
+        triggers,
     })
 }
 
@@ -602,12 +614,12 @@ fn parse_waveform(
             parse_pwl(text, start, name_end, load_file, budget).map(Some)
         } else {
             let (arguments, close) = arguments(text, name_end)?;
-            let trigger = trigger_clause(text, fields, close + 1, budget)?;
+            let triggers = trigger_clauses(text, fields, close + 1, budget)?;
             Ok(Some(ParsedWaveform {
                 spec: shape.positional(text, &arguments)?,
                 span: start..close + 1,
                 ignored: Vec::new(),
-                trigger,
+                triggers,
             }))
         };
     }
@@ -686,9 +698,9 @@ fn dc_field(text: &[u8], fields: &[Span], wave: &ParsedWaveform) -> Result<Optio
         if wave.span.contains(&field.start)
             || wave.ignored.iter().any(|span| span.contains(&field.start))
             || wave
-                .trigger
-                .as_ref()
-                .is_some_and(|trigger| trigger.span.contains(&field.start))
+                .triggers
+                .iter()
+                .any(|trigger| trigger.span.contains(&field.start))
         {
             continue;
         }
@@ -796,7 +808,7 @@ impl Bind<'_> {
         Ok(name)
     }
 
-    fn trigger(&mut self, expression: &str) -> Result<TriggerControl> {
+    fn trigger(&mut self, expression: &str) -> Result<String> {
         // A scoped zero-argument runtime function participates in all the
         // ordinary operator, intrinsic, macro and current-read passes.
         let name = String::from_utf8(self.used.fresh(b"ltprep_trigger")?)?;
@@ -810,23 +822,28 @@ impl Bind<'_> {
         self.budget.charge(Resource::GeneratedNodes, 1)?;
         self.budget.charge(Resource::EmittedBytes, line.len())?;
         self.declarations.extend_from_slice(line.as_bytes());
-        Ok(TriggerControl {
-            expression: format!("{name}()"),
-        })
+        Ok(format!("{name}()"))
     }
 
     fn prepared_spec(
         &mut self,
         waveform: LtspiceWaveform,
-        trigger: Option<TriggerClause>,
+        triggers: Vec<TriggerClause>,
         text: &[u8],
         replacements: &mut Vec<lexical::Edit>,
     ) -> Result<WaveformSpec> {
-        Ok(if let Some(trigger) = trigger {
-            let control = self.trigger(&trigger.expression)?;
+        let mut expressions = Vec::with_capacity(triggers.len());
+        for trigger in triggers {
+            expressions.push(self.trigger(&trigger.expression)?);
             let start = text[..trigger.span.start].trim_ascii_end().len();
             replacements.push((start..trigger.span.end, Vec::new()));
-            WaveformSpec::LtspiceTriggered { waveform, control }
+        }
+        let mut expressions = expressions.into_iter();
+        Ok(if let Some(first) = expressions.next() {
+            WaveformSpec::LtspiceTriggered {
+                waveform,
+                control: TriggerControl::new(first, expressions.collect()),
+            }
         } else {
             WaveformSpec::Ltspice(waveform)
         })
@@ -907,7 +924,7 @@ impl SourcePass<'_, '_> {
             declarations: Vec::new(),
         };
         parsed.spec.map_scalars(|raw| bind.scalar(raw))?;
-        let reference = if bind.aliases.is_empty() && parsed.trigger.is_none() {
+        let reference = if bind.aliases.is_empty() && parsed.triggers.is_empty() {
             parsed.spec.native_reference(parse_spice_constant)?
         } else {
             None
@@ -926,9 +943,9 @@ impl SourcePass<'_, '_> {
                         .iter()
                         .any(|span| span.contains(&field.start))
                     || parsed
-                        .trigger
-                        .as_ref()
-                        .is_some_and(|trigger| trigger.span.contains(&field.start))
+                        .triggers
+                        .iter()
+                        .any(|trigger| trigger.span.contains(&field.start))
                     || reference.is_none() && dc.as_ref() == Some(field)
             },
             self.target,
@@ -953,7 +970,7 @@ impl SourcePass<'_, '_> {
             let name = scalar(text, &fields[0])?;
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
-            let spec = bind.prepared_spec(parsed.spec, parsed.trigger, text, &mut replacements)?;
+            let spec = bind.prepared_spec(parsed.spec, parsed.triggers, text, &mut replacements)?;
             let declaration = PreparedWaveform {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),

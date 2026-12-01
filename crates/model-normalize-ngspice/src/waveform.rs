@@ -288,17 +288,43 @@ impl ExponentialDefaults {
     }
 }
 
-/// Runtime control of an independently clocked forcing law.
+/// Ordered runtime controls of an independently clocked forcing law.
 ///
-/// The expression names a runtime function in the source's occurrence scope.
-/// The solver resolves its parameters, node reads and current reads through
-/// the same elaboration path as behavioral source expressions.
+/// Each expression names a runtime function in the source's occurrence scope.
+/// Every clause must bind successfully through the ordinary behavioral
+/// expression path, but only the last clause controls the clock. Superseded
+/// clauses must be bound, not evaluated or used as event surfaces.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TriggerControl {
-    pub expression: String,
+    first: String,
+    following: Vec<String>,
 }
 
 impl TriggerControl {
+    /// Preserve the required first control and subsequent clauses in source order.
+    #[must_use = "all clauses must be preserved until occurrence binding"]
+    pub const fn new(first: String, following: Vec<String>) -> Self {
+        Self { first, following }
+    }
+
+    /// The expressions in source order, including superseded clauses.
+    pub fn expressions(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.first.as_str()).chain(self.following.iter().map(String::as_str))
+    }
+
+    /// Bind every clause in the actual occurrence, returning only the last.
+    /// The callback must bind and validate (including electrical references),
+    /// not evaluate a transient control value.
+    /// # Errors
+    /// Any clause fails to bind, even one superseded by a later clause.
+    pub fn bind<T, E>(&self, mut bind: impl FnMut(&str) -> Result<T, E>) -> Result<T, E> {
+        let mut active = bind(&self.first)?;
+        for expression in &self.following {
+            active = bind(expression)?;
+        }
+        Ok(active)
+    }
+
     /// An exact threshold comparison defines the trigger's Boolean value.
     pub const THRESHOLD: f64 = 0.5;
 

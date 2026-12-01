@@ -152,11 +152,21 @@ SINE and EXP forcing laws. Independent current sources instead ignore the
 entire suffix beginning at TRIGGER, including malformed control expressions
 and later DC/AC options; options preceding TRIGGER remain effective. This
 source-kind distinction was independently measured across all five families
-in LTspice 24.0.12 and is handled before consumer binding. The control
-is a scoped runtime function call: its emitted definition participates
-in ordinary expression, intrinsic, macro and current-read normalization,
-with no artificial electrical device. Occurrence parameter binding
-resolves the waveform coefficients independently of the runtime control.
+in LTspice 24.0.12 and is handled before consumer binding. Repeated voltage
+TRIGGER clauses are accepted in lexical order. The last valid clause
+controls the clock: native PWL probes with TRIGGER 0 TRIGGER 1 run,
+whereas TRIGGER 1 TRIGGER 0 remain at startup. Malformed or unresolved
+earlier clauses are still errors, just as malformed final clauses are.
+
+Each clause is emitted as a separate scoped runtime function, participating
+in ordinary expression, intrinsic, macro and current-read normalization.
+The prepared `TriggerControl` owns the ordered nonempty sequence rather
+than an independently accessible active expression. Its `bind` method
+requires the consumer to bind and validate every clause in the actual
+occurrence, including electrical references, then returns only the final
+bound expression. Superseded controls are neither evaluated nor used for
+event localization. No artificial electrical devices are introduced.
+Occurrence parameter binding resolves waveform coefficients independently.
 
 A numerical control is enabled strictly when greater than 0.5. Initially
 enabled sources start their local clock at zero; a disabled source holds
