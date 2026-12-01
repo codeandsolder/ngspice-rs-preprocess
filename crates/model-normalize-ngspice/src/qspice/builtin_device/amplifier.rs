@@ -239,11 +239,11 @@ pub struct AmplifierInputLimit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmplifierInputNetwork {
     /// Capacitance from each input node to each supply.
-    pub rail_capacitance: f64,
+    pub rail: f64,
     /// Capacitance between the two input nodes.
-    pub differential_capacitance: f64,
+    pub differential: f64,
     /// Additional internal FT pole capacitance to VSS, if specified.
-    pub buffer_pole_capacitance: Option<f64>,
+    pub ft_pole: Option<f64>,
 }
 
 /// Numeric source contract for MULTGMAMP, not an electrical model.
@@ -366,22 +366,18 @@ impl Values<'_> {
             common >= 0. && normal >= 0.,
             "negative amplifier input capacitance"
         );
-        let rail_capacitance = common * 0.25;
-        ensure!(
-            normal >= rail_capacitance,
-            "CAPINNM must be at least CAPINCM/4"
-        );
+        let rail = common * 0.25;
+        ensure!(normal >= rail, "CAPINNM must be at least CAPINCM/4");
         let bandwidth = self.get(P::Bandwidth, 0.);
-        let buffer_pole_capacitance =
-            (bandwidth > 0.).then(|| bandwidth.recip() / std::f64::consts::TAU);
+        let ft_pole = (bandwidth > 0.).then(|| bandwidth.recip() / std::f64::consts::TAU);
         ensure!(
-            buffer_pole_capacitance.is_none_or(|value| value.is_finite() && value > 0.),
+            ft_pole.is_none_or(|value| value.is_finite() && value > 0.),
             "unrepresentable amplifier bandwidth capacitance"
         );
         Ok(AmplifierInputNetwork {
-            rail_capacitance,
-            differential_capacitance: normal - rail_capacitance,
-            buffer_pole_capacitance,
+            rail,
+            differential: normal - rail,
+            ft_pole,
         })
     }
 

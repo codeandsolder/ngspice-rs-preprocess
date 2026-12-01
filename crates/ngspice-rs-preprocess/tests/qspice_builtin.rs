@@ -1306,16 +1306,10 @@ fn amplifier_input_network_distinguishes_direct_and_buffered_capacitances() -> R
             &budget,
         )?;
         let settings = bound.multgm_settings()?;
-        near(settings.input_network.rail_capacitance, rail);
-        near(
-            settings.input_network.differential_capacitance,
-            differential,
-        );
-        assert_eq!(
-            settings.input_network.buffer_pole_capacitance.is_some(),
-            buffered
-        );
-        if let Some(cap) = settings.input_network.buffer_pole_capacitance {
+        near(settings.input_network.rail, rail);
+        near(settings.input_network.differential, differential);
+        assert_eq!(settings.input_network.ft_pole.is_some(), buffered);
+        if let Some(cap) = settings.input_network.ft_pole {
             near(cap, 1. / (std::f64::consts::TAU * 100_000.));
         }
         for (actual, expected) in settings.output_capacitance.into_iter().zip(output) {
@@ -1506,12 +1500,12 @@ fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()>
         &budget,
     )?;
     let settings = bound.rropamp_settings()?;
-    near(settings.input_network.rail_capacitance, 0.5e-9);
-    near(settings.input_network.differential_capacitance, 2.5e-9);
+    near(settings.input_network.rail, 0.5e-9);
+    near(settings.input_network.differential, 2.5e-9);
     near(
         settings
             .input_network
-            .buffer_pole_capacitance
+            .ft_pole
             .context("missing input pole")?,
         1. / (std::f64::consts::TAU * 1e5),
     );
