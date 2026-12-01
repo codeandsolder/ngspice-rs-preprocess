@@ -22,6 +22,16 @@ pub struct Pattern {
     storage: Storage,
 }
 
+/// One coordinate in the ordered union of two independent patterns.
+/// Both optional ordinals are in their original value arrays; no dense
+/// square or renumbered numerical storage is implied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnionSlot {
+    pub coordinate: (usize, usize),
+    pub left: Option<usize>,
+    pub right: Option<usize>,
+}
+
 impl Pattern {
     /// Every possible row/column pair, without an ordinal array.
     ///
@@ -97,6 +107,45 @@ impl Pattern {
             };
             (position / self.width, position % self.width)
         })
+    }
+
+    /// Merge two row-major structural supports without allocating. Each
+    /// coordinate occurs exactly once, with its independent input ordinals.
+    /// Useful when binding the union of current and storage derivatives to
+    /// a matrix slot while preserving physical accumulation order.
+    ///
+    /// # Errors
+    /// The two patterns have different physical dimensions.
+    pub fn union<'a>(&'a self, other: &'a Self) -> Result<impl Iterator<Item = UnionSlot> + 'a> {
+        if self.width != other.width {
+            return Err(Error::Shape("derivative union dimensions"));
+        }
+        let mut left = self.coordinates().enumerate().peekable();
+        let mut right = other.coordinates().enumerate().peekable();
+        Ok(std::iter::from_fn(move || {
+            let lhs = left.peek().map(|&(_, coordinate)| coordinate);
+            let rhs = right.peek().map(|&(_, coordinate)| coordinate);
+            let coordinate = match (lhs, rhs) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => return None,
+            };
+            let left = if lhs == Some(coordinate) {
+                left.next().map(|(slot, _)| slot)
+            } else {
+                None
+            };
+            let right = if rhs == Some(coordinate) {
+                right.next().map(|(slot, _)| slot)
+            } else {
+                None
+            };
+            Some(UnionSlot {
+                coordinate,
+                left,
+                right,
+            })
+        }))
     }
 
     /// Read a value in physical coordinates. An absent in-range coordinate
@@ -360,6 +409,41 @@ mod tests {
         assert!(Pattern::sparse(2, [(2, 0)]).is_err());
         assert!(Pattern::dense(usize::MAX).is_err());
         assert!(Pattern::sparse(2, [(0, 0), (0, 1), (1, 0), (1, 1)])?.is_dense());
+        Ok(())
+    }
+
+    #[test]
+    fn union_preserves_independent_ordinals_in_all_encodings() -> Result<()> {
+        for left_mask in 0..16_u8 {
+            for right_mask in 0..16_u8 {
+                let pattern = |mask| {
+                    Pattern::sparse(
+                        2,
+                        (0..4).rev().filter_map(|index| {
+                            (mask & (1_u8 << index) != 0).then_some((index / 2, index % 2))
+                        }),
+                    )
+                };
+                let left = pattern(left_mask)?;
+                let right = pattern(right_mask)?;
+                let union = left.union(&right)?.collect::<Vec<_>>();
+                let expected = (0..4)
+                    .filter_map(|index| {
+                        let coordinate = (index / 2, index % 2);
+                        let left = left.slot(coordinate.0, coordinate.1);
+                        let right = right.slot(coordinate.0, coordinate.1);
+                        (left.is_some() || right.is_some()).then_some(UnionSlot {
+                            coordinate,
+                            left,
+                            right,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(union, expected);
+                assert_eq!(union.len(), (left_mask | right_mask).count_ones() as usize);
+            }
+        }
+        assert!(Pattern::dense(2)?.union(&Pattern::dense(3)?).is_err());
         Ok(())
     }
 

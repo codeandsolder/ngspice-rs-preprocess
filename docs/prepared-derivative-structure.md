@@ -19,7 +19,9 @@ admitted bias, temperature, candidate parameter value and analysis mode.
 - The explicit AC pattern can differ from the union of G and C, for example
   when a frequency-specific law eliminates an NQS state and pins its diagonal.
   Ordinary small signal assembly binds the union of G and C; an explicit
-  complex response binds Y instead. Never assume equal G/C/Y strides.
+  complex response binds Y instead. `Pattern::union` merges G/C in canonical
+  row-major order, preserving both independent slot ordinals without
+  allocating. Never assume equal G/C/Y strides.
 - Solver setup must bind actual physical slots to finalized MNA handles,
   preserving aliases, ground elimination, electrical/thermal/internal row
   roles and deterministic accumulation. Coefficients and tile lanes retain
