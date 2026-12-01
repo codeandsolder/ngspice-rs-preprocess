@@ -7,7 +7,7 @@ use measurement::MeasurementIntent;
 pub(crate) use model_analysis_plan::arguments;
 pub use model_analysis_plan::{
     AnalysisDialect, AnalysisKind, AnalysisPlan, BoundCoordinate, BoundIndependentSweeps,
-    BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind,
+    BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind, graph,
     measurement, sweep, timing,
 };
 use model_normalize_ngspice::ltspice::transient::TransientIntent;
@@ -565,6 +565,30 @@ fn classify(
     use Disposition::{Circuit, Initialization, Metadata, RequiresBinding, Unsupported};
     if let Some(directive) = dialect_directive(name, statement, dialect, scoped)? {
         return Ok(directive);
+    }
+    if matches!(
+        dialect,
+        AnalysisDialect::Simetrix | AnalysisDialect::Simplis
+    ) {
+        match name {
+            ".GRAPH" => {
+                return Ok((
+                    Directive::Graph {
+                        intent: graph::GraphIntent::parse(statement)?,
+                    },
+                    Metadata,
+                ));
+            }
+            ".POST_PROCESS" => {
+                return Ok((
+                    Directive::PostProcess {
+                        intent: graph::PostProcessIntent::parse(statement)?,
+                    },
+                    Unsupported,
+                ));
+            }
+            _ => {}
+        }
     }
     if matches!(
         name,
