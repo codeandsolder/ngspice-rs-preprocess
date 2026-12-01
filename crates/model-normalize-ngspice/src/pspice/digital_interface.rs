@@ -302,7 +302,7 @@ impl<F: FnMut(&Location, &ModelParameter) -> Result<f64>> Binder<'_, F> {
                     .context("missing driver RHI")?,
             ];
             let duration = self
-                .nonnegative(field(StateField::Duration))?
+                .positive(field(StateField::Duration))?
                 .context("missing driver TSW")?;
             states.push(DriverState {
                 ordinal,
@@ -545,6 +545,7 @@ mod tests {
         for text in [
             ".model n DINPUT(S0NAME=\"0\" S0RLO=10 S0TSW=2n)",
             ".model n DINPUT(S0NAME=\"0\" S0RLO=10 S0RHI=-1 S0TSW=2n)",
+            ".model n DINPUT(S0NAME=\"0\" S0RLO=10 S0RHI=100 S0TSW=0)",
             ".model o DOUTPUT(S0NAME=\"0\" S0VLO=2 S0VHI=1)",
         ] {
             assert!(

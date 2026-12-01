@@ -1287,6 +1287,11 @@ impl<'a, 'd> Binder<'a, 'd> {
                 &self.prefix,
                 self.budget,
                 self.limit.saturating_sub(self.emitted_bytes),
+                if event_graph.explicit.is_empty() {
+                    1e-12
+                } else {
+                    digital::effective_gmin(&result, &library, swept_root_parameters, self.budget)?
+                },
             )?;
             self.emitted_bytes += generated_bytes;
             let end = result

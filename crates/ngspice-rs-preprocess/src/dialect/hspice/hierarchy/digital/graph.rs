@@ -70,6 +70,7 @@ pub(in crate::dialect::hspice) struct Graph {
     /// an isolated sink, retaining its output lane and timing diagnostics.
     pub nets: Vec<Option<Connection>>,
     pub interfaces: Vec<Interface>,
+    pub explicit: Vec<(Terminal, Net)>,
     pub lanes: Vec<Lane>,
 }
 
@@ -101,6 +102,8 @@ impl Graph {
         let mut graph = Self::default();
         let mut shared = BTreeMap::<&Connection, Net>::new();
         for (index, occurrence) in occurrences.iter().enumerate() {
+            let primitive = occurrence.device.declaration.instance.declaration.primitive;
+            let explicit = matches!(primitive, Primitive::Interface { .. });
             let mut ports = BTreeMap::new();
             for (pin, bound) in occurrence.pins.iter().enumerate() {
                 let Some(direction) = direction(bound.role) else {
@@ -115,6 +118,10 @@ impl Graph {
                 {
                     graph.net(None, budget)?
                 } else if analog.contains(&bound.connection) {
+                    ensure!(
+                        !explicit,
+                        "explicit interface DGTLNET is also connected to an analog terminal"
+                    );
                     ensure!(
                         matches!(bound.connection, Connection::Electrical(_)),
                         "reserved digital terminal connected to analog circuitry"
@@ -136,12 +143,19 @@ impl Graph {
                     net
                 };
                 budget.charge(Resource::GeneratedNodes, 1)?;
+                if explicit {
+                    graph.explicit.push((terminal, net));
+                    continue;
+                }
                 ensure!(
                     ports
                         .insert((bound.role, bound.ordinal), (terminal, net))
                         .is_none(),
                     "duplicate bound digital pin"
                 );
+            }
+            if explicit {
+                continue;
             }
             let mut builder = Lanes {
                 ports,
@@ -150,7 +164,7 @@ impl Graph {
                 budget,
                 graph: &mut graph,
             };
-            builder.build(occurrence.device.declaration.instance.declaration.primitive)?;
+            builder.build(primitive)?;
         }
         Ok(graph)
     }

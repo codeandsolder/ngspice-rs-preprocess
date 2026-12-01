@@ -21,6 +21,8 @@ use std::{
     fmt::{self, Write as _},
 };
 
+mod interfaces;
+
 type Rows = Vec<(String, usize)>;
 
 // Limit each row while formatting it, rather than materializing an arbitrarily
@@ -384,6 +386,7 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
     prefix: &str,
     budget: &WorkBudget,
     limit: usize,
+    gmin: f64,
 ) -> Result<(Rows, usize)> {
     let Some(first) = occurrences.first() else {
         return Ok((Vec::new(), 0));
@@ -445,6 +448,17 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
         emission.row(occurrence.line, |row| {
             model(row, lane, &occurrence.device, &name)
         })?;
+    }
+    for (index, &(terminal, net)) in graph.explicit.iter().enumerate() {
+        let occurrence = &occurrences[terminal.occurrence];
+        interfaces::emit(
+            &mut emission,
+            occurrence,
+            topology,
+            &names[net.0],
+            &format!("{prefix}io{index}"),
+            gmin,
+        )?;
     }
     for occurrence in occurrences {
         for adjustment in &occurrence.device.timing.adjustments {

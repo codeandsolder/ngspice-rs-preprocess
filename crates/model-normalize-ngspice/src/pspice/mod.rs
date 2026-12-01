@@ -853,6 +853,15 @@ fn rewrite_statements(
             rewritten_statements.push(comment);
             continue;
         }
+        // The preliminary occurrence admission accepts PSpice N/O cards so
+        // lexical model binding can identify explicit digital interfaces.
+        // A card not captured above has no qualified physical lowering.
+        ensure!(
+            in_control
+                || source != SourceDialect::Pspice
+                || !first.starts_with(['n', 'N', 'o', 'O']),
+            "PSpice interface {first} requires a resolved DINPUT or DOUTPUT model"
+        );
         let expanded;
         let globals;
         let text = if source.is_pspice() {

@@ -350,6 +350,17 @@ pub enum PinRole {
     QBar,
 }
 
+impl PinRole {
+    /// Whether this terminal belongs to an explicitly declared physical interface.
+    #[must_use = "analog terminals participate in physical topology"]
+    pub const fn is_analog(self) -> bool {
+        matches!(
+            self,
+            Self::AnalogSignal | Self::AnalogReference | Self::AnalogHigh
+        )
+    }
+}
+
 /// A named source node, with its role and ordinal within that role.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Pin {

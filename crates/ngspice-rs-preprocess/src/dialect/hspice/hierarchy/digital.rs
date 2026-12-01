@@ -300,6 +300,13 @@ impl Topology {
                 } else {
                     connection
                 };
+                if pin.role.is_analog() {
+                    anyhow::ensure!(
+                        matches!(connection, Connection::Electrical(_)),
+                        "non-electrical explicit analog interface terminal"
+                    );
+                    self.analog.insert(connection.clone());
+                }
                 Ok(BoundPin {
                     role: pin.role,
                     ordinal: pin.ordinal,
@@ -313,6 +320,41 @@ impl Topology {
 
 pub(super) mod emit;
 pub(super) mod graph;
+
+pub(super) fn effective_gmin(
+    rows: &[(String, usize)],
+    library: &ModelLibrary,
+    swept: &BTreeSet<String>,
+    budget: &WorkBudget,
+) -> Result<f64> {
+    let mut result = 1e-12;
+    for (row, _) in rows.iter().skip(1) {
+        let Some((command, fields)) = row.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !matches!(
+            command.to_ascii_uppercase().as_str(),
+            ".OPTION" | ".OPTIONS" | ".OPT"
+        ) {
+            continue;
+        }
+        budget.charge(Resource::ScannedBytes, fields.len())?;
+        for field in model_normalize_ngspice::model_card::parse_parameter_fields(fields, &[])? {
+            if field.name.eq_ignore_ascii_case("GMIN") {
+                result = library.evaluate_fixed_scalar(
+                    0,
+                    field.expression.as_deref().context("missing GMIN value")?,
+                    swept,
+                )?;
+            }
+        }
+    }
+    anyhow::ensure!(
+        result.is_finite() && result > 0. && result.recip().is_finite(),
+        "invalid interface GMIN"
+    );
+    Ok(result)
+}
 
 pub(super) type ScopeFrame = (usize, Arc<Scope>);
 
@@ -460,6 +502,69 @@ mod tests {
         )?;
         let lowered = pspice::project(lowered, limit, budget)?;
         Ok(lowered)
+    }
+
+    #[test]
+    fn explicit_interfaces_keep_physical_branches_and_occurrence_local_event_nets() -> Result<()> {
+        let source = r#"explicit interface witness
+.model recv DOUTPUT(S0NAME="0" S0VLO=-1 S0VHI=1 S1NAME="1" S1VLO=2 S1VHI=6 SXNAME="X" RLOAD=10k CLOAD=2p TIMESTEP=1.5n)
+.model drv DINPUT(S0NAME="0" S0RLO=10 S0RHI=1Meg S0TSW=1n S1NAME="1" S1RLO=1Meg S1RHI=10 S1TSW=2n S2NAME="X" S2RLO=100 S2RHI=100 S2TSW=3n CLO=4p CHI=5p)
+.model io UIO(INLD=20p OUTLD=2p)
+.model t UGATE(TPLHTY=10n TPHLTY=10n)
+.subckt cell p lo hi out
+O1 p lo recv DGTLNET=d io
+U1 BUF hi lo d q t io
+N1 out lo hi drv DGTLNET=q io
+.ends
+X1 a 0 vcc y cell
+X2 b 0 vcc z cell
+R1 y 0 1k
+R2 z 0 1k
+.end
+"#;
+        let budget = WorkBudget::default();
+        let limit = 1 << 20;
+        let lowered = lower(source, &budget, limit)?;
+        let bound = hierarchy::bind(&lowered, None, limit, &budget)?;
+        let text = std::str::from_utf8(&bound.bytes)?;
+        assert_eq!(bound.digital.len(), 6);
+        assert!(bound.event_graph.interfaces.is_empty());
+        assert_eq!(bound.event_graph.explicit.len(), 4);
+        assert_eq!(text.matches("preprocess_logic_range(").count(), 2);
+        assert_eq!(text.matches("preprocess_logic_conductance(").count(), 4);
+        for (input, output, local) in [("a", "y", "x1"), ("b", "z", "x2")] {
+            assert!(
+                text.contains(&format!("%vd({input} 0) %d {local}.d")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("%d {local}.q %gd({output} 0)")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("%d {local}.q %gd({output} vcc)")),
+                "{text}"
+            );
+        }
+        assert_eq!(text.matches("input_capacitance=2e-11").count(), 2, "{text}");
+        assert_eq!(text.matches("resistance_geometric=1").count(), 4);
+        assert!(
+            text.contains("sample_frequency=6.666666666666666e8"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_interfaces_never_pass_through_as_native_devices() {
+        for declaration in [
+            "N1 a 0 vcc missing DGTLNET=d io",
+            "O1 a 0 missing DGTLNET=d io",
+        ] {
+            let source = format!("unresolved interface witness\n{declaration}\n.end\n");
+            let result = lower(&source, &WorkBudget::default(), 1 << 20);
+            assert!(result.is_err(), "{declaration}");
+        }
     }
 
     #[test]
