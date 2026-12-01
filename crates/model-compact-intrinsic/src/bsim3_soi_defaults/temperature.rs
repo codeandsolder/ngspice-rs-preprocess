@@ -331,7 +331,9 @@ fn material(ctx: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, Mod
 }
 
 /// Prepare one occurrence from its model, instance, ambient kelvin and source
-/// terminal count (4 through 7). Native topology is selected before temperature
+/// terminal count (4 through 7).
+///
+/// Native topology is selected before temperature
 /// preparation, including the local PD body-resistance override.
 /// Per-occurrence mutations are local; no size cache with incomplete layout keys
 /// or mutable shared model is involved.
