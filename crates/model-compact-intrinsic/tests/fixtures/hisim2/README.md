@@ -224,3 +224,23 @@ are independently finite-differenced. Native GIDL7 != 1 Jacobian is not
 used as the mathematical derivative oracle: the original C expression
 omits the exponent factor. The local depletion witness does not imply
 a complete depletion-channel solution.
+
+### NQS relaxation witnesses
+
+The six `nqs_*.txt` fixtures contain six physical terminal voltages, the
+backward-Euler step (zero for DC), two previous aggregate physical charges,
+thirteen independently reconstructed reference values, and thirteen original
+native observations. The latter are preserved unchanged. The thirteen values
+are inversion and bulk relaxation delays, physical drain partition, two
+equilibrium charges, two relaxed charges, and six terminal charges. The
+reference observes channel coefficients immediately after the final intrinsic
+bias loop, before overlap calculations can reuse the Poisson coefficients.
+A separate 120-digit absolute-root calculation reconstructs weak-inversion
+partition using the original charge-moment equations. The state and terminal
+charges are reconstructed from native equilibrium, independently observed
+nonrelaxing charge and the corrected partition. For deep reverse body bias
+(DC witnesses only), the independently extrapolated partition and delay
+are used rather than taking the ratio of separately extrapolated QS charges.
+This deliberately qualifies the integration-independent state law, not the
+native timestep-dependent implementation or its numerical cancellation.
+The original native zero-delay guard of 1e-50 s is retained in observations.
