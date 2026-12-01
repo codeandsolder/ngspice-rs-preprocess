@@ -1023,7 +1023,12 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
         (7., 1.786_938_680_574_733, -1e-6, 5e-6),
         (1., 1., 5e-6, 1e-6),
         (1., 1., 0., 5e-6),
-        (1.697_303_738_804_693_9, 1.697_303_738_804_693_9, -2e-6, -1e-6),
+        (
+            1.697_303_738_804_693_9,
+            1.697_303_738_804_693_9,
+            -2e-6,
+            -1e-6,
+        ),
     ]) {
         let waveform = declaration.resolve(parse_spice_constant)?;
         let Forcing::Exponential(exp) = waveform.forcing else {
