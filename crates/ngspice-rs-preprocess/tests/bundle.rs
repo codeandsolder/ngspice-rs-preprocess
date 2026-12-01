@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use model_preprocess_simplis::source_dialect::SubcircuitPins;
 use ngspice_rs_preprocess::{
-    Cancellation, CodeModelRuntime, InputFormat, Options, PreparedBundle, Request, SourceInput,
-    WorkBudget, WorkLimits,
+    Cancellation, CodeModelRuntime, InputFormat, NativeTerminal, Options, PortCurrent,
+    PreparedBundle, Request, SourceInput, TerminalCurrents, WorkBudget, WorkLimits,
     bundle::{MANIFEST_VERSION, read_bundle, validate, write_manifest},
     prepare,
 };
@@ -598,6 +598,26 @@ fn source_device_binding_preserves_generated_current_sense_group() -> Result<()>
     assert_eq!(binding("R1")?.cards, ["V__R1_CONTROL_SENSE", "R1"]);
     assert_eq!(binding("F1")?.cards, ["B__F1"]);
     assert_eq!(binding("R2")?.cards, ["R2"]);
+    assert_eq!(
+        binding("R1")?.terminal_currents,
+        TerminalCurrents::Direct {
+            card: "R1".into(),
+            first_sensor: Some("V__R1_CONTROL_SENSE".into()),
+        }
+    );
+    assert_eq!(
+        binding("F1")?.terminal_currents,
+        TerminalCurrents::Explicit {
+            ports: vec![port("B__F1", 0), port("B__F1", 1)],
+        }
+    );
+    assert_eq!(
+        binding("R2")?.terminal_currents,
+        TerminalCurrents::Direct {
+            card: "R2".into(),
+            first_sensor: None,
+        }
+    );
     assert_eq!(binding("R1")?.scope, None);
     assert_eq!(binding("R1")?.artifact, bundle.primary.filename);
     let mut forged = bundle.clone();
@@ -608,6 +628,11 @@ fn source_device_binding_preserves_generated_current_sense_group() -> Result<()>
         .iter()
         .position(|binding| binding == target)
         .context("missing copied binding")?;
+    let mut invalid_anchor = bundle.clone();
+    invalid_anchor.device_bindings[index].terminal_currents = TerminalCurrents::Explicit {
+        ports: vec![port(&source.cards[0], 0)],
+    };
+    assert!(validate(&invalid_anchor).is_err());
     forged.device_bindings[index]
         .cards
         .push(source.cards[0].clone());
@@ -694,7 +719,85 @@ fn source_pin_positions_survive_aliased_external_nodes() -> Result<()> {
             .find(|binding| binding.declaration == declaration)
             .context("missing source binding")?;
         assert_eq!(binding.cards, [format!("X${name}")]);
+        assert_eq!(
+            binding.terminal_currents,
+            TerminalCurrents::Direct {
+                card: format!("X${name}"),
+                first_sensor: None,
+            }
+        );
         assert!(binding.scope.is_none());
     }
+    Ok(())
+}
+
+fn port(card: &str, ordinal: usize) -> PortCurrent {
+    PortCurrent::Electrical {
+        terms: vec![NativeTerminal::new(card, ordinal)],
+    }
+}
+
+#[test]
+fn expanded_source_port_contracts_keep_orientation_and_aliased_pins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("ports.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        br"* Source port projection witness
+V1 p 0 2
+!T1 N_WIND=3 p 0 N1=2 s 0 N2=3 0 t N3=4
+R1 s 0 1k
+R2 t 0 2k
+X$U1 out 0 p p IC=0 RIN=1k ROUT=10 HYSTWD=100m VOL=0 VOH=10 DELAY=0 pinnames: OUT RTN INP INN
+R3 out 0 1k
+.op
+.end
+",
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    let binding = |name| -> Result<_> {
+        let declaration = bundle
+            .device_identities
+            .iter()
+            .position(|identity| identity.declared == name)
+            .context("missing source identity")?;
+        bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing emitted binding")
+    };
+    let sum = |terms: &[(&str, usize)]| PortCurrent::Electrical {
+        terms: terms
+            .iter()
+            .map(|(card, ordinal)| NativeTerminal::new(*card, *ordinal))
+            .collect(),
+    };
+    assert_eq!(
+        binding("!T1")?.terminal_currents,
+        TerminalCurrents::Explicit {
+            ports: vec![
+                sum(&[("F__T1_W2_PRI", 1), ("F__T1_W3_PRI", 1)]),
+                sum(&[("F__T1_W2_PRI", 0), ("F__T1_W3_PRI", 0)]),
+                port("V__T1_W2_SENSE", 0),
+                port("E__T1_W2", 1),
+                port("V__T1_W3_SENSE", 0),
+                port("E__T1_W3", 1),
+            ],
+        }
+    );
+    assert_eq!(
+        binding("X$U1")?.terminal_currents,
+        TerminalCurrents::Explicit {
+            ports: vec![
+                port("R__X_U1_OUT", 1),
+                sum(&[("R__X_U1_OUT", 0), ("R__X_U1_RINP", 1), ("R__X_U1_RINN", 1)]),
+                port("R__X_U1_RINP", 0),
+                port("R__X_U1_RINN", 0),
+            ],
+        }
+    );
     Ok(())
 }

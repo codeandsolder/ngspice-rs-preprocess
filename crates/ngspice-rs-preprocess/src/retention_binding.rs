@@ -8,7 +8,7 @@ use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{
     LinkedPreprocessedNetlist, LinkedScopeBinding, source_dialect::DeviceIdentity,
 };
-use model_translate_simplis::WholeModelTranslation;
+use model_translate_simplis::{TerminalCurrents, WholeModelTranslation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +25,8 @@ pub struct SourceDeviceBinding {
     pub scope: Option<String>,
     /// Exact electrical declaration names, including any generated sensors.
     pub cards: Vec<String>,
+    /// Source-port current projection on the emitted electrical group.
+    pub terminal_currents: TerminalCurrents,
 }
 
 type DeclarationKey<'a> = (&'a str, Option<&'a str>, Option<&'a str>, String);
@@ -153,6 +155,7 @@ pub(crate) fn bind(
                 artifact: artifact.to_owned(),
                 scope: emission.scope,
                 cards: emission.cards,
+                terminal_currents: emission.terminal_currents,
             });
         }
     }
@@ -281,6 +284,7 @@ pub(crate) fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<(
             "duplicate source declaration binding in one emitted scope"
         );
         ensure!(!binding.cards.is_empty(), "empty electrical source binding");
+        binding.terminal_currents.validate(&binding.cards, budget)?;
         let inventory = inventories
             .entry(&binding.artifact)
             .or_default()

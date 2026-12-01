@@ -29,7 +29,9 @@ pub use model_preprocess_simplis::{
     LibrarySimulator, ParsedLibrary,
     source_dialect::{PowerTarget, model_mapping::ModelTarget},
 };
-pub use model_translate_simplis::CodeModelRuntime;
+pub use model_translate_simplis::{
+    CodeModelRuntime, NativeTerminal, PortCurrent, TerminalCurrents,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},

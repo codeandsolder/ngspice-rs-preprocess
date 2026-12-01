@@ -68,7 +68,8 @@ pub struct OutputStage<'a> {
 }
 
 impl OutputStage<'_> {
-    pub fn emit(self, output: &mut String) -> Result<()> {
+    pub fn emit(self, output: &mut String) -> Result<Vec<String>> {
+        let mut cards = Vec::new();
         let state = self.signal.timed_state(output, self.stem)?;
         for (node, complement) in self.pins.iter() {
             let suffix = if complement { "B" } else { "" };
@@ -96,11 +97,13 @@ impl OutputStage<'_> {
                     emit_logic_voltage(output, &stem, &internal, self.rtn, &state, rails)?;
                 }
             }
-            write!(output, "R__{stem} {internal} {node} ")?;
+            let card = format!("R__{stem}");
+            write!(output, "{card} {internal} {node} ")?;
             write_number(output, self.drive.resistance)?;
             output.push('\n');
+            cards.push(card);
         }
-        Ok(())
+        Ok(cards)
     }
 }
 
