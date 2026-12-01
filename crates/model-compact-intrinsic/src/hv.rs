@@ -60,8 +60,8 @@ pub use bias_conditioning::{
     evaluate_hisim_hv_bias_conditioning,
 };
 pub use channel_charge::{
-    HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelRegion,
-    evaluate_hisim_hv_channel_charge,
+    HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelIntegrals,
+    HiSimHvChannelRegion, evaluate_hisim_hv_channel_charge,
 };
 pub use channel_correction::HiSimHvChannelCorrectionPoint;
 pub use channel_electrostatics::{
@@ -502,6 +502,35 @@ const fn hv_finite_or_error(value: f64, reason: &'static str) -> Result<f64, Mod
     } else {
         Err(ModelError::InvalidPhysicalParameter(reason))
     }
+}
+
+fn binned_model_real(
+    model: &PreparedHiSimHvModel,
+    instance: &PreparedHiSimHvInstance,
+    name: &str,
+) -> Result<f64, ModelError> {
+    let slot = lookup_slot(model.variant(), name)?;
+    instance
+        .binned_model_slot(slot)
+        .ok_or(ModelError::MissingDefaultDependency(slot))
+}
+
+fn model_integer(model: &PreparedHiSimHvModel, name: &str) -> Result<i32, ModelError> {
+    let slot = lookup_slot(model.variant(), name)?;
+    match model.get_slot(slot) {
+        Some(ParameterValue::Integer(value)) => Ok(*value),
+        _ => Err(ModelError::MissingDefaultDependency(slot)),
+    }
+}
+
+fn local_real(instance: &PreparedHiSimHvInstance, name: &str) -> Result<f64, ModelError> {
+    let slot = instance
+        .parameters()
+        .variant()
+        .parameter(ParameterScope::Instance, name)
+        .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
+        .slot;
+    instance_real_at(instance, slot)
 }
 
 fn source_real_at(model: &PreparedHiSimHvModel, slot: u16) -> Result<f64, ModelError> {

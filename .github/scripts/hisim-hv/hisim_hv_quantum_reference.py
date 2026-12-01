@@ -2,12 +2,13 @@
 
 import math
 import re
-import subprocess
 import sys
 import tempfile
 from decimal import Decimal
 from itertools import product
 from pathlib import Path
+
+from reference_common import differential_rows, evaluation_source, extract_macros
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = ((1, 0, 0, 0), (0, 0, 1, 0), (1, 0.2, -0.08, 0.0004), (0, 0, 0, 0.000003))
@@ -15,24 +16,8 @@ GRADIENTS = ((1, 0, 0, 0), (0, 0, 1, 0), (1, 0.2, -0.08, 0.0004), (0, 0, 0, 0.00
 
 def program(root: Path, version: int) -> str:
     prefix = "HSMHV" if version == 1 else "HSMHV2"
-    base = "hsmhv" if version == 1 else "hsmhv2"
-    src = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "show",
-            f"{REVISION}:src/spicelib/devices/hisimhv{version}/{base}eval.c",
-        ],
-        text=True,
-    )
-    macros = []
-    for name in ("Fn_SU", "Fn_SZ"):
-        start = src.index("#define " + name + "(")
-        match = re.search(r"(?m)^\s*}[^\S\n]*$", src[start:])
-        assert match is not None, "Pinned C source block not found"
-        end = match.end() + start
-        macros.append(src[start:end].replace("sqrt (", "sqrtl ("))
+    src = evaluation_source(root, version)
+    macros = extract_macros(src, ("Fn_SU", "Fn_SZ"))
     start = src.index("if ( model->" + prefix + "_flg_qme == 0 )")
     end = src.index("* Vbsz2 : Vbs for dVth", start)
     section = src[start : src.rfind("/*", start, end)]
@@ -101,47 +86,19 @@ def main() -> None:
             "# family Vgs Vbs Vgsz cnst0 tox permittivity vfbc Pb20 qme1 qme2 qme3; Tox Cox Cox_inv cnstCoxi active then four gradients each\n"
         )
         for version in (1, 2):
-            c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
+            values = differential_rows(
+                program(root, version),
+                tmp,
+                cases,
+                GRADIENTS,
+                (1e-5, 1e-5, 1e-5, 1e-3),
+                4,
+                Decimal,
+                lambda high, low, axis: (
+                    (high - low) / Decimal("0.002" if axis == 3 else "0.00002")
+                ),
             )
-            queries = []
-            for case in cases:
-                queries.append(case)
-                for axis in range(4):
-                    queries.extend(
-                        tuple(
-                            v
-                            + sign * (1e-3 if axis == 3 else 1e-5) * GRADIENTS[i][axis]
-                            if i < 4
-                            else v
-                            for i, v in enumerate(case)
-                        )
-                        for sign in (-1, 1)
-                    )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in queries),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            rows = [
-                tuple(map(Decimal, line.split())) for line in result.stdout.splitlines()
-            ]
-            assert len(rows) == len(queries)
-            for i, case in enumerate(cases):
-                values = rows[i * 9 : i * 9 + 9]
-                gradients = [
-                    (values[2 * a + 2][j] - values[2 * a + 1][j])
-                    / Decimal("0.002" if a == 3 else "0.00002")
-                    for j in range(4)
-                    for a in range(4)
-                ]
-                result = (*values[0], *gradients)
-                assert all(map(math.isfinite, result)), (case, result)
+            for case, result in zip(cases, values, strict=True):
                 f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 

@@ -31,22 +31,29 @@ pub struct HiSimHvChannelChargeInputs {
     pub minority_coefficient: Jet,
 }
 
+/// Native unscaled channel integral and signed area charge densities before
+/// applying terminal area, partition or polarity. Shared by both channel modes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiSimHvChannelIntegrals {
+    pub surface_difference: Jet,
+    pub drift_diffusion_integral: Jet,
+    pub bulk_density: Jet,
+    pub channel_density: Jet,
+}
+
 /// Intrinsic endpoint quantities and the native unscaled drift/diffusion
 /// integral, area charge densities and drain/source partition.
 ///
 /// No overlap, junction, mobility, multiplicity or terminal polarity is applied here.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSimHvChannelChargePoint {
+    pub integrals: HiSimHvChannelIntegrals,
     pub region: HiSimHvChannelRegion,
     pub source_surface: Jet,
     pub drain_surface: Jet,
-    pub surface_difference: Jet,
     pub source_bulk_density: Jet,
     pub source_inversion_density: Jet,
     pub inversion_voltage: Jet,
-    pub drift_diffusion_integral: Jet,
-    pub bulk_density: Jet,
-    pub inversion_density: Jet,
     pub drain_fraction: Jet,
     /// Native unblended channel charge ratio used by noise.
     pub alpha: Jet,
@@ -141,13 +148,13 @@ impl HiSimHvChannelChargePoint {
         for value in [
             self.source_surface,
             self.drain_surface,
-            self.surface_difference,
+            self.integrals.surface_difference,
             self.source_bulk_density,
             self.source_inversion_density,
             self.inversion_voltage,
-            self.drift_diffusion_integral,
-            self.bulk_density,
-            self.inversion_density,
+            self.integrals.drift_diffusion_integral,
+            self.integrals.bulk_density,
+            self.integrals.channel_density,
             self.drain_fraction,
             self.alpha,
             self.transition_weight,
@@ -168,12 +175,12 @@ fn integrate(
     let beta = inputs.inverse_thermal_voltage;
     let cox = inputs.oxide_capacitance;
     let coefficient = inputs.poisson_coefficient;
-    let pds = point.surface_difference;
+    let pds = point.integrals.surface_difference;
     let factors = integral_factors(source, drain, pds, beta);
     let fdd = beta
         * (cox * (inputs.effective_gate + 1. / beta - source.potential - 0.5 * pds)
             + coefficient * (factors.f00 - factors.f10));
-    point.drift_diffusion_integral = pds * fdd;
+    point.integrals.drift_diffusion_integral = pds * fdd;
     if point.region == HiSimHvChannelRegion::WeakInversion {
         return point.validate();
     }
@@ -204,13 +211,14 @@ fn integrate(
     };
     let weight = point.transition_weight;
     if point.region == HiSimHvChannelRegion::Transition {
-        point.bulk_density = nonnegative(weight * bulk + (1. - weight) * point.source_bulk_density);
-        point.inversion_density =
+        point.integrals.bulk_density =
+            nonnegative(weight * bulk + (1. - weight) * point.source_bulk_density);
+        point.integrals.channel_density =
             nonnegative(weight * inversion + (1. - weight) * point.source_inversion_density);
         point.drain_fraction = weight * partition + (1. - weight) * 0.5;
     } else {
-        point.bulk_density = bulk;
-        point.inversion_density = inversion;
+        point.integrals.bulk_density = bulk;
+        point.integrals.channel_density = inversion;
         point.drain_fraction = partition;
     }
     point.validate()
@@ -264,23 +272,25 @@ pub fn evaluate_hisim_hv_channel_charge(
         HiSimHvChannelRegion::StrongInversion
     };
     let mut point = HiSimHvChannelChargePoint {
+        integrals: HiSimHvChannelIntegrals {
+            surface_difference: Jet::constant(0.),
+            drift_diffusion_integral: Jet::constant(0.),
+            bulk_density: bulk,
+            channel_density: inversion,
+        },
         region,
         source_surface: source.potential,
         drain_surface: source.potential,
-        surface_difference: Jet::constant(0.),
         source_bulk_density: bulk,
         source_inversion_density: inversion,
         inversion_voltage,
-        drift_diffusion_integral: Jet::constant(0.),
-        bulk_density: bulk,
-        inversion_density: inversion,
         drain_fraction: Jet::constant(0.5),
         alpha: Jet::constant(0.),
         transition_weight: transition_weight(source.chi),
         bulk_feedback_shape: Jet::constant(0.),
     };
     if region == HiSimHvChannelRegion::NoInversion {
-        point.inversion_density = Jet::constant(0.);
+        point.integrals.channel_density = Jet::constant(0.);
         return point.validate();
     }
     let (drain, difference) = super::surface::evaluate_drain_from_source(
@@ -291,7 +301,7 @@ pub fn evaluate_hisim_hv_channel_charge(
         &source,
     )?;
     point.drain_surface = drain.potential;
-    point.surface_difference = difference;
+    point.integrals.surface_difference = difference;
     let xil = DepletionPowers::from_surface(&drain);
     point.bulk_feedback_shape = if source.chi.value >= 5. && drain.chi.value >= 5. {
         // (sqrt(Xil) - sqrt(Xi0)) * (1 + 1/(2 sqrt(Xil Xi0))).

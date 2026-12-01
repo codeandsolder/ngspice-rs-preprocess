@@ -90,10 +90,10 @@ impl HiSimHvChannelMobilityCoefficients {
                 drain_current_a: zero,
             });
         }
-        let field = (self.depletion_field_factor * charge.bulk_density
-            + self.inversion_field_factor * charge.inversion_density)
-            / (1. + charge.surface_difference * inputs.density_gradient);
-        let sheet_density = charge.inversion_density / (ELECTRON_CHARGE * 1e15);
+        let field = (self.depletion_field_factor * charge.integrals.bulk_density
+            + self.inversion_field_factor * charge.integrals.channel_density)
+            / (1. + charge.integrals.surface_difference * inputs.density_gradient);
+        let sheet_density = charge.integrals.channel_density / (ELECTRON_CHARGE * 1e15);
         let coulomb = self.coulomb_mobility + self.coulomb_density_factor * sheet_density;
         if field.value <= 0.
             || coulomb.value <= 0.
@@ -112,16 +112,18 @@ impl HiSimHvChannelMobilityCoefficients {
             + field.positive_pow(self.roughness_exponent) / self.roughness_mobility;
         let universal = 1. / (1e4 * inverse_mobility);
         let length = modulation.effective_length_m;
-        let transport_field = charge.drift_diffusion_integral
+        let transport_field = charge.integrals.drift_diffusion_integral
             / (inputs.inverse_thermal_voltage * (charge.source_inversion_density + SMALL) * length);
         let velocity = inputs.saturation_velocity_m_per_s;
         let floor = 0.2 * velocity / universal;
         let longitudinal = (transport_field * transport_field + floor * floor).sqrt();
         let mobility = universal
             * saturation_factor(universal * longitudinal / velocity, self.velocity_exponent);
-        let current =
-            self.multiplicity * self.effective_width_m * charge.drift_diffusion_integral * mobility
-                / (inputs.inverse_thermal_voltage * length);
+        let current = self.multiplicity
+            * self.effective_width_m
+            * charge.integrals.drift_diffusion_integral
+            * mobility
+            / (inputs.inverse_thermal_voltage * length);
         Ok(HiSimHvChannelMobilityPoint {
             transverse_field: field.checked("HiSIM-HV transverse field")?,
             universal_mobility_m2_per_vs: universal.checked("HiSIM-HV universal mobility")?,

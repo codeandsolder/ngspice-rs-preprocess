@@ -3,10 +3,10 @@ use super::{
     HiSimHvChannelRegion, HiSimHvDepletionChannelWithAccessPoint, HiSimHvDrainCurrent,
     HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar,
     HiSimHvNormalChannelWithAccessPoint, PreparedHiSimHvInstance, PreparedHiSimHvModel,
-    PreparedHiSimHvTemperature, instance::model_real, instance_real_at, lookup_slot,
+    PreparedHiSimHvTemperature, binned_model_real, instance::model_real, local_real, model_integer,
     smoothing::positive,
 };
-use crate::{ModelError, ModelVariant, ParameterScope, ParameterValue, differential::Differential};
+use crate::{ModelError, ModelVariant, differential::Differential};
 
 /// Value and partial derivatives ordered [Vgs, Vds, Vbs, T, Vgse, Vdse, Vbse, Vddp].
 /// The last coordinate is the independent HV2 drain drift-region voltage drop.
@@ -95,27 +95,9 @@ impl ImpactIonization {
         instance: &PreparedHiSimHvInstance,
     ) -> Result<Self, ModelError> {
         let real = |name| model_real(model, name);
-        let binned = |name| {
-            let slot = lookup_slot(model.variant(), name)?;
-            instance
-                .binned_model_slot(slot)
-                .ok_or(ModelError::MissingDefaultDependency(slot))
-        };
-        let selector = |name| {
-            let slot = lookup_slot(model.variant(), name)?;
-            match model.get_slot(slot) {
-                Some(ParameterValue::Integer(value)) => Ok(*value),
-                _ => Err(ModelError::MissingDefaultDependency(slot)),
-            }
-        };
-        let local = |name| {
-            let slot = model
-                .variant()
-                .parameter(ParameterScope::Instance, name)
-                .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
-                .slot;
-            instance_real_at(instance, slot)
-        };
+        let binned = |name| binned_model_real(model, instance, name);
+        let selector = |name| model_integer(model, name);
+        let local = |name| local_real(instance, name);
         let length = instance.geometry().gate_length_m;
         // The size-dependent impact coefficients are specified in centimetres.
         let cm = length * 100.;

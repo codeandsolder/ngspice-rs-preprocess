@@ -4,13 +4,14 @@ Usage: uv run --no-project python hisim_hv_accumulation_reference.py NGSPICE_CHE
 Central differences independently differentiate the source-extracted values.
 """
 
-import math
 import re
 import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import write_c_rows
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 
@@ -100,24 +101,7 @@ def main() -> None:
             "# family Vgp Vbscl beta cnst0 Cox Eg Pb2 Vgs_min; Ps0 Qbu; four groups of two finite-difference partials\n"
         )
         for version in (1, 2):
-            c, exe = Path(temp) / "oracle.c", Path(temp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
-            )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in cases),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            rows = result.stdout.splitlines()
-            assert len(rows) == len(cases)
-            for case, row in zip(cases, rows, strict=True):
-                assert all(math.isfinite(float(x)) for x in row.split()), (case, row)
-                f.write(" ".join(map(str, (version, *case))) + " " + row + "\n")
+            write_c_rows(f, version, program(root, version), temp, cases)
 
 
 if __name__ == "__main__":

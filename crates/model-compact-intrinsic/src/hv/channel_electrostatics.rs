@@ -2,14 +2,15 @@
 //! material, bias, quantum oxide, threshold, poly and Poisson constitutive laws.
 use super::{
     HiSimHvAccumulationInputs, HiSimHvBiasConditioningInputs, HiSimHvBiasConditioningPoint,
-    HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelModulationInputs,
-    HiSimHvChannelModulationPoint, HiSimHvChannelRegion, HiSimHvChannelTerminalCharges,
-    HiSimHvDrainSmoothingInputs, HiSimHvElectrostaticMaterialPoint, HiSimHvIntrinsicBias,
-    HiSimHvIntrinsicScalar as Jet, HiSimHvPolyDepletionPoint, HiSimHvQuantumOxidePoint,
-    HiSimHvThresholdPoint, PreparedHiSimHvChannelChargeArea, PreparedHiSimHvChannelModulation,
-    PreparedHiSimHvElectrostaticMaterial, PreparedHiSimHvInstance, PreparedHiSimHvModel,
-    PreparedHiSimHvPolyDepletion, PreparedHiSimHvQuantumOxide, PreparedHiSimHvTemperature,
-    PreparedHiSimHvThreshold, evaluate_hisim_hv_accumulation, evaluate_hisim_hv_bias_conditioning,
+    HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelIntegrals,
+    HiSimHvChannelModulationInputs, HiSimHvChannelModulationPoint, HiSimHvChannelRegion,
+    HiSimHvChannelTerminalCharges, HiSimHvDrainSmoothingInputs, HiSimHvElectrostaticMaterialPoint,
+    HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet, HiSimHvPolyDepletionPoint,
+    HiSimHvQuantumOxidePoint, HiSimHvThresholdPoint, PreparedHiSimHvChannelChargeArea,
+    PreparedHiSimHvChannelModulation, PreparedHiSimHvElectrostaticMaterial,
+    PreparedHiSimHvInstance, PreparedHiSimHvModel, PreparedHiSimHvPolyDepletion,
+    PreparedHiSimHvQuantumOxide, PreparedHiSimHvTemperature, PreparedHiSimHvThreshold,
+    evaluate_hisim_hv_accumulation, evaluate_hisim_hv_bias_conditioning,
     evaluate_hisim_hv_channel_charge, evaluate_hisim_hv_drain_smoothing, instance::model_real,
     prepare_hisim_hv_channel_modulation, prepare_hisim_hv_electrostatic_material,
     prepare_hisim_hv_poly_depletion, prepare_hisim_hv_quantum_oxide, prepare_hisim_hv_threshold,
@@ -188,7 +189,7 @@ impl PreparedHiSimHvChannelElectrostatics {
         let terminal_charges = self.charge_area.evaluate(&charge)?;
         let modified_source_surface = charge.source_surface
             + super::smoothing::symmetry_add(
-                Jet::coordinate(bias.vds, 1, 1.) - charge.surface_difference,
+                Jet::coordinate(bias.vds, 1, 1.) - charge.integrals.surface_difference,
                 self.source_symmetry_voltage,
                 10. * f64::EPSILON,
             );
@@ -243,16 +244,18 @@ impl PreparedHiSimHvChannelElectrostatics {
             return Ok((
                 zero,
                 HiSimHvChannelChargePoint {
+                    integrals: HiSimHvChannelIntegrals {
+                        surface_difference: zero,
+                        drift_diffusion_integral: zero,
+                        bulk_density: acc.bulk_charge_density,
+                        channel_density: zero,
+                    },
                     region: HiSimHvChannelRegion::Accumulation,
                     source_surface: acc.surface_potential,
                     drain_surface: acc.surface_potential,
-                    surface_difference: zero,
                     source_bulk_density: acc.bulk_charge_density,
                     source_inversion_density: zero,
                     inversion_voltage: zero,
-                    drift_diffusion_integral: zero,
-                    bulk_density: acc.bulk_charge_density,
-                    inversion_density: zero,
                     drain_fraction: zero,
                     alpha: zero,
                     transition_weight: zero,

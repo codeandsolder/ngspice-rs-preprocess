@@ -1,12 +1,12 @@
 """Extract native HiSIM-HV body clamp and symmetry bias, with independent gradients."""
 
-import math
 import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import differential_rows, evaluation_source, extract_macros
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = (
@@ -22,24 +22,8 @@ GRADIENTS = (
 
 def program(root: Path, version: int) -> str:
     prefix = "HSMHV" if version == 1 else "HSMHV2"
-    base = "hsmhv" if version == 1 else "hsmhv2"
-    src = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "show",
-            f"{REVISION}:src/spicelib/devices/hisimhv{version}/{base}eval.c",
-        ],
-        text=True,
-    )
-    macros = []
-    for name in ("Fn_SU", "Fn_DclPoly4", "Fn_SUPoly4m", "Fn_SymAdd"):
-        start = src.index("#define " + name + "(")
-        match = re.search(r"(?m)^\s*}[^\S\n]*$", src[start:])
-        assert match is not None, "Pinned C source block not found"
-        end = match.end() + start
-        macros.append(src[start:end].replace("sqrt (", "sqrtl ("))
+    src = evaluation_source(root, version)
+    macros = extract_macros(src, ("Fn_SU", "Fn_DclPoly4", "Fn_SUPoly4m", "Fn_SymAdd"))
     start = src.index("Fn_SU( T1 , Pb2")
     end = src.index("Vbs_bnd_dT = 0.5 * Vbs_max_dT", start)
     end = src.index("}", end) + 1
@@ -91,43 +75,17 @@ def main() -> None:
             "# family Vgs Vds Vbs Pb2 Pb20 Pb2c vzadd0; seven output values followed by four derivatives each\n"
         )
         for version in (1, 2):
-            c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
+            values = differential_rows(
+                program(root, version),
+                tmp,
+                cases,
+                GRADIENTS,
+                (1e-6,) * 4,
+                7,
+                float,
+                lambda high, low, axis: (high - low) / 2e-6,
             )
-            queries = []
-            for case in cases:
-                queries.append(case)
-                for axis in range(4):
-                    queries.extend(
-                        tuple(
-                            v + sign * 1e-6 * GRADIENTS[i][axis]
-                            for i, v in enumerate(case)
-                        )
-                        for sign in (-1, 1)
-                    )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in queries),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            rows = [
-                tuple(map(float, line.split())) for line in result.stdout.splitlines()
-            ]
-            assert len(rows) == len(queries)
-            for i, case in enumerate(cases):
-                values = rows[i * 9 : i * 9 + 9]
-                gradients = [
-                    (values[2 * a + 2][j] - values[2 * a + 1][j]) / 2e-6
-                    for j in range(7)
-                    for a in range(4)
-                ]
-                result = (*values[0], *gradients)
-                assert all(map(math.isfinite, result)), (case, result)
+            for case, result in zip(cases, values, strict=True):
                 f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 

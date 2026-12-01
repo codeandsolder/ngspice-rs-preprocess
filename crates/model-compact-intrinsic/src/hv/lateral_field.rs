@@ -61,7 +61,7 @@ impl PreparedHiSimHvLateralFieldCharge {
                     charge.region,
                     HiSimHvChannelRegion::Transition | HiSimHvChannelRegion::StrongInversion
                 ),
-                integral: charge.drift_diffusion_integral,
+                integral: charge.integrals.drift_diffusion_integral,
                 source_density: charge.source_inversion_density,
                 depletion_width_factor: channel.material.bulk_depletion_width_factor,
             },
@@ -82,7 +82,7 @@ impl PreparedHiSimHvLateralFieldCharge {
             bias,
             LateralState {
                 active: channel.has_inversion(),
-                integral: channel.channel.drift_diffusion_integral,
+                integral: channel.channel.integrals.drift_diffusion_integral,
                 source_density: channel.source_inversion_density(),
                 depletion_width_factor: channel.frontend.material.bulk_depletion_width_factor,
             },

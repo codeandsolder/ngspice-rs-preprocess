@@ -2,12 +2,11 @@
 
 import argparse
 import math
-import re
-import subprocess
-import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import clamped_op_devices, device_asks, run_single_point
 
 GATE = "gleak1=50 gleak2=1e7 gleak3=0.06 gleak4=4 gleak5=7500 gleak6=0.25 gleak7=1e-6 glkb1=5e-16 glkb2=1 glkb3=0.1 fn1=50 fn2=170e-6 fn3=0 fvbs=0.012 glksd1=2.5e-15 glksd2=1e3 glksd3=-1e3 glpart1=0.35"
 GIDL = "gidl1=2 gidl2=3e7 gidl3=0.9 gidl4=0.15 gidl5=0.2 lgidl1=0.8 wgidl1=1.2 pgidl1=0.3 lgidl2=2e6 wgidl2=3e6 pgidl2=1e6"
@@ -63,40 +62,9 @@ def main() -> None:
                 model,
                 f".temp {temp}",
             ]
-            for i, ((length, width, m, nf), vg, vd, vb) in enumerate(rows):
-                deck.extend(
-                    (
-                        f"Vd{i} d{i} 0 {polarity * vd}",
-                        f"Vg{i} g{i} 0 {polarity * vg}",
-                        f"Vb{i} b{i} 0 {polarity * vb}",
-                        f"M{i} d{i} g{i} 0 b{i} xhv l={length} w={width} m={m} nf={nf}",
-                    )
-                )
-            deck.extend((".control", "set numdgt=16", "op"))
-            deck.extend(
-                "print " + " ".join(f"@m{i}[{name}]" for name in OBSERVABLES)
-                for i in range(len(rows))
-            )
-            deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                [args.ngspice, "-b", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
-            )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
-            data = {
-                (int(i), name): float(value)
-                for i, name, value in re.findall(
-                    r"@m(\d+)\[(\w+)\]\s*=\s*([^\s]+)", proc.stdout
-                )
-            }
+            clamped_op_devices(deck, rows, polarity, OBSERVABLES)
+            proc = run_single_point(deck, tmp, args.ngspice)
+            data = device_asks(proc.stdout)
             assert len(data) == len(rows) * len(OBSERVABLES), (
                 len(data),
                 proc.stdout[-1000:],

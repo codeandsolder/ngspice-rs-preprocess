@@ -76,7 +76,7 @@ impl Leakage {
             poly_depletion: electro.poly.depletion,
             short_long_shift,
             lateral_field: channel.mobility.longitudinal_field,
-            inversion_density: electro.charge.inversion_density,
+            inversion_density: electro.charge.integrals.channel_density,
             poisson_coefficient: electro.material.poisson_coefficient,
             zero_field_oxide_capacitance: electro.classical_oxide_capacitance,
             has_inversion: matches!(
@@ -103,7 +103,7 @@ impl Leakage {
             poly_depletion: front.poly.depletion,
             short_long_shift: front.threshold.short_channel_shift + front.threshold.pocket_shift,
             lateral_field: channel.channel.surface_longitudinal_field,
-            inversion_density: channel.channel.channel_density,
+            inversion_density: channel.channel.integrals.channel_density,
             poisson_coefficient: front.material.poisson_coefficient,
             zero_field_oxide_capacitance: channel.classical_oxide_capacitance,
             has_inversion: channel.has_inversion(),

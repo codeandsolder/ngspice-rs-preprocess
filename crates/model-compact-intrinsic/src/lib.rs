@@ -116,7 +116,7 @@ pub use hv::{
     HiSimHvAccumulationInputs, HiSimHvAccumulationPoint, HiSimHvBiasConditioningInputs,
     HiSimHvBiasConditioningPoint, HiSimHvBinningGeometry, HiSimHvBodyConductances,
     HiSimHvChannelChargeInputs, HiSimHvChannelChargePoint, HiSimHvChannelCorrectionPoint,
-    HiSimHvChannelElectrostaticPoint, HiSimHvChannelMobilityCoefficients,
+    HiSimHvChannelElectrostaticPoint, HiSimHvChannelIntegrals, HiSimHvChannelMobilityCoefficients,
     HiSimHvChannelMobilityInputs, HiSimHvChannelMobilityPoint, HiSimHvChannelModulationInputs,
     HiSimHvChannelModulationPoint, HiSimHvChannelNoise, HiSimHvChannelRegion,
     HiSimHvChannelTerminalCharges, HiSimHvChargeNetwork, HiSimHvDepletionCarrierMobility,

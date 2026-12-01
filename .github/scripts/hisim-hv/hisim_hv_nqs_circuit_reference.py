@@ -1,11 +1,12 @@
 """Paired native QS/NQS AC circuit response at a clamped physical device."""
 
 import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import run_single_point
 
 CARDS = (
     "dly1=100e-12 dly2=0.7 dly3=0.8e-6",
@@ -74,19 +75,7 @@ def main() -> None:
                             )
                         )
             deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                ["ngspice", "-b", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
-            )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
+            proc = run_single_point(deck, tmp)
             values = {
                 (int(z), int(j), term): complex(*map(float, value.split(",")))
                 for z, term, j, value in re.findall(

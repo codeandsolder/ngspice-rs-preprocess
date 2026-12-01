@@ -90,8 +90,8 @@ fn native_endpoint_roundoff(
     if !matches!(
         c.region,
         HiSimHvChannelRegion::Transition | HiSimHvChannelRegion::StrongInversion
-    ) || c.drift_diffusion_integral.value < 1e-15
-        || c.surface_difference.value == 0.
+    ) || c.integrals.drift_diffusion_integral.value < 1e-15
+        || c.integrals.surface_difference.value == 0.
     {
         return Ok(0.);
     }
@@ -110,8 +110,8 @@ fn native_endpoint_roundoff(
         * (1. - clm)
         / xqy
         * state.material.bulk_depletion_width_factor;
-    let sensitivity = c.drift_diffusion_integral.value
-        / c.surface_difference.value
+    let sensitivity = c.integrals.drift_diffusion_integral.value
+        / c.integrals.surface_difference.value
         / (beta * c.source_inversion_density.value);
     Ok((scale * sensitivity).abs()
         * 16.

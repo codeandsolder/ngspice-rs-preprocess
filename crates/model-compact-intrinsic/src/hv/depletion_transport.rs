@@ -1,6 +1,7 @@
 //! HiSIM-HV2 depletion-mode surface, residual-layer and back-layer transport.
 use super::{
-    HiSimHvDepletionEndpointPoint, HiSimHvIntrinsicScalar as Jet, depletion_surface::cap_distance,
+    HiSimHvChannelIntegrals, HiSimHvDepletionEndpointPoint, HiSimHvIntrinsicScalar as Jet,
+    depletion_surface::cap_distance,
 };
 use crate::ModelError;
 
@@ -53,8 +54,7 @@ pub struct HiSimHvDepletionChannelInputs {
 /// native Qbu/Qiu convention, before applying terminal area and partition.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSimHvDepletionChannelPoint {
-    pub surface_difference: Jet,
-    pub drift_diffusion_integral: Jet,
+    pub integrals: HiSimHvChannelIntegrals,
     pub surface_universal_mobility: Jet,
     pub surface_mobility: Jet,
     /// Surface longitudinal field used by mobility and flicker noise (V/m).
@@ -65,8 +65,6 @@ pub struct HiSimHvDepletionChannelPoint {
     pub residual_current_a: Jet,
     pub back_current_a: Jet,
     pub drain_current_a: Jet,
-    pub bulk_density: Jet,
-    pub channel_density: Jet,
     pub noise_inversion_density: Jet,
 }
 
@@ -229,8 +227,12 @@ impl HiSimHvDepletionChannelCoefficients {
                 + source.surface.buried_charge_density
                 + drain.surface.buried_charge_density);
         Ok(HiSimHvDepletionChannelPoint {
-            surface_difference: pds.checked("HiSIM-HV2 depletion Pds")?,
-            drift_diffusion_integral: integral.checked("HiSIM-HV2 depletion Idd")?,
+            integrals: HiSimHvChannelIntegrals {
+                surface_difference: pds.checked("HiSIM-HV2 depletion Pds")?,
+                drift_diffusion_integral: integral.checked("HiSIM-HV2 depletion Idd")?,
+                bulk_density: bulk_density.checked("HiSIM-HV2 depletion bulk density")?,
+                channel_density: channel_density.checked("HiSIM-HV2 depletion channel density")?,
+            },
             surface_universal_mobility: universal
                 .checked("HiSIM-HV2 depletion surface universal mobility")?,
             surface_mobility: mobility.checked("HiSIM-HV2 depletion surface mobility")?,
@@ -243,8 +245,6 @@ impl HiSimHvDepletionChannelCoefficients {
             back_current_a: back_current.checked("HiSIM-HV2 depletion back current")?,
             drain_current_a: (surface_current + residual_current + back_current)
                 .checked("HiSIM-HV2 depletion total current")?,
-            bulk_density: bulk_density.checked("HiSIM-HV2 depletion bulk density")?,
-            channel_density: channel_density.checked("HiSIM-HV2 depletion channel density")?,
             noise_inversion_density: (-0.5
                 * (source.accumulation_charge + drain.accumulation_charge))
                 .checked("HiSIM-HV2 depletion noise density")?,

@@ -295,15 +295,15 @@ impl PreparedHiSimHvDepletionChannel {
             self.endpoints(bias, &frontend, &transport.temperature)?;
         let channel = self.transport(&source, &drain, effective_drain, transport)?;
         let terminal_charges = self.area.evaluate_densities(
-            channel.bulk_density,
-            channel.channel_density,
+            channel.integrals.bulk_density,
+            channel.integrals.channel_density,
             Jet::constant(0.5),
         )?;
         let correction = self.correction.evaluate_core(&CorrectionInputs {
             bias,
             conditioned: frontend.conditioned,
             surface: source.surface.surface,
-            surface_difference: channel.surface_difference,
+            surface_difference: channel.integrals.surface_difference,
             oxide: frontend.oxide.capacitance,
             mobility: channel.surface_mobility,
             length: Jet::constant(self.mobility.length_m),
@@ -315,7 +315,7 @@ impl PreparedHiSimHvDepletionChannel {
             .checked("HiSIM-HV2 depletion current")?;
         let modified_source_surface = (source.surface.surface
             + super::smoothing::symmetry_add(
-                Jet::coordinate(bias.vds, 1, 1.) - channel.surface_difference,
+                Jet::coordinate(bias.vds, 1, 1.) - channel.integrals.surface_difference,
                 self.source_symmetry_voltage,
                 10. * f64::EPSILON,
             ))

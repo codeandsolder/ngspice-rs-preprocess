@@ -1,11 +1,11 @@
 """Native HiSIM-HV intrinsic overlap charge measured by paired identical OP decks."""
 
-import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import write_paired_charge_rows
 
 CARDS = (
     "coovlp=1 coovlps=0 nover=0",
@@ -63,71 +63,9 @@ def main() -> None:
                 f".model active {model} {card}",
                 f".temp {temp}",
             ]
-            for i, ((length, width, m, nf), vg, vd, vb) in enumerate(rows):
-                dv, gv, bv = (-vd, vg - vd, vb - vd) if reverse else (vd, vg, vb)
-                deck.extend(
-                    (
-                        f"Vd{i} d{i} 0 {polarity * dv}",
-                        f"Vg{i} g{i} 0 {polarity * gv}",
-                        f"Vb{i} b{i} 0 {polarity * bv}",
-                    )
-                )
-                for k, card in enumerate(("baseline", "active")):
-                    deck.append(
-                        f"M{2 * i + k} d{i} g{i} 0 b{i} {card} l={length} w={width} m={m} nf={nf}"
-                    )
-            deck.extend((".control", "set numdgt=16", "op"))
-            deck.extend(
-                "print " + " ".join(f"@m{i}[{name}]" for name in ("qg", "qd", "qb"))
-                for i in range(2 * len(rows))
+            write_paired_charge_rows(
+                f, deck, rows, (family, polarity, temp), config, tmp, reverse=reverse
             )
-            deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                ["ngspice", "-b", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
-            )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
-            values = {
-                (int(i), name): float(value)
-                for i, name, value in re.findall(
-                    r"@m(\d+)\[(\w+)\]\s*=\s*([^\s]+)", proc.stdout
-                )
-            }
-            assert len(values) == len(rows) * 6
-            for i, ((length, width, m, nf), vg, vd, vb) in enumerate(rows):
-                charge = [
-                    values[2 * i + 1, n] - values[2 * i, n] for n in ("qg", "qd", "qb")
-                ]
-                f.write(
-                    " ".join(
-                        map(
-                            str,
-                            (
-                                family,
-                                polarity,
-                                temp,
-                                length,
-                                width,
-                                m,
-                                nf,
-                                config,
-                                vg,
-                                vd,
-                                vb,
-                                *charge,
-                            ),
-                        )
-                    )
-                    + "\n"
-                )
 
 
 if __name__ == "__main__":

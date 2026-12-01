@@ -262,7 +262,7 @@ impl Noise {
                 / length
                 + self.small,
             alpha: charge.alpha.value,
-            integral: charge.drift_diffusion_integral.value,
+            integral: charge.integrals.drift_diffusion_integral.value,
             source_capacitance: gate.gradient[..3].iter().sum::<f64>() / self.multiplicity,
             drain_voltage: bias.vds,
         };

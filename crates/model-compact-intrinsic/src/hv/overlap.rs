@@ -3,11 +3,11 @@ use super::{
     HiSimHvAccumulationInputs, HiSimHvChannelElectrostaticPoint, HiSimHvChannelTerminalCharges,
     HiSimHvDepletionChannelEvaluation, HiSimHvExternalBias, HiSimHvIntrinsicBias,
     HiSimHvIntrinsicScalar as Jet, HiSimHvSurfaceInputs, PreparedHiSimHvInstance,
-    PreparedHiSimHvModel, PreparedHiSimHvTemperature, evaluate_hisim_hv_accumulation,
-    evaluate_hisim_hv_surface, instance::model_real, instance_real_at, lookup_slot,
-    prepare_hisim_hv_quantum_oxide, smoothing::upper,
+    PreparedHiSimHvModel, PreparedHiSimHvTemperature, binned_model_real,
+    evaluate_hisim_hv_accumulation, evaluate_hisim_hv_surface, instance::model_real, local_real,
+    lookup_slot, model_integer, prepare_hisim_hv_quantum_oxide, smoothing::upper,
 };
-use crate::{ModelError, ModelVariant, ParameterScope, ParameterValue};
+use crate::{ModelError, ModelVariant};
 const EPS: f64 = 10. * f64::EPSILON;
 const SILICON_PERMITTIVITY: f64 = 1.034_943e-10;
 const ELECTRON_CHARGE: f64 = 1.602_191_8e-19;
@@ -329,7 +329,7 @@ impl PreparedHiSimHvOverlap {
                 maximum_body: channel.conditioned.maximum_body,
                 source: channel.charge.source_surface,
                 drain: channel.charge.drain_surface,
-                difference: channel.charge.surface_difference,
+                difference: channel.charge.integrals.surface_difference,
             },
             temperature,
         )
@@ -350,7 +350,7 @@ impl PreparedHiSimHvOverlap {
                 maximum_body: channel.frontend.conditioned.maximum_body,
                 source: channel.source.surface.surface,
                 drain: channel.drain.surface.surface,
-                difference: channel.channel.surface_difference,
+                difference: channel.channel.integrals.surface_difference,
             },
             temperature,
         )
@@ -501,27 +501,9 @@ pub fn prepare_hisim_hv_overlap(
     instance: &PreparedHiSimHvInstance,
 ) -> Result<PreparedHiSimHvOverlap, ModelError> {
     model.validate_instance(instance)?;
-    let binned = |name| {
-        let slot = lookup_slot(model.variant(), name)?;
-        instance
-            .binned_model_slot(slot)
-            .ok_or(ModelError::MissingDefaultDependency(slot))
-    };
-    let selector = |name| {
-        let slot = lookup_slot(model.variant(), name)?;
-        match model.get_slot(slot) {
-            Some(ParameterValue::Integer(value)) => Ok(*value),
-            _ => Err(ModelError::MissingDefaultDependency(slot)),
-        }
-    };
-    let local = |name: &str| {
-        let slot = model
-            .variant()
-            .parameter(ParameterScope::Instance, name)
-            .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))?
-            .slot;
-        instance_real_at(instance, slot)
-    };
+    let binned = |name| binned_model_real(model, instance, name);
+    let selector = |name| model_integer(model, name);
+    let local = |name| local_real(instance, name);
     let width = instance.effective_geometry().capacitance_width_total_m * local("m")?;
     let oxide = prepare_hisim_hv_quantum_oxide(model, instance)?.zero_field_capacitance();
     let side = |length, doping, flag, constant| -> Result<Side, ModelError> {

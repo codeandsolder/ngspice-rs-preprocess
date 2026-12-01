@@ -4,55 +4,21 @@ Extract the original coupled Poisson iteration and initialization from ngspice 4
 """
 
 import math
-import subprocess
 import sys
 import tempfile
-from itertools import product
 from pathlib import Path
 
-REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
+from reference_common import (
+    c_rows,
+    depletion_sources,
+    drain_endpoint_cases,
+    drain_endpoint_code,
+)
 
 
 def program(root: Path) -> str:
-    def source(name: str) -> str:
-        return subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(root),
-                "show",
-                f"{REVISION}:src/spicelib/devices/hisimhv2/{name}",
-            ],
-            text=True,
-        )
-
-    dep = source("hsmhv2eval_dep.h")
-    eval_c = source("hsmhv2eval.c")
-    macros = eval_c[
-        eval_c.index("#define Fn_CP(") : eval_c.index(
-            "/*---------------------------------------------------*",
-            eval_c.index("#define Fn_SL_CP("),
-        )
-    ]
-    code = dep[
-        dep.index("/* define local variavles */") : dep.index(
-            "       if( flg_conv == 0 )"
-        )
-    ]
-    code += (
-        '\nif (!flg_conv) { puts("0"); continue; }\n'
-        + dep[
-            dep.index("      /* caluculate derivative */") : dep.index(
-                "Qn_delta_dT =  cnst0_dT"
-            )
-            + len("Qn_delta_dT =  cnst0_dT * T5 + here->HSMHV2_cnst0 * T5_dT ;")
-        ]
-    )
-    start = dep.index("       if( Vds <= 0.0e0 )")
-    end = dep.index("         if( flg_conv == 0 )", start)
-    # Native drain loop starts after the source charge solve. Supply its
-    # already-conditioned effective quasi-Fermi potential directly.
-    code += "\n" + dep[start:end]
+    dep, macros = depletion_sources(root)
+    code, _ = drain_endpoint_code(dep)
     return f"""#include <math.h>
 #include <stdio.h>
 #include <float.h>
@@ -84,35 +50,9 @@ int main(void) {{
 
 def main() -> None:
     root, output = Path(sys.argv[1]), Path(sys.argv[2])
-    cases = list(
-        product(
-            (-6.0, -2.0, -0.3, 0.0, 0.5, 2.0, 5.0, 8.0),
-            (-0.1, -0.8, -3.0),
-            (27.0, 44.0),
-            (0.0015, 0.004),
-            (5e22, 1e23, 3e23),
-            (5e22, 2e23),
-            (1e16,),
-            (1e-7, 2e-7, 5e-7),
-            (0.01, 0.3, 1.0, 3.0),
-        )
-    )
+    cases = drain_endpoint_cases()
     with tempfile.TemporaryDirectory(prefix="hisim-dep-") as tmp:
-        c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-        c.write_text(program(root))
-        subprocess.run(
-            ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-            check=True,
-        )
-        result = subprocess.run(
-            [str(exe)],
-            input="".join(" ".join(map(str, row)) + "\n" for row in cases),
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        rows = result.stdout.splitlines()
-        assert len(rows) == len(cases)
+        rows = c_rows(program(root), tmp, cases)
         valid = 0
         with output.open("w", encoding="utf-8") as f:
             f.write(

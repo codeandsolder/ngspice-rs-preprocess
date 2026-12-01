@@ -1,36 +1,16 @@
 """Source-extracted HiSIM-HV2 depletion effective channel and drift biases."""
 
 import math
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
 
-REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
+from reference_common import c_rows, depletion_sources
 
 
 def program(root: Path) -> str:
-    def source(name: str) -> str:
-        return subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(root),
-                "show",
-                f"{REVISION}:src/spicelib/devices/hisimhv2/{name}",
-            ],
-            text=True,
-        )
-
-    dep = source("hsmhv2eval_dep.h")
-    eval_c = source("hsmhv2eval.c")
-    macros = eval_c[
-        eval_c.index("#define Fn_CP(") : eval_c.index(
-            "/*---------------------------------------------------*",
-            eval_c.index("#define Fn_SL_CP("),
-        )
-    ]
+    dep, macros = depletion_sources(root)
     channel = dep[
         dep.index("       Vdsorg = Vds ;") : dep.index("       /* Vdseff (end) */")
     ]
@@ -88,21 +68,7 @@ def main() -> None:
         for card in [(2.0, 0.5, 0.5), (1.2, 0.9, 0.03)]
     ]
     with tempfile.TemporaryDirectory(prefix="hisim-dep-bias-") as tmp:
-        c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-        c.write_text(program(root))
-        subprocess.run(
-            ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-            check=True,
-        )
-        result = subprocess.run(
-            [str(exe)],
-            input="".join(" ".join(map(str, row)) + "\n" for row in cases),
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        rows = result.stdout.splitlines()
-        assert len(rows) == len(cases)
+        rows = c_rows(program(root), tmp, cases)
         with output.open("w", encoding="utf-8") as f:
             f.write(
                 "# gate symmetric_body drain thermal_voltage cox depletion_doping ddlt drift_offset drift_scale drift_floor channel_effective_drain drift_effective_drain\n"

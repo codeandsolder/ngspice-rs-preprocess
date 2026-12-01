@@ -83,8 +83,8 @@ fn eval(row: &[f64; 41], offset: [f64; 4]) -> Result<HiSimHvDepletionChannelPoin
 }
 fn outputs(p: &HiSimHvDepletionChannelPoint) -> [Jet; 11] {
     [
-        p.surface_difference,
-        p.drift_diffusion_integral,
+        p.integrals.surface_difference,
+        p.integrals.drift_diffusion_integral,
         p.surface_universal_mobility,
         p.surface_mobility,
         p.residual_mobility,
@@ -92,8 +92,8 @@ fn outputs(p: &HiSimHvDepletionChannelPoint) -> [Jet; 11] {
         p.surface_current_a,
         p.residual_current_a,
         p.back_current_a,
-        p.bulk_density,
-        p.channel_density,
+        p.integrals.bulk_density,
+        p.integrals.channel_density,
     ]
 }
 #[test]
@@ -207,9 +207,10 @@ fn coincident_carriers_preserve_drift_integral() -> TestResult {
     let expected = 0.5 * row[10] * (-(row[2] + row[3])) * (10. * f64::EPSILON);
     let point = eval(&row, [0.; 4])?;
     assert!(
-        (point.drift_diffusion_integral.value - expected).abs() <= 4. * f64::EPSILON * expected,
+        (point.integrals.drift_diffusion_integral.value - expected).abs()
+            <= 4. * f64::EPSILON * expected,
         "expected {expected:e}, got {:e}",
-        point.drift_diffusion_integral.value
+        point.integrals.drift_diffusion_integral.value
     );
     Ok(())
 }

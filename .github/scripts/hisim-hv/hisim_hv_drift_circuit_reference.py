@@ -1,11 +1,11 @@
 """HiSIM-HV2 nonlinear physical drift branch, with measured prime-node voltages."""
 
-import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import write_prime_series_rows
 
 CARDS = (
     "rdrcx=0 rdrqover=0 rdrbb=1",
@@ -55,92 +55,16 @@ def main() -> None:
                 f".temp {temp}",
                 ".options reltol=1e-9 abstol=1e-16 vntol=1e-11",
             ]
-            saves = []
-            for i, ((length, width, m, nf), reverse, vg, vd, vb) in enumerate(rows):
-                dv, gv, bv = (-vd, vg - vd, vb - vd) if reverse else (vd, vg, vb)
-                sub = -0.3 if not reverse else -vd - 0.3
-                deck.extend(
-                    (
-                        f"Vd{i} d{i} 0 {polarity * dv}",
-                        f"Vg{i} g{i} 0 {polarity * gv}",
-                        f"Vb{i} b{i} 0 {polarity * bv}",
-                        f"Vs{i} s{i} 0 0",
-                        f"Vsub{i} sub{i} 0 {polarity * sub}",
-                    )
-                )
-                terminal = f" sub{i}" if substrate else ""
-                deck.append(
-                    f"M{i} d{i} g{i} s{i} b{i}{terminal} active l={length} w={width} m={m} nf={nf} nrd=2 nrs=1"
-                )
-                saves.extend(
-                    (
-                        f"v(m{i}#drain)",
-                        f"v(m{i}#source)",
-                        f"@m{i}[ids]",
-                        f"i(vd{i})",
-                        f"i(vs{i})",
-                    )
-                )
-            deck.extend((".control", "set numdgt=16", "save " + " ".join(saves), "op"))
-            deck.extend("print " + item for item in saves)
-            deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                ["ngspice", "-b", "-n", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
+            write_prime_series_rows(
+                f,
+                deck,
+                rows,
+                (polarity, temp),
+                polarity,
+                config,
+                tmp,
+                substrate=substrate,
             )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
-            values = {
-                name: float(value)
-                for name, value in re.findall(
-                    r"(?m)^([^\s]+)\s*=\s*([^\s]+)", proc.stdout
-                )
-            }
-            assert all(name in values for name in saves), (
-                len(values),
-                proc.stdout[-1000:],
-                proc.stderr[-1000:],
-            )
-            for i, ((length, width, m, nf), reverse, vg, vd, vb) in enumerate(rows):
-                sub = -0.3 if not reverse else -vd - 0.3
-                vals = [
-                    polarity * values[f"v(m{i}#drain)"],
-                    polarity * values[f"v(m{i}#source)"],
-                    -polarity * values[f"i(vd{i})"],
-                    -polarity * values[f"i(vs{i})"],
-                    values[f"@m{i}[ids]"],
-                ]
-                f.write(
-                    " ".join(
-                        map(
-                            str,
-                            (
-                                polarity,
-                                temp,
-                                length,
-                                width,
-                                m,
-                                nf,
-                                config,
-                                int(substrate),
-                                int(reverse),
-                                vg,
-                                vd,
-                                vb,
-                                sub,
-                                *vals,
-                            ),
-                        )
-                    )
-                    + "\n"
-                )
 
 
 if __name__ == "__main__":

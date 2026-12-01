@@ -102,7 +102,7 @@ impl ChannelCorrection {
             bias,
             conditioned: state.conditioned,
             surface: state.charge.source_surface,
-            surface_difference: state.charge.surface_difference,
+            surface_difference: state.charge.integrals.surface_difference,
             oxide: state.oxide.capacitance,
             mobility: mobility.mobility_m2_per_vs,
             length: state.modulation.effective_length_m,

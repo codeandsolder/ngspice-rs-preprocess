@@ -1,11 +1,12 @@
 """Measure constant overlap and fringing by subtracting paired AC gate excitations."""
 
 import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import run_single_point
 
 CARDS = (
     "cgdo=4e-10 cgso=2e-10 cgbo=3e-10 tpoly=0",
@@ -68,19 +69,7 @@ def main() -> None:
                         )
                     )
             deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                ["ngspice", "-b", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
-            )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
+            proc = run_single_point(deck, tmp)
             values = {
                 (int(j), term): float(value.split(",")[0])
                 for term, j, value in re.findall(

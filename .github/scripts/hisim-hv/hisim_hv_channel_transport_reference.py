@@ -4,7 +4,6 @@ Evaluates the native constitutive blocks at independent local channel states,
 then finite-differences their complete value path in extended precision.
 """
 
-import math
 import re
 import subprocess
 import sys
@@ -14,6 +13,7 @@ from itertools import product
 from pathlib import Path
 
 from hisim_hv_surface_reference import REVISION
+from reference_common import write_c_rows
 
 NAMES = (
     "Vds",
@@ -187,26 +187,7 @@ def main() -> None:
             + "; Lred Lch Psdl Eeff Muun Ey Mu Ids0*M and four gradient groups\n"
         )
         for version in (1, 2):
-            c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
-            )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in rows),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            values = result.stdout.splitlines()
-            assert len(values) == len(rows)
-            for row, value in zip(rows, values, strict=True):
-                assert all(math.isfinite(float(x)) for x in value.split()), (row, value)
-                f.write(
-                    " ".join(map(str, (version, *row))) + " " + value.strip() + "\n"
-                )
+            write_c_rows(f, version, program(root, version), tmp, rows, strip=True)
 
 
 if __name__ == "__main__":

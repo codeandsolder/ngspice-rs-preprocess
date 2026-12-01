@@ -7,12 +7,12 @@ charge and direct channel current observables are read at converged OP.
 
 import argparse
 import math
-import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import clamped_op_devices, device_asks, run_single_point
 
 OBSERVABLES = ("ids", "gm", "gds", "gmbs", "qb", "qg", "qd")
 CARDS = (
@@ -63,40 +63,9 @@ def main() -> None:
                 card,
                 f".temp {temp}",
             ]
-            for i, ((length, width, m, nf), vg, vd, vb) in enumerate(rows):
-                deck.extend(
-                    (
-                        f"Vd{i} d{i} 0 {polarity * vd}",
-                        f"Vg{i} g{i} 0 {polarity * vg}",
-                        f"Vb{i} b{i} 0 {polarity * vb}",
-                        f"M{i} d{i} g{i} 0 b{i} xhv l={length} w={width} m={m} nf={nf}",
-                    )
-                )
-            deck.extend((".control", "set numdgt=16", "op"))
-            deck.extend(
-                "print " + " ".join(f"@m{i}[{name}]" for name in OBSERVABLES)
-                for i in range(len(rows))
-            )
-            deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                [args.ngspice, "-b", "/dev/stdin"],
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                check=True,
-                timeout=120,
-            )
-            if "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
-            data = {
-                (int(i), name): float(value)
-                for i, name, value in re.findall(
-                    r"@m(\d+)\[(\w+)\]\s*=\s*([^\s]+)", proc.stdout
-                )
-            }
+            clamped_op_devices(deck, rows, polarity, OBSERVABLES)
+            proc = run_single_point(deck, tmp, args.ngspice)
+            data = device_asks(proc.stdout)
             assert len(data) == len(rows) * len(OBSERVABLES), (
                 len(data),
                 proc.stdout[-1000:],

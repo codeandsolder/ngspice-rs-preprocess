@@ -136,9 +136,9 @@ fn native_source_noise() -> TestResult {
         // the flicker law. Do not penalize the stable physical result.
         let op = channel.evaluate(bias, &temp)?;
         let q = op.electrostatics.charge;
-        let endpoint_roundoff = if q.surface_difference.value > 0. {
+        let endpoint_roundoff = if q.integrals.surface_difference.value > 0. {
             2. * f64::EPSILON * (q.source_surface.value.abs() + q.drain_surface.value.abs())
-                / q.surface_difference.value
+                / q.integrals.surface_difference.value
         } else {
             0.
         };

@@ -155,7 +155,7 @@ impl PreparedHiSimHvChannelModulation {
             / (self.bulk_factor * qnsub
                 + self.inversion_factor * charge.source_inversion_density / depletion_width);
         let delta = surface - charge.drain_surface;
-        let transport = charge.drift_diffusion_integral
+        let transport = charge.integrals.drift_diffusion_integral
             / (inputs.inverse_thermal_voltage * charge.source_inversion_density);
         let electric = 2. * qnsub / SILICON_PERMITTIVITY * delta + 1e5;
         let linear =
@@ -182,8 +182,8 @@ impl PreparedHiSimHvChannelChargeArea {
         charge: &HiSimHvChannelChargePoint,
     ) -> Result<HiSimHvChannelTerminalCharges, ModelError> {
         self.evaluate_densities(
-            charge.bulk_density,
-            charge.inversion_density,
+            charge.integrals.bulk_density,
+            charge.integrals.channel_density,
             charge.drain_fraction,
         )
     }

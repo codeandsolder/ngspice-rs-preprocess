@@ -1,12 +1,12 @@
 """Measure native HiSIM-HV gate/body branch conductances from DC currents and drops."""
 
 import math
-import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import run_single_point, scalar_prints
 
 GATE = "gleak1=50 gleak2=1e7 gleak3=0.06 gleak4=4 gleak5=7500 gleak6=0.25 gleak7=1e-6 glkb1=5e-16 glkb2=1 glkb3=0.1 fn1=50 fn2=170e-6 fn3=0 fvbs=0.012 glksd1=2.5e-15 glksd2=1e3 glksd3=-1e3 glpart1=0.35"
 CARDS = (
@@ -86,25 +86,8 @@ def main() -> None:
             )
             deck.extend("print " + " ".join(group) for group in names)
             deck.extend(("quit", ".endc", ".end"))
-            proc = subprocess.run(
-                ["ngspice", "-b", "-n", "/dev/stdin"],
-                check=False,
-                input="\n".join(deck) + "\n",
-                text=True,
-                capture_output=True,
-                cwd=tmp,
-                timeout=120,
-            )
-            if proc.returncode or "No. of Data Rows : 1" not in proc.stdout:
-                raise RuntimeError(proc.stdout + proc.stderr)
-            if proc.stderr.strip():
-                print(proc.stderr, file=sys.stderr)
-            values = {
-                name: float(value)
-                for name, value in re.findall(
-                    r"(?m)^([^\s]+)\s*=\s*([^\s]+)", proc.stdout
-                )
-            }
+            proc = run_single_point(deck, tmp, no_init=True)
+            values = scalar_prints(proc.stdout)
             for row, group in zip(rows, names, strict=True):
                 geom, vg, vd, vb = row
                 raw = [values[n] for n in group]

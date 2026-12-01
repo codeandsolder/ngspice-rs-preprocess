@@ -1,6 +1,5 @@
 """Independent source-extracted poly depletion values and gradients."""
 
-import math
 import re
 import subprocess
 import sys
@@ -8,6 +7,8 @@ import tempfile
 from decimal import Decimal
 from itertools import product
 from pathlib import Path
+
+from reference_common import differential_rows
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = (
@@ -138,12 +139,6 @@ def main() -> None:
             "# family Vgs Vds Vbscl Vgsz Vbsz dVth pgd1 pgd2 pgd3 length betatnom; dPpg Vgp Vgs_fb FMDVDS dmpacc then four gradients each\n"
         )
         for version in (1, 2):
-            c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
-            )
             cases = []
             for gate, drain, body, pgd1, pgd2, pgd3, length, beta in product(
                 (-4.0, -1.0, 0.0, 1.0, 5.0),
@@ -170,41 +165,19 @@ def main() -> None:
                         beta,
                     )
                 )
-            queries = []
-            for case in cases:
-                queries.append(case)
-                for axis in range(4):
-                    queries.extend(
-                        tuple(
-                            v
-                            + sign * (1e-3 if axis == 3 else 1e-5) * GRADIENTS[i][axis]
-                            if i < 6
-                            else v
-                            for i, v in enumerate(case)
-                        )
-                        for sign in (-1, 1)
-                    )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in queries),
-                text=True,
-                capture_output=True,
-                check=True,
+            values = differential_rows(
+                program(root, version),
+                tmp,
+                cases,
+                GRADIENTS,
+                (1e-5, 1e-5, 1e-5, 1e-3),
+                5,
+                Decimal,
+                lambda high, low, axis: (
+                    (high - low) / Decimal("0.002" if axis == 3 else "0.00002")
+                ),
             )
-            rows = [
-                tuple(map(Decimal, line.split())) for line in result.stdout.splitlines()
-            ]
-            assert len(rows) == len(queries)
-            for i, case in enumerate(cases):
-                values = rows[i * 9 : i * 9 + 9]
-                gradients = [
-                    (values[2 * a + 2][j] - values[2 * a + 1][j])
-                    / Decimal("0.002" if a == 3 else "0.00002")
-                    for j in range(5)
-                    for a in range(4)
-                ]
-                result = (*values[0], *gradients)
-                assert all(map(math.isfinite, result)), (case, result)
+            for case, result in zip(cases, values, strict=True):
                 f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 

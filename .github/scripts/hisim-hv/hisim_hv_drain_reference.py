@@ -1,12 +1,12 @@
 """Extract native HiSIM-HV effective drain and saturation smoothing values."""
 
-import math
 import re
-import subprocess
 import sys
 import tempfile
 from itertools import product
 from pathlib import Path
+
+from reference_common import differential_rows, evaluation_source
 
 REVISION = "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
 GRADIENTS = (
@@ -20,17 +20,7 @@ GRADIENTS = (
 
 def program(root: Path, version: int) -> str:
     prefix = "HSMHV" if version == 1 else "HSMHV2"
-    base = "hsmhv" if version == 1 else "hsmhv2"
-    src = subprocess.check_output(
-        [
-            "git",
-            "-C",
-            str(root),
-            "show",
-            f"{REVISION}:src/spicelib/devices/hisimhv{version}/{base}eval.c",
-        ],
-        text=True,
-    )
+    src = evaluation_source(root, version)
     section = src.split("/* Vdseff (begin) */", 1)[1].split("/* Vdseff (end) */", 1)[0]
     names = sorted(set(re.findall(r"\b\w+_d(?:V\w+|T)\b", section)))
     derivatives = ";".join(f"double {n}=0." for n in names) + ";"
@@ -72,43 +62,17 @@ def main() -> None:
             "# family Vds Vgp Vbsz Vt Cox qnsub_esi ddlt; Vdseff T10 and four independent gradients each\n"
         )
         for version in (1, 2):
-            c, exe = Path(tmp) / "oracle.c", Path(tmp) / "oracle"
-            c.write_text(program(root, version))
-            subprocess.run(
-                ["sccache", "cc", "-std=c11", "-O2", str(c), "-lm", "-o", str(exe)],
-                check=True,
+            values = differential_rows(
+                program(root, version),
+                tmp,
+                cases,
+                GRADIENTS,
+                (1e-6,) * 4,
+                2,
+                float,
+                lambda high, low, axis: (high - low) / 2e-6,
             )
-            queries = []
-            for case in cases:
-                queries.append(case)
-                for axis in range(4):
-                    queries.extend(
-                        tuple(
-                            value + sign * 1e-6 * GRADIENTS[i][axis] if i < 5 else value
-                            for i, value in enumerate(case)
-                        )
-                        for sign in (-1, 1)
-                    )
-            result = subprocess.run(
-                [str(exe)],
-                input="".join(" ".join(map(str, row)) + "\n" for row in queries),
-                text=True,
-                capture_output=True,
-                check=True,
-            )
-            rows = [
-                tuple(map(float, line.split())) for line in result.stdout.splitlines()
-            ]
-            assert len(rows) == len(queries)
-            for i, case in enumerate(cases):
-                values = rows[i * 9 : i * 9 + 9]
-                gradients = [
-                    (values[2 * a + 2][j] - values[2 * a + 1][j]) / 2e-6
-                    for j in range(2)
-                    for a in range(4)
-                ]
-                result = (*values[0], *gradients)
-                assert all(map(math.isfinite, result)), (case, result)
+            for case, result in zip(cases, values, strict=True):
                 f.write(" ".join(map(str, (version, *case, *result))) + "\n")
 
 

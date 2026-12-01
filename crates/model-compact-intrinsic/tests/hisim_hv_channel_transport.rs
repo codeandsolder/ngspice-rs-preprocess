@@ -1,10 +1,11 @@
 //! Independent native CLM and normal-channel mobility constitutive oracle.
 use model_compact_intrinsic::{
-    BoundParameters, HiSimHvChannelChargePoint, HiSimHvChannelMobilityCoefficients,
-    HiSimHvChannelMobilityInputs, HiSimHvChannelModulationInputs, HiSimHvChannelRegion,
-    HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar as Jet, ModelError, ModelVariant, ParameterScope,
-    ParameterValue, PreparedHiSimHvChannelModulation, prepare_hisim_hv_instance,
-    prepare_hisim_hv_model, prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
+    BoundParameters, HiSimHvChannelChargePoint, HiSimHvChannelIntegrals,
+    HiSimHvChannelMobilityCoefficients, HiSimHvChannelMobilityInputs,
+    HiSimHvChannelModulationInputs, HiSimHvChannelRegion, HiSimHvIntrinsicBias,
+    HiSimHvIntrinsicScalar as Jet, ModelError, ModelVariant, ParameterScope, ParameterValue,
+    PreparedHiSimHvChannelModulation, prepare_hisim_hv_instance, prepare_hisim_hv_model,
+    prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -39,16 +40,18 @@ fn values(fields: &[f64; 72]) -> Result<[Jet; 8], ModelError> {
         region,
         source_surface: j(1),
         drain_surface: j(2),
-        surface_difference: Jet {
-            value: v(2) - v(1),
-            gradient: std::array::from_fn(|axis| j(2).gradient[axis] - j(1).gradient[axis]),
-        },
         source_bulk_density: zero,
         source_inversion_density: j(4),
         inversion_voltage: zero,
-        drift_diffusion_integral: j(7),
-        bulk_density: j(5),
-        inversion_density: j(6),
+        integrals: HiSimHvChannelIntegrals {
+            surface_difference: Jet {
+                value: v(2) - v(1),
+                gradient: std::array::from_fn(|axis| j(2).gradient[axis] - j(1).gradient[axis]),
+            },
+            drift_diffusion_integral: j(7),
+            bulk_density: j(5),
+            channel_density: j(6),
+        },
         drain_fraction: zero,
         alpha: zero,
         transition_weight: j(10),

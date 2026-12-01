@@ -72,13 +72,13 @@ fn native_normal_channel_integrals() -> TestResult {
         let values = [
             point.source_surface,
             point.drain_surface,
-            point.surface_difference,
+            point.integrals.surface_difference,
             point.source_bulk_density,
             point.source_inversion_density,
             point.inversion_voltage,
-            point.drift_diffusion_integral,
-            point.bulk_density,
-            point.inversion_density,
+            point.integrals.drift_diffusion_integral,
+            point.integrals.bulk_density,
+            point.integrals.channel_density,
             point.drain_fraction,
             point.transition_weight,
         ];
@@ -111,7 +111,10 @@ fn native_normal_channel_integrals() -> TestResult {
                 1e-14,
                 (index, "zero drain"),
             );
-            assert!(point.surface_difference.gradient[1] > 0., "case {index}");
+            assert!(
+                point.integrals.surface_difference.gradient[1] > 0.,
+                "case {index}"
+            );
         }
         count += 1;
     }
