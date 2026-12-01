@@ -1,4 +1,4 @@
-//! Independent native HiSIM2 CODEP endpoint witnesses and implicit Jacobians.
+//! Independent native `HiSIM2` CODEP endpoint witnesses and implicit Jacobians.
 use model_compact_intrinsic::{
     BoundParameters, HiSim2DepletionDifferential, HiSim2DepletionEndpoint, HiSim2DepletionInput,
     HiSim2DepletionPoint, HiSim2DepletionRegion, ModelVariant, ParameterScope, ParameterValue,
@@ -9,20 +9,24 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Card {
     fixture: &'static str,
+    expected_rows: usize,
     overrides: &'static [(&'static str, ParameterValue)],
 }
 
-const CARDS: [Card; 6] = [
+const CARDS: [Card; 8] = [
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/default.txt"),
+        expected_rows: 320,
         overrides: &[],
     },
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/thin.txt"),
+        expected_rows: 320,
         overrides: &[("tndep", ParameterValue::Real(2e-8))],
     },
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/medium.txt"),
+        expected_rows: 320,
         overrides: &[
             ("tndep", ParameterValue::Real(8e-8)),
             ("ndepm", ParameterValue::Real(2e17)),
@@ -30,6 +34,7 @@ const CARDS: [Card; 6] = [
     },
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/high_doping.txt"),
+        expected_rows: 320,
         overrides: &[
             ("tndep", ParameterValue::Real(5e-8)),
             ("ndepm", ParameterValue::Real(8e17)),
@@ -38,6 +43,7 @@ const CARDS: [Card; 6] = [
     },
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/light.txt"),
+        expected_rows: 320,
         overrides: &[
             ("tndep", ParameterValue::Real(1.5e-7)),
             ("ndepm", ParameterValue::Real(3e16)),
@@ -46,6 +52,7 @@ const CARDS: [Card; 6] = [
     },
     Card {
         fixture: include_str!("fixtures/hisim2/depletion/pmos_quantum.txt"),
+        expected_rows: 320,
         overrides: &[
             ("pmos", ParameterValue::Flag(true)),
             ("tndep", ParameterValue::Real(7e-8)),
@@ -53,6 +60,26 @@ const CARDS: [Card; 6] = [
             ("qme1", ParameterValue::Real(2e-9)),
             ("qme2", ParameterValue::Real(2.)),
             ("qme3", ParameterValue::Real(2e-10)),
+        ],
+    },
+    Card {
+        fixture: include_str!("fixtures/hisim2/depletion/thick_low.txt"),
+        expected_rows: 558,
+        overrides: &[
+            ("tndep", ParameterValue::Real(1e-6)),
+            ("ndepm", ParameterValue::Real(5e15)),
+            ("nsubc", ParameterValue::Real(1e16)),
+        ],
+    },
+    Card {
+        fixture: include_str!("fixtures/hisim2/depletion/graded_hot.txt"),
+        expected_rows: 560,
+        overrides: &[
+            ("tndep", ParameterValue::Real(4e-7)),
+            ("ndepm", ParameterValue::Real(2e17)),
+            ("ndepml", ParameterValue::Real(1.2)),
+            ("ndepmlp", ParameterValue::Real(1.5)),
+            ("nsubc", ParameterValue::Real(3e17)),
         ],
     },
 ];
@@ -205,18 +232,23 @@ fn residuals(
     let film_charge = QE * nd;
     let substrate_charge = QE * ns;
     let scale = film_charge * ESI * t * t;
-    let reference = (4. * ESI * ESI * (j * j - 2. * j * s + s * s)
-        + 4. * scale * (j + s)
-        + film_charge * film_charge * t.powi(4))
-        / (8. * scale);
+    let quadratic = s.mul_add(s, (2. * j).mul_add(-s, j * j));
+    let reference = (film_charge * film_charge).mul_add(
+        t.powi(4),
+        (4. * scale).mul_add(j + s, 4. * ESI * ESI * quadratic),
+    ) / (8. * scale);
     let geometry = b - native_ceiling(reference, bias.endpoint_v, 0.12, 4);
     let drop = -native_ceiling(j - b, 0., 0.1, 2);
     let wd = native_ceiling((2. * ESI / film_charge * drop).sqrt(), t, 1e-8, 2);
     let ws = (2. * ESI / substrate_charge * (j - bias.body_v + vbi)).sqrt();
-    let charge = bias.oxide_capacitance_f_m2 * (bias.gate_v - s)
-        + point.surface_charge_c_m2.value
-        + film_charge * wd
-        - substrate_charge * ws;
+    let charge = (-substrate_charge).mul_add(
+        ws,
+        film_charge.mul_add(
+            wd,
+            bias.oxide_capacitance_f_m2
+                .mul_add(bias.gate_v - s, point.surface_charge_c_m2.value),
+        ),
+    );
     [geometry, charge]
 }
 
@@ -278,7 +310,7 @@ fn native_depletion_endpoint_potentials_and_residuals() -> TestResult {
             }
             rows += 1;
         }
-        assert_eq!(rows, 320);
+        assert_eq!(rows, spec.expected_rows);
     }
     println!(
         "{count} native potential values; maximum error {worst:e} V; residual maxima {worst_residual:?}; region counts {regions:?}; fully depleted junctions {full}"
@@ -406,5 +438,34 @@ fn depletion_neutral_guard_and_invalid_domains() -> TestResult {
         .ok_or("missing depletion preparation")?;
     assert_eq!(mode.layer_thickness_m, 1e-7);
     assert!(normalized.depletion_endpoint().is_some());
+    Ok(())
+}
+
+#[test]
+fn depletion_endpoint_voltage_translation() -> TestResult {
+    for spec in &CARDS {
+        let law = spec.witness()?.law;
+        for coordinates in [
+            [-0.8, -1.2, 0.011, 0.],
+            [-0.3, 1.3, 0.008, 0.2],
+            [0.2, -0.5, 0.012, 0.05],
+        ] {
+            let base = law.evaluate(input(coordinates))?;
+            for shift in [-1.25, 0.73] {
+                let mut shifted = coordinates;
+                for axis in [0, 1, 3] {
+                    shifted[axis] += shift;
+                }
+                let point = law.evaluate(input(shifted))?;
+                assert_eq!(base.region, point.region);
+                assert_eq!(base.junction_fully_depleted, point.junction_fully_depleted);
+                for (i, (a, b)) in fields(&base).into_iter().zip(fields(&point)).enumerate() {
+                    let expected = if i < 6 { a.value + shift } else { a.value };
+                    let floor = if i < 6 { 2e-13 } else { 2e-16 };
+                    assert!((b.value - expected).abs() <= floor);
+                }
+            }
+        }
+    }
     Ok(())
 }
