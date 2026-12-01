@@ -2,8 +2,13 @@
 
 use model_compact_intrinsic::{
     Bsim4NativeBody, Bsim4NativeGate, Bsim4NativeOccurrenceMetadata, Bsim4NativeSeriesConnection,
+    Bsim4NativeSeriesLaw,
 };
-use model_kernel_api::{Binding, Equation, EquationKind, residual::Incidence};
+use model_kernel_api::{
+    Binding, Equation, EquationKind, Result,
+    derivative::{Builder, Patterns},
+    residual::Incidence,
+};
 
 pub(super) const D: usize = 0;
 pub(super) const G: usize = 1;
@@ -98,6 +103,87 @@ impl Bsim4Layout {
         let [db, sb] = self.junction_bulk;
         let bp = self.intrinsic[B];
         [(B, bp), (B, db), (B, sb), (bp, db), (bp, sb)]
+    }
+
+    /// Structural dependencies after exact terminal alias reduction. These
+    /// derive from the physical branches, not a sampled numerical matrix.
+    pub(super) fn patterns(self, metadata: Bsim4NativeOccurrenceMetadata) -> Result<Patterns> {
+        let [d, g, s, b] = self.intrinsic;
+        let [db, sb] = self.junction_bulk;
+        let mut current = Builder::new(self.width)?;
+        let mut charge = Builder::new(self.width)?;
+        // Intrinsic channel, substrate, edge and gate currents share the
+        // four-terminal coordinate transform.
+        for row in self.intrinsic {
+            current.row(row, self.intrinsic)?;
+        }
+        for (outer, inner) in [(D, d), (S, s)] {
+            current.branch(outer, inner, [outer, inner])?;
+            if metadata.series_law == Bsim4NativeSeriesLaw::BiasDependent {
+                current.branch(outer, inner, self.intrinsic)?;
+            }
+        }
+        for (outer, inner) in [(G, self.overlap_gate), (self.overlap_gate, g)] {
+            current.branch(outer, inner, [outer, inner])?;
+        }
+        match metadata.gate {
+            Bsim4NativeGate::Distributed => current.branch(G, g, self.intrinsic)?,
+            Bsim4NativeGate::Midgate => current.branch(self.overlap_gate, g, self.intrinsic)?,
+            _ => {}
+        }
+        for (a, z) in self.body_edges() {
+            current.branch(a, z, [a, z])?;
+        }
+        for (a, z) in [(db, d), (sb, s)] {
+            current.branch(a, z, [a, z])?;
+            charge.branch(a, z, [a, z])?;
+        }
+        for row in [d, s, b] {
+            charge.branch(self.overlap_gate, row, [self.overlap_gate, row])?;
+        }
+        if self.deficit.is_none() {
+            for row in self.intrinsic {
+                charge.row(row, self.intrinsic)?;
+            }
+        }
+        // Explicit AC always includes intrinsic storage; it never includes
+        // the transient-only deficit row or column except its pinned diagonal.
+        // Build its support before introducing the transient state terms.
+        let current_base = current.finish();
+        let charge_base = charge.finish();
+        let mut ac = Builder::new(self.width)?;
+        for (row, column) in current_base.coordinates().chain(charge_base.coordinates()) {
+            ac.insert(row, column)?;
+        }
+        for row in self.intrinsic {
+            ac.row(row, self.intrinsic)?;
+        }
+        if let Some(row) = self.deficit {
+            ac.insert(row, row)?;
+            let mut current = Builder::new(self.width)?;
+            for (r, c) in current_base.coordinates() {
+                current.insert(r, c)?;
+            }
+            current.row(row, self.intrinsic.into_iter().chain([row]))?;
+            current.branch(d, g, [row])?;
+            current.branch(s, g, [row])?;
+            let mut charge = Builder::new(self.width)?;
+            for (r, c) in charge_base.coordinates() {
+                charge.insert(r, c)?;
+            }
+            charge.row(row, self.intrinsic.into_iter().chain([row]))?;
+            Ok(Patterns {
+                conductance: current.finish(),
+                capacitance: charge.finish(),
+                admittance: Some(ac.finish()),
+            })
+        } else {
+            Ok(Patterns {
+                conductance: current_base,
+                capacitance: charge_base,
+                admittance: Some(ac.finish()),
+            })
+        }
     }
 
     /// The fixed contribution order is shared with the physical assembler.

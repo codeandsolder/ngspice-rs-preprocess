@@ -205,7 +205,11 @@ impl Bsim4Group {
             ),
             fingerprint,
             abi: ABI_VERSION,
-            residual: ResidualLayout::new(&equations, layout.terms())?,
+            residual: ResidualLayout::new(
+                &equations,
+                layout.terms(),
+                layout.patterns(physical.metadata())?,
+            )?,
             equations,
             parameters,
             taylor: TaylorCapability::Computed {
@@ -219,6 +223,7 @@ impl Bsim4Group {
                 convergence: TrialPolicy::Engine,
             },
         };
+        let slots = stamp::DerivativeSlots::bind(&descriptor.residual)?;
         Artifact::new_seeded(
             descriptor,
             Bsim4Kernel {
@@ -226,6 +231,7 @@ impl Bsim4Group {
                 index,
                 layout,
                 real_names,
+                slots,
             },
             Bsim4Prepared { physical, gmin },
             TemperatureContext::uniform(temperature),
@@ -242,6 +248,7 @@ pub struct Bsim4Kernel {
     index: usize,
     layout: Bsim4Layout,
     real_names: Vec<String>,
+    slots: stamp::DerivativeSlots,
 }
 
 #[derive(Debug)]
@@ -325,7 +332,7 @@ impl Kernel for Bsim4Kernel {
         let sign = physical::polarity(prepared);
         let stamp = stamp::Stamp::scalar(
             out,
-            self.layout.width,
+            &self.slots,
             sign,
             prepared.physical.metadata().multiplier,
         );
@@ -404,7 +411,7 @@ impl Bsim4Kernel {
         };
         let stamp = stamp::Stamp::taylor(
             &mut numeric,
-            width,
+            &self.slots,
             input.order,
             physical::polarity(prepared),
             prepared.physical.metadata().multiplier,
@@ -464,7 +471,7 @@ impl AcKernel for Bsim4Kernel {
     ) -> Result<()> {
         let stamp = stamp::Stamp::ac(
             out,
-            self.layout.width,
+            &self.slots,
             omega,
             prepared.physical.metadata().multiplier,
         );
