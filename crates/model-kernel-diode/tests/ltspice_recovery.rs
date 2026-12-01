@@ -399,6 +399,37 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
 }
 
 #[test]
+fn active_recovery_uses_physical_dc_current_scale_at_small_area() -> Result<()> {
+    use model_kernel_api::residual::Incidence;
+    let model = compile_ltspice([("vp", 0.5), ("tt", 5e-9), ("rs", 1.)])?;
+    let mut circuit = Circuit::new(
+        &model,
+        Instance {
+            area: 1e-9,
+            ..Instance::default()
+        },
+    )?;
+    assert_eq!(circuit.coordinates.len(), 4);
+    circuit
+        .coordinates
+        .copy_from_slice(&[0.7, 0., 1e-12, 1e-12]);
+    circuit.eval()?;
+    let point = circuit.point.point();
+    let electrical = circuit
+        .artifact
+        .descriptor()
+        .residual
+        .terms()
+        .iter()
+        .zip(point.residual.values.iter())
+        .filter_map(|(incidence, &value)| (*incidence == Incidence::branch(0, 1)).then_some(value))
+        .collect::<Vec<_>>();
+    assert_eq!(electrical, [1e-12, 0.]);
+    near(point.current[0], 1e-12, 0., 1e-15, "terminal current")?;
+    Ok(())
+}
+
+#[test]
 fn inactive_recovery_preserves_static_topology() -> Result<()> {
     for (vp, tt, area, multiplier) in [
         (0., 5e-9, 1., 1.),

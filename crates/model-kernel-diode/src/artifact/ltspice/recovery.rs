@@ -104,12 +104,10 @@ pub(super) fn evaluate(
     out.conductance[width + row] = -direct;
     out.conductance[state] = recovery.inverse_area;
     out.conductance[width + state] = -recovery.inverse_area;
-    for value in [
-        filtered,
-        -r,
-        (1. - recovery.inverse_area) * r,
-        recovery.inverse_area * filtered,
-    ] {
+    // The correction is a physical filtered-minus-core current, not two
+    // independent currents scaled by inverse area. At DC it vanishes even
+    // for a very small area; splitting it would inflate the KCL tolerance.
+    for value in [filtered, -r, r, recovery.inverse_area * (filtered - r)] {
         out.residual.set(term, value)?;
         term += 1;
     }
