@@ -109,6 +109,7 @@ fn edit(
 
 #[derive(Debug, PartialEq)]
 struct Sample {
+    components: Vec<f64>,
     current: Vec<f64>,
     charge: Vec<f64>,
     conductance: Vec<f64>,
@@ -124,6 +125,7 @@ fn sample(
     let mut out = buffer.point();
     artifact.evaluate(candidate, bias, &mut out)?;
     Ok(Sample {
+        components: out.residual.values.to_vec(),
         current: out.current.to_vec(),
         charge: out.charge.to_vec(),
         conductance: out.conductance.to_vec(),
@@ -3104,7 +3106,7 @@ fn sensitivity_reference(
         edit(&a, &mut slots, name, value)?;
     }
     let t = if scope.is_none() { value } else { 335. };
-    let p = a.prepare(&slots, t)?;
+    let p = a.prepare(&slots, Temp::uniform(t))?;
     sample(&a, &p, voltage)
 }
 
@@ -3132,7 +3134,7 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
                     [98; 16],
                     ChargeRequirement::Dynamic,
                 )?;
-                let candidate = a.prepare(&values(&a), 335.)?;
+                let candidate = a.prepare(&values(&a), Temp::uniform(335.))?;
                 for drain in [-0.8_f64, 0.8] {
                     let mut voltage =
                         vec![drain, 1.8, 0., drain.min(0.) - 0.35, drain - 0.01, 0.01];
@@ -3198,6 +3200,12 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
                         )?;
                         for (kind, actual, high, low) in [
                             ("F", &*out.current, &plus.current, &minus.current),
+                            (
+                                "branch",
+                                &*out.residual.values,
+                                &plus.components,
+                                &minus.components,
+                            ),
                             ("Q", &*out.charge, &plus.charge, &minus.charge),
                             (
                                 "J",
@@ -3212,6 +3220,8 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
                                 &minus.capacitance,
                             ),
                         ] {
+                            assert_eq!(actual.len(), high.len());
+                            assert_eq!(actual.len(), low.len());
                             for (i, ((a, p), m)) in actual.iter().zip(high).zip(low).enumerate() {
                                 let expected = (p - m) / (2. * h);
                                 let label = format!(
@@ -3368,7 +3378,7 @@ fn boundary_candidate(
         [101; 16],
         ChargeRequirement::Dynamic,
     )?;
-    let p = a.prepare(&values(&a), 335.)?;
+    let p = a.prepare(&values(&a), Temp::uniform(335.))?;
     Ok((a, p))
 }
 
@@ -3400,6 +3410,12 @@ fn parameter_germs_at_zero_follow_the_positive_source_direction() -> TestResult 
                     let mid = sample(&a2, &p2, &voltage)?;
                     for (actual, base, full, half) in [
                         (&*out.current, &zero.current, &high.current, &mid.current),
+                        (
+                            &*out.residual.values,
+                            &zero.components,
+                            &high.components,
+                            &mid.components,
+                        ),
                         (&*out.charge, &zero.charge, &high.charge, &mid.charge),
                         (
                             &*out.conductance,
@@ -3414,6 +3430,9 @@ fn parameter_germs_at_zero_follow_the_positive_source_direction() -> TestResult 
                             &mid.capacitance,
                         ),
                     ] {
+                        assert_eq!(actual.len(), base.len());
+                        assert_eq!(actual.len(), full.len());
+                        assert_eq!(actual.len(), half.len());
                         for (i, (((x, b), f), m)) in
                             actual.iter().zip(base).zip(full).zip(half).enumerate()
                         {

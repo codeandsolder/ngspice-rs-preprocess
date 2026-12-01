@@ -565,7 +565,9 @@ pub trait ObservedKernel: Kernel {
 /// family-defined independent source coordinate.
 ///
 /// The output buffers hold
-/// derivatives of F, Q and both local Jacobians, not a perturbed point.
+/// derivatives of F, Q, both local Jacobians and each static physical
+/// contribution, not a perturbed point. The tolerance map describes the
+/// primal row normalization; it is not a derivative convergence criterion.
 pub trait SensitivityKernel: Kernel {
     type Direction;
     type Sensitivity;
