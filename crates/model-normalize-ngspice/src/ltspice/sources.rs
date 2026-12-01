@@ -7,7 +7,8 @@ use crate::{
     param_expression::{LtspicePhase, lower_ltspice, parse_ltspice_numeric_field},
     waveform::{
         LtspiceExp, LtspicePoint, LtspicePulse, LtspicePwl, LtspicePwlSection, LtspiceRepeatCount,
-        LtspiceSine, LtspiceWaveform, PreparedWaveform, TriggerControl, WaveformSpec,
+        LtspiceSine, LtspiceWaveform, PreparedSource, PreparedSourceKind, PreparedWaveform,
+        TriggerControl, WaveformSpec,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -614,15 +615,20 @@ fn parse_pwl(
     })
 }
 
-fn parse_waveform(
+enum ParsedSource {
+    Waveform(ParsedWaveform),
+    Constant(Vec<TriggerClause>),
+}
+
+fn parse_source(
     text: &[u8],
     fields: &[Span],
     load_file: &mut impl FnMut(&str, Span) -> Result<Vec<LtspicePoint>>,
     budget: &WorkBudget,
-) -> Result<Option<ParsedWaveform>> {
+) -> Result<ParsedSource> {
     // A voltage TRIGGER is an ordinary source option and may precede the
     // waveform. Consume it before recognizing shape keywords so EXP/SIN
-    // calls inside an unquoted control are not mistaken for waveforms.
+    // calls inside an unquoted control are not mistaken for independent_sources.
     let mut remaining = fields.get(3..).unwrap_or_default();
     let mut prefix = Vec::new();
     while let Some(field) = remaining.first() {
@@ -654,9 +660,9 @@ fn parse_waveform(
         };
         prefix.append(&mut parsed.triggers);
         parsed.triggers = prefix;
-        return Ok(Some(parsed));
+        return Ok(ParsedSource::Waveform(parsed));
     }
-    Ok(None)
+    Ok(ParsedSource::Constant(prefix))
 }
 
 // Admit the same FILE grammar as the waveform parser, replacing only the
@@ -685,7 +691,7 @@ pub(super) fn inline_files(
     }
     budget.charge(Resource::ScannedBytes, text.len())?;
     let mut edits = Vec::new();
-    parse_waveform(
+    parse_source(
         prefix,
         &fields,
         &mut |path, span| {
@@ -862,13 +868,12 @@ impl Bind<'_> {
         Ok(format!("{name}()"))
     }
 
-    fn prepared_spec(
+    fn controls(
         &mut self,
-        waveform: LtspiceWaveform,
         triggers: Vec<TriggerClause>,
         text: &[u8],
         replacements: &mut Vec<lexical::Edit>,
-    ) -> Result<WaveformSpec> {
+    ) -> Result<Option<TriggerControl>> {
         let mut expressions = Vec::with_capacity(triggers.len());
         for trigger in triggers {
             expressions.push(self.trigger(&trigger.expression)?);
@@ -876,14 +881,9 @@ impl Bind<'_> {
             replacements.push((start..trigger.span.end, Vec::new()));
         }
         let mut expressions = expressions.into_iter();
-        Ok(if let Some(first) = expressions.next() {
-            WaveformSpec::LtspiceTriggered {
-                waveform,
-                control: TriggerControl::new(first, expressions.collect()),
-            }
-        } else {
-            WaveformSpec::Ltspice(waveform)
-        })
+        Ok(expressions
+            .next()
+            .map(|first| TriggerControl::new(first, expressions.collect())))
     }
 }
 
@@ -896,7 +896,7 @@ struct SourcePass<'a, 'r> {
     target: super::NumericTarget,
     edits: Vec<lexical::Edit>,
     inserted: BTreeMap<usize, usize>,
-    waveforms: Vec<PreparedWaveform>,
+    independent_sources: Vec<PreparedSource>,
     waveform_rows: Vec<usize>,
     lowered_parameters: BTreeSet<Vec<u8>>,
     scope: Vec<String>,
@@ -916,7 +916,7 @@ impl SourcePass<'_, '_> {
             .into_iter()
             .collect::<Vec<_>>();
         let budget = self.budget;
-        let Some(parsed) = parse_waveform(
+        let parsed = parse_source(
             text,
             &fields,
             &mut |path, _| {
@@ -928,20 +928,75 @@ impl SourcePass<'_, '_> {
                 file_points(&source, budget)
             },
             budget,
-        )?
-        else {
-            source_scalar_edits(
-                text,
-                &fields,
-                |_| false,
-                self.target,
-                budget,
-                &mut replacements,
-            )?;
-            lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
-            return Ok(());
-        };
-        self.lower_waveform(statement, text, &fields, parsed, replacements)
+        )?;
+        match parsed {
+            ParsedSource::Waveform(parsed) => {
+                self.lower_waveform(statement, text, &fields, parsed, replacements)
+            }
+            ParsedSource::Constant(triggers) => {
+                self.lower_constant(statement, text, &fields, triggers, replacements)
+            }
+        }
+    }
+
+    fn lower_constant(
+        &mut self,
+        statement: &lexical::Statement,
+        text: &[u8],
+        fields: &[Span],
+        triggers: Vec<TriggerClause>,
+        mut replacements: Vec<lexical::Edit>,
+    ) -> Result<()> {
+        source_scalar_edits(
+            text,
+            fields,
+            |field| {
+                triggers
+                    .iter()
+                    .any(|trigger| trigger.span.contains(&field.start))
+            },
+            self.target,
+            self.budget,
+            &mut replacements,
+        )?;
+        if !triggers.is_empty() {
+            let mut bind = Bind {
+                used: &mut self.used,
+                budget: self.budget,
+                aliases: BTreeMap::new(),
+                declarations: Vec::new(),
+            };
+            let control = bind
+                .controls(triggers, text, &mut replacements)?
+                .context("missing voltage trigger clauses")?;
+            let name = scalar(text, &fields[0])?;
+            let declaration = PreparedSource {
+                artifact: self.artifact.to_owned(),
+                scope: self.scope.clone(),
+                source: name,
+                kind: PreparedSourceKind::ValidateVoltageControls(control),
+            };
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            crate::waveform::charge_scope(&self.scope, declaration.source.len(), self.budget)?;
+            let declarations = bind.declarations;
+            self.record_source(statement, declaration, declarations);
+        }
+        lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
+        Ok(())
+    }
+
+    fn record_source(
+        &mut self,
+        statement: &lexical::Statement,
+        declaration: PreparedSource,
+        declarations: Vec<u8>,
+    ) {
+        let count = declarations.split_inclusive(|byte| *byte == b'\n').count();
+        self.inserted.insert(statement.line, count);
+        self.edits
+            .push((statement.start..statement.start, declarations));
+        self.independent_sources.push(declaration);
+        self.waveform_rows.push(statement.line);
     }
 
     fn lower_waveform(
@@ -1007,21 +1062,29 @@ impl SourcePass<'_, '_> {
             let name = scalar(text, &fields[0])?;
             self.budget.charge(Resource::GeneratedNodes, 1)?;
             crate::waveform::charge_scope(&self.scope, name.len(), self.budget)?;
-            let spec = bind.prepared_spec(parsed.spec, parsed.triggers, text, &mut replacements)?;
-            let declaration = PreparedWaveform {
+            let spec = match bind.controls(parsed.triggers, text, &mut replacements)? {
+                Some(control) => WaveformSpec::LtspiceTriggered {
+                    waveform: parsed.spec,
+                    control,
+                },
+                None => WaveformSpec::Ltspice(parsed.spec),
+            };
+            let declaration = PreparedSource {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),
                 source: name.clone(),
-                spec,
-                idle_in_pop: "0".to_owned(),
-                dc_override,
+                kind: PreparedSourceKind::Waveform(PreparedWaveform {
+                    spec,
+                    idle_in_pop: "0".to_owned(),
+                    dc_override,
+                }),
             };
             let initial = if bind.aliases.is_empty() {
-                declaration.resolve(parse_spice_constant)?.dc
+                declaration.resolve_waveform(parse_spice_constant)?.dc
             } else {
                 0.
             };
-            let replacement = if declaration.dc_override.is_some() {
+            let replacement = if declaration.waveform()?.dc_override.is_some() {
                 Vec::new()
             } else {
                 format!("DC {initial}").into_bytes()
@@ -1035,15 +1098,8 @@ impl SourcePass<'_, '_> {
                     .values()
                     .map(|name| name.as_bytes().to_ascii_uppercase()),
             );
-            let count = bind
-                .declarations
-                .split_inclusive(|byte| *byte == b'\n')
-                .count();
-            self.inserted.insert(statement.line, count);
-            self.edits
-                .push((statement.start..statement.start, bind.declarations));
-            self.waveforms.push(declaration);
-            self.waveform_rows.push(statement.line);
+            let declarations = bind.declarations;
+            self.record_source(statement, declaration, declarations);
         }
         lexical::replace_spans(statement, self.body, &replacements, &mut self.edits);
         Ok(())
@@ -1053,7 +1109,7 @@ impl SourcePass<'_, '_> {
 pub(super) struct SourceRewrite {
     pub bytes: Vec<u8>,
     pub origins: Vec<usize>,
-    pub waveforms: Vec<PreparedWaveform>,
+    pub independent_sources: Vec<PreparedSource>,
     pub waveform_origins: Vec<usize>,
     pub lowered_parameters: BTreeSet<Vec<u8>>,
 }
@@ -1077,7 +1133,7 @@ pub(super) fn rewrite(
         target,
         edits: Vec::new(),
         inserted: BTreeMap::new(),
-        waveforms: Vec::new(),
+        independent_sources: Vec::new(),
         waveform_rows: Vec::new(),
         lowered_parameters: BTreeSet::new(),
         scope: Vec::new(),
@@ -1152,7 +1208,7 @@ pub(super) fn rewrite(
     Ok(Some(SourceRewrite {
         bytes,
         origins: mapped,
-        waveforms: pass.waveforms,
+        independent_sources: pass.independent_sources,
         lowered_parameters: pass.lowered_parameters,
         waveform_origins: pass
             .waveform_rows

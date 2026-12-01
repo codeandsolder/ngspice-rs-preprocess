@@ -336,7 +336,7 @@ pub struct PreparedBundle {
     /// Mandatory named independent-source forcing, bound once per
     /// elaborated occurrence and parameter candidate. Electrical cards
     /// retain the source identity but may contain only a DC placeholder.
-    pub waveforms: Vec<waveform::PreparedWaveform>,
+    pub independent_sources: Vec<waveform::PreparedSource>,
     /// Exact resistor laws with occurrence-local advisory startup segments.
     /// A consumer must bind the emitted branch anchors before solving.
     pub pwl_resistors: Vec<pwl_resistor::PreparedPwlResistor>,
@@ -379,7 +379,7 @@ fn display_path(path: &Path) -> String {
 struct NativeProjection {
     normalized: MappedNormalization,
     device_identities: Vec<model_preprocess_simplis::source_dialect::DeviceIdentity>,
-    waveforms: Vec<waveform::PreparedWaveform>,
+    independent_sources: Vec<waveform::PreparedSource>,
     initial_conditions: Option<passive_ic::InitialConditions>,
 }
 
@@ -397,11 +397,11 @@ impl NativeProjection {
             kind,
             budget,
         )?;
-        let waveforms = std::mem::take(&mut normalized.waveforms);
+        let independent_sources = std::mem::take(&mut normalized.independent_sources);
         Ok(Self {
             normalized,
             device_identities: Vec::new(),
-            waveforms,
+            independent_sources,
             initial_conditions,
         })
     }
@@ -458,14 +458,14 @@ fn project_native(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut mapped = normalized.mapped;
-    let waveforms = std::mem::take(&mut mapped.waveforms);
+    let independent_sources = std::mem::take(&mut mapped.independent_sources);
     let initial_conditions =
         model_normalize_ngspice::pspice::capture_initialization(&mut mapped, linked, kind, budget)?;
     Ok((
         NativeProjection {
             normalized: mapped,
             device_identities: identities,
-            waveforms,
+            independent_sources,
             initial_conditions,
         },
         normalized.data_sources,
@@ -652,7 +652,7 @@ fn native_bundle(
     let NativeProjection {
         normalized,
         device_identities,
-        waveforms,
+        independent_sources,
         initial_conditions,
     } = projection;
     let lines = normalized
@@ -699,7 +699,7 @@ fn native_bundle(
         model_sweep_recipe: None,
         initial_conditions,
         analysis_plan: None,
-        waveforms,
+        independent_sources,
         pwl_resistors: Vec::new(),
         bsim3: HspiceMosDeck::default(),
         bsim4: HspiceMosDeck::default(),
@@ -822,7 +822,7 @@ fn validate_electrical_declarations(result: &PreparedBundle, budget: &WorkBudget
         .artifacts()
         .map(|artifact| artifact.filename.as_str())
         .collect::<std::collections::BTreeSet<_>>();
-    for declaration in &result.waveforms {
+    for declaration in &result.independent_sources {
         budget.charge(Resource::EvaluationSteps, 1)?;
         ensure!(
             artifact_names.contains(declaration.artifact.as_str()),
@@ -861,7 +861,7 @@ fn validate_electrical_declarations(result: &PreparedBundle, budget: &WorkBudget
             budget,
         )?;
         waveform::validate_artifact(
-            &result.waveforms,
+            &result.independent_sources,
             &artifact.filename,
             &artifact.bytes,
             budget,
@@ -887,7 +887,7 @@ fn condition_generated_bundle(bundle: &mut PreparedBundle, budget: &WorkBudget) 
     let outputs = condition_private_differentiators_with_budget(
         &inputs,
         bundle.initial_conditions.as_ref(),
-        &bundle.waveforms,
+        &bundle.independent_sources,
         budget,
     )?;
     let mut changed = false;

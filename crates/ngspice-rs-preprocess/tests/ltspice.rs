@@ -819,7 +819,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
     let root = dir.path().join("source.cir");
     fs::write(&root,b"title\n.param ltprep_waveform=99\n.subckt unit p n params: width=2u gain=2 shift=-1u scale=1 cycles=1.5\n.func twice(x) {x+x}\nVdrive p 0 DC {gain*10} PULSE(0 {gain} 0 0 0 {width} {width*5} {cycles}) AC 1\nIwave 0 n PWL TIME_SCALE_FACTOR={scale} VALUE_SCALE_FACTOR={gain} ({shift} 1 {shift+width} 3 {shift+width} 5 {shift+twice(width)} 0)\n.ends unit\nX1 a b unit\nX2 c d unit width=3u gain=3\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    assert_eq!(bundle.waveforms.len(), 2);
+    assert_eq!(bundle.independent_sources.len(), 2);
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(text.contains("* mandatory prepared waveform binding for Vdrive"));
     assert!(text.contains("* mandatory prepared waveform binding for Iwave"));
@@ -835,7 +835,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
                 .is_some_and(|name| name.eq_ignore_ascii_case("unit"))
         })
         .context("missing unit scope")?;
-    let [pulse, pwl] = bundle.waveforms.as_slice() else {
+    let [pulse, pwl] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing source metadata");
     };
     assert_eq!(pulse.scope, ["unit"]);
@@ -843,7 +843,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
     for (width, gain) in [(2e-6, 2.), (3e-6, 3.), (2e-6, 2.)] {
         let overrides = [(scope, "width", width), (scope, "gain", gain)];
         let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
-        let pulse = pulse.resolve(resolve)?;
+        let pulse = pulse.resolve_waveform(resolve)?;
         near(pulse.dc, gain * 10.)?;
         near(pulse.startup()?, 0.)?;
         let Forcing::PiecewiseLinear {
@@ -860,7 +860,7 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
         )?;
         near(knots[1].time, width * 0.1)?;
         near(knots[1].right, gain)?;
-        let pwl = pwl.resolve(resolve)?;
+        let pwl = pwl.resolve_waveform(resolve)?;
         near(pwl.startup()?, pwl.dc)?;
         let Forcing::PiecewiseLinear {
             knots,
@@ -890,8 +890,8 @@ fn parameterized_source_waveforms_bind_in_actual_scope_and_rebind_candidates() -
             );
         }
     }
-    for source in &bundle.waveforms {
-        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+    for source in &bundle.independent_sources {
+        let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
             serde_json::from_slice(&serde_json::to_vec(source)?)?;
         assert_eq!(&decoded, source);
     }
@@ -906,14 +906,14 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
     let root = dir.path().join("source.cir");
     fs::write(&root,b"title\nV1 a 0 DC 7 SINE(1 2 1Meg -1u 1e5 30)\nV2 b 0 SIN(1 2 -1Meg 1u -1e5 30)\nV3 c 0 SINE(1 2 0 0 0 90)\nV4 d 0 DC 7 SINE(1 2 1Meg 1u 1e5 30 1.5) AC 2\nV5 e 0 SINE(1 2 -1Meg 0 1e5 30 1.5)\nV6 f 0 SINE(1 2 1Meg -2u 1e5 30 1.5)\nV7 g 0 SINE(1 2 0 1u 1e5 30)\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    assert_eq!(bundle.waveforms.len(), 4);
-    for (item, (dc, startup, frequency, stop_after)) in bundle.waveforms.iter().zip([
+    assert_eq!(bundle.independent_sources.len(), 4);
+    for (item, (dc, startup, frequency, stop_after)) in bundle.independent_sources.iter().zip([
         (7., 2., 1e6, Some(1.5e-6)),
         (2., 2., -1e6, Some(-1.5e-6)),
         (0.139292023575, 0.139292023575, 1e6, Some(1.5e-6)),
         (2., 2., 0., None),
     ]) {
-        let wave = item.resolve(parse_spice_constant)?;
+        let wave = item.resolve_waveform(parse_spice_constant)?;
         near(wave.dc, dc)?;
         near(wave.startup()?, startup)?;
         let Forcing::Sine {
@@ -1018,14 +1018,14 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\nV1 a 0 EXP(1 3 1u 2u 5u 3u)\nI1 0 b EXP(1 3 1u 2u 5u 3u)\nR1 b 0 1\nV2 c 0 DC 7 EXP(1 3 -1u 2u 5u 3u)\nV3 d 0 EXP(1 3 5u 2u 1u 3u)\nV4 e 0 EXP(1 3 0 2u 5u 3u)\nV5 f 0 EXP(1 3 -2u 2u -1u 3u)\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    assert_eq!(bundle.waveforms.len(), 4);
-    for (declaration, expected) in bundle.waveforms.iter().zip([
+    assert_eq!(bundle.independent_sources.len(), 4);
+    for (declaration, expected) in bundle.independent_sources.iter().zip([
         (7., 1.786938680574733, -1e-6, 5e-6),
         (1., 1., 5e-6, 1e-6),
         (1., 1., 0., 5e-6),
         (1.6973037388046939, 1.6973037388046939, -2e-6, -1e-6),
     ]) {
-        let waveform = declaration.resolve(parse_spice_constant)?;
+        let waveform = declaration.resolve_waveform(parse_spice_constant)?;
         let Forcing::Exponential(exp) = waveform.forcing else {
             anyhow::bail!("expected exponential forcing");
         };
@@ -1036,7 +1036,7 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
         near(exp.fall_delay, fall)?;
         near(exp.rise_tau, 2e-6)?;
         near(exp.fall_tau, 3e-6)?;
-        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+        let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
             serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
         assert_eq!(&decoded, declaration);
     }
@@ -1067,12 +1067,12 @@ fn exp_analysis_dependent_defaults_bind_actual_maximum_step() -> Result<()> {
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\nV1 a 0 EXP(1 3)\nV2 b 0 EXP(1 3 0)\nV3 c 0 EXP(1 3 -10p 0 1u 20n)\nV4 d 0 DC 7 EXP(1 3 -10p 0 1u 20n)\nI1 0 e EXP(1 3 1u 20n 0 0)\nR1 e 0 1\nV5 f 0 EXP(1 3 -1u)\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    assert_eq!(bundle.waveforms.len(), 6);
+    assert_eq!(bundle.independent_sources.len(), 6);
     let native_text = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(!native_text.contains("EXP("));
-    for (index, declaration) in bundle.waveforms.iter().enumerate() {
-        let waveform = declaration.resolve(parse_spice_constant)?;
-        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+    for (index, declaration) in bundle.independent_sources.iter().enumerate() {
+        let waveform = declaration.resolve_waveform(parse_spice_constant)?;
+        let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
             serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
         assert_eq!(&decoded, declaration);
         near(waveform.dc, [1., 1., 3., 7., 1., 1.][index])?;
@@ -1123,7 +1123,7 @@ fn exp_default_timing_rebinds_symbolic_occurrences_before_analysis() -> Result<(
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\n.subckt cell p params: tau=0 bias=2\nV1 p 0 DC {bias} EXP(1 3 -10p {tau} 1u 0)\n.ends cell\nX1 a cell\nX2 b cell tau=10p bias=4\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    let [wave] = bundle.waveforms.as_slice() else {
+    let [wave] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing symbolic EXP");
     };
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
@@ -1134,7 +1134,8 @@ fn exp_default_timing_rebinds_symbolic_occurrences_before_analysis() -> Result<(
         .context("missing scope")?;
     for (tau, bias) in [(0., 2.), (10e-12, 4.), (0., 2.)] {
         let overrides = [(scope, "tau", tau), (scope, "bias", bias)];
-        let bound = wave.resolve(|value| library.evaluate_scalar(scope, value, &overrides))?;
+        let bound =
+            wave.resolve_waveform(|value| library.evaluate_scalar(scope, value, &overrides))?;
         near(bound.dc, bias)?;
         let bound = bound.bind_transient(20e-9)?;
         let Forcing::Exponential(exp) = bound.forcing else {
@@ -1300,7 +1301,7 @@ fn file_waveforms_bind_symbolic_scales_and_inline_suffix_at_occurrence() -> Resu
         "title\n.subckt cell p params: scale=1 gain=2\nVdrive p 0 DC {gain*10} PWL TIME_SCALE_FACTOR={scale} VALUE_SCALE_FACTOR={gain} FILE=wave.txt (+1u {gain}) AC 1\n.ends cell\nX1 a cell\nX2 b cell scale=2 gain=3\n.end\n",
     )?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    let [wave] = bundle.waveforms.as_slice() else {
+    let [wave] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing file forcing");
     };
     assert_eq!(wave.scope, ["cell"]);
@@ -1312,8 +1313,9 @@ fn file_waveforms_bind_symbolic_scales_and_inline_suffix_at_occurrence() -> Resu
         .context("missing cell scope")?;
     for (scale, gain) in [(1., 2.), (2., 3.), (1., 2.)] {
         let overrides = [(scope, "scale", scale), (scope, "gain", gain)];
-        let bound =
-            wave.resolve(|expression| library.evaluate_scalar(scope, expression, &overrides))?;
+        let bound = wave.resolve_waveform(|expression| {
+            library.evaluate_scalar(scope, expression, &overrides)
+        })?;
         near(bound.dc, gain * 10.)?;
         near(bound.startup()?, gain)?;
         let Forcing::PiecewiseLinear {
@@ -1375,11 +1377,11 @@ fn check_repeat_witnesses(witnesses: &str, count: usize) -> Result<()> {
             fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
             let bundle =
                 prepared(&root, InputFormat::LtspiceDeck).with_context(|| (*name).to_owned())?;
-            let [wave] = bundle.waveforms.as_slice() else {
+            let [wave] = bundle.independent_sources.as_slice() else {
                 anyhow::bail!("missing repeat waveform {name}");
             };
             let bound = wave
-                .resolve(parse_spice_constant)
+                .resolve_waveform(parse_spice_constant)
                 .with_context(|| (*name).to_owned())?;
             let Forcing::StructuredPwl(program) = &bound.forcing else {
                 anyhow::bail!("missing structured PWL for {name}");
@@ -1393,7 +1395,7 @@ fn check_repeat_witnesses(witnesses: &str, count: usize) -> Result<()> {
                         .with_context(|| format!("{name} at {time}: {source}"))?;
                 }
             }
-            let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+            let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
                 serde_json::from_slice(&serde_json::to_vec(wave)?)?;
             assert_eq!(&decoded, wave);
             Ok(())
@@ -1437,10 +1439,10 @@ fn structured_pwl_is_compact_and_supports_exact_indexed_events() -> Result<()> {
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\nV1 a 0 PWL REPEAT FOR 1000000000 REPEAT FOR 1000 (0 1 1 3 2 2) ENDREPEAT (+1 9) ENDREPEAT\nV2 b 0 PWL REPEAT FOREVER (0 1 1 3 2 2) ENDREPEAT\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    let [finite, forever] = bundle.waveforms.as_slice() else {
+    let [finite, forever] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing compact repeat forcing");
     };
-    let finite = finite.resolve(parse_spice_constant)?;
+    let finite = finite.resolve_waveform(parse_spice_constant)?;
     let Forcing::StructuredPwl(finite) = finite.forcing else {
         anyhow::bail!("missing finite program");
     };
@@ -1453,7 +1455,7 @@ fn structured_pwl_is_compact_and_supports_exact_indexed_events() -> Result<()> {
     near(last.right, 9.)?;
     assert!(finite.knot(index + 1)?.is_none());
     near(finite.value_at(end + 1., true)?, 9.)?;
-    let forever = forever.resolve(parse_spice_constant)?;
+    let forever = forever.resolve_waveform(parse_spice_constant)?;
     let Forcing::StructuredPwl(forever) = forever.forcing else {
         anyhow::bail!("missing unbounded program");
     };
@@ -1477,7 +1479,7 @@ fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sect
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\n.subckt cell p params: cycles=2 gain=1\nV1 p 0 PWL VALUE_SCALE_FACTOR={gain} REPEAT FOR {cycles} (0 1 1 3 2 2) ENDREPEAT (+1 9)\n.ends cell\nX1 a cell\nX2 b cell cycles=4 gain=2\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    let [wave] = bundle.waveforms.as_slice() else {
+    let [wave] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing symbolic repeat");
     };
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
@@ -1488,7 +1490,8 @@ fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sect
         .context("missing scope")?;
     for (count, gain) in [(2., 1.), (4.9, 2.), (2., 1.)] {
         let overrides = [(scope, "cycles", count), (scope, "gain", gain)];
-        let bound = wave.resolve(|value| library.evaluate_scalar(scope, value, &overrides))?;
+        let bound =
+            wave.resolve_waveform(|value| library.evaluate_scalar(scope, value, &overrides))?;
         let Forcing::StructuredPwl(program) = bound.forcing else {
             anyhow::bail!("missing bound repeat program");
         };
@@ -1561,11 +1564,11 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         .iter()
         .position(|scope| scope.name.as_deref() == Some("cell"))
         .context("missing scope")?;
-    let [drive, sine, repeat, exp, static_control] = bundle.waveforms.as_slice() else {
+    let [drive, sine, repeat, exp, static_control] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing trigger declarations");
     };
-    for wave in &bundle.waveforms {
-        let WaveformSpec::LtspiceTriggered { control, .. } = &wave.spec else {
+    for wave in &bundle.independent_sources {
+        let WaveformSpec::LtspiceTriggered { control, .. } = &wave.waveform()?.spec else {
             anyhow::bail!("missing typed trigger");
         };
         assert_eq!(wave.scope, ["cell"]);
@@ -1574,17 +1577,17 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         assert!(expression.ends_with("()"));
         let helper = expression.trim_end_matches("()");
         assert!(native.contains(&format!(".func {helper}()")));
-        let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+        let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
             serde_json::from_slice(&serde_json::to_vec(wave)?)?;
         assert_eq!(&decoded, wave);
     }
     for gain in [2., 4., 2.] {
         let overrides = [(scope, "gain", gain)];
         let resolve = |value: &str| library.evaluate_scalar(scope, value, &overrides);
-        let drive = drive.resolve(resolve)?;
+        let drive = drive.resolve_waveform(resolve)?;
         near(drive.dc, gain * 3.)?;
         near(drive.startup()?, 2.)?;
-        let sine = sine.resolve(resolve)?;
+        let sine = sine.resolve_waveform(resolve)?;
         near(sine.dc, 8.)?;
         near(sine.startup()?, 5.)?;
         let repeat = repeat.resolve(resolve)?;
@@ -1596,7 +1599,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         };
         near(program.value_at(1., true)?, 2.)?;
         near(program.value_at(3., true)?, 2.)?;
-        let exp = exp.resolve(resolve)?;
+        let exp = exp.resolve_waveform(resolve)?;
         near(exp.dc, 3.)?;
         assert!(exp.startup().is_err());
         let exp = exp.bind_transient(20e-9)?;
@@ -1604,7 +1607,7 @@ fn triggered_sources_preserve_runtime_control_scope_and_bias() -> Result<()> {
         assert!(
             matches!(exp.forcing, Forcing::Triggered { waveform, .. } if matches!(*waveform, Forcing::Exponential(_)))
         );
-        let static_control = static_control.resolve(resolve)?;
+        let static_control = static_control.resolve_waveform(resolve)?;
         near(static_control.startup()?, 3.)?;
         let Forcing::Triggered { control, .. } = static_control.forcing else {
             anyhow::bail!("missing static trigger control");
@@ -1686,10 +1689,10 @@ fn structured_pwl_seek_preserves_valid_events_near_numeric_horizon() -> Result<(
     let root = dir.path().join("source.cir");
     fs::write(&root, b"title\nV1 a 0 PWL REPEAT FOREVER (1 3) ENDREPEAT\nV2 b 0 PWL REPEAT FOREVER (1e300 3) ENDREPEAT\nV3 c 0 PWL REPEAT FOR 9007199254740992 (1 3) ENDREPEAT\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-    let [single, large, finite] = bundle.waveforms.as_slice() else {
+    let [single, large, finite] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing repeat sources");
     };
-    let single = single.resolve(parse_spice_constant)?;
+    let single = single.resolve_waveform(parse_spice_constant)?;
     let Forcing::StructuredPwl(single) = single.forcing else {
         anyhow::bail!("missing unbounded program");
     };
@@ -1711,7 +1714,7 @@ fn structured_pwl_seek_preserves_valid_events_near_numeric_horizon() -> Result<(
     }
     assert!(single.knot(9_007_199_254_740_992).is_err());
     assert!(single.lower_bound(9_007_199_254_740_994.).is_err());
-    let large = large.resolve(parse_spice_constant)?;
+    let large = large.resolve_waveform(parse_spice_constant)?;
     let Forcing::StructuredPwl(large) = large.forcing else {
         anyhow::bail!("missing large-period program");
     };
@@ -1722,7 +1725,7 @@ fn structured_pwl_seek_preserves_valid_events_near_numeric_horizon() -> Result<(
     let current = large.knot(index)?.context("missing finite upper knot")?;
     assert!(current.time >= time);
     assert!(large.knot(index - 1)?.context("missing lower knot")?.time < time);
-    let finite = finite.resolve(parse_spice_constant)?;
+    let finite = finite.resolve_waveform(parse_spice_constant)?;
     let Forcing::StructuredPwl(finite) = finite.forcing else {
         anyhow::bail!("missing large finite program");
     };
@@ -1775,15 +1778,18 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
         .find(|line| line.starts_with("Irepeat "))
         .context("missing repeated source")?;
     assert!(line.contains("DC 7 AC 2"), "{line}");
-    for waveform in &bundle.waveforms {
-        assert!(matches!(waveform.spec, WaveformSpec::Ltspice(_)));
+    for waveform in &bundle.independent_sources {
+        assert!(matches!(
+            waveform.waveform()?.spec,
+            WaveformSpec::Ltspice(_)
+        ));
         assert!(!matches!(
-            waveform.resolve(parse_spice_constant)?.forcing,
+            waveform.resolve_waveform(parse_spice_constant)?.forcing,
             Forcing::Triggered { .. }
         ));
     }
     let repeat = bundle
-        .waveforms
+        .independent_sources
         .iter()
         .find(|wave| wave.source.eq_ignore_ascii_case("irepeat"))
         .context("missing structured current waveform")?;
@@ -1812,10 +1818,10 @@ fn numeric_literal_chronology_is_exact_for_inline_and_file_pwl() -> Result<()> {
         fs::write(dir.path().join("tail.txt"), "+.2 3 .3 4 1 6\n")?;
         fs::write(&root, format!("title\nV1 a 0 {source}\n.end\n"))?;
         let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
-        let [wave] = bundle.waveforms.as_slice() else {
+        let [wave] = bundle.independent_sources.as_slice() else {
             anyhow::bail!("missing repeat waveform");
         };
-        let bound = wave.resolve(parse_spice_constant)?;
+        let bound = wave.resolve_waveform(parse_spice_constant)?;
         let Forcing::StructuredPwl(program) = bound.forcing else {
             anyhow::bail!("missing structured PWL");
         };
@@ -1904,12 +1910,12 @@ fn vendor_waveform_literals_and_occurrence_substitution_match_bits() -> Result<(
                 continue;
             }
             let waveform = bundle
-                .waveforms
+                .independent_sources
                 .iter()
                 .find(|wave| wave.source.eq_ignore_ascii_case(name))
                 .context("missing phase waveform")?;
             let bound = waveform
-                .resolve(|raw| library.evaluate_scalar(0, raw, &[]))
+                .resolve_waveform(|raw| library.evaluate_scalar(0, raw, &[]))
                 .with_context(|| format!("binding {name} {literal}"))?;
             let Forcing::StructuredPwl(program) = bound.forcing else {
                 anyhow::bail!("missing repeat law");
@@ -1973,10 +1979,10 @@ fn numeric_flat_pwl_collision_preserves_exact_signed_chronology() -> Result<()> 
         )?;
         let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
         let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-        let [wave] = bundle.waveforms.as_slice() else {
+        let [wave] = bundle.independent_sources.as_slice() else {
             anyhow::bail!("missing bound PWL");
         };
-        let bound = wave.resolve(|raw| library.evaluate_scalar(0, raw, &[]))?;
+        let bound = wave.resolve_waveform(|raw| library.evaluate_scalar(0, raw, &[]))?;
         let Forcing::PiecewiseLinear {
             knots,
             repeat: None,
@@ -2163,10 +2169,10 @@ fn waveform_macro_substitution_is_static_and_physical_fields_are_not_arithmetic(
     fs::write(&root, b"title\n.func f(x) {{x+.3-3/10}*1e16}\n.param p=0\nV1 a 0 PWL REPEAT FOR 2 (0 {f(p)} 1 {f(p)}) ENDREPEAT\nV2 b 0 {f(p)}\n.end\n")?;
     let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let [wave] = bundle.waveforms.as_slice() else {
+    let [wave] = bundle.independent_sources.as_slice() else {
         anyhow::bail!("missing repeat waveform");
     };
-    let bound = wave.resolve(|raw| library.evaluate_scalar(0, raw, &[]))?;
+    let bound = wave.resolve_waveform(|raw| library.evaluate_scalar(0, raw, &[]))?;
     let Forcing::StructuredPwl(program) = bound.forcing else {
         anyhow::bail!("missing repeat law");
     };
@@ -2337,7 +2343,7 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
         .iter()
         .position(|scope| scope.name.as_deref() == Some("cell"))
         .context("missing cell scope")?;
-    assert_eq!(bundle.waveforms.len(), 6);
+    assert_eq!(bundle.independent_sources.len(), 6);
     assert_eq!(
         native
             .lines()
@@ -2358,8 +2364,9 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
         let expected = [1., 0., gate, gate, gate, 1.];
         let overrides = [(scope, "gate", gate)];
         let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
-        for (index, declaration) in bundle.waveforms.iter().enumerate() {
-            let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.spec else {
+        for (index, declaration) in bundle.independent_sources.iter().enumerate() {
+            let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.waveform()?.spec
+            else {
                 anyhow::bail!("missing trigger");
             };
             let mut observed = Vec::new();
@@ -2378,7 +2385,7 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
             };
             assert_eq!(observed, ordered);
             near(active, expected[index])?;
-            let resolved = declaration.resolve(resolve)?;
+            let resolved = declaration.resolve_waveform(resolve)?;
             let Forcing::Triggered {
                 control: resolved_control,
                 ..
@@ -2389,7 +2396,7 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
             assert_eq!(&resolved_control, control);
             let clock = TriggerClock::default().transition(0., active)?;
             assert_eq!(clock.local_time(0.5)?.is_some(), expected[index] > 0.5);
-            let decoded: ngspice_rs_preprocess::waveform::PreparedWaveform =
+            let decoded: ngspice_rs_preprocess::waveform::PreparedSource =
                 serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
             assert_eq!(&decoded, declaration);
         }
@@ -2417,12 +2424,12 @@ fn superseded_voltage_triggers_still_require_occurrence_binding() -> Result<()> 
         )?;
         let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
         let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-        let [declaration] = bundle.waveforms.as_slice() else {
+        let [declaration] = bundle.independent_sources.as_slice() else {
             anyhow::bail!("missing waveform");
         };
         let WaveformSpec::LtspiceTriggered {
             control: clauses, ..
-        } = &declaration.spec
+        } = &declaration.waveform()?.spec
         else {
             anyhow::bail!("missing trigger");
         };
@@ -2548,10 +2555,10 @@ fn repeated_voltage_trigger_native_reference() -> Result<()> {
             let overrides = [(scope, "gate", if index == 0 { 1. } else { 0. })];
             let resolve = |expression: &str| library.evaluate_scalar(scope, expression, &overrides);
             let declaration = bundle
-                .waveforms
+                .independent_sources
                 .get(if scope == 0 { index } else { 0 })
                 .context("missing native reference waveform")?;
-            let waveform = declaration.resolve(resolve)?;
+            let waveform = declaration.resolve_waveform(resolve)?;
             let Forcing::Triggered { control, .. } = &waveform.forcing else {
                 anyhow::bail!("missing native reference trigger");
             };
@@ -2580,16 +2587,16 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
     let resolve = |expression: &str| library.evaluate_scalar(0, expression, &[]);
-    assert_eq!(bundle.waveforms.len(), 6);
-    for (index, declaration) in bundle.waveforms.iter().enumerate() {
-        let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.spec else {
+    assert_eq!(bundle.independent_sources.len(), 6);
+    for (index, declaration) in bundle.independent_sources.iter().enumerate() {
+        let WaveformSpec::LtspiceTriggered { control, .. } = &declaration.waveform()?.spec else {
             anyhow::bail!("missing prefix trigger");
         };
         near(
             control.bind(resolve)?,
             [1., 1_f64.sin(), 1. + 1_f64.sin(), 1., 1., 0.][index],
         )?;
-        let resolved = declaration.resolve(resolve)?;
+        let resolved = declaration.resolve_waveform(resolve)?;
         near(resolved.dc, if index == 3 { 7. } else { 2. })?;
         let line = native
             .lines()

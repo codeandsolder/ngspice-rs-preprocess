@@ -311,12 +311,12 @@ fn typed_waveform_placeholder_is_not_a_zero_voltage_sensor() -> Result<()> {
         &Options::default(),
         &Cancellation::default(),
     )?;
-    assert_eq!(bundle.waveforms.len(), 1);
+    assert_eq!(bundle.independent_sources.len(), 1);
     let scalings = bundle
         .artifacts()
         .flat_map(|artifact| &artifact.current_scalings)
         .collect::<Vec<_>>();
     assert_eq!(scalings.len(), 1);
-    assert_ne!(scalings[0].scope, bundle.waveforms[0].scope);
+    assert_ne!(scalings[0].scope, bundle.independent_sources[0].scope);
     Ok(())
 }

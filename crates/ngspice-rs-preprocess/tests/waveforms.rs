@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::param_expression::SpiceExpression;
 use ngspice_rs_preprocess::{
     Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, prepare,
-    waveform::{Forcing, Knot, PreparedWaveform, Repeat, ResolvedWaveform},
+    waveform::{Forcing, Knot, PreparedSource, Repeat, ResolvedWaveform},
 };
 use std::{fmt::Write as _, fs, path::Path, process::Command};
 
@@ -23,9 +23,10 @@ fn prepared(dir: &Path, source: &str, format: InputFormat) -> Result<PreparedBun
     )
 }
 
-fn resolve(declaration: &PreparedWaveform) -> Result<ResolvedWaveform> {
-    declaration
-        .resolve(|text| SpiceExpression::parse(text)?.evaluate(|name| bail!("unbound {name}")))
+fn resolve(declaration: &PreparedSource) -> Result<ResolvedWaveform> {
+    declaration.resolve_waveform(|text| {
+        SpiceExpression::parse(text)?.evaluate(|name| bail!("unbound {name}"))
+    })
 }
 
 fn close(actual: f64, want: f64, absolute: f64) -> Result<()> {
@@ -89,7 +90,7 @@ fn exact_pulse_limits_and_charge_for_all_edge_degeneracies() -> Result<()> {
             "* pulse witness\nI1 0 out PUL V1=-2 V2=6 PERIOD=1 T_RISE={rise} PWIDTH={width} T_FALL={fall} DELAY=2.75 OFF_UNTIL_DELAY=NO\n.end\n"
         );
         let bundle = prepared(dir.path(), &source, InputFormat::ExpandedDeck)?;
-        let [declaration] = bundle.waveforms.as_slice() else {
+        let [declaration] = bundle.independent_sources.as_slice() else {
             bail!("missing waveform")
         };
         assert_eq!(declaration.source, "I1");
@@ -119,8 +120,7 @@ fn exact_pulse_limits_and_charge_for_all_edge_degeneracies() -> Result<()> {
             -2.
         };
         close(resolved.dc, value, 1e-14)?;
-        let roundtrip: PreparedWaveform =
-            serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
+        let roundtrip: PreparedSource = serde_json::from_slice(&serde_json::to_vec(declaration)?)?;
         assert_eq!(&roundtrip, declaration);
     }
     Ok(())
@@ -142,8 +142,8 @@ Vhold f 0 SAW V1=-1 V2=3 FREQ=1k DELAY=750u OFF_UNTIL_DELAY=YES
 ",
         InputFormat::ExpandedDeck,
     )?;
-    assert_eq!(bundle.waveforms.len(), 6);
-    for (declaration, (dc, origin, hold)) in bundle.waveforms.iter().zip([
+    assert_eq!(bundle.independent_sources.len(), 6);
+    for (declaration, (dc, origin, hold)) in bundle.independent_sources.iter().zip([
         (2., 750e-6, Some(2.)),
         (-6., -250e-6, None),
         (-6., -250e-6, None),
@@ -189,8 +189,8 @@ Vadvance d 0 SIN VOFFSET=1 APEAK=2 FREQ=1k TDELAY=-250u OFF_UNTIL_DELAY=YES DAMP
 ",
         InputFormat::ExpandedDeck,
     )?;
-    assert_eq!(bundle.waveforms.len(), 4);
-    let waveform = resolve(&bundle.waveforms[0])?;
+    assert_eq!(bundle.independent_sources.len(), 4);
+    let waveform = resolve(&bundle.independent_sources[0])?;
     assert_eq!(
         waveform.forcing,
         Forcing::PiecewiseLinear {
@@ -215,7 +215,7 @@ Vadvance d 0 SIN VOFFSET=1 APEAK=2 FREQ=1k TDELAY=-250u OFF_UNTIL_DELAY=YES DAMP
         }
     );
     close(waveform.dc, 3., 0.)?;
-    for (declaration, expected) in bundle.waveforms.iter().skip(1).zip([
+    for (declaration, expected) in bundle.independent_sources.iter().skip(1).zip([
         (-2.0f64).mul_add(0.05f64.exp(), 1.),
         1.,
         2.0f64.mul_add((-0.05f64).exp(), 1.),
@@ -252,7 +252,7 @@ Vraw p n PUL V1={lo} V2=6 FREQ={f} T_RISE={edge} T_FALL=0 PWIDTH={duty/f} DELAY=
     let library = ModelLibrary::parse(&linked.bytes)?;
     let topology = library.instantiate(Limits::default())?;
     let mut observed = Vec::new();
-    for declaration in &bundle.waveforms {
+    for declaration in &bundle.independent_sources {
         for frame in &topology.frames {
             let scope = &library.scopes[frame.declaration];
             if !scope.name.as_deref().is_some_and(|name| {
@@ -268,8 +268,9 @@ Vraw p n PUL V1={lo} V2=6 FREQ={f} T_RISE={edge} T_FALL=0 PWIDTH={duty/f} DELAY=
                 .iter()
                 .map(|(name, &value)| (frame.declaration, name.as_str(), value))
                 .collect::<Vec<_>>();
-            let waveform = declaration
-                .resolve(|expr| library.evaluate_scalar(frame.declaration, expr, &overrides))?;
+            let waveform = declaration.resolve_waveform(|expr| {
+                library.evaluate_scalar(frame.declaration, expr, &overrides)
+            })?;
             let (knots, repeat) = cycle(&waveform)?;
             observed.push((
                 repeat.period,
@@ -322,12 +323,12 @@ fn invalid_static_fields_and_deferred_timing_are_rejected() -> Result<()> {
         "* symbolic timing\n.param freq=0\nV1 a 0 PUL V1=0 V2=1 FREQ={freq} DRATIO=0.5\n.end\n",
         InputFormat::ExpandedDeck,
     )?;
-    let [declaration] = bundle.waveforms.as_slice() else {
+    let [declaration] = bundle.independent_sources.as_slice() else {
         bail!("missing symbolic declaration")
     };
     assert!(
         declaration
-            .resolve(|expr| SpiceExpression::parse(expr)?.evaluate(|_| Ok(0.)))
+            .resolve_waveform(|expr| SpiceExpression::parse(expr)?.evaluate(|_| Ok(0.)))
             .is_err()
     );
     Ok(())
@@ -419,7 +420,7 @@ fn waveform_identity_and_native_passthrough() -> Result<()> {
     assert!(text.contains("mandatory prepared waveform binding for V1"));
     assert!(!text.contains(" PWL("));
     let artifact = &bundle.primary.filename;
-    let declarations = &bundle.waveforms;
+    let declarations = &bundle.independent_sources;
     ngspice_rs_preprocess::waveform::validate_artifact(
         declarations,
         artifact,
@@ -442,7 +443,7 @@ fn waveform_identity_and_native_passthrough() -> Result<()> {
         "* native\nV1 a 0 PULSE(0 1 0 0 0 1u 2u)\n.end\n",
         InputFormat::NativeDeck,
     )?;
-    assert_eq!(native.waveforms, []);
+    assert_eq!(native.independent_sources, []);
     assert!(std::str::from_utf8(&native.primary.bytes)?.contains("PULSE(0 1 0 0 0 1u 2u)"));
     Ok(())
 }
@@ -463,7 +464,7 @@ Vregular d 0 SAW V1=0 V2=1 PERIOD=1 DELAY=0.125 OFF_UNTIL_DELAY=NO
     )?;
     for (declaration, (origin, dc)) in
         bundle
-            .waveforms
+            .independent_sources
             .iter()
             .zip([(1e-18, 0.), (-1e-18, 1.), (0., 1.), (0.125, 0.875)])
     {
@@ -497,7 +498,7 @@ R3 c 0 1k
         InputFormat::ExpandedDeck,
     )?;
     close(
-        resolve(&bundle.waveforms[2])?.dc,
+        resolve(&bundle.independent_sources[2])?.dc,
         -(std::f64::consts::TAU * 1e-18),
         1e-32,
     )?;

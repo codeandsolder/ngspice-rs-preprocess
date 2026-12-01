@@ -24,18 +24,59 @@ pub use pwl_program::PwlProgram;
 /// Scalar expressions use the emitted circuit's parameter grammar.
 pub type Scalar = String;
 
-/// Source identity after hierarchy linkage and device-name normalization.
+/// Independent-source identity after hierarchy linkage and device-name normalization.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PreparedWaveform {
+#[serde(deny_unknown_fields)]
+pub struct PreparedSource {
     pub artifact: String,
     pub scope: Vec<String>,
     pub source: String,
+    pub kind: PreparedSourceKind,
+}
+
+/// Prepared electrical metadata. Constant-source controls require admission
+/// but never introduce a time-domain forcing law or a clock.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
+pub enum PreparedSourceKind {
+    Waveform(PreparedWaveform),
+    ValidateVoltageControls(TriggerControl),
+}
+
+/// A time-dependent independent-source declaration.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedWaveform {
     pub spec: WaveformSpec,
     /// Explicit source bias value, independent of transient time-zero forcing.
     pub dc_override: Option<Scalar>,
     /// Freeze at the startup value during source periodic operating point
     /// and its associated AC analysis.
     pub idle_in_pop: Scalar,
+}
+
+impl PreparedSource {
+    /// Require a real waveform declaration, never validation-only controls.
+    /// # Errors
+    /// The source has no time-dependent forcing.
+    pub fn waveform(&self) -> Result<&PreparedWaveform> {
+        match &self.kind {
+            PreparedSourceKind::Waveform(waveform) => Ok(waveform),
+            PreparedSourceKind::ValidateVoltageControls(_) => {
+                anyhow::bail!("source {} has no prepared waveform", self.source)
+            }
+        }
+    }
+
+    /// Resolve only actual time-dependent forcing in the occurrence.
+    /// # Errors
+    /// The declaration is validation-only or the waveform coefficients are invalid.
+    pub fn resolve_waveform(
+        &self,
+        resolve: impl FnMut(&str) -> Result<f64>,
+    ) -> Result<ResolvedWaveform> {
+        self.waveform()?.resolve(resolve)
+    }
 }
 
 /// Time-domain source specification, prior to occurrence parameter binding.
@@ -307,14 +348,26 @@ impl TriggerControl {
         Self { first, following }
     }
 
+    /// Transform expression names during hierarchy specialization.
+    /// # Errors
+    /// An expression cannot be rewritten in the specialized occurrence.
+    pub fn map_expressions(&mut self, mut map: impl FnMut(&str) -> Result<String>) -> Result<()> {
+        self.first = map(&self.first)?;
+        for expression in &mut self.following {
+            *expression = map(expression)?;
+        }
+        Ok(())
+    }
+
     /// The expressions in source order, including superseded clauses.
     pub fn expressions(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.first.as_str()).chain(self.following.iter().map(String::as_str))
     }
 
     /// Bind every clause in the actual occurrence, returning only the last.
-    /// The callback must bind and validate (including electrical references),
-    /// not evaluate a transient control value.
+    /// The callback admits syntax, lexical names and voltage-node references,
+    /// not a transient control value. Device-current references are resolved
+    /// on the returned final expression, including validation-only sources.
     /// # Errors
     /// Any clause fails to bind, even one superseded by a later clause.
     pub fn bind<T, E>(&self, mut bind: impl FnMut(&str) -> Result<T, E>) -> Result<T, E> {
@@ -894,7 +947,7 @@ impl PreparedWaveform {
 /// # Errors
 /// Duplicate metadata, missing source, or ambiguous emitted source identity.
 pub fn validate_artifact(
-    declarations: &[PreparedWaveform],
+    declarations: &[PreparedSource],
     artifact: &str,
     bytes: &[u8],
     budget: &WorkBudget,
@@ -910,6 +963,17 @@ pub fn validate_artifact(
             .iter()
             .map(|name| name.to_ascii_lowercase())
             .collect::<Vec<_>>();
+        ensure!(
+            !matches!(
+                declaration.kind,
+                PreparedSourceKind::ValidateVoltageControls(_)
+            ) || declaration
+                .source
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'V')),
+            "validation-only trigger controls require a voltage source"
+        );
         let key = (scope, declaration.source.to_ascii_lowercase());
         ensure!(
             expected.insert(key, false).is_none(),

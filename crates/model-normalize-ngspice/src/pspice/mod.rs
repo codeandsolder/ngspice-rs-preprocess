@@ -970,7 +970,7 @@ pub fn project_rows(
             },
             input_lines: (1..=count).collect(),
             native_functions: BTreeSet::new(),
-            waveforms: Vec::new(),
+            independent_sources: Vec::new(),
         },
         kind,
         SourceDialects::Rows(dialects),
@@ -1084,7 +1084,7 @@ fn project_mapped(
     Ok(NativeNormalization {
         mapped: MappedNormalization {
             model: crate::NormalizedModel { bytes, passes },
-            waveforms: shared.waveforms,
+            independent_sources: shared.independent_sources,
             native_functions,
             input_lines,
         },

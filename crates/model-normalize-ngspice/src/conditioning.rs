@@ -119,7 +119,7 @@ impl Source {
     fn parse(
         inputs: &[ConditioningInput<'_>],
         initialization: Option<&crate::passive_ic::InitialConditions>,
-        waveforms: &[crate::waveform::PreparedWaveform],
+        independent_sources: &[crate::waveform::PreparedSource],
         budget: &model_preprocess_command::WorkBudget,
     ) -> Result<Self> {
         let mut cards = Vec::new();
@@ -228,19 +228,19 @@ impl Source {
         if let Some(initialization) = initialization {
             source.add_initialization_paths(inputs, initialization);
         }
-        source.reserve_waveform_sources(inputs, waveforms);
+        source.reserve_waveform_sources(inputs, independent_sources);
         Ok(source)
     }
 
     fn reserve_waveform_sources(
         &mut self,
         inputs: &[ConditioningInput<'_>],
-        waveforms: &[crate::waveform::PreparedWaveform],
+        independent_sources: &[crate::waveform::PreparedSource],
     ) {
         // A DC=0 placeholder is not an ideal zero-voltage current sensor.
         // Treat its actual terminals as an ordinary nonmember electrical
         // path until the proof is extended to independent time functions.
-        for waveform in waveforms {
+        for waveform in independent_sources {
             for &index in self
                 .references
                 .get(&waveform.source.to_ascii_lowercase())
@@ -857,12 +857,12 @@ fn plan(source: &Source, circuit: &Loop) -> Option<Plan> {
 pub fn condition_private_differentiators(
     inputs: &[ConditioningInput<'_>],
     initialization: Option<&crate::passive_ic::InitialConditions>,
-    waveforms: &[crate::waveform::PreparedWaveform],
+    independent_sources: &[crate::waveform::PreparedSource],
 ) -> Result<Vec<ConditionedArtifact>> {
     condition_private_differentiators_with_budget(
         inputs,
         initialization,
-        waveforms,
+        independent_sources,
         &model_preprocess_command::WorkBudget::default(),
     )
 }
@@ -873,7 +873,7 @@ pub fn condition_private_differentiators(
 pub fn condition_private_differentiators_with_budget(
     inputs: &[ConditioningInput<'_>],
     initialization: Option<&crate::passive_ic::InitialConditions>,
-    waveforms: &[crate::waveform::PreparedWaveform],
+    independent_sources: &[crate::waveform::PreparedSource],
     budget: &model_preprocess_command::WorkBudget,
 ) -> Result<Vec<ConditionedArtifact>> {
     use model_preprocess_command::Resource;
@@ -887,7 +887,7 @@ pub fn condition_private_differentiators_with_budget(
             scalings: Vec::new(),
         })
         .collect::<Vec<_>>();
-    let Ok(source) = Source::parse(inputs, initialization, waveforms, budget) else {
+    let Ok(source) = Source::parse(inputs, initialization, independent_sources, budget) else {
         budget.check()?;
         return Ok(result);
     };

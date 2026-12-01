@@ -22,12 +22,12 @@ pub(super) fn project(
         crate::numeric_target(target),
         budget,
     )?;
-    for (line, waveform) in projected.waveforms {
+    for (line, waveform) in projected.independent_sources {
         let row = line
             .checked_sub(1)
             .context("invalid LTspice waveform origin")?;
         ensure!(
-            input.waveforms.insert(row, waveform).is_none(),
+            input.independent_sources.insert(row, waveform).is_none(),
             "duplicate projected waveform"
         );
     }

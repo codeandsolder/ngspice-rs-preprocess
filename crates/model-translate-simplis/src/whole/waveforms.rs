@@ -7,8 +7,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::waveform::{
-    Forcing, NativePwlReference, Period, PreparedWaveform, PulseEdges, PulseSpec, ResolvedWaveform,
-    Scalar, SineDelay, SymbolicPoint, WaveformSpec,
+    Forcing, NativePwlReference, Period, PreparedSource, PreparedSourceKind, PreparedWaveform,
+    PulseEdges, PulseSpec, ResolvedWaveform, Scalar, SineDelay, SymbolicPoint, WaveformSpec,
 };
 use model_preprocess_command::{Resource, WorkBudget};
 use model_preprocess_simplis::{LinkedPreprocessedNetlist, parameter_assignments};
@@ -172,7 +172,7 @@ pub(super) struct Parsed {
 
 fn parse(statement: &str, budget: &WorkBudget) -> Result<Option<Parsed>> {
     // Avoid parsing unrelated device/model expressions merely to discover
-    // that they are not named independent-source waveforms.
+    // that they are not named independent-source independent_sources.
     let mut words = statement.split_ascii_whitespace();
     if !words.next().is_some_and(|name| {
         name.as_bytes()
@@ -251,20 +251,22 @@ fn parse(statement: &str, budget: &WorkBudget) -> Result<Option<Parsed>> {
 }
 
 impl Parsed {
-    fn declaration(&self, artifact: &str, scope: &[String]) -> PreparedWaveform {
-        PreparedWaveform {
+    fn declaration(&self, artifact: &str, scope: &[String]) -> PreparedSource {
+        PreparedSource {
             artifact: artifact.to_owned(),
             scope: scope.to_vec(),
             source: self.name.clone(),
-            spec: self.spec.clone(),
-            dc_override: None,
-            idle_in_pop: self.idle_in_pop.clone(),
+            kind: PreparedSourceKind::Waveform(PreparedWaveform {
+                spec: self.spec.clone(),
+                dc_override: None,
+                idle_in_pop: self.idle_in_pop.clone(),
+            }),
         }
     }
 
     fn constant(&self, budget: &WorkBudget) -> Result<Option<ResolvedWaveform>> {
         let mut unbound = false;
-        let result = self.declaration("", &[]).resolve(|text| {
+        let result = self.declaration("", &[]).resolve_waveform(|text| {
             if let Some(value) = super::pwls::constant(text, budget)? {
                 Ok(value)
             } else {
@@ -404,7 +406,7 @@ fn capture_items(
     items: &mut [Item],
     artifact: &str,
     scope: &[String],
-    output: &mut Vec<PreparedWaveform>,
+    output: &mut Vec<PreparedSource>,
     budget: &WorkBudget,
 ) -> Result<bool> {
     let _depth = budget.enter()?;
@@ -472,7 +474,7 @@ fn capture_items(
     Ok(changed)
 }
 
-/// Capture source waveforms after hierarchy linkage.
+/// Capture source independent_sources after hierarchy linkage.
 ///
 /// Retain independent
 /// source names and terminals in the native electrical artifact. Static
@@ -485,7 +487,7 @@ fn capture_items(
 pub fn capture_artifact_waveforms(
     bytes: &mut Vec<u8>,
     artifact: &str,
-    output: &mut Vec<PreparedWaveform>,
+    output: &mut Vec<PreparedSource>,
     budget: &WorkBudget,
 ) -> Result<()> {
     capture_artifact_items(bytes, budget, |items| {
@@ -500,16 +502,21 @@ pub fn capture_artifact_waveforms(
 pub fn capture_linked_waveforms(
     linked: &mut LinkedPreprocessedNetlist,
     budget: &WorkBudget,
-) -> Result<Vec<PreparedWaveform>> {
-    let mut waveforms = Vec::new();
-    capture_artifact_waveforms(&mut linked.root_bytes, "deck.cir", &mut waveforms, budget)?;
+) -> Result<Vec<PreparedSource>> {
+    let mut independent_sources = Vec::new();
+    capture_artifact_waveforms(
+        &mut linked.root_bytes,
+        "deck.cir",
+        &mut independent_sources,
+        budget,
+    )?;
     for library in &mut linked.libraries {
         capture_artifact_waveforms(
             &mut library.bytes,
             &library.filename,
-            &mut waveforms,
+            &mut independent_sources,
             budget,
         )?;
     }
-    Ok(waveforms)
+    Ok(independent_sources)
 }

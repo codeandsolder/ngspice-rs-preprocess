@@ -86,7 +86,7 @@ fn bundle(
         model_sweep_recipe: None,
         initial_conditions: None,
         analysis_plan: None,
-        waveforms: Vec::new(),
+        independent_sources: Vec::new(),
         pwl_resistors: Vec::new(),
         bsim3: super::HspiceMosDeck::default(),
         bsim4: super::HspiceMosDeck::default(),
@@ -656,11 +656,11 @@ fn expanded(
         &[],
         budget,
     )?;
-    let mut waveforms = Vec::new();
+    let mut independent_sources = Vec::new();
     capture_artifact_waveforms(
         &mut source,
         if include { "model.lib" } else { "deck.cir" },
-        &mut waveforms,
+        &mut independent_sources,
         budget,
     )?;
     let translated = if include {
@@ -679,7 +679,7 @@ fn expanded(
     );
     let mut bundle = bundle(root, format, artifact, Vec::new());
     bundle.analysis_plan = Some(plan);
-    bundle.waveforms = waveforms;
+    bundle.independent_sources = independent_sources;
     bundle.pwl_resistors = translated.pwl_resistors;
     Ok(bundle)
 }
@@ -984,7 +984,7 @@ fn linked(
     )?;
     let mut initial_conditions =
         prepare_linked_runtime(&mut linked, request.format, options, session.budget())?;
-    let waveforms = capture_linked_waveforms(&mut linked, session.budget())?;
+    let independent_sources = capture_linked_waveforms(&mut linked, session.budget())?;
     let known = linked
         .libraries
         .iter()
@@ -1045,7 +1045,7 @@ fn linked(
             || !policy.devices.is_empty()
             || !policy.nodes.is_empty()
     });
-    bundle.waveforms = waveforms;
+    bundle.independent_sources = independent_sources;
     bundle.pwl_resistors = pwl_resistors;
     Ok(bundle)
 }

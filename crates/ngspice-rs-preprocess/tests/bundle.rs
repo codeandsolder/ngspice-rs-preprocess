@@ -73,11 +73,11 @@ fn cli_roundtrips_native_ltspice_and_hspice_without_original_sources() -> Result
         let bundle = roundtrip(&output)?;
         assert_eq!(bundle.format, InputFormat::parse(format)?);
         if format == "ltspice-deck" {
-            let [waveform] = bundle.waveforms.as_slice() else {
+            let [waveform] = bundle.independent_sources.as_slice() else {
                 anyhow::bail!("missing clocked waveform");
             };
             let ngspice_rs_preprocess::waveform::WaveformSpec::LtspiceTriggered { control, .. } =
-                &waveform.spec
+                &waveform.waveform()?.spec
             else {
                 anyhow::bail!("missing ordered trigger metadata");
             };
@@ -404,7 +404,7 @@ fn electrical_metadata_must_bind_to_declared_artifact_and_scope() -> Result<()> 
         (
             "ltspice-deck",
             "Waveform\nV1 a 0 TRIGGER 0 PWL REPEAT FOR 2 (0 .3 .1 .7) ENDREPEAT TRIGGER 1\nR1 a 0 1k\n.tran 0 .2 0 .001\n.end\n",
-            "waveforms",
+            "independent_sources",
             "source",
         ),
         (
