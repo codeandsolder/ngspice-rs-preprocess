@@ -198,7 +198,7 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
                 limited,
                 power,
                 signed_power,
-                inverted,
+                inverse,
                 squared,
             ] = row.as_slice()
             else {
@@ -212,14 +212,14 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
             if (*input - 0.5).abs() > 8. * f64::EPSILON {
                 near(*conditional, if *input > 0.5 { 10. } else { 20. })
                     .with_context(|| format!("{filename}: input={input:.17e}"))?;
-                near(*inverted, if *input > 0.5 { 0. } else { 1. })?;
+                near(*inverse, if *input > 0.5 { 0. } else { 1. })?;
             } else {
-                near(*inverted, inverted.round())?;
+                near(*inverse, inverse.round())?;
                 ensure!(
-                    (0. ..=1.).contains(inverted),
-                    "invalid Boolean value {inverted}"
+                    (0. ..=1.).contains(inverse),
+                    "invalid Boolean value {inverse}"
                 );
-                near(*conditional, 10.0_f64.mul_add(*inverted, 10.))?;
+                near(*conditional, 10.0_f64.mul_add(*inverse, 10.))?;
             }
             near(*limited, input.clamp(-2., 2.))?;
             near(*power, input * input)?;
@@ -321,7 +321,7 @@ fn vendor_operator_precedence_and_table_limiter_dc_sweep() -> Result<()> {
             if (x - 0.5).abs() <= 8. * f64::EPSILON && (3..8).contains(&index) {
                 assert!((0. ..=1.).contains(&actual));
             } else if x.abs() <= 8. * f64::EPSILON && index == 20 {
-                assert!([5.0_f64.to_bits(), 8.0_f64.to_bits()].contains(&actual.to_bits()));
+                assert!([5., 8.].contains(&actual));
             } else {
                 near(actual, expected).with_context(|| format!("x={x}, column={index}"))?;
             }
@@ -371,9 +371,7 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     let row = rows.first().context("missing AC row")?;
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
-    let (pairs, remainder) = row[1..].as_chunks::<2>();
-    assert_eq!(remainder, &[] as &[f64]);
-    for (actual, expected) in pairs.iter().zip([
+    for (actual, expected) in row[1..].as_chunks::<2>().0.iter().zip([
         1.,
         -2.,
         0.606_530_659_712_633_4,
@@ -1532,7 +1530,7 @@ fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sect
             anyhow::bail!("missing bound repeat program");
         };
         near(
-            program.value_at(count.trunc().mul_add(2., 1.), true)?,
+            program.value_at(f64::mul_add(count.trunc(), 2., 1.), true)?,
             gain * 9.,
         )?;
         near(program.value_at(1., true)?, gain * 3.)?;

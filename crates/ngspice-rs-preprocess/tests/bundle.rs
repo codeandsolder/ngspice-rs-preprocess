@@ -136,7 +136,9 @@ fn value(directory: &Path) -> Result<Value> {
 
 fn reject(directory: &Path, manifest: &Value, message: &str) -> Result<()> {
     fs::write(manifest_path(directory), serde_json::to_vec(manifest)?)?;
-    let error = read(directory).expect_err("malformed prepared bundle was admitted");
+    let Err(error) = read(directory) else {
+        anyhow::bail!("malformed prepared bundle was admitted");
+    };
     assert!(format!("{error:#}").contains(message), "{error:#}");
     Ok(())
 }

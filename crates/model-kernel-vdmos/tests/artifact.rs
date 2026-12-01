@@ -462,7 +462,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                 // row (series resistance, diode, recovery, and shunt) for this
                 // forward-body-diode case. The degree-22 value specifically
                 // detects cancellation in separately expanded exponentials.
-                if polarity == Polarity::N && thermal && drain == -0.5 {
+                if polarity == Polarity::N && thermal && drain.to_bits() == (-0.5_f64).to_bits() {
                     close(
                         series_point.current[22 * width],
                         -3.870_974_049_562_93e-35,
@@ -547,7 +547,7 @@ fn verify_taylor_chain_rule(
                 })?;
                 let rounding_floor = 256. * f64::EPSILON * row_scale;
                 if (actual - sum).abs()
-                    > rounding_floor + 1e-8 * (norm + actual.abs().max(sum.abs()))
+                    > 1e-8_f64.mul_add(norm + actual.abs().max(sum.abs()), rounding_floor)
                 {
                     return Err(format!("{quantity} degree={} row={row} actual={actual:e} chain={sum:e} norm={norm:e}", k+1).into());
                 }
@@ -610,10 +610,49 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
     Ok(())
 }
 
+fn verify_channel_junction_guard(
+    out: &mut model_kernel_api::taylor::TaylorBuffer,
+    site: u16,
+    expected: f64,
+    direction: f64,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use model_kernel_api::taylor::GuardPredicate;
+    let point = out.point();
+    let guards = point.guards.records();
+    let guard = guards
+        .iter()
+        .find(|guard| guard.site == site)
+        .ok_or(Error::Shape("missing channel or junction guard"))?;
+    let predicate = if matches!(site, 1..=3) {
+        GuardPredicate::Greater
+    } else {
+        GuardPredicate::Less
+    };
+    assert_eq!(guard.predicate, predicate, "site {site}");
+    close(guard.surface.coefficient(0), 0., 1e-15, 0.);
+    close(guard.surface.coefficient(1), expected, 1e-14, 1e-12);
+    assert_eq!(
+        guard.selected,
+        if predicate == GuardPredicate::Less {
+            expected < 0.
+        } else {
+            expected > 0.
+        },
+        "site {site}, direction {direction}"
+    );
+    // Matching is irrelevant with IBV=0. Avalanche is lazy:
+    // it must not appear on the forward continuation side.
+    assert!(!guards.iter().any(|guard| guard.site == 9));
+    if site == 5 {
+        assert_eq!(guards.iter().any(|guard| guard.site == 6), guard.selected);
+    }
+    Ok(())
+}
+
 #[test]
 fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use model_kernel_api::taylor::{GuardPredicate, TaylorBuffer, TaylorInput};
+    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
     const VT: f64 = 8.617_333_262_145e-5 * 300.15;
     for polarity in [Polarity::N, Polarity::P] {
         let sign = polarity.sign();
@@ -696,38 +735,10 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
                     order: 2,
                     coefficients: &x,
                 };
-                let verify = |out: &mut TaylorBuffer| {
-                    let point = out.point();
-                    let guards = point.guards.records();
-                    let guard = guards.iter().find(|guard| guard.site == site).unwrap();
-                    let predicate = if matches!(site, 1..=3) {
-                        GuardPredicate::Greater
-                    } else {
-                        GuardPredicate::Less
-                    };
-                    assert_eq!(guard.predicate, predicate, "site {site}");
-                    close(guard.surface.coefficient(0), 0., 1e-15, 0.);
-                    close(guard.surface.coefficient(1), expected, 1e-14, 1e-12);
-                    assert_eq!(
-                        guard.selected,
-                        if predicate == GuardPredicate::Less {
-                            expected < 0.
-                        } else {
-                            expected > 0.
-                        },
-                        "site {site}, direction {direction}"
-                    );
-                    // Matching is irrelevant with IBV=0. Avalanche is lazy:
-                    // it must not appear on the forward continuation side.
-                    assert!(!guards.iter().any(|guard| guard.site == 9));
-                    if site == 5 {
-                        assert_eq!(guards.iter().any(|guard| guard.site == 6), guard.selected);
-                    }
-                };
                 a.evaluate_taylor(&p, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify_channel_junction_guard(&mut buffer, site, expected, direction)?;
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify_channel_junction_guard(&mut buffer, site, expected, direction)?;
             }
         }
     }
@@ -759,12 +770,13 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                 reverse * (m.diode.eg / (m.diode.n * KQ * T) + m.diode.xti / m.diode.n - 1.) / T;
             // Differentiate the temperature-adjusted depletion potential.
             let bandgap_slope = -7.02e-4 * T * (T + 2216.) / (T + 1108.).powi(2);
-            let expected_clamp = 0.5
-                * (5. / T - 3. * KQ
-                    + (bandgap_slope - (1.16 - 7.02e-4 * T * T / (T + 1108.)) / T)
-                        * KQ
-                        * 1.602_176_634e-19
-                        / 1.380_649e-23);
+            let expected_clamp = f64::midpoint(
+                3.0_f64.mul_add(-KQ, 5. / T),
+                (bandgap_slope - (1.16 - 7.02e-4 * T * T / (T + 1108.)) / T)
+                    * KQ
+                    * 1.602_176_634e-19
+                    / 1.380_649e-23,
+            );
             let a = artifact(Arc::new(m.prepare()?), true, [16; 16])?;
             let p = a.prepare(&[1.], Temp::uniform(T))?;
             let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(T))])?;
@@ -832,43 +844,58 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
 fn sub_ulp_thermal_coordinates_preserve_heat_and_storage()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use model_kernel_api::TemperatureContext;
-    let mut m = Model::defaults(Polarity::N);
-    m.thermal.rthjc = 2.;
-    m.thermal.rthca = 4.;
-    m.thermal.cthj = 8e-6;
-    let a = artifact(Arc::new(m.prepare()?), true, [31; 16])?;
-    let width = a.descriptor().equations.len();
+    let mut model = Model::defaults(Polarity::N);
+    model.thermal.rthjc = 2.;
+    model.thermal.rthca = 4.;
+    model.thermal.cthj = 8e-6;
+    let compiled = artifact(Arc::new(model.prepare()?), true, [31; 16])?;
+    let width = compiled.descriptor().equations.len();
     let row = |name| {
-        a.descriptor()
+        compiled
+            .descriptor()
             .equations
             .iter()
             .position(|eq| eq.name == name)
             .ok_or(Error::Shape("thermal row"))
     };
-    let j = row("junction")?;
-    let c = row("case")?;
-    let mut buffer = PointBuffer::new(a.descriptor())?;
+    let junction_row = row("junction")?;
+    let case_row = row("case")?;
+    let mut buffer = PointBuffer::new(compiled.descriptor())?;
     for origin in [250., 300.15, 500.] {
         let context = TemperatureContext {
             reference_kelvin: origin,
             ambient_rise: -1e-22,
         };
-        let p = a.prepare(&[2.], context)?;
-        let tile = PreparedTile::new(&a, &[(&[2.], context)])?;
-        let mut batch = BatchOutput::new(a.descriptor(), 1)?;
-        let mut x = vec![0.; width];
-        x[j] = 3e-22;
-        x[c] = 1e-22;
-        assert_eq!((origin + x[j]).to_bits(), (origin + x[c]).to_bits());
-        a.evaluate(&p, &x, &mut buffer.point())?;
-        tile.evaluate(&x, &mut batch)?;
+        let prepared = compiled.prepare(&[2.], context)?;
+        let tile = PreparedTile::new(&compiled, &[(&[2.], context)])?;
+        let mut batch = BatchOutput::new(compiled.descriptor(), 1)?;
+        let mut coordinates = vec![0.; width];
+        coordinates[junction_row] = 3e-22;
+        coordinates[case_row] = 1e-22;
+        assert_eq!(
+            (origin + coordinates[junction_row]).to_bits(),
+            (origin + coordinates[case_row]).to_bits()
+        );
+        compiled.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+        tile.evaluate(&coordinates, &mut batch)?;
         let scalar = buffer.point();
         let vector = batch.point(0)?;
-        let junction_flow = (x[j] - x[c]) * 2. / m.thermal.rthjc;
-        let case_flow = (x[c] - context.ambient_rise) * 2. / m.thermal.rthca;
-        close(scalar.current[j], junction_flow, 0., 1e-14);
-        close(scalar.current[c], case_flow - junction_flow, 0., 1e-14);
-        close(scalar.charge[j], x[j] * m.thermal.cthj * 2., 0., 1e-14);
+        let junction_flow =
+            (coordinates[junction_row] - coordinates[case_row]) * 2. / model.thermal.rthjc;
+        let case_flow = (coordinates[case_row] - context.ambient_rise) * 2. / model.thermal.rthca;
+        close(scalar.current[junction_row], junction_flow, 0., 1e-14);
+        close(
+            scalar.current[case_row],
+            case_flow - junction_flow,
+            0.,
+            1e-14,
+        );
+        close(
+            scalar.charge[junction_row],
+            coordinates[junction_row] * model.thermal.cthj * 2.,
+            0.,
+            1e-14,
+        );
         assert_eq!(scalar.current, vector.current);
         assert_eq!(scalar.charge, vector.charge);
     }

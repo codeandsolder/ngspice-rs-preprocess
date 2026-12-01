@@ -164,47 +164,7 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
         2.0_f64.mul_add(-100_f64.ln(), actual).abs() < 1e-10,
         "{actual} {text}"
     );
-    let Provenance::Native {
-        lines,
-        source_graph: Some(graph),
-    } = &cached.primary.provenance
-    else {
-        anyhow::bail!("missing native spans and catalog graph");
-    };
-    let Provenance::Native {
-        lines: raw_lines,
-        source_graph: Some(raw_graph),
-    } = &raw.primary.provenance
-    else {
-        anyhow::bail!("missing raw catalog graph");
-    };
-    assert_eq!(lines, raw_lines);
-    assert_eq!(graph, raw_graph);
-    assert_eq!(graph.visits.len(), 3);
-    assert_eq!(graph.scopes.len(), 3);
-    let child_origin = lines
-        .iter()
-        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
-        .context("missing child physical origin")?;
-    let child_location = child_origin.linked.context("missing child location")?;
-    let child_visit = &graph.visits[child_location.visit];
-    assert_eq!(child_visit.parent, Some(1));
-    assert_eq!(child_location.scope, 0);
-    let model_scope = graph
-        .scopes
-        .iter()
-        .position(|scope| scope.name.as_deref() == Some("test"))
-        .context("missing catalog lexical scope")?;
-    assert_eq!(model_scope, 2);
-    assert_eq!(graph.scopes[model_scope].parent, Some(0));
-    assert_eq!(
-        graph.scopes[model_scope]
-            .declaration
-            .as_ref()
-            .context("missing catalog scope declaration")?
-            .visit,
-        1
-    );
+    verify_catalog_origins(&cached.primary.provenance, &raw.primary.provenance)?;
     Ok(())
 }
 
@@ -1509,7 +1469,7 @@ fn occurrence_model_binding_retains_typed_declarations_across_scopes() -> Result
     let root = dir.path().join("typed.sp");
     fs::write(
         &root,
-        r#"Typed model declaration identity
+        r"Typed model declaration identity
 .option parhier=local
 .param scale=1 f(x)='scale*x'
 Vd diode_node 0 0.6
@@ -1528,7 +1488,7 @@ M1 d g 0 0 shared L=1u W=2u
 .ends mcell
 .op
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let [diode, mos] = bundle.model_selections.as_slice() else {
@@ -1564,7 +1524,7 @@ M1 d g 0 0 shared L=1u W=2u
     let reference = tempfile::tempdir()?;
     measure_native(
         reference.path(),
-        r#"Independent native model cards
+        r"Independent native model cards
 .options TNOM=25
 .temp 25
 Vd diode_node 0 0.6
@@ -1576,7 +1536,7 @@ M1 mos_node gate 0 0 mmodel L=1u W=2u
 .model mmodel NMOS LEVEL=14 VERSION=4.70 VTH0=0.4
 .op
 .end
-"#,
+",
         "op\nwrdata expected.dat i(vd) i(vm)",
     )?;
     let actual = values(dir.path(), "actual.dat")?;
@@ -1584,7 +1544,7 @@ M1 mos_node gate 0 0 mmodel L=1u W=2u
     assert_eq!(actual.len(), expected.len());
     for (&a, &e) in actual[0][1..].iter().zip(&expected[0][1..]) {
         ensure!(
-            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+            (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
             "{a:e} != {e:e}\n{native}"
         );
     }
@@ -1704,7 +1664,7 @@ fn pspice_definitions_keep_local_scope_and_ordinary_m_actuals() -> Result<()> {
         let root = dir.path().join("root.sp");
         fs::write(
             dir.path().join("ps.lib"),
-            r#"*#PSPICE
+            r"*#PSPICE
 .subckt outer p n params: gain=2
 .param rbase=100 local=4
 X1 p n inner params: factor={gain} m={local}
@@ -1712,12 +1672,12 @@ X1 p n inner params: factor={gain} m={local}
 .subckt inner p n params: factor=1 m=1
 R1 p n {rbase*factor*m}
 .ends inner
-"#,
+",
         )?;
         fs::write(
             &root,
             format!(
-                r#"Mixed hierarchy
+                r"Mixed hierarchy
 .option parhier={policy} xmult_in_exp=no
 .param gain=10 rbase=1000
 .inc ps.lib
@@ -1729,7 +1689,7 @@ Xhs h 0 hcell
 R1 p n 'gain*1k'
 .ends hcell
 .end
-"#
+"
             ),
         )?;
         let bundle = compile(&root, InputFormat::HspiceDeck)?;
@@ -1785,9 +1745,9 @@ fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> 
             let omega = std::f64::consts::TAU * frequency * tau;
             let expected = gain / omega.mul_add(omega, 1.);
             assert!((re - expected).abs() < 1e-8, "{row:?}");
-            assert!((im + expected * omega).abs() < 1e-8, "{row:?}");
-            assert!((gre + 3. * re).abs() < 1e-8, "{row:?}");
-            assert!((gim + 3. * im).abs() < 1e-8, "{row:?}");
+            assert!(expected.mul_add(omega, im).abs() < 1e-8, "{row:?}");
+            assert!(3.0f64.mul_add(re, gre).abs() < 1e-8, "{row:?}");
+            assert!(3.0f64.mul_add(im, gim).abs() < 1e-8, "{row:?}");
         }
     }
     let transient = values(directory.path(), "tran.dat")?;
@@ -1804,11 +1764,11 @@ fn hspice_laplace_coefficients_preserve_scope_gain_and_polarity() -> Result<()> 
                 let fraction = -(-ramp / tau).exp_m1() * tau / ramp;
                 let expected = gain * (fraction.mul_add(-(-(time - ramp) / tau).exp(), 1.));
                 assert!((voltage - expected).abs() < 2e-4, "{row:?}");
-                assert!((current + 3. * voltage).abs() < 1e-6, "{row:?}");
+                assert!(3.0f64.mul_add(voltage, current).abs() < 1e-6, "{row:?}");
             }
         }
     }
-    assert!(transient.last().context("missing transient samples")?[0] >= 0.004999);
+    assert!(transient.last().context("missing transient samples")?[0] >= 0.004_999);
     Ok(())
 }
 
@@ -1842,7 +1802,7 @@ fn foreign_resources_cannot_override_root_analysis_policy() -> Result<()> {
     let library = compile(&child, InputFormat::HspiceLibrary)?;
     let cached = ParsedLibrary::from_json(&library.primary.bytes)?;
     for library in [
-        LibraryInput::Source(SourceInput::File(child.clone())),
+        LibraryInput::Source(SourceInput::File(child)),
         LibraryInput::Parsed(cached),
     ] {
         let request = Request {
@@ -1866,7 +1826,7 @@ fn same_named_pspice_and_hspice_junctions_use_independent_physical_variants() ->
     let child = dir.path().join("ps.lib");
     fs::write(
         &child,
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt ps d m g params: sat=2p
 .model diode_base D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n)
 .model junction AKO:diode_base D(RS=2)
@@ -1874,11 +1834,11 @@ fn same_named_pspice_and_hspice_junctions_use_independent_physical_variants() ->
 D1 d 0 junction 2
 M1 m g 0 0 channel L=1u W=2u
 .ends ps
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed physical junction declarations
+        r"Mixed physical junction declarations
 .option parhier=local
 .inc ps.lib
 Vd1 hd 0 DC 0.6 AC 1
@@ -1896,7 +1856,7 @@ M1 m g 0 0 channel L=1u W=2u
 .ends hs
 .op
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let selections = &bundle.model_selections;
@@ -1926,7 +1886,7 @@ M1 m g 0 0 channel L=1u W=2u
     let reference = tempfile::tempdir()?;
     measure_native(
         reference.path(),
-        r#"Independent physical reference
+        r"Independent physical reference
 .options TNOM=25
 .temp 25
 Vd1 hd 0 DC 0.6 AC 1
@@ -1943,23 +1903,15 @@ M2 pm g 0 0 pmos L=1u W=2u
 .model hmos NMOS(LEVEL=14 VERSION=4.70 VTH0=0.4)
 .model pmos NMOS(LEVEL=1 VTO=0.4 KP=100u LAMBDA=0.02 TNOM=27)
 .end
-"#,
+",
         script,
     )?;
-    for file in ["actual.dat", "dc.dat", "ac.dat"] {
-        let actual = values(dir.path(), file)?;
-        let expected = values(reference.path(), file)?;
-        assert_eq!(actual.len(), expected.len());
-        for (row, reference) in actual.iter().zip(expected) {
-            assert_eq!(row.len(), reference.len());
-            for (&a, e) in row.iter().zip(reference) {
-                ensure!(
-                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
-                    "{file}: {a:e} != {e:e}\n{native}"
-                );
-            }
-        }
-    }
+    compare_reference_outputs(
+        dir.path(),
+        reference.path(),
+        &["actual.dat", "dc.dat", "ac.dat"],
+        &format!("mixed junctions\n{native}"),
+    )?;
     Ok(())
 }
 
@@ -1971,7 +1923,7 @@ fn pspice_transfers_bind_coefficients_without_rebinding_laplace_or_electrical_na
     let child = dir.path().join("filters.lib");
     fs::write(
         &child,
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt filter s gnd out gout tab freq params: gain=2 tau=1m
 .param s=99
 E1 out gnd LAPLACE {V(s,gnd)} = {gain/(1+s*tau)}
@@ -1979,11 +1931,11 @@ G1 gout gnd LAPLACE {V(s,gnd)} = {gain/(1+s*tau)}
 E2 tab gnd TABLE {V(s,gnd)} = (0,0) (2,{2*gain})
 E3 freq gnd FREQ {V(s,gnd)} R_I (100,{gain},0) (500,0,{gain})
 .ends filter
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed scoped transfer functions
+        r"Mixed scoped transfer functions
 .option parhier=local
 .inc filters.lib
 V1 input ref DC 1 AC 1
@@ -1999,7 +1951,7 @@ Rt2 t2 ref 1k
 Rf1 f1 ref 1k
 Rf2 f2 ref 1k
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -2050,14 +2002,17 @@ Rf2 f2 ref 1k
 }
 
 #[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "SPICE model expressions use literal braced parameter names, not Rust interpolation"
+)]
 fn pspice_passive_models_bind_declared_values_and_initialization_per_occurrence() -> Result<()> {
-    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
     use model_preprocess_simplis::source_dialect::model_mapping::Device;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("passives.lib"),
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt cell r c l n params: factor=1
 .param RM=99
 .model RM RES(R={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
@@ -2067,11 +2022,11 @@ R1 r n RM 1k
 C1 c n CM 1n IC={factor*0.1}
 L1 l n LM 1m IC={factor*0.2}
 .ends cell
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed passive declarations
+        r"Mixed passive declarations
 .option parhier=global
 .param RM=9
 .inc passives.lib
@@ -2084,7 +2039,7 @@ Il2 0 l2 AC 1
 X1 r1 c1 l1 0 cell factor=2
 X2 r2 c2 l2 0 cell factor=3
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -2126,33 +2081,13 @@ X2 r2 c2 l2 0 cell factor=3
             ];
             for (&actual, expected) in row[index..index + 6].iter().zip(expected) {
                 ensure!(
-                    (actual - expected).abs() <= 1e-12 + expected.abs() * 1e-8,
+                    (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-8, 1e-12),
                     "{row:?}\n{native}"
                 );
             }
         }
     }
-    let policy = bundle
-        .initial_conditions
-        .context("missing PSpice initialization")?;
-    assert_eq!(policy.devices.len(), 4);
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
-    for device in &policy.devices {
-        assert_eq!(device.scope.len(), 1);
-        assert_eq!(device.mode.as_deref(), Some("2"));
-        let target = device.target.as_deref().context("missing explicit IC")?;
-        coordinates
-            .entry(device.scope[0].clone())
-            .or_default()
-            .push(library.evaluate_scalar(0, target, &[])?);
-    }
-    assert_eq!(coordinates.len(), 2);
-    let mut groups = coordinates.into_values().collect::<Vec<_>>();
-    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
-    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
-        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
-    }
+    verify_pspice_passive_initialization(&bundle)?;
     Ok(())
 }
 
@@ -2164,16 +2099,16 @@ fn pspice_continuous_switch_model_and_source_identity_bind_together() -> Result<
     let child = dir.path().join("switch.lib");
     fs::write(
         &child,
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt cell supply out ctrl n params: r=10
 .model SM VSWITCH(VON=1 VOFF=0 RON={r} ROFF=1k)
 S1 supply out ctrl n SM
 .ends cell
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed switch occurrence
+        r"Mixed switch occurrence
 .option parhier=local
 .inc switch.lib
 V1 supply 0 1
@@ -2183,7 +2118,7 @@ X2 supply b ctrl 0 cell r=40
 R1 a 0 100
 R2 b 0 100
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -2272,23 +2207,20 @@ fn oracle_projection_preserves_static_phase_rounding() -> Result<()> {
 
 #[test]
 fn ltspice_resources_preserve_occurrence_waveforms_and_single_series_lowering() -> Result<()> {
-    use model_normalize_ngspice::{
-        linked_source::{RootKind, SourceDialect},
-        parameter_scope::ModelLibrary,
-    };
+    use model_normalize_ngspice::NormalizationPass;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     let child = dir.path().join("lt.lib");
     fs::write(
         &child,
-        r#"*#LTSPICE
+        r"*#LTSPICE
 .subckt cell p n w o params: factor=1
 .param local={limit(factor,10,1)}
 R1 p n {1k*local} noiseless
 L1 p o {local*1m} Rser={local*10}
 Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
 .ends cell
-"#,
+",
     )?;
     fs::write(
         dir.path().join("ps.lib"),
@@ -2296,7 +2228,7 @@ Vwave w n DC {local+10} PULSE({local} {2*local} 1u 0 0 2u 5u 2)
     )?;
     fs::write(
         &root,
-        r#"Mixed LTspice waveform and series topology
+        r"Mixed LTspice waveform and series topology
 .option parhier=global
 .param factor=9
 .func u(x) {42}
@@ -2314,11 +2246,10 @@ Rload2 o2 0 100
 Rw1 w1 0 1k
 Rw2 w2 0 1k
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
-    use model_normalize_ngspice::NormalizationPass;
     assert!(
         bundle
             .normalization
@@ -2334,89 +2265,7 @@ Rw2 w2 0 1k
             .normalization
             .contains(&NormalizationPass::PspiceSource)
     );
-    let Provenance::Native {
-        lines,
-        source_graph: Some(graph),
-    } = &bundle.primary.provenance
-    else {
-        anyhow::bail!("missing source graph");
-    };
-    assert_eq!(native.lines().count(), lines.len());
-    let path = child.canonicalize()?;
-    // The occurrence-dependent LTspice passive contract now preserves the
-    // original device instead of generating a series resistor in the producer.
-    // Check every bound coefficient, including phase-specific leakage and
-    // port-current policy, before constructing independent C-ngspice witnesses.
-    assert!(!native.contains("R__L1_RSER"));
-    let parasitics = native
-        .lines()
-        .zip(lines)
-        .filter(|(line, _)| line.starts_with("L1 p o "))
-        .collect::<Vec<_>>();
-    assert_eq!(parasitics.len(), 2, "{native}");
-    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
-    let oracle = project_root_phase_bindings(native, &library)?;
-    let mut ac_deck = oracle.clone();
-    let mut op_deck = oracle;
-    let mut physical = Vec::new();
-    for (line, origin) in parasitics {
-        assert_eq!(origin.source, path);
-        assert_eq!(origin.line, 5);
-        let location = origin.linked.context("missing parasitic source location")?;
-        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
-        let spans = model_normalize_ngspice::statement_token_spans(line)?;
-        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
-        let fields =
-            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
-        let coefficients = fields
-            .iter()
-            .map(|field| {
-                Ok((
-                    field.name.as_str(),
-                    library.evaluate_scalar(
-                        0,
-                        field
-                            .expression
-                            .as_deref()
-                            .context("missing passive coefficient")?,
-                        &[],
-                    )?,
-                ))
-            })
-            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        let resistance = coefficients["pn_rseries"];
-        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
-        assert_eq!(
-            coefficients,
-            std::collections::BTreeMap::from([
-                ("pn_rseries", resistance),
-                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
-                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
-                ("pn_report_dc", 1.),
-                ("pn_report_ac_rparallel_factor", 0.),
-                ("pn_control", 0.),
-            ])
-        );
-        physical.push((inductance, resistance));
-        // Test-only realization of this fixture's explicit series RL and
-        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
-        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
-        ac_deck = ac_deck.replace(line, &series);
-        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
-    }
-    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
-    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
-    let mut resolved = Vec::new();
-    for waveform in &bundle.independent_sources {
-        assert_eq!(waveform.scope.len(), 1);
-        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
-        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
-        let value =
-            waveform.resolve_waveform(|expression| library.evaluate_scalar(0, expression, &[]))?;
-        resolved.push((value.startup()?, value.dc));
-    }
-    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
-    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    let (op_deck, ac_deck) = ltspice_reference_decks(&bundle, &child, native)?;
     measure_native(
         dir.path(),
         &op_deck,
@@ -2485,16 +2334,16 @@ fn ltspice_deferred_diode_identity_survives_nested_resource_overrides() -> Resul
     let child = dir.path().join("lt.lib");
     fs::write(
         &child,
-        r#"*#LTSPICE
+        r"*#LTSPICE
 .subckt foreign p n params: sel=1
 .model same D(Ron=2 Roff=100 Vfwd=1 LEVEL=2 LEVEL={sel})
 D1 p n same
 .ends foreign
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Three diode occurrences
+        r"Three diode occurrences
 .option parhier=global
 .param sel=99
 .inc lt.lib
@@ -2503,7 +2352,7 @@ X2 b 0 foreign sel=2
 .model same D(IS=1p)
 D3 c 0 same
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let native = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -2571,16 +2420,16 @@ fn pspice_ekv_model_is_bound_by_source_identity_in_each_occurrence() -> Result<(
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("ekv.lib"),
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt cell d g s b params: gain=1
 .model same NMOS(LEVEL=5 KP={gain*50u} VTO=0.6)
 M1 d g s b same L=2u W=10u
 .ends cell
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed EKV model identity
+        r"Mixed EKV model identity
 .option parhier=global
 .param gain=90
 .inc ekv.lib
@@ -2589,7 +2438,7 @@ D1 a 0 same
 X1 d1 g 0 0 cell gain=2
 X2 d2 g 0 0 cell gain=4
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let selection = bundle
@@ -2604,7 +2453,11 @@ X2 d2 g 0 0 cell gain=4
     let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
     let mut gains = Vec::new();
     for index in 0..library.models.len() {
-        if let Some(model) = library.resolve_ekv(index, &[], Default::default())? {
+        if let Some(model) = library.resolve_ekv(
+            index,
+            &[],
+            model_kernel_ekv::pspice::CircuitDefaults::default(),
+        )? {
             let bound = model.bind([])?;
             gains.push(bound.device.channel.kp);
             assert!((bound.device.channel.nominal_temperature - 300.15).abs() < 1e-12);
@@ -2766,7 +2619,7 @@ fn simetrix_runtime_intrinsics_preserve_resource_context_and_root_temperature() 
             .zip(expected.into_iter().chain([13.]))
         {
             ensure!(
-                (actual - expected).abs() <= 1e-10 + expected.abs() * 1e-9,
+                (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-9, 1e-10),
                 "{name}: {actual} != {expected}\n{text}"
             );
         }
@@ -2833,7 +2686,7 @@ fn simetrix_diode_model_identity_and_absolute_temperature_survive_binding() -> R
     for ((temperature, current), (expected_temperature, expected_current)) in
         temperatures_and_currents
             .into_iter()
-            .zip([(300.15, 8.210590332e-5), (323.15, 0.000363349064)])
+            .zip([(300.15, 8.210_590_332e-5), (323.15, 0.000_363_349_064)])
     {
         ensure!(
             (temperature - expected_temperature).abs() < 1e-10,
@@ -2853,17 +2706,17 @@ fn simetrix_native_model_temperature_is_bound_at_declaration_not_use() -> Result
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("sim.lib"),
-        r#"*#SIMETRIX
+        r"*#SIMETRIX
 .subckt cell p q n params: tt=27
 .model same RES(TC1=0.01 T_ABS={tt})
 R1 p n same 1k
 R2 q n same 1k TEMP=37
 .ends
-"#,
+",
     )?;
     fs::write(
         &root,
-        r#"Mixed model absolute temperature
+        r"Mixed model absolute temperature
 .option parhier=global
 .temp 85
 .param tt=100
@@ -2875,7 +2728,7 @@ V4 q2 0 1
 X1 p1 q1 0 cell tt=27
 X2 p2 q2 0 cell tt=47
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let text = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -2983,7 +2836,7 @@ fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Resu
         assert_eq!(observed[0].len(), expected.len() + 1);
         for (&actual, expected) in observed[0][1..].iter().zip(expected) {
             ensure!(
-                (actual - expected).abs() <= 1e-13 + expected.abs() * 1e-3,
+                (actual - expected).abs() <= f64::mul_add(expected.abs(), 1e-3, 1e-13),
                 "{temperature} C: {actual} != {expected}\n{text}"
             );
         }
@@ -2993,27 +2846,26 @@ fn simetrix_jfet_temperature_reference_survives_mixed_resource_binding() -> Resu
 
 #[test]
 fn reverse_root_composition_preserves_temperature_and_analysis_policy() -> Result<()> {
-    use model_preprocess_simplis::source_dialect::model_mapping::Device;
     use ngspice_rs_preprocess::analysis_plan::AnalysisDialect;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("hs.lib"),
-        r#"*#HSPICE
+        r"*#HSPICE
 .subckt hs d sat=1p
 .model junction D(IS='sat' N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
 D1 d 0 junction AREA=2
 .ends hs
-"#,
+",
     )?;
     fs::write(
         dir.path().join("ps.lib"),
-        r#"*#PSPICE
+        r"*#PSPICE
 .subckt ps d params: sat=2p
 .model junction D(IS={sat} N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2)
 D1 d 0 junction 2
 .ends ps
-"#,
+",
     )?;
     fs::write(
         dir.path().join("sim.lib"),
@@ -3031,7 +2883,7 @@ D1 d 0 junction 2
             fs::write(
                 &root,
                 format!(
-                    r#"Mixed foreign root
+                    r"Mixed foreign root
 {root_policy}.inc hs.lib
 .inc ps.lib
 .inc sim.lib
@@ -3043,33 +2895,11 @@ Xp pd ps sat=2p
 .op
 .ac lin 3 1k 3k
 .end
-"#
+"
                 ),
             )?;
             let bundle = compile(&root, format)?;
-            let plan = bundle
-                .analysis_plan
-                .as_ref()
-                .context("missing root analysis plan")?;
-            assert_eq!(plan.dialect, dialect);
-            assert!(
-                plan.entries
-                    .iter()
-                    .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
-            );
-            assert_eq!(bundle.model_selections.len(), 2);
-            assert!(
-                bundle
-                    .model_selections
-                    .iter()
-                    .any(|selection| selection.mapping.device == Device::Diode3)
-            );
-            assert!(
-                bundle
-                    .model_selections
-                    .iter()
-                    .any(|selection| selection.mapping.device == Device::NativeDiode)
-            );
+            verify_foreign_root_policy(&bundle, dialect)?;
             let native = std::str::from_utf8(&bundle.primary.bytes)?;
             let script = "op\nwrdata actual.dat i(vd1) i(vd2) v(ambient_probe)\ndc Vd1 0.1 0.7 0.1\nwrdata dc.dat i(vd1) i(vd2)\nac lin 3 1k 3k\nwrdata ac.dat i(vd1) i(vd2)";
             measure_native(dir.path(), native, script)?;
@@ -3077,7 +2907,7 @@ Xp pd ps sat=2p
             measure_native(
                 reference.path(),
                 &format!(
-                    r#"Independent root and model temperatures
+                    r"Independent root and model temperatures
 .temp {temperature}
 Vd1 hd 0 DC 0.6 AC 1
 Vd2 pd 0 DC 0.6 AC 1
@@ -3087,24 +2917,16 @@ D2 pd 0 pdiode AREA=2
 .model hdiode D(LEVEL=3 IS=1p N=1.2 BV=5 IBV=1m CJ=2p TT=2n RS=2 FC=0 FCS=0 VJ=0.8 PHP=0.8 TNOM={hs_nom})
 .model pdiode D(IS=2p N=1.2 BV=5 IBV=1m CJO=2p TT=2n RS=2 TNOM={ps_nom})
 .end
-"#
+"
                 ),
                 script,
             )?;
-            for file in ["actual.dat", "dc.dat", "ac.dat"] {
-                let actual = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(actual.len(), expected.len());
-                for (row, reference) in actual.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
-                            "{format:?} {file}: {a:e} != {e:e}\n{native}"
-                        );
-                    }
-                }
-            }
+            compare_reference_outputs(
+                dir.path(),
+                reference.path(),
+                &["actual.dat", "dc.dat", "ac.dat"],
+                &format!("{format:?}\n{native}"),
+            )?;
         }
     }
     Ok(())
@@ -3175,7 +2997,7 @@ fn mixed_simetrix_mos_series_network_preserves_scope_and_multiplicity() -> Resul
     let dir = tempfile::tempdir()?;
     fs::write(
         dir.path().join("sim.lib"),
-        r#"*#SIMETRIX
+        r"*#SIMETRIX
 .subckt a d g b params: series=5
 .model local NMOS(VLEVEL=3 TO=0.75 KP=200u RD=1 RS=.5 RG={2*series} RB={3*series} CGSO=66p CGDO=66p)
 M1 d g 0 b local L=2u W=3u M=2
@@ -3184,12 +3006,12 @@ M1 d g 0 b local L=2u W=3u M=2
 .model local NMOS(LEVEL=1 VTO=0.6 KP=180u RG=40 RB=50 CGSO=100p CGDO=100p)
 M1 d g 0 b local L=2u W=3u
 .ends b
-"#,
+",
     )?;
     let root = dir.path().join("root.sp");
     fs::write(
         &root,
-        r#"Mixed gate and bulk network
+        r"Mixed gate and bulk network
 .inc sim.lib
 Vd1 d1 0 DC 2
 Vd2 d2 0 DC 2
@@ -3200,7 +3022,7 @@ Vb2 b2 0 DC -0.5 AC 1
 X1 d1 g1 b1 a series=10
 X2 d2 g2 b2 b
 .end
-"#,
+",
     )?;
     let bundle = compile(&root, InputFormat::HspiceDeck)?;
     let actual = std::str::from_utf8(&bundle.primary.bytes)?;
@@ -3209,7 +3031,7 @@ X2 d2 g2 b2 b
     measure_native(dir.path(), actual, script)?;
     measure_native(
         reference.path(),
-        r#"Explicit parallel equivalent
+        r"Explicit parallel equivalent
 .temp 25
 Vd1 d1 0 DC 2
 Vd2 d2 0 DC 2
@@ -3226,7 +3048,7 @@ Rb2 b2 bb 50
 Ma d1 ga 0 ba ma L=2u W=3u M=2
 Mb d2 gb 0 bb mb L=2u W=3u
 .end
-"#,
+",
         script,
     )?;
     for file in ["op.dat", "ac.dat"] {
@@ -3237,7 +3059,7 @@ Mb d2 gb 0 bb mb L=2u W=3u
             assert_eq!(row.len(), reference.len());
             for (&a, e) in row.iter().zip(reference) {
                 ensure!(
-                    (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
+                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
                     "{file}: {a:e} != {e:e}\n{actual}"
                 );
             }
@@ -3252,7 +3074,7 @@ fn reverse_root_model_sweeps_reprepare_immutable_source_declarations() -> Result
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     let child = dir.path().join("sim.lib");
-    let source = r#"*#SIMETRIX
+    let source = r"*#SIMETRIX
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u CGSO=100p CGDO=100p)
 .subckt cell d g
 M1 d g 0 0 global L=2u W=3u
@@ -3261,7 +3083,7 @@ M1 d g 0 0 global L=2u W=3u
 .model global NMOS(LEVEL=1 VTO=.6 KP=180u RG=40 CGSO=100p CGDO=100p)
 M1 d g 0 0 global L=2u W=3u
 .ends local
-"#;
+";
     let electrical = "Vd1 d1 0 2\nVd2 d2 0 2\nVg1 g1 0 DC 1.5 AC 1\nVg2 g2 0 DC 1.5 AC 1\nX1 d1 g1 cell\nX2 d2 g2 local\n";
     for format in [InputFormat::PspiceDeck, InputFormat::LtspiceDeck] {
         fs::write(&child, source)?;
@@ -3278,7 +3100,7 @@ M1 d g 0 0 global L=2u W=3u
             .context("missing model sweep recipe")?;
         assert_eq!(recipe.bindings().len(), 1);
         let selection = &nominal.model_selections[recipe.bindings()[0].selection];
-        assert!(selection.scope.is_empty());
+        assert_eq!(selection.scope, [] as [String; 0]);
         assert_eq!(selection.card.name, "global");
         assert_eq!(nominal.model_bindings.len(), 2);
         let recipe: ModelSweepRecipe = serde_json::from_slice(&serde_json::to_vec(recipe)?)?;
@@ -3319,7 +3141,7 @@ M1 d g 0 0 global L=2u W=3u
             measure_native(
                 reference.path(),
                 &format!(
-                    r#"Independent model candidate
+                    r"Independent model candidate
 .temp 27
 Vd1 d1 0 2
 Vd2 d2 0 2
@@ -3330,51 +3152,18 @@ Vg2 g2 0 DC 1.5 AC 1
 M1 d1 {gate} 0 0 ma L=2u W=3u
 M2 d2 gb 0 0 ma L=2u W=3u
 .end
-"#
+"
                 ),
                 script,
             )?;
-            for file in ["op.dat", "ac.dat"] {
-                let observed = values(dir.path(), file)?;
-                let expected = values(reference.path(), file)?;
-                assert_eq!(observed.len(), expected.len());
-                for (row, reference) in observed.iter().zip(expected) {
-                    assert_eq!(row.len(), reference.len());
-                    for (&a, e) in row.iter().zip(reference) {
-                        ensure!(
-                            (a - e).abs() <= 1e-12 + e.abs() * 1e-8,
-                            "{format:?} {rg} {file}: {a:e} != {e:e}\n{actual}"
-                        );
-                    }
-                }
-            }
+            compare_reference_outputs(
+                dir.path(),
+                reference.path(),
+                &["op.dat", "ac.dat"],
+                &format!("{format:?} {rg}\n{actual}"),
+            )?;
         }
-        for coordinates in [
-            vec![ModelSweepCoordinate {
-                binding: 1,
-                value: 0.,
-            }],
-            vec![ModelSweepCoordinate {
-                binding: 0,
-                value: f64::NAN,
-            }],
-            vec![
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 0.,
-                },
-                ModelSweepCoordinate {
-                    binding: 0,
-                    value: 1.,
-                },
-            ],
-        ] {
-            assert!(
-                recipe
-                    .prepare_candidate(&coordinates, &options, &cancellation)
-                    .is_err()
-            );
-        }
+        verify_invalid_sweep_coordinates(&recipe, &options, &cancellation);
     }
     Ok(())
 }
@@ -3438,7 +3227,7 @@ fn level17_resource_models_bind_physical_occurrences_before_emission() -> Result
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("sim.lib"),
-        r#"*#SIMETRIX
+        r"*#SIMETRIX
 .subckt cell d g params: gain=1 tempval=27 copies=1
 .model local NMOS(LEVEL=17 VTO=2 KP={gain*.1} RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
 M1 d g 0 0 local M={copies} TEMP={tempval}
@@ -3447,7 +3236,7 @@ M1 d g 0 0 local M={copies} TEMP={tempval}
 .model local PMOS(LEVEL=7 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1)
 M1 d g 0 0 local M=3
 .ends other
-"#,
+",
     )?;
     let electrical = "Vsw x 0 1\nBdp xp 0 V=-V(x)\nVs1 x d1 0\nVs2 x d2 0\nVs3 xp d3 0\nVg1 g1 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg2 g2 0 DC 4 AC 1 PWL(0 0 10u 5)\nVg3 g3 0 DC -4 AC 1 PWL(0 0 10u -5)\n";
     fs::write(
@@ -3491,7 +3280,7 @@ M1 d g 0 0 local M=3
     }
     let reference = tempfile::tempdir()?;
     let explicit = format!(
-        r#"* Standalone source with independently resolved coefficients
+        r"* Standalone source with independently resolved coefficients
 .temp 25
 {electrical}M1 d1 g1 0 0 n1 M=1 TEMP=27
 M2 d2 g2 0 0 n2 M=3 TEMP=75
@@ -3500,7 +3289,7 @@ M3 d3 g3 0 0 p3 M=3
 .model n2 NMOS(LEVEL=17 VTO=2 KP=.2 RD=.5 RS=.2 RG=10 TC1RD=.01 TC2RD=.0001 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
 .model p3 PMOS(LEVEL=17 VTO=-2 KP=.1 RD=.5 RS=.2 RG=10 CGDMIN=2n CGDMAX=3n XG1CGD=.3 XG2CGD=.8 VTCGD=1 TNOM=27)
 .end
-"#
+"
     );
     let translated = model_translate_simplis::translate_simplis_deck(explicit.as_bytes())?;
     let script = "dc Vsw 0 5 .25\nwrdata dc.dat i(vs1) i(vs2) i(vs3)\nac dec 3 1k 1meg\nwrdata ac.dat i(vg1) i(vg2) i(vg3)\ntran 100n 10u 0 20n\nlinearize i(vg1) i(vg2) i(vg3)\nwrdata tran.dat i(vg1) i(vg2) i(vg3)";
@@ -3518,9 +3307,9 @@ M3 d3 g3 0 0 p3 M=3
             assert_eq!(row.len(), reference.len(), "{file}");
             for (&a, e) in row.iter().zip(reference) {
                 let tolerance = if file == "tran.dat" {
-                    2e-8 + e.abs() * 2e-3
+                    f64::mul_add(e.abs(), 2e-3, 2e-8)
                 } else {
-                    1e-11 + e.abs() * 1e-7
+                    f64::mul_add(e.abs(), 1e-7, 1e-11)
                 };
                 ensure!(
                     (a - e).abs() <= tolerance,
@@ -3795,5 +3584,260 @@ fn catalog_file_waveform_uses_receiving_simulation_root_and_remapped_scope() -> 
         Some("wave")
     );
     assert!(visit.reference.visit > 0);
+    Ok(())
+}
+
+fn verify_catalog_origins(cached: &Provenance, raw: &Provenance) -> Result<()> {
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = cached
+    else {
+        anyhow::bail!("missing native spans and catalog graph");
+    };
+    let Provenance::Native {
+        lines: raw_lines,
+        source_graph: Some(raw_graph),
+    } = raw
+    else {
+        anyhow::bail!("missing raw catalog graph");
+    };
+    assert_eq!(lines, raw_lines);
+    assert_eq!(graph, raw_graph);
+    assert_eq!(graph.visits.len(), 3);
+    assert_eq!(graph.scopes.len(), 3);
+    let child_origin = lines
+        .iter()
+        .find(|line| line.source.ends_with("child.sp") && line.line == 2)
+        .context("missing child physical origin")?;
+    let child_location = child_origin.linked.context("missing child location")?;
+    let child_visit = &graph.visits[child_location.visit];
+    assert_eq!(child_visit.parent, Some(1));
+    assert_eq!(child_location.scope, 0);
+    let model_scope = graph
+        .scopes
+        .iter()
+        .position(|scope| scope.name.as_deref() == Some("test"))
+        .context("missing catalog lexical scope")?;
+    assert_eq!(model_scope, 2);
+    assert_eq!(graph.scopes[model_scope].parent, Some(0));
+    assert_eq!(
+        graph.scopes[model_scope]
+            .declaration
+            .as_ref()
+            .context("missing catalog scope declaration")?
+            .visit,
+        1
+    );
+    Ok(())
+}
+
+fn compare_reference_outputs(
+    actual: &Path,
+    reference: &Path,
+    files: &[&str],
+    context: &str,
+) -> Result<()> {
+    for &file in files {
+        let observed = values(actual, file)?;
+        let expected = values(reference, file)?;
+        assert_eq!(observed.len(), expected.len());
+        for (row, reference) in observed.iter().zip(expected) {
+            assert_eq!(row.len(), reference.len());
+            for (&a, e) in row.iter().zip(reference) {
+                ensure!(
+                    (a - e).abs() <= f64::mul_add(e.abs(), 1e-8, 1e-12),
+                    "{file}: {a:e} != {e:e}\n{context}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_pspice_passive_initialization(bundle: &PreparedBundle) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    let policy = bundle
+        .initial_conditions
+        .as_ref()
+        .context("missing PSpice initialization")?;
+    assert_eq!(policy.devices.len(), 4);
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let mut coordinates = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for device in &policy.devices {
+        assert_eq!(device.scope.len(), 1);
+        assert_eq!(device.mode.as_deref(), Some("2"));
+        let target = device.target.as_deref().context("missing explicit IC")?;
+        coordinates
+            .entry(device.scope[0].clone())
+            .or_default()
+            .push(library.evaluate_scalar(0, target, &[])?);
+    }
+    assert_eq!(coordinates.len(), 2);
+    let mut groups = coordinates.into_values().collect::<Vec<_>>();
+    groups.sort_by(|left, right| left[0].total_cmp(&right[0]));
+    for (actual, expected) in groups.iter().flatten().zip([0.2, 0.4, 0.3, 0.6]) {
+        ensure!((actual - expected).abs() < 1e-12, "{groups:?}");
+    }
+    Ok(())
+}
+
+fn ltspice_reference_decks(
+    bundle: &PreparedBundle,
+    child: &Path,
+    native: &str,
+) -> Result<(String, String)> {
+    use model_normalize_ngspice::{
+        linked_source::{RootKind, SourceDialect},
+        parameter_scope::ModelLibrary,
+    };
+    let Provenance::Native {
+        lines,
+        source_graph: Some(graph),
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing source graph");
+    };
+    assert_eq!(native.lines().count(), lines.len());
+    let path = child.canonicalize()?;
+    // The occurrence-dependent LTspice passive contract now preserves the
+    // original device instead of generating a series resistor in the producer.
+    // Check every bound coefficient, including phase-specific leakage and
+    // port-current policy, before constructing independent C-ngspice witnesses.
+    assert!(!native.contains("R__L1_RSER"));
+    let parasitics = native
+        .lines()
+        .zip(lines)
+        .filter(|(line, _)| line.starts_with("L1 p o "))
+        .collect::<Vec<_>>();
+    assert_eq!(parasitics.len(), 2, "{native}");
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let oracle = project_root_phase_bindings(native, &library)?;
+    let mut ac_deck = oracle.clone();
+    let mut op_deck = oracle;
+    let mut physical = Vec::new();
+    for (line, origin) in parasitics {
+        assert_eq!(origin.source, path);
+        assert_eq!(origin.line, 5);
+        let location = origin.linked.context("missing parasitic source location")?;
+        assert_eq!(graph.visits[location.visit].dialect, SourceDialect::Ltspice);
+        let spans = model_normalize_ngspice::statement_token_spans(line)?;
+        let inductance = library.evaluate_scalar(0, &line[spans[3].clone()], &[])?;
+        let fields =
+            model_normalize_ngspice::model_card::parse_assignments(&line[spans[4].start..])?;
+        let coefficients = fields
+            .iter()
+            .map(|field| {
+                Ok((
+                    field.name.as_str(),
+                    library.evaluate_scalar(
+                        0,
+                        field
+                            .expression
+                            .as_deref()
+                            .context("missing passive coefficient")?,
+                        &[],
+                    )?,
+                ))
+            })
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let resistance = coefficients["pn_rseries"];
+        let leak = coefficients["pn_gterminal_positive_nominal_inverse_dc"];
+        assert_eq!(
+            coefficients,
+            std::collections::BTreeMap::from([
+                ("pn_rseries", resistance),
+                ("pn_gterminal_positive_nominal_inverse_dc", 1e-12),
+                ("pn_gterminal_positive_nominal_inverse_tran", 1e-12),
+                ("pn_report_dc", 1.),
+                ("pn_report_ac_rparallel_factor", 0.),
+                ("pn_control", 0.),
+            ])
+        );
+        physical.push((inductance, resistance));
+        // Test-only realization of this fixture's explicit series RL and
+        // DC terminal leakage. C ngspice cannot consume pn_* contracts.
+        let series = format!("Roracle p internal {resistance}\nL1 internal o {inductance}");
+        ac_deck = ac_deck.replace(line, &series);
+        op_deck = op_deck.replace(line, &format!("{series}\nRleak p o {}", inductance / leak));
+    }
+    physical.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(physical, [(2e-3, 20.), (4e-3, 40.)]);
+    let mut resolved = Vec::new();
+    for waveform in &bundle.independent_sources {
+        assert_eq!(waveform.scope.len(), 1);
+        assert!(native.contains(&format!(".subckt {}", waveform.scope[0])));
+        assert_eq!(waveform.source.to_ascii_lowercase(), "vwave");
+        let value =
+            waveform.resolve_waveform(|expression| library.evaluate_scalar(0, expression, &[]))?;
+        resolved.push((value.startup()?, value.dc));
+    }
+    resolved.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(resolved, [(2., 12.), (4., 14.)]);
+    Ok((op_deck, ac_deck))
+}
+
+fn verify_invalid_sweep_coordinates(
+    recipe: &ngspice_rs_preprocess::ModelSweepRecipe,
+    options: &Options,
+    cancellation: &Cancellation,
+) {
+    use ngspice_rs_preprocess::ModelSweepCoordinate;
+    for coordinates in [
+        vec![ModelSweepCoordinate {
+            binding: 1,
+            value: 0.,
+        }],
+        vec![ModelSweepCoordinate {
+            binding: 0,
+            value: f64::NAN,
+        }],
+        vec![
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 0.,
+            },
+            ModelSweepCoordinate {
+                binding: 0,
+                value: 1.,
+            },
+        ],
+    ] {
+        assert!(
+            recipe
+                .prepare_candidate(&coordinates, options, cancellation)
+                .is_err()
+        );
+    }
+}
+
+fn verify_foreign_root_policy(
+    bundle: &PreparedBundle,
+    dialect: ngspice_rs_preprocess::analysis_plan::AnalysisDialect,
+) -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    let plan = bundle
+        .analysis_plan
+        .as_ref()
+        .context("missing root analysis plan")?;
+    assert_eq!(plan.dialect, dialect);
+    assert!(
+        plan.entries
+            .iter()
+            .any(|entry| entry.command == ".AC" && entry.dialect == dialect)
+    );
+    assert_eq!(bundle.model_selections.len(), 2);
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|selection| selection.mapping.device == Device::Diode3)
+    );
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .any(|selection| selection.mapping.device == Device::NativeDiode)
+    );
     Ok(())
 }
