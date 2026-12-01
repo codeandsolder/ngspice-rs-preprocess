@@ -37,7 +37,7 @@ fn prepare_case(case: &Case, dir: &Path) -> Result<(String, bool)> {
     for artifact in bundle.artifacts() {
         fs::write(dir.join(&artifact.filename), &artifact.bytes)?;
     }
-    let primary = bundle.primary.filename.clone();
+    let primary = bundle.primary.filename;
     if let Some(card) = noise {
         let path = dir.join(&primary);
         let deck = fs::read_to_string(&path)?;
@@ -181,7 +181,7 @@ fn check_case(case: &Case, solver: &Path) -> Result<usize> {
         })
 }
 
-pub(super) fn check(solver: &Path) -> Result<()> {
+pub fn check(solver: &Path) -> Result<()> {
     let mut count = 0;
     let mut comparisons = 0;
     for fixture in [
