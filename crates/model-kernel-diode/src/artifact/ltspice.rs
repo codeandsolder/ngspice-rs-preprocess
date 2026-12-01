@@ -12,7 +12,7 @@ use crate::ltspice_semiconductor::{Instance, PreparedBranch, PreparedInstance, S
 
 mod recovery;
 
-/// Explicit prepared family for the ordinary `LTspice` semiconductor law.
+/// Prepared family for the exact `LTspice` semiconductor law, including active recovery.
 pub const FAMILY: &str = "ltspice_semiconductor_diode";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
