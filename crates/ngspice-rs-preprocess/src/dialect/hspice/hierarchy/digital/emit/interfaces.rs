@@ -134,7 +134,7 @@ struct Receiver<'a> {
     timestep: Option<f64>,
 }
 
-fn drive(state: InterfaceState, ranks: [u8; 3]) -> (usize, u8) {
+const fn drive(state: InterfaceState, ranks: [u8; 3]) -> (usize, u8) {
     match state {
         InterfaceState::Low => (0, ranks[0]),
         InterfaceState::High => (1, ranks[1]),
