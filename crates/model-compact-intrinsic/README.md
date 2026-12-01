@@ -125,6 +125,14 @@ composed derivatives and branch selection, including reciprocal SCE iterations.
 The complete accumulation derivative includes the bias dependence of the
 quantum-derived minimum surface potential, omitted by the original C Jacobian.
 
+Polysilicon depletion evaluates the native piecewise exponential polynomial,
+mode-dependent smoothing and voltage ceiling. Enhancement-mode effective
+drain saturation and limiting use the original electrostatic equations and
+both prepared CODDLT branches, with the power-ratio evaluation in the log
+domain. Five cards contribute 992 scalar and derivative observations,
+including reciprocal SCE intermediate evaluations; independent finite
+differences check the full returned derivatives.
+
 Full short-channel feedback, depletion-mode surface potentials, nonlinear
 channel transport and complete terminal artifact assembly remain separate work.
 

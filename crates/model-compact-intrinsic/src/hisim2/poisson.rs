@@ -8,15 +8,15 @@ const POLYNOMIAL_LIMIT: f64 = 5.;
 const WEAK_ZONE_LIMIT: f64 = 3.;
 // Published source polynomial coefficients, matched to the high-chi law at 5.
 const DEPLETION: [f64; 5] = [
-    0.707_106_781_186_548,
+    std::f64::consts::FRAC_1_SQRT_2,
     -0.117_851_130_197_758,
     0.017_880_050_633_883_3,
     -0.001_637_301_627_791_91,
     6.369_649_188_663_52e-5,
 ];
 const INVERSION: [f64; 3] = [
-    2.969_315_485_577_099_8e-1,
-    -7.053_654_284_009_761_6e-2,
+    2.969_315_485_577_1e-1,
+    -7.053_654_284_009_761e-2,
     6.115_288_895_133_18e-3,
 ];
 const MINIMUM_SURFACE_OFFSET: f64 = 2.5e-13;
@@ -28,25 +28,25 @@ const ROOT_RELATIVE_PRECISION: f64 = 8. * f64::EPSILON;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSim2PoissonInput {
     /// Normalized internal body-to-source voltage.
-    pub body_v: f64,
+    pub body: f64,
     /// Effective normalized drain voltage; zero at the source end.
-    pub effective_drain_v: f64,
+    pub effective_drain: f64,
     /// Effective gate voltage after flatband, SCE and poly-depletion corrections.
-    pub effective_gate_v: f64,
+    pub effective_gate: f64,
     /// Poisson voltage scale (CNST0/COX).
-    pub poisson_scale_v: f64,
+    pub poisson_scale: f64,
     /// Source accumulation-potential limiting scale.
-    pub minimum_surface_potential_v: f64,
+    pub minimum_surface_potential: f64,
 }
 
 impl HiSim2PoissonInput {
-    fn coordinates(self) -> [f64; 5] {
+    const fn coordinates(self) -> [f64; 5] {
         [
-            self.body_v,
-            self.effective_drain_v,
-            self.effective_gate_v,
-            self.poisson_scale_v,
-            self.minimum_surface_potential_v,
+            self.body,
+            self.effective_drain,
+            self.effective_gate,
+            self.poisson_scale,
+            self.minimum_surface_potential,
         ]
     }
 }
@@ -165,7 +165,7 @@ fn solve_offset(
 ) -> Result<f64, ModelError> {
     let mut lower = 0.;
     let mut upper = target;
-    let mut offset = target / (scale / thermal_voltage * DEPLETION[0] + 1.);
+    let mut offset = target / ((scale / thermal_voltage).mul_add(DEPLETION[0], 1.));
     for _ in 0..ROOT_ITERATIONS {
         let q = charge(offset / thermal_voltage);
         let residual = scale.mul_add(q.value, offset - target);
@@ -201,23 +201,23 @@ fn solve_offset(
 impl HiSim2ChannelPoisson {
     fn accumulation(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
         let magnitude = solve_offset(
-            input.body_v - input.effective_gate_v,
-            input.poisson_scale_v,
+            input.body - input.effective_gate,
+            input.poisson_scale,
             self.thermal_voltage,
             accumulation_charge,
         )?;
         let q = accumulation_charge(magnitude / self.thermal_voltage);
-        let inverse = (input.poisson_scale_v / self.thermal_voltage)
+        let inverse = (input.poisson_scale / self.thermal_voltage)
             .mul_add(q.chi_slope, 1.)
             .recip();
         let offset = Jet::<f64, 5> {
             value: -magnitude,
             gradient: [-inverse, 0., inverse, q.value * inverse, 0.],
         };
-        let minimum = Jet::<f64, 5>::coordinate(input.minimum_surface_potential_v, 4);
+        let minimum = Jet::<f64, 5>::coordinate(input.minimum_surface_potential, 4);
         let ratio = offset / minimum;
         let limited =
-            offset / (ratio * ratio + 1.).sqrt() + Jet::<f64, 5>::coordinate(input.body_v, 0);
+            offset / (ratio * ratio + 1.).sqrt() + Jet::<f64, 5>::coordinate(input.body, 0);
         Ok(HiSim2SurfacePoint {
             potential_v: limited.value,
             partials: limited.gradient,
@@ -228,23 +228,23 @@ impl HiSim2ChannelPoisson {
     fn depletion(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
         let beta = self.thermal_voltage.recip();
         let log_carrier =
-            (input.body_v - input.effective_drain_v).mul_add(beta, self.log_carrier_ratio);
+            (input.body - input.effective_drain).mul_add(beta, self.log_carrier_ratio);
         let charge = |chi| depletion_charge(chi, log_carrier);
         let offset = solve_offset(
-            input.effective_gate_v - input.body_v,
-            input.poisson_scale_v,
+            input.effective_gate - input.body,
+            input.poisson_scale,
             self.thermal_voltage,
             charge,
         )?
         .max(MINIMUM_SURFACE_OFFSET);
         let chi = offset * beta;
         let q = charge(chi);
-        let inverse = (input.poisson_scale_v * beta)
+        let inverse = (input.poisson_scale * beta)
             .mul_add(q.chi_slope, 1.)
             .recip();
-        let carrier = input.poisson_scale_v * beta * q.log_carrier_slope * inverse;
+        let carrier = input.poisson_scale * beta * q.log_carrier_slope * inverse;
         Ok(HiSim2SurfacePoint {
-            potential_v: input.body_v + offset,
+            potential_v: input.body + offset,
             partials: [
                 1. - inverse - carrier,
                 carrier,
@@ -273,15 +273,15 @@ impl HiSim2ChannelPoisson {
     /// Invalid input, singular scale, nonfinite output or failed root convergence.
     pub fn evaluate(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
         if !input.coordinates().into_iter().all(f64::is_finite)
-            || input.effective_drain_v < 0.
-            || input.poisson_scale_v <= 0.
+            || input.effective_drain < 0.
+            || input.poisson_scale <= 0.
         {
             return Err(ModelError::InvalidPhysicalParameter(
                 "surface-potential input",
             ));
         }
-        let point = if input.effective_gate_v < input.body_v {
-            if input.minimum_surface_potential_v == 0. {
+        let point = if input.effective_gate < input.body {
+            if input.minimum_surface_potential == 0. {
                 return Err(ModelError::InvalidPhysicalParameter("accumulation limit"));
             }
             self.accumulation(input)?
