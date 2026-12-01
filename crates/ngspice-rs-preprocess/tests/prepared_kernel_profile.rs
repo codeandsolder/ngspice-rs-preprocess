@@ -148,6 +148,8 @@ fn prepared_physical_derivative_occupancy() -> TestResult {
     profile_hicum(temp)?;
     profile_bsim(temp)?;
     profile_ekv(temp)?;
+    profile_mextram(temp)?;
+    profile_soi3(temp)?;
     Ok(())
 }
 
@@ -440,6 +442,123 @@ fn profile_ekv(temp: TemperatureContext) -> TestResult {
             })
             .collect();
         profile(&format!("ekv series={series}"), &artifact, temp, &biases)?;
+    }
+    Ok(())
+}
+
+fn profile_mextram(temp: TemperatureContext) -> TestResult {
+    use model_kernel_mextram::{Layout, Model, Node, Occurrence, ThermalMode, artifact};
+    for full in [false, true] {
+        let mut model = Model::default();
+        model.resistances.rcblx = if full { 2. } else { 0. };
+        model.resistances.rcbli = if full { 3. } else { 0. };
+        model.junctions.cbeo = 25e-15;
+        model.junctions.cbco = 31e-15;
+        let thermal = if full {
+            ThermalMode::External
+        } else {
+            ThermalMode::Isothermal
+        };
+        let artifact = artifact(
+            &model,
+            Occurrence {
+                substrate: full,
+                thermal,
+                ..Occurrence::default()
+            },
+            [6; 16],
+        )?;
+        let layout = Layout::new(&model, full, thermal)?;
+        let biases: Vec<_> = [(1.2, 0.72), (0.1, 0.65), (2., 0.2), (-0.2, 0.5)]
+            .into_iter()
+            .map(|(collector, base)| {
+                (0..layout.count())
+                    .map(|row| match layout.row(row) {
+                        Some(Node::C | Node::C3 | Node::C4 | Node::C1) => collector,
+                        Some(Node::C2) => collector - 0.01,
+                        Some(Node::B | Node::B1 | Node::B2) => base,
+                        Some(Node::E1) => 0.01,
+                        Some(Node::S) => -0.1,
+                        Some(Node::Thermal) => 15.,
+                        _ => 0.,
+                    })
+                    .collect()
+            })
+            .collect();
+        profile(&format!("mextram full={full}"), &artifact, temp, &biases)?;
+    }
+    Ok(())
+}
+
+fn profile_soi3(temp: TemperatureContext) -> TestResult {
+    use model_compact_intrinsic::{
+        BoundParameters, ModelVariant, ParameterScope, ParameterValue::Real, Soi3CircuitDefaults,
+        bind_soi3_instance, prepare_soi3_model, soi3_artifacts,
+    };
+    for full in [false, true] {
+        let model = BoundParameters::bind(
+            ModelVariant::Soi3,
+            ParameterScope::Model,
+            [
+                ("tof", Real(20e-9)),
+                ("tob", Real(300e-9)),
+                ("tb", Real(500e-9)),
+                ("nsub", Real(1e16)),
+                ("rd", Real(if full { 10. } else { 0. })),
+                ("rs", Real(if full { 20. } else { 0. })),
+            ],
+        )?;
+        let prepared = prepare_soi3_model(&model, temp.reference_kelvin)?;
+        let mut parameters = vec![
+            ("l", Real(2e-6)),
+            ("w", Real(10e-6)),
+            ("rt", Real(if full { 100. } else { 0. })),
+            ("ct", Real(1e-12)),
+        ];
+        if full {
+            parameters.extend([
+                ("rt1", Real(200.)),
+                ("ct1", Real(2e-12)),
+                ("rt2", Real(300.)),
+                ("ct2", Real(3e-12)),
+                ("rt3", Real(400.)),
+                ("ct3", Real(4e-12)),
+                ("rt4", Real(500.)),
+                ("ct4", Real(5e-12)),
+            ]);
+        }
+        let raw = bind_soi3_instance(parameters)?;
+        let (artifact, _) = soi3_artifacts(
+            &prepared,
+            &[(&raw, [7; 16])],
+            Soi3CircuitDefaults {
+                temperature_kelvin: temp.reference_kelvin,
+                length_m: 1e-4,
+                width_m: 1e-4,
+            },
+            1e-12,
+        )?
+        .pop()
+        .ok_or("missing SOI3 artifact")?;
+        let biases: Vec<_> = [(0.8, 1.7), (0.05, 0.8), (-0.4, 1.7), (1.2, 0.2)]
+            .into_iter()
+            .map(|(d, g)| {
+                artifact
+                    .descriptor()
+                    .equations
+                    .iter()
+                    .map(|eq| match eq.name.as_str() {
+                        "drain" | "drain_prime" => d,
+                        "front_gate" => g,
+                        "source" | "source_prime" => 0.,
+                        "back_gate" => -0.3,
+                        _ if full && eq.kind == model_kernel_api::EquationKind::Thermal => 15.,
+                        _ => 0.,
+                    })
+                    .collect()
+            })
+            .collect();
+        profile(&format!("soi3 full={full}"), &artifact, temp, &biases)?;
     }
     Ok(())
 }
