@@ -6,7 +6,9 @@ use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{Capability, EquationKind, ac::AcPoint};
 use model_kernel_bsim::bsim3v0::{artifact, source_model};
 mod bsim3_early_common;
-use bsim3_early_common::{Noise, TestResult, check_derivatives, close, reference_rows, sample};
+use bsim3_early_common::{
+    Noise, TestResult, check_derivatives, check_temperature_context, close, reference_rows, sample,
+};
 
 #[test]
 fn native_revision_dispatch_and_ordered_source_binding() -> TestResult {
@@ -134,6 +136,7 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
                     .ok_or("parameter slot")
             };
             values[slot("l")?] *= 1.2;
+            check_temperature_context(&artifact, &values, &coordinates)?;
             let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
             assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
             assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);

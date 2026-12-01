@@ -189,6 +189,9 @@ early-release kernel binder with v3.0. The first lexical VERSION token
 selects the exact source family independently of ordered numeric
 VERSION setters. Candidates prepare their own immutable checked
 physical state, with topology-changing series resistance edits rejected.
+The shared temperature context supplies the effective absolute ambient for
+material preparation; equivalent reference-plus-rise and uniform contexts
+produce identical electrical residuals and derivatives.
 The descriptor exposes physical electrical rows, optional sheet nodes
 and an optional independent NQS deficit state. Startup metadata retains
 ordered IC vector writes and the final OFF setter. GMIN is a separate

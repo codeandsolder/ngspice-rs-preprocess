@@ -1,6 +1,6 @@
 //! Shared artifact-level witnesses for the early BSIM3 releases.
 use model_kernel_api::{
-    Artifact, PointBuffer, Prepared,
+    Artifact, PointBuffer, Prepared, TemperatureContext,
     ac::AcPoint,
     noise::{Sink, Source},
     taylor::{MAX_ORDER, TaylorBuffer, TaylorInput},
@@ -37,6 +37,33 @@ pub fn sample<M: EarlyModel>(
         dq: out.capacitance.to_vec(),
     })
 }
+/// Electrical-only early BSIM3 releases use absolute material temperature,
+/// independently of the common thermal reference. Rebinding the same
+/// absolute temperature must preserve the complete constitutive point.
+pub fn check_temperature_context<M: EarlyModel>(
+    artifact: &std::sync::Arc<Artifact<EarlyKernel<M>>>,
+    values: &[f64],
+    coordinates: &[f64],
+) -> TestResult {
+    let relative = TemperatureContext {
+        reference_kelvin: 300.15,
+        ambient_rise: 30.,
+    };
+    let absolute = TemperatureContext::uniform(relative.ambient_kelvin());
+    let a = artifact.prepare(values, relative)?;
+    let b = artifact.prepare(values, absolute)?;
+    assert_eq!(
+        sample(artifact, &a, coordinates)?,
+        sample(artifact, &b, coordinates)?
+    );
+    let invalid = TemperatureContext {
+        reference_kelvin: -1.,
+        ambient_rise: 331.15,
+    };
+    assert!(artifact.prepare(values, invalid).is_err());
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Noise(pub Vec<String>);
 impl Sink for Noise {

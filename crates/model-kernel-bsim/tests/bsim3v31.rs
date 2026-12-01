@@ -1,6 +1,8 @@
 use model_kernel_api::TemperatureContext as Temp;
 mod bsim3_early_common;
-use bsim3_early_common::{Noise, TestResult, check_derivatives, close, reference_rows, sample};
+use bsim3_early_common::{
+    Noise, TestResult, check_derivatives, check_temperature_context, close, reference_rows, sample,
+};
 use model_compact_intrinsic::{
     MosPolarity,
     ParameterValue::{Flag, Integer, Real, RealVector},
@@ -154,6 +156,7 @@ fn shared_artifact_layout_candidates_and_physical_derivatives() -> TestResult {
                             .ok_or("parameter slot")
                     };
                     values[slot("l")?] *= 1.2;
+                    check_temperature_context(&artifact, &values, &coordinates)?;
                     let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
                     assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
                     assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);
