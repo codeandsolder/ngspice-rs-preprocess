@@ -30,7 +30,7 @@ present only when enabled by the resolved model.
 `vbic::device::Prepared` returns the coupled local residual F,
 stored charge/energy Q, and exact analytic Jacobians G=dF/dx and
 C=dQ/dx, including temperature derivatives. The thermal coordinate
-is absolute junction temperature in kelvin, with residual in watts
+is junction temperature rise in kelvin above the shared reference, with residual in watts
 and storage in joules. Native rise is the difference from the
 effective ambient (instance TEMP or circuit temperature, plus
 instance and model DTEMP). Ambient temperature preparation is
@@ -87,7 +87,7 @@ coordinates. Area and multiplicity candidates that cross a physical
 short threshold require a new artifact. The correlated base/collector
 shot spectrum is emitted as independent generators with coherent complex
 branch injections, not by subtracting nearly equal spectral densities.
-The shared thermal coordinate is absolute junction temperature in kelvin;
+The shared thermal coordinate is junction temperature rise in kelvin above the shared reference;
 the family-specific evaluator uses source temperature rise relative to
 bound ambient plus model DT. The shared producer reprepares at each
 thermal trial, applies the source constitutive clamp without clipping the

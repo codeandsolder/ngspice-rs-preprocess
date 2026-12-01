@@ -5,12 +5,12 @@ An artifact holds immutable model-specific data and its validated descriptor;
 the circuit engine binds coordinates and owns Newton iteration, numerical
 integration, limiting, accepted/rejected trial state and matrix assembly.
 
-## ABI version 7
+## ABI version 8
 
 The producer supplies a stable content fingerprint and an ordered descriptor.
 Every coordinate declares its physical domain and terminal/hidden binding.
 Electrical coordinates use volts, static amperes and stored coulombs;
-thermal coordinates use absolute kelvin, watts and joules; internal
+thermal coordinates use temperature rises in kelvin above a shared circuit reference, watts and joules; internal
 coordinates have family-defined physical meanings.
 
 Each kernel implements the generalized residual
@@ -91,7 +91,7 @@ ABI 6 extends the physical Taylor output with bounded executed constitutive
 guards. The producer selects and reports the same physical branch; the
 consumer owns event localization. See [prepared Taylor contract](../../docs/prepared-taylor.md).
 
-ABI 7 requires the static physical contributions alongside the assembled
+ABI 8 requires the static physical contributions alongside the assembled
 residual. The immutable descriptor enumerates the incidence of every
 contribution. A branch contributes equal and opposite quantities to its
 endpoint rows; an owned term contributes to a single non-electrical

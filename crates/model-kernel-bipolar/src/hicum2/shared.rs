@@ -34,6 +34,7 @@ pub struct HicumKernel {
 pub struct BoundKernel {
     instance: Instance,
     baseline: Prepared,
+    baseline_rise: f64,
 }
 
 impl BoundKernel {
@@ -46,7 +47,7 @@ impl BoundKernel {
         }
         source[..width].copy_from_slice(coordinates);
         let prepared = if let Some(row) = layout.thermal_slot() {
-            source[row] -= self.instance.thermal_reference_kelvin();
+            source[row] -= self.baseline_rise;
             self.instance.prepare(source[row]).map_err(domain)?
         } else {
             self.baseline
@@ -332,7 +333,11 @@ fn noise_sources(sink: &mut dyn Sink, layout: Layout, spectra: Output) -> Result
 impl Kernel for HicumKernel {
     type Prepared = BoundKernel;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
         let (area, multiplicity, dt_kelvin, temp_celsius) =
             match (self.temperature_override, values) {
                 (false, [a, m, dt]) => (*a, *m, *dt, None),
@@ -342,7 +347,7 @@ impl Kernel for HicumKernel {
         let candidate = self
             .model
             .bind(
-                Temperature::new(ambient_kelvin).map_err(domain)?,
+                Temperature::new(temperature.ambient_kelvin()).map_err(domain)?,
                 Options {
                     area,
                     multiplicity,
@@ -355,8 +360,13 @@ impl Kernel for HicumKernel {
         if candidate.layout() != self.layout {
             return Err(Error::Unsupported("HICUM topology requires new artifact"));
         }
+        let baseline_rise = temp_celsius.map_or(temperature.ambient_rise, |celsius| {
+            celsius + 273.15 - temperature.reference_kelvin
+        }) + dt_kelvin
+            + candidate.model_temperature_offset();
         Ok(BoundKernel {
             baseline: candidate.prepare(0.).map_err(domain)?,
+            baseline_rise,
             instance: candidate,
         })
     }

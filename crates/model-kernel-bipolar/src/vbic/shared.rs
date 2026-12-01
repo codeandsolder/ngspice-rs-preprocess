@@ -72,7 +72,11 @@ pub fn artifact(
     ambient: Temperature,
     reference: binding::Instance,
 ) -> Result<Arc<Artifact<VbicKernel>>> {
-    let prepared = device::Prepared::new(model, reference, ambient)?;
+    let prepared = device::Prepared::new(
+        model,
+        reference,
+        model_kernel_api::TemperatureContext::uniform(ambient.kelvin()),
+    )?;
     let layout = prepared.layout();
     let mut parameters = vec![
         ("area", reference.area()),
@@ -126,18 +130,18 @@ pub fn artifact(
 
 impl Kernel for VbicKernel {
     type Prepared = device::Prepared;
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
         let (area, m, delta, temp) = match (self.temperature_override, values) {
             (false, [a, m, d]) => (*a, *m, *d, None),
             (true, [a, m, d, t]) => (*a, *m, *d, Some(*t)),
             _ => return Err(Error::Shape("VBIC parameters")),
         };
         let instance = binding::Instance::new(area, m, temp, delta).map_err(domain)?;
-        device::Prepared::new(
-            &self.model,
-            instance,
-            Temperature::new(ambient_kelvin).map_err(domain)?,
-        )
+        device::Prepared::new(&self.model, instance, temperature)
     }
     fn evaluate(
         &self,

@@ -105,7 +105,11 @@ fn set_trial_voltage(coordinates: &mut [f64], voltage: f64) -> Result<()> {
 impl Kernel for FowlerNordheimKernel {
     type Prepared = PreparedInstance;
 
-    fn prepare(&self, values: &[f64], _ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        _temperature: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
         let [length, width, multiplier, series] = values else {
             return Err(Error::Shape("F-N diode parameter count"));
         };

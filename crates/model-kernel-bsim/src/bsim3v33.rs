@@ -358,6 +358,7 @@ fn compile(
             ambient,
             gmin,
         },
+        model_kernel_api::TemperatureContext::uniform(ambient),
     )?;
     *context = next;
     Ok(compiled)
@@ -406,7 +407,12 @@ impl Bsim3V33Kernel {
 impl Kernel for Bsim3V33Kernel {
     type Prepared = Bsim3V33Prepared;
 
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        context: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
+        let ambient_kelvin = context.ambient_kelvin();
         let Some((&gmin, values)) = values.split_last() else {
             return Err(Error::Shape("BSIM3 parameter count"));
         };

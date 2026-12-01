@@ -267,6 +267,10 @@ impl Instance {
         self.bound.ambient.kelvin() + self.bound.nominal.coefficients.dt
     }
 
+    pub(super) const fn model_temperature_offset(&self) -> f64 {
+        self.bound.nominal.coefficients.dt
+    }
+
     /// Prepare a temperature-dependent physical kernel once per temperature
     /// candidate. A nonthermal instance cannot accept a thermal rise.
     ///
