@@ -77,7 +77,7 @@ struct Quantum {
     reciprocal_limit: f64,
 }
 
-pub(super) fn smooth_zero(value: Jet, delta: f64) -> Jet {
+pub(super) fn smooth_zero<const N: usize>(value: Jet<f64, N>, delta: f64) -> Jet<f64, N> {
     let root = value.value.hypot(2. * delta);
     // Rationalize the negative branch to avoid loss of the small positive
     // charge/voltage which is subsequently inverted by the source laws.
@@ -96,7 +96,11 @@ fn smooth_lower(value: Jet, bound: f64, delta: f64) -> Jet {
     smooth_zero(value - bound - delta, (bound * delta).abs().sqrt()) + bound
 }
 
-pub(super) fn smooth_upper(value: Jet, bound: f64, delta: f64) -> Jet {
+pub(super) fn smooth_upper<const N: usize>(
+    value: Jet<f64, N>,
+    bound: f64,
+    delta: f64,
+) -> Jet<f64, N> {
     let complement = smooth_zero(-value + bound - delta, (bound * delta).abs().sqrt());
     -complement + bound
 }

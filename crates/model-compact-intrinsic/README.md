@@ -130,7 +130,14 @@ domain. Five cards contribute 992 scalar and derivative observations,
 including reciprocal SCE intermediate evaluations; independent finite
 differences check the full returned derivatives.
 
-Full short-channel feedback, depletion-mode surface potentials, nonlinear
+Frozen threshold electrostatics resolves the short-channel, pocket and
+narrow-width corrections in both enhancement reciprocity modes and the
+depletion-mode law, using the prepared effective SC3 and size-dependent
+parameters. Seven cards and 152 native intermediate observations qualify
+all five reported threshold values, the reciprocal-state partial and
+independent five-coordinate Jacobians.
+
+Coupled short-channel feedback, depletion-mode surface potentials, nonlinear
 channel transport and complete terminal artifact assembly remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
