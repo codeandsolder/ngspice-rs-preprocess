@@ -336,3 +336,33 @@ Taylor evaluation is checked for terminal charge conservation.
 The smooth CV drain formula uses the conjugate near zero to preserve
 small-signal slopes without cancellation. No comparison tolerances
 were relaxed.
+
+## Combined intrinsic evaluation and terminal qualification
+
+The intrinsic evaluator shares bias, transport and saturation once per germ.
+It assembles current from the incident physical branches, preserving reverse
+impact-ionization direction and original gate/edge terminal orientation.
+The overlap evaluator remains separate for midgate topology. Junctions
+share their original scalar and Taylor law. The common path retains
+bit-identical coefficients for the 386 previously qualified model variants
+at four representative biases.
+
+The independent terminal witness is based on ngspice 47: 108 operating
+points, three releases, both polarities, CAPMOD 0–2, two geometries and
+temperatures, forward and reverse conduction, NF and M=2. Junction
+physical densities and extrinsic resistances are zero; the explicit
+reference gmin is included. All 432 terminal DC values pass. For 4.6.4 and
+4.7.0 the complete terminal conductance and charge derivative columns
+are compared directly to AC. For 4.5.0 the physical derivative reference
+instead uses four-point differences of native DC currents and intrinsic
+charge queries (already multiplied by M, in mode-selected coordinates).
+The raw native AC values are retained in the fixture. The legacy native
+AC conductance is demonstrably not always the derivative of its DC law;
+for example at witness 7 the body-to-drain transconductance is
+0.0002918552317191 S in AC, versus 0.0002918696997284 S from native
+DC differences and 0.0002918696997345 S from the exact Taylor law.
+Legacy CAPMOD=0 also omits chain factors corrected in subsequent
+releases. The producer preserves the constitutive derivatives rather
+than introducing an inconsistent Jacobian. Native 4.5.0 overlap charge
+is qualified by the separate native overlap fixture. All 3,024 terminal
+value and derivative comparisons use unchanged numerical gates.
