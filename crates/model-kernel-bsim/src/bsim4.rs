@@ -8,14 +8,15 @@ mod layout;
 mod noise;
 mod physical;
 mod stamp;
+mod trial;
 
 pub use layout::Bsim4Layout;
 pub use noise::Bsim4NoiseObservations;
 
 use super::domain;
 use model_compact_intrinsic::{
-    Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeOccurrenceMetadata, ParameterValue,
-    PreparedBsim4NativeOccurrence,
+    Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeOccurrenceMetadata, Bsim4Revision,
+    ParameterValue, PreparedBsim4NativeOccurrence,
 };
 use model_kernel_api::ac::{AcKernel, AcPoint};
 use model_kernel_api::{
@@ -26,11 +27,42 @@ use model_kernel_api::{
         GuardRecorder, TaylorCapability, TaylorInput, TaylorPoint,
         arithmetic::{BoundedSeries, Scalar},
     },
-    trial::TrialCapabilities,
+    trial::{TrialCapabilities, TrialPolicy, TrialReference},
 };
 use std::sync::Arc;
 
 type Assignments = Vec<(String, ParameterValue)>;
+
+/// Bind source assignments to an exact native BSIM4 revision.
+///
+/// The first VERSION determines the release. All ordered VERSION setters
+/// must identify that same qualified release; arbitrary prefixes and default
+/// versions are not admitted.
+///
+/// # Errors
+/// Unsupported level or version, missing literal VERSION, or invalid model.
+pub fn source_model(
+    level: i32,
+    nominal_kelvin: f64,
+    assignments: &[(&str, ParameterValue)],
+) -> Result<Bsim4ModelDefaults> {
+    if !matches!(level, 14 | 54) {
+        return Err(Error::Unsupported("source is not native BSIM4"));
+    }
+    let version = assignments
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("version"))
+        .and_then(|(_, value)| match value {
+            ParameterValue::Text(version) => Some(version.as_str()),
+            _ => None,
+        })
+        .ok_or(Error::Unsupported(
+            "BSIM4 requires an exact literal VERSION",
+        ))?;
+    let revision = Bsim4Revision::select(version).map_err(|error| domain(&error))?;
+    Bsim4ModelDefaults::prepare(revision, assignments.iter().cloned(), nominal_kelvin)
+        .map_err(|error| domain(&error))
+}
 
 /// Native immutable source group; instance cards are in native traversal order.
 #[derive(Clone, Debug)]
@@ -103,6 +135,10 @@ impl Bsim4Group {
     ///
     /// # Errors
     /// Invalid physical model, temperature, regularization or descriptor.
+    ///
+    /// Rebuild the entire group from revised assignments for any edit that
+    /// changes its shared physical oxide. A local candidate cannot mutate
+    /// the oxide of sibling artifacts.
     pub fn compile(
         self: &Arc<Self>,
         temperature: f64,
@@ -177,7 +213,11 @@ impl Bsim4Group {
             },
             charge: Capability::Computed,
             noise: Capability::Computed,
-            trial: TrialCapabilities::ENGINE,
+            trial: TrialCapabilities {
+                initialization: TrialPolicy::Kernel,
+                limiting: TrialPolicy::Kernel,
+                convergence: TrialPolicy::Engine,
+            },
         };
         Artifact::new_seeded(
             descriptor,
@@ -241,12 +281,33 @@ impl Kernel for Bsim4Kernel {
             .cloned()
             .zip(values.iter().copied().map(ParameterValue::Real))
             .collect();
+        let ambient = temperature.ambient_kelvin();
         let physical = self
             .group
-            .prepare(temperature.ambient_kelvin(), Some((self.index, &candidate)))?
+            .prepare(ambient, Some((self.index, &candidate)))?
             .into_iter()
             .nth(self.index)
             .ok_or(Error::Shape("BSIM4 group occurrence"))?;
+        // Only the final occurrence can change the model-wide extracted oxide.
+        // Conventional oxide and material compatibility mode do not extract it.
+        if self.group.occurrences.len() > 1
+            && self.index == self.group.occurrences.len() - 1
+            && self
+                .group
+                .model
+                .prepare_material(ambient)
+                .map_err(|error| domain(&error))?
+                .oxide
+                .physical
+                .is_none()
+        {
+            let baseline = self.group.prepare(ambient, None)?;
+            if physical.physical_oxide() != baseline[self.index].physical_oxide() {
+                return Err(Error::Unsupported(
+                    "BSIM4 shared oxide edit requires group compilation",
+                ));
+            }
+        }
         if Bsim4Layout::new(physical.metadata()).0 != self.layout {
             return Err(Error::Unsupported(
                 "BSIM4 structural edit requires new artifact",
@@ -275,6 +336,19 @@ impl Kernel for Bsim4Kernel {
             stamp,
             &mut GuardRecorder::disabled(),
         )
+    }
+
+    fn initialize_trial(&self, prepared: &Self::Prepared, coordinates: &mut [f64]) -> Result<()> {
+        trial::initialize(self.layout, prepared, coordinates)
+    }
+
+    fn limit_trial(
+        &self,
+        prepared: &Self::Prepared,
+        reference: TrialReference<'_>,
+        coordinates: &mut [f64],
+    ) -> Result<()> {
+        trial::limit(self.layout, prepared, reference.coordinates(), coordinates)
     }
 
     fn evaluate_noise(

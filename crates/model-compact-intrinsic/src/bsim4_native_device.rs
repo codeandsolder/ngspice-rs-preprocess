@@ -4,9 +4,10 @@
 
 use crate::{
     Bsim4Bias, Bsim4ChargePoint, Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults,
-    Bsim4NativeBodyNetwork, Bsim4OverlapPoint, Bsim4Revision, Bsim4TerminalCurrents, ModelError,
-    MosJunctionPoint, MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeGate,
-    PreparedBsim4NativeJunctions, PreparedBsim4NativeNqs, PreparedBsim4NativeSeries,
+    Bsim4NativeBodyNetwork, Bsim4OverlapPoint, Bsim4PhysicalOxide, Bsim4Revision,
+    Bsim4TerminalCurrents, ModelError, MosJunctionPoint, MosPolarity, PreparedBsim4Intrinsic,
+    PreparedBsim4NativeGate, PreparedBsim4NativeJunctions, PreparedBsim4NativeNqs,
+    PreparedBsim4NativeSeries,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -121,6 +122,7 @@ pub struct Bsim4NativeOccurrenceMetadata {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedBsim4NativeOccurrence {
     intrinsic: PreparedBsim4Intrinsic,
+    physical_oxide: Bsim4PhysicalOxide,
     junctions: PreparedBsim4NativeJunctions,
     metadata: Bsim4NativeOccurrenceMetadata,
     series: PreparedBsim4NativeSeries,
@@ -212,6 +214,7 @@ impl Bsim4ModelDefaults {
                 )?;
                 Ok(PreparedBsim4NativeOccurrence {
                     intrinsic,
+                    physical_oxide: group.physical_oxide,
                     junctions,
                     metadata,
                     series,
@@ -295,6 +298,12 @@ impl PreparedBsim4NativeOccurrence {
     #[must_use = "the metadata determines circuit-side physical binding"]
     pub const fn metadata(&self) -> Bsim4NativeOccurrenceMetadata {
         self.metadata
+    }
+
+    /// Final model-wide physical oxide, shared by every ordered occurrence.
+    #[must_use = "the oxide identifies model-wide coupling during candidate preparation"]
+    pub const fn physical_oxide(&self) -> Bsim4PhysicalOxide {
+        self.physical_oxide
     }
 
     /// Intrinsic law and its frequency-dependent noise preparation.

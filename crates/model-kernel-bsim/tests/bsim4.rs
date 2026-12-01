@@ -795,3 +795,197 @@ fn full_order_taylor_local_coordinate_tiles() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn exact_source_revision_binding() -> TestResult {
+    use model_kernel_bsim::bsim4::source_model;
+    for revision in REVISIONS {
+        for level in [14, 54] {
+            let model = source_model(
+                level,
+                300.15,
+                &[("VERSION", ParameterValue::Text(revision.version().into()))],
+            )?;
+            assert_eq!(model.revision(), revision);
+        }
+    }
+    for version in ["4.6", "4.5.1", "4.7.9", "default", "4.8.2"] {
+        assert!(
+            source_model(
+                54,
+                300.15,
+                &[("version", ParameterValue::Text(version.into()))]
+            )
+            .is_err()
+        );
+    }
+    assert!(source_model(54, 300.15, &[]).is_err());
+    assert!(source_model(54, 300.15, &[("version", Real(4.7))]).is_err());
+    assert!(
+        source_model(
+            8,
+            300.15,
+            &[("version", ParameterValue::Text("4.7.0".into()))]
+        )
+        .is_err()
+    );
+    assert!(
+        source_model(
+            54,
+            300.15,
+            &[
+                ("version", ParameterValue::Text("4.5.0".into())),
+                ("version", ParameterValue::Text("4.7.0".into()))
+            ]
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_oxide_edits_are_group_coherent() -> TestResult {
+    for revision in [Bsim4Revision::V464, Bsim4Revision::V470] {
+        let model = Bsim4ModelDefaults::prepare(
+            revision,
+            [("mtrlmod", Integer(1)), ("eot", Real(1.5e-9))],
+            300.15,
+        )?;
+        let instances = |last| {
+            vec![
+                vec![("delvto".to_owned(), Real(0.05))],
+                vec![("delvto".to_owned(), Real(last))],
+            ]
+        };
+        let group = Arc::new(Bsim4Group::new(model.clone(), instances(0.2), false)?);
+        let artifacts = group.compile(300.15, 1e-12, &[[1; 16], [2; 16]])?;
+        let temperature = TemperatureContext::uniform(300.15);
+        let (first, _) = &artifacts[0];
+        let (last, _) = &artifacts[1];
+        // Editing an earlier occurrence cannot change the final extraction.
+        first.prepare(&[0.1, 1e-12], temperature)?;
+        last.prepare(&[0.2, 1e-12], temperature)?;
+        assert!(matches!(
+            last.prepare(&[0.1, 1e-12], temperature),
+            Err(model_kernel_api::Error::Unsupported(_))
+        ));
+        // Recompile the model group coherently for an oxide-changing edit.
+        let edited = Arc::new(Bsim4Group::new(model, instances(0.1), false)?).compile(
+            300.15,
+            1e-12,
+            &[[3; 16], [4; 16]],
+        )?;
+        edited[1].0.prepare(&[0.1, 1e-12], temperature)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn native_trial_coordinates_preserve_topology_and_exact_loads() -> TestResult {
+    use model_kernel_api::trial::{TrialInput, TrialOutcome, TrialPhase};
+    for revision in REVISIONS {
+        for sign in [1., -1.] {
+            for reverse in [false, true] {
+                for (gate, body, series, nqs) in [(0, 0, 0, false), (3, 2, 1, true)] {
+                    let case = Case {
+                        revision,
+                        sign,
+                        gate,
+                        body,
+                        series,
+                        nqs,
+                        ac_nqs: nqs,
+                        thermal: 0,
+                        reverse,
+                    };
+                    let (artifact, prepared) = case.compile()?;
+                    let metadata = artifact.metadata(&prepared)?;
+                    let layout = metadata.layout;
+                    let [drain, gate, source, bulk] = layout.intrinsic;
+                    let old = case.coordinates(&artifact);
+                    let mut output = old.clone();
+                    assert_eq!(
+                        artifact.linearize_trial(
+                            &prepared,
+                            TrialInput {
+                                proposed: &old,
+                                phase: TrialPhase::ColdStart,
+                            },
+                            &mut output
+                        )?,
+                        TrialOutcome::Initialized
+                    );
+                    close(
+                        "seed VDS",
+                        sign * (output[drain] - output[source]),
+                        0.1,
+                        0.,
+                        1e-14,
+                    );
+                    close(
+                        "seed VGS",
+                        sign * (output[gate] - output[source]),
+                        sign.mul_add(metadata.physical.threshold_v, 0.1),
+                        0.,
+                        1e-14,
+                    );
+                    close("seed VBS", output[bulk], output[source], 0., 1e-14);
+                    if let Some(deficit) = layout.deficit {
+                        assert_eq!(output[deficit].to_bits(), 0_f64.to_bits());
+                    }
+
+                    assert_eq!(
+                        artifact.linearize_trial(
+                            &prepared,
+                            TrialInput {
+                                proposed: &old,
+                                phase: TrialPhase::Newton { previous: &old },
+                            },
+                            &mut output
+                        )?,
+                        TrialOutcome::Exact
+                    );
+                    assert_eq!(
+                        old.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    );
+
+                    let mut raw = old.clone();
+                    raw[gate] += sign * 30.;
+                    raw[drain] += sign * if reverse { -20. } else { 20. };
+                    raw[bulk] += sign * 10.;
+                    assert_eq!(
+                        artifact.linearize_trial(
+                            &prepared,
+                            TrialInput {
+                                proposed: &raw,
+                                phase: TrialPhase::Newton { previous: &old },
+                            },
+                            &mut output
+                        )?,
+                        TrialOutcome::Limited
+                    );
+                    assert!(output.iter().all(|v| v.is_finite()));
+                    assert!(output[gate].abs() < raw[gate].abs());
+                    assert!(output[drain].abs() < raw[drain].abs());
+                    assert_eq!(
+                        artifact.linearize_trial(
+                            &prepared,
+                            TrialInput {
+                                proposed: &raw,
+                                phase: TrialPhase::Exact,
+                            },
+                            &mut output
+                        )?,
+                        TrialOutcome::Exact
+                    );
+                    assert_eq!(
+                        raw.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        output.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

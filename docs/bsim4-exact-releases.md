@@ -553,5 +553,14 @@ The three release families remain distinct.
   its known nonphysical AC derivative is not substituted for the exact
   constitutive derivative. Later releases are checked using the complete
   native internal-node AC vector, external source currents and hidden KCL.
-- The artifact's native trial policy and shared-EOT edit semantics still
-  need completion before the release integration is published.
+- Cold-start initialization and the native forward/reverse gate, drain,
+  series and junction limiter sequence are explicit numerical trial policies.
+  They use the actual previous evaluated coordinates, preserve aliased rows,
+  and leave exact residual loads and constrained initial conditions to the
+  engine. The deficit state is initialized independently.
+- Candidate occurrence changes preserve the model-wide oxide. An edit of
+  the final occurrence that changes extracted physical oxide must rebuild
+  the ordered group; a local prepared artifact cannot change its siblings.
+- Source binding accepts only exact qualified release identities and their
+  explicit native aliases on LEVEL=14 or LEVEL=54. Conflicting ordered
+  VERSION assignments and unqualified revisions are rejected.
