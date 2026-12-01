@@ -10,9 +10,9 @@ use crate::{BoundParameters, ModelError};
 
 // Preserve the reference model's material constants, rather than substituting
 // newer CODATA values.
-const ELECTRON_CHARGE: f64 = 1.602_191_8e-19;
+pub(super) const ELECTRON_CHARGE: f64 = 1.602_191_8e-19;
 const BOLTZMANN: f64 = 1.380_622_6e-23;
-const INTRINSIC_CARRIER_REFERENCE: f64 = 1.04e16;
+pub(super) const INTRINSIC_CARRIER_REFERENCE: f64 = 1.04e16;
 const JUNCTION_DENOMINATOR_FLOOR: f64 = 1e-50;
 
 /// Temperature-scaled source or drain junction coefficients.
@@ -86,7 +86,8 @@ impl Material {
         kelvin: f64,
     ) -> Result<Self, ModelError> {
         let nominal = positive(real(model, "tnom")? + 273.15, "nominal temperature")?;
-        let nominal_gap = binned(values, "eg0")? - nominal * 1e-7_f64.mul_add(nominal, 90.25e-6);
+        let nominal_gap =
+            nominal.mul_add(-1e-7_f64.mul_add(nominal, 90.25e-6), binned(values, "eg0")?);
         let gap = positive(
             (-binned(values, "bgtmp2")?).mul_add(
                 kelvin.mul_add(kelvin, -(nominal * nominal)),
@@ -136,8 +137,10 @@ impl Material {
         let size_factor = (1. + real(model, "vover")? / length_um.powf(real(model, "voverp")?))
             * (1. + real(model, "vovers")? / (length_um * width_um).powf(real(model, "voversp")?));
         let ratio = self.kelvin / self.nominal;
-        let denominator = (0.1 * ratio).mul_add(ratio, 0.4_f64.mul_add(ratio, 1.8))
-            - binned(values, "vtmp")? * (1. - ratio);
+        let denominator = binned(values, "vtmp")?.mul_add(
+            ratio - 1.,
+            (0.1 * ratio).mul_add(ratio, 0.4_f64.mul_add(ratio, 1.8)),
+        );
         positive(
             size_factor * binned(values, "vmax")? / denominator,
             "saturation velocity",
