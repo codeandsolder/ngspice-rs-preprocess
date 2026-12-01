@@ -5,7 +5,8 @@ use model_normalize_ngspice::{
     qspice::{
         Feature, Unsupported,
         builtin_device::{
-            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerWinding, builtin_devices,
+            BuiltinClass, BuiltinLayout, BuiltinPort, TransformerParameter, TransformerWinding,
+            builtin_devices,
         },
     },
 };
@@ -302,7 +303,7 @@ fn builtin_inspection_preserves_mixed_dialect_origin_and_budget() -> Result<()> 
 }
 
 #[test]
-fn ideal_transformer_turns_bind_at_each_occurrence() -> Result<()> {
+fn transformer_turns_bind_at_each_occurrence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("transformer.lib");
     // The source declaration keeps its three ordered pairs. The shared
@@ -317,25 +318,26 @@ fn ideal_transformer_turns_bind_at_each_occurrence() -> Result<()> {
     let [declaration] = declarations.as_slice() else {
         bail!("expected one transformer");
     };
-    let recipe = declaration.ideal_transformer_recipe(&budget)?;
+    let recipe = declaration.transformer_recipe(&budget)?;
     assert_eq!(recipe.declaration().instance, "×T");
     for (n, expected) in [(2., [2500., 2000., -1250.]), (4., [2500., 4000., -1250.])] {
-        let turns = recipe.resolve_windings(
+        let turns = recipe.resolve(
             &mut |name: &str| {
                 assert_eq!(name, "n");
                 Ok(n)
             },
             &budget,
         )?;
-        assert_eq!(turns.len(), expected.len());
-        for (index, (winding, expected)) in turns.iter().zip(expected).enumerate() {
+        assert_eq!(turns.windings.len(), expected.len());
+        assert!(turns.parameters.is_empty());
+        for (index, (winding, expected)) in turns.windings.iter().zip(expected).enumerate() {
             assert_eq!(winding.turns, expected);
             assert_eq!(winding.terminals.positive, ["a", "c", "e"][index]);
             assert_eq!(winding.terminals.negative, ["b", "d", "f"][index]);
         }
     }
     let invalid = recipe
-        .resolve_windings(&mut |_: &str| Ok(0.), &budget)
+        .resolve(&mut |_: &str| Ok(0.), &budget)
         .err()
         .context("zero occurrence turns accepted")?;
     let diagnostic = invalid
@@ -347,20 +349,17 @@ fn ideal_transformer_turns_bind_at_each_occurrence() -> Result<()> {
 }
 
 #[test]
-fn ideal_transformer_binding_never_discards_unqualified_attributes() -> Result<()> {
+fn transformer_binding_rejects_invalid_or_unqualified_attributes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("transformer.lib");
     for attributes in [
-        "",
-        "Turns=1",
-        "Turns=1 2 3",
         "Turns=1 0",
-        "Turns=1 2 turns=2 3",
-        "Turns=1 2 L=1m",
-        "Turns=1 2 Rser=0",
-        "Turns=1 2 Rpar=0",
         "Turns=1 {1/0}",
         "Turns=1 {1^^0}",
+        "Turns=1 2 BOGUS=1",
+        "Turns=1 2 L=",
+        "Turns=1 2 L={1/0}",
+        "Turns 1 2",
     ] {
         fs::write(
             &path,
@@ -373,7 +372,7 @@ fn ideal_transformer_binding_never_discards_unqualified_attributes() -> Result<(
             bail!("expected one transformer");
         };
         let error = declaration
-            .ideal_transformer_recipe(&budget)
+            .transformer_recipe(&budget)
             .err()
             .with_context(|| format!("invalid binding accepted: {attributes}"))?;
         let diagnostic = error
@@ -381,6 +380,93 @@ fn ideal_transformer_binding_never_discards_unqualified_attributes() -> Result<(
             .context("missing source diagnostic")?;
         assert_eq!(diagnostic.feature, Feature::ModelLaw);
         assert_eq!(diagnostic.line, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_turn_list_defaults_and_assignment_precedence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    // These source cases were checked independently against the vendor
+    // simulator with loaded secondary terminals, including unused values.
+    for (attributes, expected) in [
+        ("", [1., 1., 1.]),
+        ("Turns=", [1., 1., 1.]),
+        ("Turns=2", [2., 1., 1.]),
+        ("Turns=2 3", [2., 3., 1.]),
+        ("Turns=2 3 4 0 {undefined}", [2., 3., 4.]),
+        ("Turns=2,3,4", [2., 3., 4.]),
+        ("Turns=0 3 4 Turns=5", [5., 1., 1.]),
+        ("Turns=2 3 4 Turns=5 6", [5., 6., 1.]),
+        ("Turns=2 3 4 Turns=", [1., 1., 1.]),
+    ] {
+        fs::write(
+            &path,
+            format!("\u{feff}* source\n×T «a b c d e f» {attributes}\n"),
+        )?;
+        let linked = linker().link(&path)?;
+        let budget = WorkBudget::default();
+        let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+        let [declaration] = declarations.as_slice() else {
+            bail!("expected one transformer");
+        };
+        let bound = declaration.transformer_recipe(&budget)?.resolve(
+            &mut |name: &str| bail!("unexpected parameter {name}"),
+            &budget,
+        )?;
+        assert_eq!(
+            bound.windings.iter().map(|w| w.turns).collect::<Vec<_>>(),
+            expected,
+            "{attributes}"
+        );
+        assert!(bound.parameters.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn transformer_scalar_attributes_remain_typed_until_physical_preparation() -> Result<()> {
+    use TransformerParameter as P;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("transformer.lib");
+    fs::write(
+        &path,
+        "\u{feff}* source\n×T «a b c d» Turns=1,2 C=1u CPAR={c} L=1m 9m L={l} LEAK=1u LLEAK=2u ISAT=3 K=.98 LSAT=4m RHIPOT=1Meg RPAR=1k RPARLEAK=2k RSER=.2 SATFRAC=.7\n",
+    )?;
+    let linked = linker().link(&path)?;
+    let budget = WorkBudget::default();
+    let declarations = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [declaration] = declarations.as_slice() else {
+        bail!("expected one transformer");
+    };
+    let recipe = declaration.transformer_recipe(&budget)?;
+    for (c, l) in [(2e-6, 1e-3), (4e-6, 2e-3)] {
+        let bound = recipe.resolve(
+            &mut |name: &str| match name {
+                "c" => Ok(c),
+                "l" => Ok(l),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        let expected = [
+            (P::Capacitance, c),
+            (P::Inductance, l),
+            (P::Leakage, 2e-6),
+            (P::SaturationCurrent, 3.),
+            (P::Coupling, 0.98),
+            (P::SaturatedInductance, 0.004),
+            (P::HipotResistance, 1e6),
+            (P::ParallelResistance, 1000.),
+            (P::LeakageParallelResistance, 2000.),
+            (P::SeriesResistance, 0.2),
+            (P::SaturationFraction, 0.7),
+        ];
+        assert_eq!(bound.parameters.len(), expected.len());
+        for (key, value) in expected {
+            assert_eq!(bound.parameters.get(&key), Some(&value), "{key:?}");
+        }
     }
     Ok(())
 }
