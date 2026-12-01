@@ -149,8 +149,16 @@ evaluates directly. 150 native operating points and independent finite
 differences qualify the composed law. The native solver's optional
 small-inversion bypass is not part of this constitutive evaluation.
 
-Depletion-mode surface potentials, nonlinear channel transport and complete
-terminal artifact assembly remain separate work.
+Enhancement-mode intrinsic channel charges and the drift-diffusion integral
+use the original D1/D2/D3 laws and smooth transition. Rationalized moment
+ratios, saturation and charge partition retain the exact zero-drain symmetry
+and avoid cancellation of a tiny inversion charge. Eight model cards and
+231 native operating points provide 1,830 scalar comparisons against an
+independent 100-digit re-evaluation of the source laws, as well as native
+double observations; 272 independent partial derivatives qualify the Jacobian.
+
+Depletion-mode surface potentials, channel-length modulation, mobility,
+parasitics and complete terminal artifact assembly remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 

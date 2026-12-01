@@ -10,6 +10,11 @@ pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Mobility,
 };
+mod channel_charge;
+pub use channel_charge::{
+    HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint,
+    HiSim2ChargeDifferential,
+};
 mod coupled;
 pub use coupled::{HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint};
 mod electrostatic;

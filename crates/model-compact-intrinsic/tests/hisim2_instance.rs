@@ -1072,3 +1072,198 @@ fn native_coupled_enhancement_electrostatics() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn native_channel_charge_integrals() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelChargeInput, HiSim2SurfaceZone};
+    let mut max_error = [0_f64; 8];
+    let mut comparisons = 0;
+    for (fixture, rows) in [
+        (include_str!("fixtures/hisim2/charge_binned.txt"), 25),
+        (include_str!("fixtures/hisim2/charge_default.txt"), 40),
+        (include_str!("fixtures/hisim2/charge_direct.txt"), 25),
+        (
+            include_str!("fixtures/hisim2/charge_direct_quantum.txt"),
+            25,
+        ),
+        (include_str!("fixtures/hisim2/charge_low_doping.txt"), 33),
+        (
+            include_str!("fixtures/hisim2/charge_pmos_transition.txt"),
+            33,
+        ),
+        (include_str!("fixtures/hisim2/charge_reciprocal.txt"), 25),
+        (
+            include_str!("fixtures/hisim2/charge_reciprocal_quantum.txt"),
+            25,
+        ),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.channel_charge().unwrap();
+        let mut count = 0;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 25);
+            let x = [v[4], v[5], v[6], v[7], v[8]];
+            let input = |a: [f64; 5]| HiSim2ChannelChargeInput {
+                body_v: a[0],
+                effective_gate_v: a[1],
+                oxide_capacitance: a[2],
+                source_v: a[3],
+                difference_v: a[4],
+            };
+            let result = law
+                .evaluate(input(x))
+                .unwrap_or_else(|e| panic!("{e} at {line}"));
+            let zone = match result.zone {
+                HiSim2SurfaceZone::Accumulation => -1.,
+                HiSim2SurfaceZone::Depletion => 1.,
+                HiSim2SurfaceZone::Transition => 2.,
+                HiSim2SurfaceZone::Inversion => 3.,
+            };
+            assert_eq!(zone, v[3], "native region at {line}");
+            let fields = |p: model_compact_intrinsic::HiSim2ChannelChargePoint| {
+                [
+                    p.source_bulk,
+                    p.source_inversion,
+                    p.bulk,
+                    p.inversion,
+                    p.drain_fraction,
+                    p.current_density_factor,
+                    p.drift_diffusion,
+                    p.transition_weight,
+                ]
+            };
+            let actual = fields(result);
+            for (i, (field, expected)) in actual.iter().zip(&v[17..]).enumerate() {
+                if zone == -1. && i < 2 {
+                    continue;
+                }
+                let scale = field.value.abs().max(expected.abs());
+                // Source moment and transport formulas combine cancelling
+                // terms. Bound roundoff on their native dimensional scale.
+                let floor = match i {
+                    0..=3 => 1e-16,
+                    5 => 1e-13,
+                    6 => 1e-14,
+                    _ => 1e-15,
+                };
+                let error = (field.value - expected).abs();
+                max_error[i] = max_error[i].max(error);
+                assert!(
+                    error <= 5e-11 * scale + floor,
+                    "charge field {i} at {line}: {:.17e} != {expected:.17e}",
+                    field.value
+                );
+                // Retain original C witnesses and separately measure their
+                // rounding error against the independent 100-digit law.
+                let native = v[9 + i];
+                if !(zone == -1. && (i == 5 || i == 7)) && !(zone != 2. && i == 7) {
+                    assert!(
+                        (field.value - native).abs()
+                            <= 5e-11 * scale + floor + (native - expected).abs(),
+                        "native charge field {i} at {line}"
+                    );
+                }
+                comparisons += 1;
+            }
+            count += 1;
+        }
+        assert_eq!(count, rows);
+    }
+    println!("{comparisons} native charge values; maximum absolute errors {max_error:?}");
+    Ok(())
+}
+
+#[test]
+fn channel_charge_independent_partials_and_symmetry() -> TestResult {
+    use model_compact_intrinsic::{HiSim2ChannelChargeInput, HiSim2SurfaceZone};
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/charge_default.txt"))?;
+    let law = instance.channel_charge().unwrap();
+    let make_input = |x: [f64; 5]| HiSim2ChannelChargeInput {
+        body_v: x[0],
+        effective_gate_v: x[1],
+        oxide_capacitance: x[2],
+        source_v: x[3],
+        difference_v: x[4],
+    };
+    let fields = |p: model_compact_intrinsic::HiSim2ChannelChargePoint| {
+        [
+            p.source_bulk,
+            p.source_inversion,
+            p.bulk,
+            p.inversion,
+            p.drain_fraction,
+            p.current_density_factor,
+            p.drift_diffusion,
+            p.transition_weight,
+        ]
+    };
+    let vt = instance.temperature().thermal_voltage_v;
+    let cox = instance
+        .gate()
+        .evaluate([-0.2, 0.1, 1.])?
+        .oxide_capacitance_f_m2
+        .value;
+    let mut max_error = 0_f64;
+    let mut comparisons = 0;
+    for (body, chi, gate, drop) in [
+        (-0.3, -4_f64, -0.8, 0.),
+        (-0.1, 1.5, 0.2, vt * 0.1),
+        (0., 4., 0.4, vt * 0.3),
+        (0.1, 4.7, 0.5, vt * 0.6),
+        (-0.3, 25., 1.5, vt * 2.),
+        (0., 45., 1.8, vt * 8.),
+        (0., 55., 2.8, vt * 0.05),
+    ] {
+        let x = [body, gate, cox, chi.mul_add(vt, body), drop];
+        let point = law.evaluate(make_input(x))?;
+        let actual = fields(point);
+        for i in 0..5 {
+            // Accumulation is independent of the surface-potential difference;
+            // it is constrained to zero at this physical boundary.
+            if i == 4 && point.zone == HiSim2SurfaceZone::Accumulation {
+                continue;
+            }
+            let step = 1e-6 * x[i].abs().max(0.01);
+            let mut plus = x;
+            let mut minus = x;
+            plus[i] += step;
+            minus[i] -= step;
+            let hi = fields(law.evaluate(make_input(plus))?);
+            let lo = fields(law.evaluate(make_input(minus))?);
+            for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                let derivative = (hi.value - lo.value) / (2. * step);
+                let scale = field.partials[i]
+                    .abs()
+                    .max(field.value.abs() / x[i].abs().max(0.01))
+                    .max(1e-15);
+                let error = (derivative - field.partials[i]).abs() / scale;
+                max_error = max_error.max(error);
+                assert!(
+                    error <= 5e-6,
+                    "charge derivative {j}:{i} at {x:?}: {derivative:.17e} != {:.17e}; scaled error {error:e}",
+                    field.partials[i]
+                );
+                comparisons += 1;
+            }
+        }
+        let symmetric = law.evaluate(make_input([x[0], x[1], x[2], x[3], 0.]))?;
+        assert_eq!(symmetric.drain_fraction.value, 0.5);
+        assert_eq!(symmetric.drift_diffusion.value, 0.);
+        if symmetric.zone != HiSim2SurfaceZone::Accumulation {
+            assert!(
+                (symmetric.inversion.value - symmetric.source_inversion.value).abs()
+                    <= 4. * f64::EPSILON * symmetric.source_inversion.value.abs()
+            );
+            assert_eq!(
+                symmetric.drift_diffusion.partials[4],
+                symmetric.current_density_factor.value
+            );
+        }
+    }
+    println!("{comparisons} independent charge partials; max scaled error {max_error:e}");
+    Ok(())
+}

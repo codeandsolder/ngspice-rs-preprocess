@@ -4,8 +4,8 @@
 use super::{HiSim2Electrostatics, HiSim2Temperature, instance::positive};
 use crate::{ModelError, differential::Jet};
 
-const POLYNOMIAL_LIMIT: f64 = 5.;
-const WEAK_ZONE_LIMIT: f64 = 3.;
+pub(super) const POLYNOMIAL_LIMIT: f64 = 5.;
+pub(super) const WEAK_ZONE_LIMIT: f64 = 3.;
 // Published source polynomial coefficients, matched to the high-chi law at 5.
 const DEPLETION: [f64; 5] = [
     std::f64::consts::FRAC_1_SQRT_2,
@@ -102,43 +102,63 @@ fn polynomial<const N: usize>(coefficients: [f64; N], x: f64) -> (f64, f64) {
     (value, slope)
 }
 
-fn depletion_charge(chi: f64, log_carrier: f64) -> Charge {
+#[derive(Clone, Copy)]
+pub(super) struct ChargeComponents {
+    pub(super) bulk: f64,
+    pub(super) bulk_slope: f64,
+    pub(super) inversion: f64,
+    pub(super) inversion_slope: f64,
+}
+
+pub(super) fn bulk_component(chi: f64) -> (f64, f64) {
     if chi < POLYNOMIAL_LIMIT {
         let (p, dp) = polynomial(DEPLETION, chi);
+        (chi * p, chi.mul_add(dp, p))
+    } else {
+        let bulk = (chi - 1.).sqrt();
+        (bulk, 0.5 / bulk)
+    }
+}
+
+pub(super) fn charge_components(chi: f64, log_carrier: f64) -> ChargeComponents {
+    let (bulk, bulk_slope) = bulk_component(chi);
+    let (inversion, inversion_slope) = if chi < POLYNOMIAL_LIMIT {
         let (i, di) = polynomial(INVERSION, chi);
         let carrier = (0.5 * log_carrier).exp();
         let chi2 = chi * chi;
-        let bulk = chi * p;
-        let inversion = chi2 * chi * i * carrier;
-        let root = bulk.hypot(inversion);
-        if root == 0. {
-            return Charge {
-                value: 0.,
-                chi_slope: DEPLETION[0],
-                log_carrier_slope: 0.,
-            };
-        }
-        let bulk_slope = chi.mul_add(dp, p);
-        let inversion_slope = chi2 * chi.mul_add(di, 3. * i) * carrier;
-        let inversion_ratio = inversion / root;
-        Charge {
-            value: root,
-            chi_slope: (bulk / root).mul_add(bulk_slope, inversion_ratio * inversion_slope),
-            log_carrier_slope: 0.5 * inversion_ratio * inversion,
-        }
+        (
+            chi2 * chi * i * carrier,
+            chi2 * chi.mul_add(di, 3. * i) * carrier,
+        )
     } else {
-        // Evaluate the carrier-weighted exponential directly in the log
-        // domain, so a large chi does not overflow before multiplication by
-        // the small equilibrium carrier ratio.
+        // Form the carrier-weighted exponential in the log domain.
         let tail = -(-chi).exp_m1();
         let inversion = (0.5 * (log_carrier + chi + tail.ln())).exp();
-        let root = (chi - 1.).sqrt().hypot(inversion);
-        let log_carrier_slope = 0.5 * (inversion / root) * inversion;
-        Charge {
-            value: root,
-            chi_slope: 0.5 / root + log_carrier_slope / tail,
-            log_carrier_slope,
-        }
+        (inversion, 0.5 * inversion / tail)
+    };
+    ChargeComponents {
+        bulk,
+        bulk_slope,
+        inversion,
+        inversion_slope,
+    }
+}
+
+fn depletion_charge(chi: f64, log_carrier: f64) -> Charge {
+    let c = charge_components(chi, log_carrier);
+    let root = c.bulk.hypot(c.inversion);
+    if root == 0. {
+        return Charge {
+            value: 0.,
+            chi_slope: DEPLETION[0],
+            log_carrier_slope: 0.,
+        };
+    }
+    let ratio = c.inversion / root;
+    Charge {
+        value: root,
+        chi_slope: (c.bulk / root).mul_add(c.bulk_slope, ratio * c.inversion_slope),
+        log_carrier_slope: 0.5 * ratio * c.inversion,
     }
 }
 
