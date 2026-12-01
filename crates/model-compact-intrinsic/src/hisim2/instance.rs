@@ -3,6 +3,7 @@
 
 use super::{
     HiSim2EnhancementChannel, HiSim2SeriesMode, PreparedHiSim2Model,
+    additional_charge::{AdditionalCharge, prepare_additional_charge},
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
     channel_charge::{HiSim2ChannelCharge, prepare_charge},
@@ -82,6 +83,7 @@ pub struct PreparedHiSim2Instance {
     sti: Option<HiSim2Sti>,
     auxiliary_currents: AuxiliaryCurrents,
     terminal_scale: TerminalScale,
+    additional_charge: AdditionalCharge,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -234,6 +236,7 @@ impl PreparedHiSim2Instance {
             leakage: self.auxiliary_currents.leakage,
             junctions: self.junctions,
             scale: self.terminal_scale,
+            additional_charge: self.additional_charge,
         })
     }
 
@@ -654,17 +657,17 @@ pub fn prepare_hisim2_instance(
     };
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
     let charge = poisson.map(|_| prepare_charge(&channel.electrostatics, &temperature));
-    let conduction = if poisson.is_some() {
-        Some(prepare_conduction(
-            model.parameters(),
-            &binned,
-            &channel,
-            geometry,
-            &temperature,
-        )?)
-    } else {
-        None
-    };
+    let conduction = poisson
+        .map(|_| {
+            prepare_conduction(
+                model.parameters(),
+                &binned,
+                &channel,
+                geometry,
+                &temperature,
+            )
+        })
+        .transpose()?;
     let sti = prepare_sti(
         model.parameters(),
         &binned,
@@ -682,6 +685,13 @@ pub fn prepare_hisim2_instance(
         threshold.flatband(),
     )?;
     Ok(PreparedHiSim2Instance {
+        additional_charge: prepare_additional_charge(
+            model,
+            &binned,
+            &channel,
+            geometry,
+            &temperature,
+        )?,
         terminal_scale: TerminalScale::new(model.polarity(), occurrence_real(&parameters, "m")?),
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),

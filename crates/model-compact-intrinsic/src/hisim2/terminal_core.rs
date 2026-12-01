@@ -5,6 +5,7 @@ use super::{
     HiSim2BodyBiasRegion, HiSim2ChannelInput, HiSim2ChannelSolution, HiSim2ConfinedBodyBias,
     HiSim2EnhancementChannel, HiSim2Geometry, HiSim2ImpactIonization, HiSim2IntrinsicChannelPoint,
     HiSim2Junction, HiSim2JunctionDifferential, HiSim2Leakage, HiSim2Orientation,
+    additional_charge::{AdditionalCharge, LocalAdditional},
     channel_solution::current_slope,
     electrostatic::{BiasSeed, compose, jet},
     terminal_charge::integrate_intrinsic,
@@ -24,8 +25,8 @@ const SOURCE_BODY: usize = 5;
 /// The two junction-body roles are distinct; a circuit without body resistance
 /// aliases both to B when assembling its topology. Voltages are the prime-node
 /// voltages, not the external resistor terminals. Currents enter the device.
-/// Stored charges include intrinsic QS and junction charge, not overlap,
-/// lateral-field, or non-quasi-static contributions.
+/// Stored charges include intrinsic QS, overlap, lateral-field and junction
+/// charge, but not non-quasi-static state contributions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HiSim2CorePoint {
     /// Physical terminal currents in amperes, including instance multiplicity.
@@ -71,6 +72,7 @@ pub struct HiSim2EnhancementCore {
     pub(super) leakage: HiSim2Leakage,
     pub(super) junctions: [HiSim2Junction; 2],
     pub(super) scale: TerminalScale,
+    pub(super) additional_charge: AdditionalCharge,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +166,7 @@ struct LocalFields {
     bulk_charge: D,
     inversion_charge: D,
     drain_charge: D,
+    additional: LocalAdditional,
 }
 
 impl LocalFields {
@@ -180,6 +183,18 @@ impl LocalFields {
             bulk_charge: map.map(self.bulk_charge, direction.bulk_charge),
             inversion_charge: map.map(self.inversion_charge, direction.inversion_charge),
             drain_charge: map.map(self.drain_charge, direction.drain_charge),
+            additional: LocalAdditional {
+                gate_overlap: std::array::from_fn(|i| {
+                    map.map(
+                        self.additional.gate_overlap[i],
+                        direction.additional.gate_overlap[i],
+                    )
+                }),
+                fringe: std::array::from_fn(|i| {
+                    map.map(self.additional.fringe[i], direction.additional.fringe[i])
+                }),
+                lateral: map.map(self.additional.lateral, direction.additional.lateral),
+            },
         }
     }
 
@@ -196,6 +211,14 @@ impl LocalFields {
             bulk_charge: extrapolate(self.bulk_charge, delta, false),
             inversion_charge: extrapolate(self.inversion_charge, delta, true),
             drain_charge: extrapolate(self.drain_charge, delta, true),
+            additional: LocalAdditional {
+                gate_overlap: self
+                    .additional
+                    .gate_overlap
+                    .map(|q| extrapolate(q, delta, true)),
+                fringe: self.additional.fringe,
+                lateral: extrapolate(self.additional.lateral, delta, true),
+            },
         }
     }
 }
@@ -276,6 +299,18 @@ impl Assembler {
         self.charge(low, GATE, fields.inversion_charge - fields.drain_charge);
     }
 
+    fn additional(&mut self, local: &LocalAdditional, doped: [[D; 2]; 2], partition: f64) {
+        let Orientation { high, low, .. } = self.orientation;
+        for (i, node) in [high, low].into_iter().enumerate() {
+            self.charge(GATE, node, local.gate_overlap[i] + local.fringe[i]);
+            self.charge(node, GATE, doped[i][0]);
+            self.charge(BULK, GATE, doped[i][1]);
+        }
+        self.charge(GATE, BULK, local.gate_overlap[2]);
+        self.charge(GATE, high, local.lateral * partition);
+        self.charge(GATE, low, local.lateral * (1. - partition));
+    }
+
     fn junction(
         &mut self,
         body: usize,
@@ -315,6 +350,7 @@ impl HiSim2EnhancementCore {
         bias: [f64; 3],
         point: &HiSim2IntrinsicChannelPoint,
         seed: BiasSeed,
+        orientation: HiSim2Orientation,
     ) -> Result<LocalFields, ModelError> {
         let [correction, substrate] = if let Some(law) = self.impact {
             let impact = law.evaluate_intrinsic(bias, point, seed)?;
@@ -339,13 +375,19 @@ impl HiSim2EnhancementCore {
             bulk_charge: jet(charges.bulk),
             inversion_charge: jet(charges.inversion),
             drain_charge: jet(charges.drain),
+            additional: self.additional_charge.local(bias, point, orientation, seed),
         })
     }
 
     fn confined_fields(&self, input: HiSim2ChannelInput) -> Result<(D, LocalFields), ModelError> {
         let solution = self.channel.evaluate(input)?;
         let bias = solution.internal_bias.map(|b| b.value);
-        let local = self.local(bias, &solution.intrinsic, BiasSeed::Voltage)?;
+        let local = self.local(
+            bias,
+            &solution.intrinsic,
+            BiasSeed::Voltage,
+            input.orientation,
+        )?;
         let shift_slope = self
             .channel
             .bias
@@ -359,7 +401,7 @@ impl HiSim2EnhancementCore {
             )
         };
         let direction = sensitivity.as_ref().map_or(Ok(local), |point| {
-            self.local(bias, point, BiasSeed::Symmetry)
+            self.local(bias, point, BiasSeed::Symmetry, input.orientation)
         })?;
         let map = ExternalMap::new(
             &self.channel,
@@ -393,7 +435,7 @@ impl HiSim2EnhancementCore {
         }
     }
 
-    /// Evaluate physical prime-node currents and intrinsic QS/junction charges.
+    /// Evaluate physical prime-node currents and quasi-static terminal charges.
     ///
     /// Supply physical D, G, S, B, DB, SB potentials in volts. For an
     /// occurrence without explicit body-resistance nodes, supply B for both
@@ -419,6 +461,13 @@ impl HiSim2EnhancementCore {
         let (current, fields) = self.evaluate_channel(body, drain, gate, orientation.mode)?;
         let mut assembly = Assembler::new(orientation, self.scale, body.region);
         assembly.channel(current, &fields);
+        assembly.additional(
+            &fields.additional,
+            self.additional_charge
+                .doped([body.external_v, drain, gate], self.channel.bias)?,
+            self.additional_charge.partition(),
+        );
+
         for ((body, diffusion), law) in [(DRAIN_BODY, DRAIN), (SOURCE_BODY, SOURCE)]
             .into_iter()
             .zip(self.junctions)

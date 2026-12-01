@@ -1,7 +1,9 @@
 //! `HiSIM` 2.8.0 model-card setup, distinct from HiSIM-HV.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
+mod additional_charge;
 mod bias;
+mod overlap;
 pub use bias::{
     HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ConfinedBodyBias, HiSim2SymmetryAddition,
 };

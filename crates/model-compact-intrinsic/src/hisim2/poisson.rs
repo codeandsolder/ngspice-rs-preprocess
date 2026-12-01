@@ -192,6 +192,25 @@ fn depletion_charge(chi: f64, log_carrier: f64) -> Charge {
     }
 }
 
+pub(super) fn solve_overlap_cubic(
+    target: f64,
+    a: f64,
+    b: f64,
+    c: f64,
+) -> Result<(f64, f64), ModelError> {
+    let minimum_slope = c - b.min(0.).powi(2) / (3. * a);
+    let upper = target / minimum_slope;
+    let slope = |x: f64| x.mul_add((3. * a).mul_add(x, 2. * b), c);
+    let value = solve_bracketed(upper, target / c, |x| {
+        (
+            x.mul_add(x.mul_add(a.mul_add(x, b), c), -target),
+            slope(x),
+            target,
+        )
+    })?;
+    Ok((value, slope(value)))
+}
+
 /// The original accumulation Cardano expression solves this monotone cubic.
 /// Solving the cubic directly avoids cancellation in the two opposing
 /// cube-root terms at flatband.
@@ -289,6 +308,13 @@ pub(super) struct RawSourceOffset {
 }
 
 impl HiSim2ChannelPoisson {
+    pub(super) const fn with_carrier(thermal_voltage: f64, log_carrier_ratio: f64) -> Self {
+        Self {
+            thermal_voltage,
+            log_carrier_ratio,
+        }
+    }
+
     fn accumulation(self, input: HiSim2PoissonInput) -> Result<HiSim2SurfacePoint, ModelError> {
         let magnitude = solve_offset(
             input.body - input.effective_gate,

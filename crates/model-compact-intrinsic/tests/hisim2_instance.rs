@@ -2588,3 +2588,150 @@ fn core_series_reverse_convergence() -> TestResult {
     }
     Ok(())
 }
+
+const ADDITIONAL_FIXTURES: [&str; 10] = [
+    include_str!("fixtures/hisim2/additional_doped.txt"),
+    include_str!("fixtures/hisim2/additional_linear.txt"),
+    include_str!("fixtures/hisim2/additional_undoped.txt"),
+    include_str!("fixtures/hisim2/additional_analytic.txt"),
+    include_str!("fixtures/hisim2/additional_smoothed.txt"),
+    include_str!("fixtures/hisim2/additional_lateral.txt"),
+    include_str!("fixtures/hisim2/additional_lateral_body.txt"),
+    include_str!("fixtures/hisim2/additional_implicit.txt"),
+    include_str!("fixtures/hisim2/additional_corrected.txt"),
+    include_str!("fixtures/hisim2/additional_zero_length.txt"),
+];
+
+#[test]
+fn additional_terminal_charge_reference() -> TestResult {
+    let mut count = 0;
+    let mut failures = 0;
+    let mut max_error = 0_f64;
+    let mut max_original_difference = 0_f64;
+    for (card, fixture) in ADDITIONAL_FIXTURES.into_iter().enumerate() {
+        let (instance, rows) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        let base = fixture.split_once("--\n").unwrap().0;
+        let (baseline, _) = prepare_fixture(&format!("{base}m coadov 0\nm coqy 0\n--\n"))?;
+        let baseline = baseline.enhancement_core().unwrap();
+        let mut bad = Vec::new();
+        for row in rows.lines() {
+            let v = row
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 14);
+            let volts = v[..6].try_into()?;
+            let a = match core.evaluate(volts, 1e-12) {
+                Ok(point) => point,
+                Err(error) => {
+                    println!("additional card {card} error {error:?}: {row}");
+                    failures += 1;
+                    continue;
+                }
+            };
+            let b = baseline.evaluate(volts, 1e-12)?;
+            assert_core_conservation(&a);
+            for i in 0..4 {
+                let actual = a.charge[i] - b.charge[i];
+                let expected = v[6 + i];
+                let error = (actual - expected).abs();
+                let rounding = 16. * f64::EPSILON * (a.charge[i].abs() + b.charge[i].abs());
+                let bound = 2e-8 * expected.abs().max(actual.abs()) + rounding + 1e-28;
+                max_error = max_error.max(error);
+                max_original_difference = max_original_difference.max((v[10 + i] - expected).abs());
+                if error > bound {
+                    failures += 1;
+                    bad.push((error, i, actual, expected, row));
+                }
+                count += 1;
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "additional card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(4)]
+        );
+    }
+    println!(
+        "{count} additional charge comparisons; max absolute error {max_error:e}; max reference correction {max_original_difference:e}"
+    );
+    assert_eq!(failures, 0);
+    Ok(())
+}
+
+#[test]
+fn additional_terminal_charge_jacobians() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    let mut count = 0;
+    let mut failures = 0;
+    let mut maximum = 0_f64;
+    for (card, fixture) in ADDITIONAL_FIXTURES.into_iter().enumerate() {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let core = instance.enhancement_core().unwrap();
+        let sign: f64 = if fixture.contains("m pmos 1\n") {
+            -1.
+        } else {
+            1.
+        };
+        let mut bad = Vec::new();
+        for direction in [-1., 1.] {
+            for [body, drain, gate] in [
+                [-0.6, 0.07, -0.6],
+                [-0.3, 0.5, 1.7],
+                [0., 0.4, 1.],
+                [0.39, 1.5, 2.5],
+                [0.42, 0.02, 1.2],
+                [0.55, 0.06, 1.5],
+                [0.72, 0.05, 1.8],
+                [1.3, 0.5, 2.],
+                [-0.8, 2., -2.],
+            ] {
+                let vds = direction * drain;
+                let vgs = if direction > 0. { gate } else { gate - drain };
+                let vbs = if direction > 0. { body } else { body - drain };
+                let voltage = [vds, vgs, 0., vbs, vds - 0.2, -0.1].map(|v| sign.mul_add(v, 0.37));
+                let point = core.evaluate(voltage, 1e-12)?;
+                assert_ne!(
+                    point.body_region,
+                    HiSim2BodyBiasRegion::ReverseExtrapolation
+                );
+                assert_core_conservation(&point);
+                for col in 0..6 {
+                    let step = 1e-6 * voltage[col].abs().max(0.1);
+                    let mut high = voltage;
+                    let mut low = voltage;
+                    high[col] += step;
+                    low[col] -= step;
+                    let hi = core.evaluate(high, 1e-12)?;
+                    let lo = core.evaluate(low, 1e-12)?;
+                    for i in 0..6 {
+                        let fd = (hi.charge[i] - lo.charge[i]) / (2. * step);
+                        let slope = point.capacitance[i][col];
+                        let scale = slope
+                            .abs()
+                            .max(point.charge[i].abs() / voltage[col].abs().max(0.1))
+                            .max(1e-280);
+                        let error = (fd - slope).abs() / scale;
+                        maximum = maximum.max(error);
+                        if error > 5e-5 {
+                            failures += 1;
+                            bad.push((error, i, col, voltage, fd, slope));
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+        println!(
+            "additional derivative card {card}: {} mismatches; worst {:?}",
+            bad.len(),
+            &bad[..bad.len().min(4)]
+        );
+    }
+    println!("{count} additional physical charge derivative checks; max scaled error {maximum:e}");
+    assert_eq!(failures, 0);
+    Ok(())
+}
