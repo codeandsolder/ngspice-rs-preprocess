@@ -145,7 +145,7 @@ fn saturation_quadratic_has_a_regular_zero_resistance_limit() -> TestResult {
         let bulk = p.transport.bulk_factor;
         let field = p.transport.saturation_field_length_v;
         let quadratic = 2. * bulk * (p.lambda.recip() - 1.);
-        let linear = gate.mul_add(2._f64.mul_add(p.lambda.recip(), -1.), bulk * field);
+        let linear = gate.mul_add(2.0_f64.mul_add(p.lambda.recip(), -1.), bulk * field);
         let constant = gate * field;
         let drain = p.saturation_drain_v;
         let residual = (0.5 * quadratic * drain).mul_add(drain, (-linear).mul_add(drain, constant));
