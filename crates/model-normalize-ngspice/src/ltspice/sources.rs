@@ -617,7 +617,7 @@ fn parse_pwl(
 }
 
 enum ParsedSource {
-    Waveform(ParsedWaveform),
+    Waveform(Box<ParsedWaveform>),
     Constant(Vec<TriggerClause>),
 }
 
@@ -661,7 +661,7 @@ fn parse_waveform(
         };
         prefix.append(&mut parsed.triggers);
         parsed.triggers = prefix;
-        return Ok(ParsedSource::Waveform(parsed));
+        return Ok(ParsedSource::Waveform(Box::new(parsed)));
     }
     Ok(ParsedSource::Constant(prefix))
 }
@@ -968,7 +968,7 @@ impl SourcePass<'_, '_> {
         )?;
         match parsed {
             ParsedSource::Waveform(parsed) => {
-                self.lower_waveform(statement, text, &fields, parsed, replacements)
+                self.lower_waveform(statement, text, &fields, *parsed, replacements)
             }
             ParsedSource::Constant(triggers) => {
                 self.lower_constant(statement, text, &fields, triggers, replacements)
@@ -1158,6 +1158,30 @@ pub(super) struct SourceRewrite {
     pub lowered_parameters: BTreeSet<Vec<u8>>,
 }
 
+fn declared_trigger_macros(
+    statements: &[lexical::Statement],
+    budget: &WorkBudget,
+) -> Result<BTreeSet<Vec<u8>>> {
+    let mut functions = BTreeSet::new();
+    let mut control = false;
+    for statement in statements {
+        budget.charge(Resource::Statements, 1)?;
+        let text = &statement.text;
+        let keyword = text
+            .split(u8::is_ascii_whitespace)
+            .next()
+            .unwrap_or_default();
+        if keyword.eq_ignore_ascii_case(b".control") {
+            control = true;
+        } else if keyword.eq_ignore_ascii_case(b".endc") {
+            control = false;
+        } else if !control && keyword.eq_ignore_ascii_case(b".func") {
+            functions.insert(text[super::functions::name(text)?].to_ascii_uppercase());
+        }
+    }
+    Ok(functions)
+}
+
 pub(super) fn rewrite(
     body: &[u8],
     artifact: &str,
@@ -1169,18 +1193,7 @@ pub(super) fn rewrite(
 ) -> Result<Option<SourceRewrite>> {
     budget.charge(Resource::ScannedBytes, body.len())?;
     let statements = lexical::statements(body)?;
-    let mut functions = BTreeSet::new();
-    for statement in &statements {
-        budget.charge(Resource::Statements, 1)?;
-        let text = &statement.text;
-        if text
-            .split(u8::is_ascii_whitespace)
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case(b".func"))
-        {
-            functions.insert(text[super::functions::name(text)?].to_ascii_uppercase());
-        }
-    }
+    let functions = declared_trigger_macros(&statements, budget)?;
     let mut pass = SourcePass {
         body,
         artifact,

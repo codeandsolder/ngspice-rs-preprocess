@@ -2629,7 +2629,10 @@ fn constant_voltage_trigger_is_validation_only_and_preserves_native_source() -> 
     for (declaration, expected) in [
         (first, "V1 a 0 2"),
         (second, "V2 b 0 DC 2"),
-        (third, "V3 c 0 DC 2 AC 3 pn_rseries=5"),
+        (
+            third,
+            "V3 c 0 DC 2 AC 3 pn_rseries=5 pn_control=1 pn_report_dc=1",
+        ),
     ] {
         let WaveformSpec::LtspiceValidationOnly { control } = &declaration.spec else {
             anyhow::bail!("unexpected forcing law");
