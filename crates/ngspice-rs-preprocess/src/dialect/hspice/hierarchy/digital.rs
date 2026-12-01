@@ -548,8 +548,15 @@ R2 z 0 1k
         }
         assert_eq!(text.matches("input_capacitance=2e-11").count(), 2, "{text}");
         assert_eq!(text.matches("resistance_geometric=1").count(), 4);
-        assert!(
-            text.contains("sample_frequency=6.666666666666666e8"),
+        assert_eq!(
+            text.matches("resistance_clock_frequency=1e10").count(),
+            4,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("sample_frequency=1e10 sample_stride=1.5e1")
+                .count(),
+            2,
             "{text}"
         );
         Ok(())

@@ -1,5 +1,5 @@
-//! `PSpice` numerical sweeps. The reference grammar uses positive linear
-//! increment magnitudes, ordered lists, and a distinct nested DC continuation.
+//! `PSpice` numerical sweeps. The native reference uses linear increment
+//! magnitudes independent of sign, ordered lists, and a nested DC continuation.
 //! Statistical realizations are not numerical sweep coordinates.
 
 use super::sweep::{
@@ -198,13 +198,59 @@ mod tests {
         let bound = axis.bind(parse_spice_constant, &budget)?;
         assert_eq!(bound.len(), 3);
         assert_eq!(bound.value(0).map(f64::to_bits), Some(3000_f64.to_bits()));
-        for invalid in [".step param r 3 1 -1", ".step param r list 2 1 3"] {
+        for invalid in [".step param r 3 1 0", ".step param r list 2 1 3"] {
             assert!(
                 step(&arguments(invalid)?)?
                     .bind(parse_spice_constant, &budget)
                     .is_err(),
                 "{invalid}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn linear_increment_sign_matches_independent_dc_and_step_reference() -> Result<()> {
+        let budget = WorkBudget::default();
+        let records = include_str!("../../tests/fixtures/pspice-sweep-sign.tsv");
+        for row in records.lines().skip(1) {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [command, start, stop, increment, coordinates] = fields.as_slice() else {
+                anyhow::bail!("invalid reference row {row}");
+            };
+            let axis = match *command {
+                "dc" => {
+                    let mut axes = dc_axes(&arguments(&format!(".dc VG {start} {stop} {{inc}}"))?)?;
+                    axes.pop().context("missing DC axis")?
+                }
+                "step" => step(&arguments(&format!(
+                    ".step PARAM value {start} {stop} {{inc}}"
+                ))?)?,
+                _ => anyhow::bail!("invalid reference command"),
+            };
+            // Resolve increment only after candidate binding; a negative
+            // literal is not a special parsing case.
+            let bound = axis.bind(
+                |raw| parse_spice_constant(if raw == "{inc}" { increment } else { raw }),
+                &budget,
+            );
+            if *coordinates == "rejected" {
+                assert!(bound.is_err(), "{row}");
+                continue;
+            }
+            let bound = bound?;
+            let expected = coordinates
+                .split(',')
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            assert_eq!(bound.len(), expected.len());
+            for (index, value) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    bound.value(index).map(f64::to_bits),
+                    Some(value.to_bits()),
+                    "{row}"
+                );
+            }
         }
         Ok(())
     }

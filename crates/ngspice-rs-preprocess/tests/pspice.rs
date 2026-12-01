@@ -919,7 +919,7 @@ quit
 }
 
 #[test]
-fn short_transition_switches_bind_scoped_setters_and_keep_unqualified_delay() -> Result<()> {
+fn short_transition_switches_bind_scoped_setters_and_transport_policy() -> Result<()> {
     use model_normalize_ngspice::model_card::{ModelCard, parse_model_cards};
     fn field<'a>(card: &'a ModelCard, name: &str) -> Result<&'a str> {
         card.parameters
@@ -979,8 +979,13 @@ W1 supply 0 Vsense CURRENT
     for card in [child, base, current] {
         assert_eq!(card.family, "preprocess_timed_switch");
         assert_eq!(field(card, "instantaneous")?, "1");
-        assert_eq!(field(card, "inclusive_rise")?, "1");
-        assert_eq!(field(card, "delay_policy")?, "0");
+        assert_eq!(field(card, "threshold_policy")?, "1");
+        assert_eq!(field(card, "delay_policy")?, "2");
+        assert!(
+            card.parameters
+                .iter()
+                .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
+        );
         assert_eq!(field(card, "td_on")?, field(card, "td_off")?);
         assert!(card.parameters.iter().all(|field| {
             !["td", "it", "ih"]
@@ -1430,6 +1435,55 @@ fn measured_threshold_switch_decks_preserve_source_parameters() -> Result<()> {
         }
         assert_eq!(switch.terminals, ["1", "2"]);
         assert_eq!(switch.has_nonzero_or_symbolic_delay(), model.delay != 0.);
+        let bundle = prepare(
+            &Request {
+                format: InputFormat::PspiceDeck,
+                input: SourceInput::File(path.clone()),
+                libraries: Vec::new(),
+                search_paths: Vec::new(),
+            },
+            &Options {
+                model_target: ngspice_rs_preprocess::ModelTarget::PreparedSolverV1,
+                ..Options::default()
+            },
+            &Cancellation::default(),
+        )
+        .with_context(|| witness.name.clone())?;
+        ngspice_rs_preprocess::bundle::validate(&bundle)?;
+        let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
+        let card = cards
+            .iter()
+            .find(|card| card.family == "preprocess_timed_switch")
+            .with_context(|| format!("{}: missing prepared threshold law", witness.name))?;
+        for (name, expected) in [
+            ("vt", model.threshold),
+            ("vh", model.hysteresis),
+            ("td_on", model.delay),
+            ("td_off", model.delay),
+            ("ron", model.ron),
+            ("roff", model.roff),
+            ("instantaneous", 1.),
+            ("delay_policy", 2.),
+            ("threshold_policy", 1.),
+        ] {
+            let raw = card
+                .parameters
+                .iter()
+                .find(|field| field.name.eq_ignore_ascii_case(name))
+                .and_then(|field| field.expression.as_deref())
+                .with_context(|| format!("{}: missing prepared {name}", witness.name))?;
+            let actual = parse_spice_constant(raw)?;
+            assert!(
+                (actual - expected).abs() <= 4. * f64::EPSILON * expected.abs(),
+                "{}: prepared {name}: {actual} != {expected}",
+                witness.name
+            );
+        }
+        assert!(
+            card.parameters
+                .iter()
+                .all(|field| !field.name.eq_ignore_ascii_case("inclusive_rise"))
+        );
         let bound = switch.bind(
             |_, field| parse_spice_constant(field.expression.as_deref().context("missing field")?),
             &budget,

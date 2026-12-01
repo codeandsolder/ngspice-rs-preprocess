@@ -99,7 +99,11 @@ impl Driver<'_> {
                 }
                 vector(row, "conductance_by_state", entries)?;
                 vector(row, "resistance_duration", durations)?;
-                row.write_str(" resistance_geometric=1")?;
+                write!(
+                    row,
+                    " resistance_geometric=1 resistance_clock_frequency={:e}",
+                    occurrence.device.options.frequency
+                )?;
                 if branch == 0 {
                     write!(
                         row,
@@ -145,14 +149,13 @@ const fn drive(state: InterfaceState, ranks: [u8; 3]) -> (usize, u8) {
     }
 }
 
-fn sample_frequency(clock: f64, timestep: Option<f64>) -> Result<f64> {
+fn sample_stride(clock: f64, timestep: Option<f64>) -> Result<f64> {
     let ticks = timestep.map_or(1., |step| (step * clock).round_ties_even().max(1.));
-    let frequency = clock / ticks;
     ensure!(
-        frequency.is_finite() && frequency > 0.,
+        ticks.is_finite() && (clock / ticks).is_finite() && clock / ticks > 0.,
         "unrepresentable receiver observation lattice"
     );
-    Ok(frequency)
+    Ok(ticks)
 }
 
 impl Receiver<'_> {
@@ -197,8 +200,9 @@ impl Receiver<'_> {
             }
             write!(
                 row,
-                " sample_frequency={:e} override_margin={} zero_rank_competes=1 output_capacitance={:e})",
-                sample_frequency(occurrence.device.options.frequency, self.timestep)?,
+                " sample_frequency={:e} sample_stride={:e} override_margin={} zero_rank_competes=1 output_capacitance={:e})",
+                occurrence.device.options.frequency,
+                sample_stride(occurrence.device.options.frequency, self.timestep)?,
                 occurrence.device.strength.margin,
                 occurrence.device.io.output_load
             )?;

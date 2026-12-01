@@ -434,10 +434,9 @@ impl SwitchLaw {
     fn lower_model(self, card: &mut ModelCard, control_conductance: f64) -> Result<()> {
         match self {
             Self::ThresholdVoltage | Self::ThresholdCurrent => {
-                // Short-transition behavior is not the native SW/CSW law:
-                // its rising boundary is inclusive. Preserve candidate TD
-                // and explicitly require zero until its cancellation policy
-                // is qualified. A nonzero value is rejected by native binding.
+                // Preserve candidate-local signed threshold coordinates and TD.
+                // The native receiver policy separates bias from transient
+                // crossings, with transport delivery independent of either.
                 "preprocess_timed_switch".clone_into(&mut card.family);
                 if matches!(self, Self::ThresholdCurrent) {
                     rename_parameter(card, "it", "vt");
@@ -451,8 +450,8 @@ impl SwitchLaw {
                 }
                 for (name, value) in [
                     ("instantaneous", "1"),
-                    ("inclusive_rise", "1"),
-                    ("delay_policy", "0"),
+                    ("delay_policy", "2"),
+                    ("threshold_policy", "1"),
                     ("td_on", delay.as_str()),
                     ("td_off", delay.as_str()),
                 ] {

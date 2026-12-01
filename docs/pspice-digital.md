@@ -64,7 +64,10 @@ The consumer must elaborate occurrences, bind physical interfaces and
 supply nodes, apply circuit options, derive drive strengths and charge
 storage from the electrical topology, account for output loading,
 and compensate interface-node output timing using the applicable
-switching time. None of those operations is replaced by a single
+switching time. The prepared receiver carries the original digital clock
+frequency and integer sample stride separately; a divided frequency loses
+exact tick identity. Driver geometric resistance slews use the same clock
+for physical endpoint arithmetic without quantizing continuous durations. None of those operations is replaced by a single
 logic threshold or an arbitrary voltage source. Sequential initialization,
 unknown-state handling, timing checks, transport versus inertial
 scheduling and rollback belong to the transactional event engine.
@@ -114,13 +117,14 @@ when the plateau lies within 2^-20 V of VT on either side. Treat these
 observations as an unresolved vendor event-localization policy rather
 than changing the general threshold by an arbitrary epsilon.
 
-The current experimental prepared projection still emits `delay_policy=0`,
-which admits only zero TD in the native kernel. This is not qualified PSpice
-execution: the measured transport and analysis-specific boundary rules require
-[solver #376](https://github.com/codeandsolder/ngspice-rs-fast/issues/376),
-a follow-up to [#254](https://github.com/codeandsolder/ngspice-rs-fast/issues/254).
-Source binding must retain the actual TD and signed threshold fields; neither
-inertial cancellation nor the zero-delay fallback constitutes a replacement.
+The prepared projection emits `instantaneous=1 delay_policy=2
+threshold_policy=1`, the explicit native transport/crossing descriptor
+introduced in [solver #376](https://github.com/codeandsolder/ngspice-rs-fast/issues/376).
+It preserves VT/VH and TD as expressions. The producer does not choose
+continuous versus transport from source literals: native candidate-local
+material dispatch must handle negative voltage hysteresis and reject
+negative current hysteresis or delay, as required by
+[solver #377](https://github.com/codeandsolder/ngspice-rs-fast/issues/377).
 Voltage control receives the source GMIN shunt; current control uses the
 existing signed branch without adding a sensing source. The non-prepared
 reference target rejects these devices rather than substituting a similar
@@ -140,3 +144,14 @@ short-transition witnesses are in `crates/model-normalize-ngspice/tests/fixtures
 The 9.1 student edition predates short-transition hysteresis support
 (EMA Power IC Model Manual 4.4, section on converting MicroSim
 Schematics designs), so it is not a suitable TD oracle.
+
+## Numerical sweep increment direction
+
+The 17.2 reference accepts positive and negative nonzero increments for
+both DC continuation and independent STEP ranges. Direction comes from
+start and stop; zero is invalid. The independent 12-case fixture
+`crates/ngspice-rs-preprocess/tests/fixtures/pspice-sweep-sign.tsv` records
+actual DC print coordinates and transient STEP candidate coordinates for
+both signs, both directions, and zero. Source expressions bind before
+magnitude conversion. This preserves the original reference decks in
+end-to-end switch qualification without a source rewrite.
