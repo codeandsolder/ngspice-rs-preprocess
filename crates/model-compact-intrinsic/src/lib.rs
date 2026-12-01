@@ -80,8 +80,11 @@ pub use bsim4_occurrence::{
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use hisim_occurrence::PreparedHiSimOccurrence;
 pub use hisim2::{
-    HiSim2Geometry, HiSim2OccurrenceMaterial, HiSim2Resistance, PreparedHiSim2Instance,
-    PreparedHiSim2Model, prepare_hisim2_instance, prepare_hisim2_model,
+    HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
+    HiSim2Geometry, HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint,
+    HiSim2JunctionTemperature, HiSim2Mobility, HiSim2OccurrenceMaterial, HiSim2Resistance,
+    HiSim2Temperature, HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
+    prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,

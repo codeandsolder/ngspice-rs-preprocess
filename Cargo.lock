@@ -230,6 +230,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-kernel-mixed-signal"
+version = "0.1.0"
+dependencies = [
+ "model-kernel-api",
+]
+
+[[package]]
 name = "model-kernel-vdmos"
 version = "0.1.0"
 dependencies = [
@@ -339,6 +346,7 @@ dependencies = [
  "model-analysis-plan",
  "model-import-ltspice",
  "model-kernel-diode",
+ "model-kernel-ekv",
  "model-normalize-ngspice",
  "model-prepare-mos",
  "model-preprocess-command",

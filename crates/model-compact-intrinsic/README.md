@@ -79,11 +79,35 @@ series-resistance modes, gate resistance and the five-branch body network.
 Initial conditions are returned in drain-source, gate-source, body-source
 order with explicit component presence: an omitted entry remains absent
 for circuit initialization, whereas an explicitly supplied zero is retained.
-Four independent C-source fixtures compare 372 values, including all 216
+Four independent C-source fixtures compare 452 values, including all 216
 length/width/cross-term coefficient inputs in a dense size-binning case.
 See `tests/fixtures/hisim2/README.md` for reference reproduction.
 
-This is model and occurrence preparation only, not a HiSIM2 nonlinear kernel.
+Material preparation also resolves source temperature-dependent bandgap,
+intrinsic carrier density, saturation velocity and primary/secondary
+junction saturation currents. Frozen drain/source junction laws evaluate
+the original forward-linearized current, reverse leakage, gmin, and area,
+sidewall and gate-sidewall charge with analytic voltage derivatives.
+Another 384 independent current, charge
+and derivative values come from direct calls to the native HSM2evaluate
+routine across NMOS, PMOS, depletion and zero-area cases. The native
+TEMP override applies to saturation setup, while capacitance uses circuit
+temperature plus DTEMP.
+
+Layout-dependent channel preparation includes DFM doping overrides,
+well-proximity corrections, STI stress, pocket overlap, Coulomb/phonon/
+surface-roughness scattering, bulk and overlap electrostatics and additional
+depletion-mode coefficients. Four source setup fixtures cover another 176
+prepared coefficients.
+
+The remaining source transport preparation covers size-dependent channel
+modulation, narrow-width corrections, STI geometry, both CODDLT branches,
+substrate-current coefficients, fringing capacitance, lateral-field charge,
+parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
+independent setup fixtures contribute another 80 numerical comparisons.
+
+Nonlinear channel transport and complete terminal artifact assembly remain
+separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 
