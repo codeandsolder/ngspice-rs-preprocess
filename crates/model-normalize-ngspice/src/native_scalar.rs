@@ -309,7 +309,9 @@ pub const LTSPICE_PHASE_SELECT: &str = "ltspice_phase_select";
 /// syntax from the other grammar, not a numerically usable value.
 pub const LTSPICE_INVALID_PHASE: &str = "ltspice_invalid_phase";
 
-/// Marks one prepared runtime numeric or symbolic leaf. Scalar evaluation
+/// Marks one prepared runtime numeric or symbolic leaf.
+///
+/// Scalar evaluation
 /// is identity; the behavioural consumer preserves the decoded literal or
 /// binds the occurrence name (including lexical macro arguments).
 pub const LTSPICE_RUNTIME_VALUE: &str = "ltspice_runtime_value";

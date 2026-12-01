@@ -281,7 +281,7 @@ fn behavioural_law(keyword: &[u8], text: &[u8], span: &Range<usize>) -> bool {
     };
     match keyword.first() {
         Some(b'b') => named(&[b"v", b"i"]),
-        Some(b'e' | b'f' | b'g' | b'h') => named(&[b"value", b"vol", b"cur"]),
+        Some(b'e'..=b'h') => named(&[b"value", b"vol", b"cur"]),
         Some(b'r' | b'c' | b'l') => {
             named(&[b"charge"]) || ltspice_runtime_reference(&text[span.clone()])
         }
