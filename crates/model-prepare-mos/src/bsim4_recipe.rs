@@ -71,7 +71,7 @@ impl BoundBsim4Occurrence {
     }
 
     /// Explicit diffusion overrides after element-scale conversion.
-    #[must_use]
+    #[must_use = "the returned overrides preserve source diffusion geometry"]
     pub const fn diffusion(&self) -> [Bsim4DiffusionOverrides; 2] {
         self.diffusion
     }

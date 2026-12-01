@@ -414,7 +414,7 @@ and artifact fields, inconsistent byte counts, unsafe or duplicate
 portable filenames, missing or cyclic source-identity dependencies,
 invalid provenance and inconsistent required runtimes. Original source
 paths are provenance; reading a bundle never reopens them or invokes an
-admission command. On Linux, artifact files are opened relative to the
+admission command. On Unix, artifact files are opened relative to the
 opened directory with symlink following disabled. A consumer resolves
 electrical references using the returned artifact byte snapshots and must
 bind every required execution capability; validated metadata alone does

@@ -204,7 +204,7 @@ fn malformed_artifact_paths_lengths_and_provenance_are_rejected() -> Result<()> 
     }
     let mut invalid = original.clone();
     invalid["primary"] = json!("absent.cir");
-    reject(&output, &invalid, "missing or unordered primary")?;
+    reject(&output, &invalid, "missing primary artifact")?;
     let mut invalid = original.clone();
     invalid["artifacts"][0]["bytes"] = json!(1);
     reject(&output, &invalid, "length mismatch")?;
@@ -345,5 +345,44 @@ fn reader_rejects_symlinked_manifest_and_artifacts() -> Result<()> {
     fs::rename(&manifest, &moved)?;
     symlink(&moved, &manifest)?;
     assert!(read(&output).is_err());
+    Ok(())
+}
+
+#[test]
+fn shared_dependency_diamond_and_arbitrary_manifest_order_are_supported() -> Result<()> {
+    use ngspice_rs_preprocess::{Artifact, Provenance};
+    let dir = tempfile::tempdir()?;
+    let mut bundle = native_bundle(dir.path())?;
+    bundle.primary.dependencies = vec!["left".into(), "right".into()];
+    for (name, dependencies) in [
+        ("left", vec!["shared".into()]),
+        ("right", vec!["shared".into()]),
+        ("shared", Vec::new()),
+    ] {
+        bundle.companions.push(Artifact {
+            filename: format!("{name}.lib"),
+            bytes: b"* companion\n".to_vec(),
+            provenance: Provenance::Generated {
+                sources: vec!["original.lib".into()],
+                source_id: Some(name.into()),
+            },
+            dependencies,
+            required_code_models: Vec::new(),
+            current_scalings: Vec::new(),
+        });
+    }
+    let output = dir.path().join("bundle");
+    validate(&bundle)?;
+    write_bundle(&bundle, &output)?;
+    let mut manifest = value(&output)?;
+    manifest["artifacts"]
+        .as_array_mut()
+        .context("missing artifacts")?
+        .rotate_left(2);
+    fs::write(manifest_path(&output), serde_json::to_vec(&manifest)?)?;
+    let restored = read(&output)?;
+    assert_eq!(restored.primary.filename, bundle.primary.filename);
+    assert_eq!(restored.companions.len(), 3);
+    assert_eq!(restored.primary.dependencies, bundle.primary.dependencies);
     Ok(())
 }

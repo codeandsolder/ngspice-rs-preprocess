@@ -97,13 +97,11 @@ impl<'a> Manifest<'a> {
     }
 
     fn load(self, directory: &Directory, budget: &WorkBudget) -> Result<PreparedBundle> {
-        self.validate()?;
-        let mut artifacts = self.artifacts.into_iter();
-        let primary = artifacts
-            .next()
-            .context("missing primary artifact")?
-            .load(directory, budget)?;
+        let root = self.validate()?;
+        let mut artifacts = self.artifacts;
+        let primary = artifacts.remove(root).load(directory, budget)?;
         let companions = artifacts
+            .into_iter()
             .map(|artifact| artifact.load(directory, budget))
             .collect::<Result<Vec<_>>>()?;
         let bundle = PreparedBundle {
@@ -131,20 +129,19 @@ impl<'a> Manifest<'a> {
         Ok(bundle)
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self) -> Result<usize> {
         ensure!(
             self.version == MANIFEST_VERSION,
             "unsupported prepared bundle version {}",
             self.version
         );
         ensure!(!self.origin.is_empty(), "missing bundle source origin");
-        ensure!(
-            self.artifacts
-                .first()
-                .is_some_and(|artifact| artifact.filename == self.primary),
-            "missing or unordered primary artifact"
-        );
-        validate_graph(&self.artifacts)?;
+        let primary = self
+            .artifacts
+            .iter()
+            .position(|artifact| artifact.filename == self.primary)
+            .context("missing primary artifact")?;
+        validate_graph(&self.artifacts, primary)?;
         let runtimes = self
             .artifacts
             .iter()
@@ -169,7 +166,7 @@ impl<'a> Manifest<'a> {
                 "invalid model sweep binding identity"
             );
         }
-        Ok(())
+        Ok(primary)
     }
 }
 
@@ -208,9 +205,10 @@ impl<'a> ManifestArtifact<'a> {
 fn portable_name(name: &str) -> bool {
     !name.is_empty()
         && !name.eq_ignore_ascii_case(MANIFEST)
-        && !name.ends_with(['.', ' '])
-        && !name.contains(['/', '\\', ':', '\0', '<', '>', '"', '|', '?', '*'])
-        && !name.chars().any(char::is_control)
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
         && !windows_device(name)
 }
 
@@ -224,15 +222,12 @@ fn windows_device(name: &str) -> bool {
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|prefix| {
             stem.strip_prefix(prefix).is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
+                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
             })
         })
 }
 
-fn validate_graph(artifacts: &[ManifestArtifact<'_>]) -> Result<()> {
+fn validate_graph(artifacts: &[ManifestArtifact<'_>], primary: usize) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut identities = BTreeMap::new();
     for (index, artifact) in artifacts.iter().enumerate() {
@@ -293,8 +288,11 @@ fn validate_graph(artifacts: &[ManifestArtifact<'_>]) -> Result<()> {
     }
     // Every companion must be reachable from the primary. With a single
     // initial root, Kahn traversal detects both cycles and detached graphs.
-    let mut ready = VecDeque::from([0]);
-    ensure!(incoming[0] == 0, "primary artifact has incoming dependency");
+    let mut ready = VecDeque::from([primary]);
+    ensure!(
+        incoming[primary] == 0,
+        "primary artifact has incoming dependency"
+    );
     let mut visited = 0;
     while let Some(index) = ready.pop_front() {
         visited += 1;
@@ -381,9 +379,9 @@ pub fn write_manifest(bundle: &PreparedBundle, writer: impl Write) -> Result<()>
 }
 
 struct Directory {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     handle: File,
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     path: PathBuf,
 }
 
@@ -393,7 +391,7 @@ impl Directory {
             fs::symlink_metadata(path)?.is_dir(),
             "bundle root is not a regular directory"
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use rustix::fs::{Mode, OFlags, open};
             let handle = open(
@@ -405,7 +403,7 @@ impl Directory {
                 handle: File::from(handle),
             })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         {
             Ok(Self {
                 path: path.to_path_buf(),
@@ -414,7 +412,7 @@ impl Directory {
     }
 
     fn regular(&self, name: &str) -> Result<File> {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let file = {
             use rustix::fs::{Mode, OFlags, openat};
             File::from(openat(
@@ -424,7 +422,7 @@ impl Directory {
                 Mode::empty(),
             )?)
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         let file = {
             let path = self.path.join(name);
             ensure!(
