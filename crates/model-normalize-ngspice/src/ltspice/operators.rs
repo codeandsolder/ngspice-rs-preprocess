@@ -392,7 +392,7 @@ fn rewrite_card(
     }
 }
 
-fn delimited_value(text: &[u8]) -> bool {
+const fn delimited_value(text: &[u8]) -> bool {
     matches!(text.first(), Some(b'{' | b'\''))
 }
 
