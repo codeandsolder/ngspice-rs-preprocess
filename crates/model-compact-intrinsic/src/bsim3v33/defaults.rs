@@ -312,13 +312,32 @@ impl ModelDefaults {
         polarity: MosPolarity,
         nominal_temperature_k: f64,
     ) -> Result<Self> {
+        Self::prepare_v32_with_overlap(
+            source,
+            polarity,
+            nominal_temperature_k,
+            OverlapDefaults::Berkeley,
+        )
+    }
+
+    /// Prepare an exact v3.2 release with independently selected physical
+    /// overlap defaults. Source-specific junctions are prepared separately.
+    ///
+    /// # Errors
+    /// Wrong schema/scope, unsupported revision or invalid temperature.
+    pub fn prepare_v32_with_overlap(
+        source: &BoundParameters,
+        polarity: MosPolarity,
+        nominal_temperature_k: f64,
+        overlap_defaults: OverlapDefaults,
+    ) -> Result<Self> {
         let revision = Bsim3Revision::V32(Revision::from_bound(source)?);
         Self::prepare_revision(
             source,
             polarity,
             nominal_temperature_k,
             revision,
-            OverlapDefaults::Berkeley,
+            overlap_defaults,
         )
     }
 

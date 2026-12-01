@@ -33,13 +33,31 @@ pub enum Bsim3JunctionKind {
     Berkeley,
 }
 
-/// Exact BSIM3 revision. Junction-only support is distinct from full v3.3 preparation.
+/// Exact BSIM3 source release selected before physical preparation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Bsim3Release {
     #[serde(rename = "3.24")]
     V324,
     #[serde(rename = "3.3")]
     V33,
+}
+
+impl Bsim3Release {
+    const fn revision(self) -> model_compact_intrinsic::Bsim3Revision {
+        match self {
+            Self::V324 => model_compact_intrinsic::Bsim3Revision::V32(
+                model_compact_intrinsic::bsim3v32::Revision::V324,
+            ),
+            Self::V33 => model_compact_intrinsic::Bsim3Revision::V33,
+        }
+    }
+
+    const fn version(self) -> &'static str {
+        match self {
+            Self::V324 => "3.2.4",
+            Self::V33 => "3.3.0",
+        }
+    }
 }
 
 /// Exact supported BSIM4 revision.

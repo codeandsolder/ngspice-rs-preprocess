@@ -371,8 +371,12 @@ fn verify_artifact(
 #[test]
 fn composed_policy_rejects_wrong_revision_and_topology_changes() -> Result<()> {
     let old = junctions(".model m NMOS LEVEL=53 VERSION=3.24 ACM=10")?;
+    let old_policy = old.candidate_policy(options(), 1., OccurrenceModifiers::IDENTITY)?;
+    let template = occurrence(10e-6, 0)?;
+    // A v3.2 junction policy cannot accidentally bind to v3.3 slots.
     assert!(
-        old.candidate_policy(options(), 1., OccurrenceModifiers::IDENTITY)
+        channel(MosPolarity::Nmos, 325.15)?
+            .prepare_instance_with_policy(&template, &old_policy)
             .is_err()
     );
     let source = junctions(".model m NMOS LEVEL=53 VERSION=3.3 ACM=10 RSH=25")?;
