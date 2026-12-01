@@ -165,8 +165,8 @@ fn positive(value: &Scalar, origin: &SourceOrigin, message: &str) -> Result<()> 
 }
 
 impl Settings<'_> {
-    pub(super) fn inductor_damping_disabled(&self) -> bool {
-        self.lft == Some(0.0)
+    pub(super) const fn inductor_lft(&self) -> Option<f64> {
+        self.lft
     }
 
     fn add_damping(&mut self, parameter: &ModelParameter, origin: &SourceOrigin) -> Result<()> {

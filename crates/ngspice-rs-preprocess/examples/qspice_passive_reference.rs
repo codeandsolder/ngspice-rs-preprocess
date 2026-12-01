@@ -162,12 +162,20 @@ fn check(witness: &Witness<'_>, solver: &Path, reference: &Path) -> Result<()> {
                 distance(terminal, [-real, -imaginary]) <= 1e-12,
                 "capacitor port current identity"
             );
-            let observed = *a
-                .get("v(sense)")
-                .context("missing behavioral observation")?;
+        } else if witness.label == "inductor" {
+            let terminal = *a.get("i(l.x1.l1)").context("missing winding current")?;
+            let [real, imaginary] = *a.get("i(vdrive)").context("missing drive current")?;
             ensure!(
-                distance(terminal, observed) <= 1e-12,
-                "capacitor control-current identity"
+                distance(terminal, [-real, -imaginary]) <= 1e-12,
+                "winding port current identity"
+            );
+            let observed = *a.get("v(sense)").context("missing winding control")?;
+            let primary = *b
+                .get("i(lstore)")
+                .context("missing reference winding current")?;
+            ensure!(
+                distance(observed, primary) <= 1e-10,
+                "winding control-current identity"
             );
         } else if witness.label == "zero-copy removal" {
             let absent = *a
@@ -187,10 +195,10 @@ fn check(witness: &Witness<'_>, solver: &Path, reference: &Path) -> Result<()> {
     Ok(())
 }
 
-const CAP: &str = "Vdrive p 0 DC 1 AC 1\n.subckt cell p n sense loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 ref=27\nC1 p n Capacitance=2u Rser=loss Rpar=shunt M=copies TC=alpha,beta TNOM=ref TEMP=77\nB1 sense n v=i(C1)\n.ends\nX1 p 0 sense cell";
+const CAP: &str = "Vdrive p 0 DC 1 AC 1\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 ref=27\nC1 p n Capacitance=2u Rser=loss Rpar=shunt M=copies TC=alpha,beta TNOM=ref TEMP=77\n.ends\nX1 p 0 cell";
 const CAP_REF: &str =
     "Vdrive p 0 DC 1 AC 1\nRseries p inner 8.5\nRshunt inner 0 56.5\nCstore inner 0 7u";
-const IND: &str = "Vdrive p 0 DC 1 AC 1\n.subckt cell p n loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 ref=27\nL1 p n Inductance=3m Rser=loss Rpar=shunt Cpar=3n M=copies TC1=alpha TC2=beta TNOM=ref TEMP=77\n.ends\nX1 p 0 cell";
+const IND: &str = "Vdrive p 0 DC 1 AC 1\n.subckt cell p n sense loss=17 shunt=113 copies=2 alpha=.01 beta=.0001 ref=27\nL1 p n Inductance=3m Rser=loss Rpar=shunt Cpar=3n M=copies TC1=alpha TC2=beta TNOM=ref TEMP=77\nB1 sense n v=i(L1)\n.ends\nX1 p 0 sense cell";
 const IND_REF: &str = "Vdrive p 0 DC 1 AC 1\nRseries p inner 8.5\nLstore inner 0 2.625m\nRshunt p 0 56.5\nCshunt p 0 6n";
 const COUPLED: &str = "Vdrive p 0 AC 1\nL1 p 0 3m Rser=17 Rpar=113 Cpar=3n\nL2 q 0 12m Rser=9 Rpar=300 Cpar=7n\nK1 L1 L2 .7\nRload q 0 100";
 const COUPLED_REF: &str = "Vdrive p 0 AC 1\nRser1 p a 17\nL1 a 0 3m\nRpar1 p 0 113\nCpar1 p 0 3n\nRser2 q b 9\nL2 b 0 12m\nRpar2 q 0 300\nCpar2 q 0 7n\nK1 L1 L2 .7\nRload q 0 100";

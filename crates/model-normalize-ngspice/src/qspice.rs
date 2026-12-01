@@ -580,7 +580,7 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                 origin,
                 &fields,
                 &declarations,
-                settings.inductor_damping_disabled(),
+                settings.inductor_lft(),
                 body,
                 &mut edits,
             )?;
