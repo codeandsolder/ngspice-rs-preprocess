@@ -51,7 +51,10 @@ mod legacy_bsim;
 mod mos_junction;
 mod soi3;
 
-pub use bsim3_soi_defaults::{PreparedBsim3SoiModel, prepare_bsim3_soi_model};
+pub use bsim3_soi_defaults::{
+    Bsim3SoiDimensions, Bsim3SoiGeometry, Bsim3SoiOccurrenceGeometry, Bsim3SoiPdDimensions,
+    PreparedBsim3SoiModel, prepare_bsim3_soi_geometry, prepare_bsim3_soi_model,
+};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
@@ -216,7 +219,7 @@ pub enum ModelError {
     InvalidPhysicalParameter(&'static str),
     /// A caller supplied an ignored/unsupported version-specific instance input.
     UnsupportedInstanceParameter(&'static str),
-    /// Initial condition vector must contain 1-3 finite VDS/VGS/VBS values.
+    /// Initial condition vector has an invalid length for its physical family.
     InvalidInitialConditions(usize),
     /// A size-binned parameter became non-finite during C-source arithmetic.
     InvalidBinningParameter(u16),
@@ -268,10 +271,10 @@ impl std::fmt::Display for ModelError {
                 write!(f, "unsupported instance input '{name}'")
             }
             Self::InvalidInitialConditions(length) => {
-                write!(f, "invalid HiSIM-HV IC vector length {length}")
+                write!(f, "invalid instance IC vector length {length}")
             }
             Self::InvalidBinningParameter(slot) => {
-                write!(f, "non-finite HiSIM-HV binned model parameter slot {slot}")
+                write!(f, "non-finite binned model parameter slot {slot}")
             }
             Self::CorruptSourceCatalog(problem) => write!(f, "invalid source catalog: {problem}"),
         }

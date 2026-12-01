@@ -921,3 +921,13 @@ independent `xdif` defaulting to `xbjt`. Missing later-stage fields remain
 absent. See `tests/fixtures/bsim3-soi-defaults/README.md` for the independent
 full-precision native setup oracle. This API supplies preparation, not
 terminal current, charge, noise, or electrothermal evaluation.
+
+`prepare_bsim3_soi_geometry` adds the original instance-card defaults, five
+explicit IC components and every raw length/width/cross-term bin (79 FD/DD,
+89 PD). Its electrical and CV dimensions retain the distinct PD correction
+coefficients, body-contact edge reduction, diode segment widths and body /
+backgate charge lengths. It shares the verified source-order BSIM3 binning
+arithmetic, not the physical FD/DD/PD constitutive equations. The result is a
+pre-temperature, pre-model-check stage; subsequent temperature preparation
+must consume the raw bins and original given bits before evaluating laws.
+See `tests/fixtures/bsim3-soi-geometry/README.md` for the native oracle.
