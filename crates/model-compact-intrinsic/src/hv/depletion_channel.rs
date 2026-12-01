@@ -30,6 +30,7 @@ pub struct PreparedHiSimHvDepletionChannel {
     access: PreparedHiSimHvAccessCorrection,
     noise: super::noise::Noise,
     leakage: super::leakage::Leakage,
+    impact: super::impact::ImpactIonization,
     lateral: super::PreparedHiSimHvLateralFieldCharge,
     overlap: super::PreparedHiSimHvOverlap,
     fringing: super::PreparedHiSimHvFringing,
@@ -81,6 +82,7 @@ pub struct HiSimHvDepletionChannelWithAccessPoint {
 pub struct HiSimHvDepletionChannelWithParasiticsPoint {
     pub channel: HiSimHvDepletionChannelWithAccessPoint,
     pub leakage: super::HiSimHvLeakagePoint,
+    pub impact: super::HiSimHvImpactPoint,
     pub lateral_gate_charge_c: Jet,
     pub parasitic_charges: super::HiSimHvChargeNetwork,
     pub physical_drain_overlap: super::HiSimHvDrainOverlap,
@@ -164,6 +166,7 @@ pub fn prepare_hisim_hv_depletion_channel(
         access: prepare_hisim_hv_access_correction(model, instance)?,
         noise: super::noise::Noise::prepare(model, instance)?,
         leakage: super::leakage::Leakage::prepare(model, instance)?,
+        impact: super::impact::ImpactIonization::prepare(model, instance)?,
         lateral: super::prepare_hisim_hv_lateral_field_charge(model, instance)?,
         overlap: super::prepare_hisim_hv_overlap(model, instance)?,
         fringing: super::prepare_hisim_hv_fringing(model, instance)?,
@@ -389,12 +392,16 @@ impl PreparedHiSimHvDepletionChannel {
         &self,
         bias: HiSimHvIntrinsicBias,
         external: HiSimHvExternalBias,
+        drift_voltage: f64,
         reversed: bool,
         transport: &PreparedHiSimHvTransport,
     ) -> Result<HiSimHvDepletionChannelWithParasiticsPoint, ModelError> {
         let channel = self.evaluate_with_access(bias, external, transport)?;
         let intrinsic = &channel.intrinsic;
         let temperature = &transport.temperature;
+        let impact =
+            self.impact
+                .evaluate_depletion(bias, external, drift_voltage, &channel, temperature)?;
         let leakage = self
             .leakage
             .evaluate_depletion(bias, intrinsic, temperature)?;
@@ -418,6 +425,7 @@ impl PreparedHiSimHvDepletionChannel {
         Ok(HiSimHvDepletionChannelWithParasiticsPoint {
             channel,
             leakage,
+            impact,
             lateral_gate_charge_c,
             parasitic_charges,
             physical_drain_overlap: overlap.physical_drain,

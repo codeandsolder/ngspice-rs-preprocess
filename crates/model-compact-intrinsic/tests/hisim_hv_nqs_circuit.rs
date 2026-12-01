@@ -116,7 +116,7 @@ fn native_nqs_ac_response(fixture: &str, depletion: bool, expected_count: usize)
         let reverse = row[8] == 1.;
         let (eq, q) = if depletion {
             let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
-            let state = channel.evaluate_with_parasitics(bias, outer, reverse, &temp)?;
+            let state = channel.evaluate_with_parasitics(bias, outer, 0., reverse, &temp)?;
             (state.nqs, state.channel.intrinsic.terminal_charges)
         } else {
             let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
@@ -215,7 +215,7 @@ fn independent_nqs_trial_rows() -> TestResult {
                 let t = prepare_hisim_hv_transport(&model, &instance, x[3], 0.)?;
                 let target = if depletion {
                     prepare_hisim_hv_depletion_channel(&model, &instance)?
-                        .evaluate_with_parasitics(b, outer, false, &t)?
+                        .evaluate_with_parasitics(b, outer, 0., false, &t)?
                         .nqs
                 } else {
                     prepare_hisim_hv_normal_channel(&model, &instance)?
@@ -310,7 +310,7 @@ fn independent_nqs_trial_rows() -> TestResult {
             };
             let target = if depletion {
                 prepare_hisim_hv_depletion_channel(&model, &instance)?
-                    .evaluate_with_parasitics(b, outer, false, &t)?
+                    .evaluate_with_parasitics(b, outer, 0., false, &t)?
                     .nqs
             } else {
                 prepare_hisim_hv_normal_channel(&model, &instance)?

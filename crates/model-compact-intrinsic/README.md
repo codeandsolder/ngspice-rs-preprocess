@@ -1186,7 +1186,7 @@ substrate-current points with same-branch finite differences at the HV1 D1
 cutoff. The drift impact branch and impact-induced bulk-potential feedback are
 qualified at 1,536 native operating points, including explicit drain-prime
 voltage drops. Independent finite differences verify all eight coordinates
-of channel impact, drift impact, bulk potential and feedback current. The coupled
+of channel impact, drift impact, bulk potential and feedback current. HV2 CODEP=1 uses the same impact laws with its solved depletion endpoint, native zero inversion voltage, and the layer charge-density coefficient selected above 1 mV; bulk-potential feedback remains disabled. Its 1,024 additional independent-node operating points (including zero drift barrier) and eight-coordinate Jacobians pass without relaxing tolerances. The native coefficient assignment is represented as a local physical selection, not persistent mutable instance state. The coupled
 `evaluate_with_parasitics` path also evaluates the five terminal gate and
 junction leakage branches from the same solved channel state, including
 shared symmetric source potential and classical oxide capacitance. All 2,880

@@ -1,9 +1,10 @@
 //! Channel and drift impact ionization, with independent physical voltage coordinates.
 use super::{
-    HiSimHvChannelRegion, HiSimHvDrainCurrent, HiSimHvExternalBias, HiSimHvIntrinsicBias,
-    HiSimHvIntrinsicScalar, HiSimHvNormalChannelWithAccessPoint, PreparedHiSimHvInstance,
-    PreparedHiSimHvModel, PreparedHiSimHvTemperature, instance::model_real, instance_real_at,
-    lookup_slot, smoothing::positive,
+    HiSimHvChannelRegion, HiSimHvDepletionChannelWithAccessPoint, HiSimHvDrainCurrent,
+    HiSimHvExternalBias, HiSimHvIntrinsicBias, HiSimHvIntrinsicScalar,
+    HiSimHvNormalChannelWithAccessPoint, PreparedHiSimHvInstance, PreparedHiSimHvModel,
+    PreparedHiSimHvTemperature, instance::model_real, instance_real_at, lookup_slot,
+    smoothing::positive,
 };
 use crate::{ModelError, ModelVariant, ParameterScope, ParameterValue, differential::Differential};
 
@@ -47,6 +48,21 @@ pub(super) struct ImpactIonization {
     feedback_threshold_factor: f64,
     width_m: f64,
     multiplicity: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ImpactState {
+    no_inversion: bool,
+    current: HiSimHvDrainCurrent,
+    source: HiSimHvIntrinsicScalar,
+    modified_source: HiSimHvIntrinsicScalar,
+    drain_surface: HiSimHvIntrinsicScalar,
+    effective_gate: HiSimHvIntrinsicScalar,
+    modified_body: HiSimHvIntrinsicScalar,
+    modified_drain: HiSimHvIntrinsicScalar,
+    charge_density_permittivity: f64,
+    classical_oxide_capacitance: f64,
+    inversion_voltage: HiSimHvIntrinsicScalar,
 }
 
 const fn promote(value: HiSimHvIntrinsicScalar) -> Jet {
@@ -200,21 +216,88 @@ impl ImpactIonization {
         state: &HiSimHvNormalChannelWithAccessPoint,
         temperature: &PreparedHiSimHvTemperature,
     ) -> Result<HiSimHvImpactPoint, ModelError> {
-        let zero = Jet::constant(0.);
         let electro = &state.intrinsic.electrostatics;
         let charge = &electro.charge;
-        let no_inversion = matches!(
-            charge.region,
-            HiSimHvChannelRegion::Accumulation
-                | HiSimHvChannelRegion::NoInversion
-                | HiSimHvChannelRegion::WeakInversion
-        );
+        let physical = ImpactState {
+            no_inversion: matches!(
+                charge.region,
+                HiSimHvChannelRegion::Accumulation
+                    | HiSimHvChannelRegion::NoInversion
+                    | HiSimHvChannelRegion::WeakInversion
+            ),
+            current: state.access.current,
+            source: charge.source_surface,
+            modified_source: electro.modified_source_surface,
+            drain_surface: electro.modulation.drain_surface,
+            effective_gate: electro.poly.effective_gate,
+            modified_body: electro.conditioned.modified_body,
+            modified_drain: electro.conditioned.modified_drain,
+            charge_density_permittivity: electro.material.charge_density_permittivity,
+            classical_oxide_capacitance: electro.classical_oxide_capacitance,
+            inversion_voltage: charge.inversion_voltage,
+        };
+        let mut point =
+            self.evaluate_physical(bias, external, drift_voltage, physical, temperature)?;
+        (point.bulk_potential_change_v, point.bulk_feedback_current_a) =
+            self.bulk_feedback(state, point.channel_current_a + point.drift_current_a)?;
+        Ok(point)
+    }
+
+    pub(super) fn evaluate_depletion(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        external: HiSimHvExternalBias,
+        drift_voltage: f64,
+        state: &HiSimHvDepletionChannelWithAccessPoint,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvImpactPoint, ModelError> {
+        let channel = &state.intrinsic;
+        let front = &channel.frontend;
+        let physical = ImpactState {
+            no_inversion: !channel.has_inversion(),
+            current: state.access.current,
+            source: channel.source.surface.surface,
+            modified_source: channel.modified_source_surface,
+            drain_surface: channel.drain.surface.surface,
+            effective_gate: front.poly.effective_gate + super::depletion_surface::GATE_OFFSET,
+            modified_body: front.conditioned.modified_body,
+            modified_drain: front.conditioned.modified_drain,
+            // The native depletion drain calculation selects the layer doping
+            // above 1 mV. Do not retain that selection in the instance state.
+            charge_density_permittivity: if bias.vds > 1e-3 {
+                front
+                    .material
+                    .depletion
+                    .ok_or(ModelError::InvalidPhysicalParameter(
+                        "HiSIM-HV2 depletion impact material",
+                    ))?
+                    .charge_density_permittivity
+            } else {
+                front.material.charge_density_permittivity
+            },
+            classical_oxide_capacitance: channel.classical_oxide_capacitance,
+            inversion_voltage: HiSimHvIntrinsicScalar::constant(0.),
+        };
+        // Native CODEP=1 leaves VgVt zero and disables IBPC, irrespective
+        // of the model's feedback coefficient.
+        self.evaluate_physical(bias, external, drift_voltage, physical, temperature)
+    }
+
+    fn evaluate_physical(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        external: HiSimHvExternalBias,
+        drift_voltage: f64,
+        state: ImpactState,
+        temperature: &PreparedHiSimHvTemperature,
+    ) -> Result<HiSimHvImpactPoint, ModelError> {
+        let zero = Jet::constant(0.);
         if !drift_voltage.is_finite() {
             return Err(ModelError::InvalidPhysicalParameter(
                 "HiSIM-HV drift voltage",
             ));
         }
-        if !self.enabled || (self.variant == ModelVariant::HiSimHv1 && no_inversion) {
+        if !self.enabled || (self.variant == ModelVariant::HiSimHv1 && state.no_inversion) {
             return Ok(HiSimHvImpactPoint {
                 channel_current_a: zero,
                 drift_current_a: zero,
@@ -222,21 +305,19 @@ impl ImpactIonization {
                 bulk_feedback_current_a: zero,
             });
         }
-        let current = promote_current(state.access.current);
-        let surface = promote(charge.source_surface);
-        let modified_source = promote(electro.modified_source_surface);
+        let current = promote_current(state.current);
+        let surface = promote(state.source);
+        let modified_source = promote(state.modified_source);
         let channel = if self.channel_enabled {
             let beta = Jet::coordinate(
                 temperature.inverse_thermal_voltage,
                 3,
                 temperature.inverse_thermal_voltage_derivative,
             );
-            let gate = self.gate_coefficient * promote(electro.poly.effective_gate);
-            let factor = electro.material.charge_density_permittivity
-                / electro.classical_oxide_capacitance.powi(2);
-            let overdrive = gate
-                - 1. / beta
-                - self.body_coefficient * promote(electro.conditioned.modified_body);
+            let gate = self.gate_coefficient * promote(state.effective_gate);
+            let factor =
+                state.charge_density_permittivity / state.classical_oxide_capacitance.powi(2);
+            let overdrive = gate - 1. / beta - self.body_coefficient * promote(state.modified_body);
             let root = if self.variant == ModelVariant::HiSimHv1 {
                 (1. + 2. / factor) * overdrive
             } else {
@@ -244,8 +325,7 @@ impl ImpactIonization {
             };
             let saturation = gate + factor * (1. - (positive(root, 0.001) + SMALL).sqrt());
             let excess = positive(
-                self.drain_coefficient * promote(electro.conditioned.modified_drain)
-                    + modified_source
+                self.drain_coefficient * promote(state.modified_drain) + modified_source
                     - self.length_ratio * saturation,
                 0.001,
             ) + SMALL;
@@ -258,8 +338,7 @@ impl ImpactIonization {
         } else {
             let voltage = if self.variant == ModelVariant::HiSimHv1 {
                 positive(
-                    Jet::coordinate(external.vds, 5, 1.) + surface
-                        - promote(electro.modulation.drain_surface),
+                    Jet::coordinate(external.vds, 5, 1.) + surface - promote(state.drain_surface),
                     1e-6,
                 )
             } else {
@@ -274,17 +353,15 @@ impl ImpactIonization {
                     0.01,
                 ) + SMALL
             };
-            let inversion = (promote(charge.inversion_voltage) + SMALL).sqrt();
+            let inversion = (promote(state.inversion_voltage) + SMALL).sqrt();
             self.drift_amplitude
                 * current
                 * voltage
                 * (-self.drift_barrier / (voltage * inversion)).exp()
         };
-        let (bulk_potential_change_v, bulk_feedback_current_a) =
-            self.bulk_feedback(state, channel + drift)?;
         Ok(HiSimHvImpactPoint {
-            bulk_potential_change_v,
-            bulk_feedback_current_a,
+            bulk_potential_change_v: zero,
+            bulk_feedback_current_a: zero,
             channel_current_a: channel.checked("HiSIM-HV channel impact current")?,
             drift_current_a: drift.checked("HiSIM-HV drift impact current")?,
         })

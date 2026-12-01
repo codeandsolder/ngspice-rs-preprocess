@@ -4,7 +4,7 @@ use crate::{ModelError, differential::Differential};
 
 const Q: f64 = 1.602_191_8e-19;
 const ESI: f64 = 1.034_943e-10;
-const GATE_OFFSET: f64 = 1e8 * f64::EPSILON;
+pub(super) const GATE_OFFSET: f64 = 1e8 * f64::EPSILON;
 const CONVERGENCE: f64 = 4e-14;
 const ERR: ModelError =
     ModelError::InvalidPhysicalParameter("HiSIM-HV2 coupled depletion Poisson solution");

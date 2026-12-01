@@ -146,7 +146,7 @@ fn native_lateral_charge(fixture: &str, depletion: bool, expected_count: usize) 
         };
         let (q, roundoff) = if depletion {
             let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
-            let state = channel.evaluate_with_parasitics(bias, external, false, &temp)?;
+            let state = channel.evaluate_with_parasitics(bias, external, 0., false, &temp)?;
             let q = lateral.evaluate_depletion_charge(
                 bias,
                 &state.channel.intrinsic,

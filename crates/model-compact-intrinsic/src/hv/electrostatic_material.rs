@@ -43,6 +43,7 @@ pub struct HiSimHvElectrostaticMaterialPoint {
 pub struct HiSimHvDepletionMaterialPoint {
     pub twice_depletion_potential: Jet,
     pub built_in_potential: Jet,
+    pub charge_density_permittivity: f64,
 }
 fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
     if value.is_finite() && value > 0. {
@@ -228,6 +229,7 @@ impl PreparedHiSimHvElectrostaticMaterial {
         let depletion = if self.depletion_mode {
             let depletion_log = (doping / ni).ln();
             Some(HiSimHvDepletionMaterialPoint {
+                charge_density_permittivity: ELECTRON_CHARGE * doping * SILICON_PERMITTIVITY,
                 twice_depletion_potential: (2. / beta * depletion_log)
                     .checked("HiSIM-HV depletion potential")?,
                 built_in_potential: ((depletion_log + bulk_log) / beta)

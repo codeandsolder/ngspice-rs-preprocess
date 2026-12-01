@@ -3,8 +3,8 @@ use model_compact_intrinsic::{
     BoundParameters, HiSimHvAccessInputs, HiSimHvExternalBias, HiSimHvIntrinsicBias,
     HiSimHvIntrinsicScalar as Jet, ModelError, ModelVariant, ParameterScope, ParameterValue,
     PreparedHiSimHvInstance, PreparedHiSimHvModel, prepare_hisim_hv_access_correction,
-    prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_normal_channel,
-    prepare_hisim_hv_transport,
+    prepare_hisim_hv_depletion_channel, prepare_hisim_hv_instance, prepare_hisim_hv_model,
+    prepare_hisim_hv_normal_channel, prepare_hisim_hv_transport,
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -78,6 +78,17 @@ fn drift_card_parameters(config: f64) -> Result<&'static [(&'static str, f64)], 
             ("subld2", 4000.),
             ("ibpc1", 3.),
             ("ibpc2", 0.4),
+        ],
+        3. => &[
+            ("sub1", 0.15),
+            ("sub2", 9.),
+            ("svgs", 0.5),
+            ("svbs", 0.5),
+            ("svds", 0.9),
+            ("subld1", 0.04),
+            ("subld2", 0.),
+            ("ibpc1", 2.),
+            ("ibpc2", 0.2),
         ],
         _ => return Err(ModelError::InvalidPhysicalParameter("native drift card")),
     })
@@ -191,6 +202,7 @@ fn add_hv2_fields(
 fn prepare(
     row: &[f64],
     mechanism: Mechanism,
+    depletion: bool,
 ) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
     let variant = match row[0] {
         1. => ModelVariant::HiSimHv1,
@@ -235,6 +247,9 @@ fn prepare(
         fields.push(("coldrift", ParameterValue::Integer(0)));
     }
     add_hv2_fields(&mut fields, variant, mechanism, row[7]);
+    if depletion {
+        fields.push(("codep", ParameterValue::Integer(1)));
+    }
     let model = prepare_hisim_hv_model(&BoundParameters::bind(
         variant,
         ParameterScope::Model,
@@ -272,7 +287,7 @@ fn compare_circuit(fixture: &str, expected_count: usize, mechanism: Mechanism) -
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native access fixture width")?;
-        let (model, instance) = prepare(&row, mechanism)?;
+        let (model, instance) = prepare(&row, mechanism, false)?;
         let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
         let temperature = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let intrinsic = HiSimHvIntrinsicBias {
@@ -351,7 +366,7 @@ fn independent_access_coordinates_and_near_zero_smoothing() -> TestResult {
     let row = [
         2., 1., 27., 3e-6, 10e-6, 3., 2., 1., 0., 0., 0., 0., 0., 0., 0.,
     ];
-    let (model, instance) = prepare(&row, Mechanism::Access)?;
+    let (model, instance) = prepare(&row, Mechanism::Access, false)?;
     let access = prepare_hisim_hv_access_correction(&model, &instance)?;
     for outer_drain in [-0.1, 1e-12, 1e-11, 4e-11, 0.2, 2.] {
         let coordinates = [3., 0.2, -0.1, 310., 4., outer_drain, -0.3];
@@ -456,7 +471,7 @@ fn sti_current_has_independent_temperature_and_bias_gradients() -> TestResult {
                 let row = [
                     family, polarity, 27., 3e-6, 10e-6, 2., 1., config, 0., 0., 0., 0., 0., 0., 0.,
                 ];
-                let (model, instance) = prepare(&row, Mechanism::Sti)?;
+                let (model, instance) = prepare(&row, Mechanism::Sti, false)?;
                 let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
                 let evaluate = |coordinates: [f64; 4]| -> Result<Jet, ModelError> {
                     let transport =
@@ -509,40 +524,38 @@ fn native_channel_impact_current_and_tied_terminal_derivatives() -> TestResult {
     )
 }
 
-#[test]
-fn native_drift_impact_and_bulk_feedback_at_independent_drain_nodes() -> TestResult {
+fn native_drift_impact(fixture: &str, depletion: bool, expected_count: usize) -> TestResult {
     let mut count = 0;
-    for (index, line) in include_str!("fixtures/hisim-hv-drift-impact-ngspice47.txt")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .enumerate()
-    {
+    for (index, line) in fixture.lines().filter(|l| !l.starts_with('#')).enumerate() {
         let row: [f64; 16] = line
             .split_whitespace()
             .map(str::parse::<f64>)
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native drift impact fixture width")?;
-        let (model, instance) = prepare(&row, Mechanism::Drift)?;
-        let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+        let (model, instance) = prepare(&row, Mechanism::Drift, depletion)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
-        let state = channel.evaluate_with_parasitics(
-            HiSimHvIntrinsicBias {
-                vgs: row[8],
-                vds: row[11],
-                vbs: row[10],
-            },
-            HiSimHvExternalBias {
-                vgs: row[8],
-                vds: row[9],
-                vbs: row[10],
-            },
-            row[9] - row[11],
-            false,
-            &temp,
-        )?;
-        let p = state.impact;
-        let ids = state.channel.access.current.current_a;
+        let bias = HiSimHvIntrinsicBias {
+            vgs: row[8],
+            vds: row[11],
+            vbs: row[10],
+        };
+        let outer = HiSimHvExternalBias {
+            vgs: row[8],
+            vds: row[9],
+            vbs: row[10],
+        };
+        let (p, ids) = if depletion {
+            let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
+            let state =
+                channel.evaluate_with_parasitics(bias, outer, row[9] - row[11], false, &temp)?;
+            (state.impact, state.channel.access.current.current_a)
+        } else {
+            let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+            let state =
+                channel.evaluate_with_parasitics(bias, outer, row[9] - row[11], false, &temp)?;
+            (state.impact, state.channel.access.current.current_a)
+        };
         let actual = if model.variant() == ModelVariant::HiSimHv1 {
             [
                 ids + p.bulk_feedback_current_a.value,
@@ -569,43 +582,66 @@ fn native_drift_impact_and_bulk_feedback_at_independent_drain_nodes() -> TestRes
         }
         count += 1;
     }
-    assert_eq!(count, 1536);
+    assert_eq!(count, expected_count);
     Ok(())
 }
 
 #[test]
+fn native_drift_impact_and_bulk_feedback_at_independent_drain_nodes() -> TestResult {
+    native_drift_impact(
+        include_str!("fixtures/hisim-hv-drift-impact-ngspice47.txt"),
+        false,
+        1536,
+    )
+}
+
+#[test]
+fn native_depletion_impact_at_independent_drain_nodes() -> TestResult {
+    native_drift_impact(
+        include_str!("fixtures/hisim-hv-depletion-impact-ngspice47.txt"),
+        true,
+        1024,
+    )
+}
+
+#[test]
 fn impact_and_feedback_independent_voltage_and_temperature_derivatives() -> TestResult {
-    for family in [1., 2.] {
+    for (family, depletion) in [(1., false), (2., false), (2., true)] {
         for polarity in [-1., 1.] {
-            for config in [0., 1., 2.] {
+            for &config in if depletion {
+                &[0., 1., 2., 3.][..]
+            } else {
+                &[0., 1., 2.][..]
+            } {
                 let row = [
                     family, polarity, 27., 3e-6, 10e-6, 3., 1., config, 0., 0., 0., 0., 0., 0., 0.,
                     0.,
                 ];
-                let (model, instance) = prepare(&row, Mechanism::Drift)?;
-                let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
+                let (model, instance) = prepare(&row, Mechanism::Drift, depletion)?;
                 let evaluate = |c: [f64; 8]| -> Result<
                     [model_compact_intrinsic::HiSimHvImpactScalar; 4],
                     ModelError,
                 > {
                     let temp = prepare_hisim_hv_transport(&model, &instance, c[3], 0.)?;
-                    let p = channel
-                        .evaluate_with_parasitics(
-                            HiSimHvIntrinsicBias {
-                                vgs: c[0],
-                                vds: c[1],
-                                vbs: c[2],
-                            },
-                            HiSimHvExternalBias {
-                                vgs: c[4],
-                                vds: c[5],
-                                vbs: c[6],
-                            },
-                            c[7],
-                            false,
-                            &temp,
-                        )?
-                        .impact;
+                    let bias = HiSimHvIntrinsicBias {
+                        vgs: c[0],
+                        vds: c[1],
+                        vbs: c[2],
+                    };
+                    let outer = HiSimHvExternalBias {
+                        vgs: c[4],
+                        vds: c[5],
+                        vbs: c[6],
+                    };
+                    let p = if depletion {
+                        prepare_hisim_hv_depletion_channel(&model, &instance)?
+                            .evaluate_with_parasitics(bias, outer, c[7], false, &temp)?
+                            .impact
+                    } else {
+                        prepare_hisim_hv_normal_channel(&model, &instance)?
+                            .evaluate_with_parasitics(bias, outer, c[7], false, &temp)?
+                            .impact
+                    };
                     Ok([
                         p.channel_current_a,
                         p.drift_current_a,
@@ -618,16 +654,21 @@ fn impact_and_feedback_independent_voltage_and_temperature_derivatives() -> Test
                         let c = [gate, drain, -0.3, 315., gate + 0.2, drain + 1.5, -0.25, 1.3];
                         let point = evaluate(c)?;
                         for axis in 0..8 {
-                            let step = if axis == 3 { 0.01 } else { 1e-5 };
+                            let step = if axis == 3 { 0.05 } else { 1e-3 };
                             let mut hi = c;
                             let mut lo = c;
                             hi[axis] += step;
                             lo[axis] -= step;
                             let high = evaluate(hi)?;
                             let low = evaluate(lo)?;
+                            hi[axis] += step;
+                            lo[axis] -= step;
+                            let higher = evaluate(hi)?;
+                            let lower = evaluate(lo)?;
                             for field in 0..4 {
-                                let numerical =
-                                    (high[field].value - low[field].value) / (2. * step);
+                                let numerical = (8. * (high[field].value - low[field].value)
+                                    - (higher[field].value - lower[field].value))
+                                    / (12. * step);
                                 close(
                                     point[field].gradient[axis],
                                     numerical,
