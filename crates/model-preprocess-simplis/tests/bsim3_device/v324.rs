@@ -237,6 +237,33 @@ fn relaxation_witnesses() -> Result<std::collections::BTreeMap<Vec<&'static str>
     Ok(relaxation)
 }
 
+fn physical_admittance(
+    device: &HspiceBsim3Artifact,
+    voltage: &[f64; 5],
+    omega: f64,
+) -> Result<([f64; 25], [f64; 25])> {
+    let layout = &device.artifact.descriptor().residual;
+    let ac = layout.admittance().context("AC pattern")?;
+    let mut real_slots = vec![0.; ac.slots()];
+    let mut imaginary_slots = vec![0.; ac.slots()];
+    device.artifact.evaluate_ac(
+        &device.prepared,
+        voltage,
+        omega,
+        &mut AcPoint {
+            real: &mut real_slots,
+            imaginary: &mut imaginary_slots,
+        },
+    )?;
+    let mut real = [0.; 25];
+    let mut imaginary = [0.; 25];
+    for (slot, (row, column)) in ac.coordinates().enumerate() {
+        real[row * 5 + column] = real_slots[slot];
+        imaginary[row * 5 + column] = imaginary_slots[slot];
+    }
+    Ok((real, imaginary))
+}
+
 #[test]
 fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
     use std::collections::BTreeMap;
@@ -296,18 +323,7 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
                 1e-22,
             );
         }
-        let ac = layout.admittance().context("AC pattern")?;
-        let mut real_slots = vec![0.; ac.slots()];
-        let mut imaginary_slots = vec![0.; ac.slots()];
-        device.artifact.evaluate_ac(
-            &device.prepared,
-            &voltage,
-            omega,
-            &mut AcPoint {
-                real: &mut real_slots,
-                imaginary: &mut imaginary_slots,
-            },
-        )?;
+        let (real, imaginary) = physical_admittance(&device, &voltage, omega)?;
         let native = relaxation.get(&key[..8]);
         if let Some(native) = native {
             close(
@@ -324,12 +340,6 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
                 1e-6,
                 1e-7,
             );
-        }
-        let mut real = [0.; 25];
-        let mut imaginary = [0.; 25];
-        for (slot, (row, column)) in ac.coordinates().enumerate() {
-            real[row * 5 + column] = real_slots[slot];
-            imaginary[row * 5 + column] = imaginary_slots[slot];
         }
         let admittance = Admittance {
             real: &real,

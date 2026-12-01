@@ -147,6 +147,7 @@ fn prepared_physical_derivative_occupancy() -> TestResult {
     profile_vbic(temp)?;
     profile_hicum(temp)?;
     profile_bsim(temp)?;
+    profile_ekv(temp)?;
     Ok(())
 }
 
@@ -334,7 +335,7 @@ fn profile_bsim(temp: TemperatureContext) -> TestResult {
         bsim3v33::{ModelDefaults, ModelSetup, SelectedVersion, bind_instance},
     };
     use model_kernel_bsim::bsim3v33::{ChargeRequirement, artifact};
-    for rsh in [0., 25.] {
+    for (rsh, nqs) in [(0., 0), (25., 0), (0., 1), (25., 1)] {
         let source = BoundParameters::bind(
             ModelVariant::Bsim3V33,
             ParameterScope::Model,
@@ -345,6 +346,7 @@ fn profile_bsim(temp: TemperatureContext) -> TestResult {
                 ("k2", Real(-0.02)),
                 ("tox", Real(8e-9)),
                 ("capmod", Integer(3)),
+                ("nqsmod", Integer(nqs)),
             ],
         )?;
         let defaults = ModelDefaults::prepare(
@@ -370,14 +372,74 @@ fn profile_bsim(temp: TemperatureContext) -> TestResult {
             &template,
             1e-12,
             [3; 16],
-            ChargeRequirement::QuasiStatic,
+            ChargeRequirement::Dynamic,
         )?;
         let width = artifact.descriptor().equations.len();
         let biases: Vec<_> = [(0.8, 1.6), (0.05, 0.8), (-0.4, 1.2), (1.2, 0.2)]
             .into_iter()
-            .map(|(d, g)| vec![d, g, 0., -0.4, d - 0.01, 0.01][..width].to_vec())
+            .map(|(d, g)| {
+                let mut values = vec![d, g, 0., -0.4];
+                if rsh > 0. {
+                    values.extend([d - 0.01, 0.01]);
+                }
+                if nqs == 1 {
+                    values.push(1e-6);
+                }
+                assert_eq!(values.len(), width);
+                values
+            })
             .collect();
-        profile(&format!("bsim3v33 rsh={rsh}"), &artifact, temp, &biases)?;
+        profile(
+            &format!("bsim3v33 rsh={rsh} nqs={nqs}"),
+            &artifact,
+            temp,
+            &biases,
+        )?;
+    }
+    Ok(())
+}
+
+fn profile_ekv(temp: TemperatureContext) -> TestResult {
+    use model_kernel_ekv::{
+        Geometry, Model, Polarity,
+        device::{Device, OperatingTemperature, ResistanceTemperature},
+        junction::Junction,
+    };
+    for series in [false, true] {
+        let device = Device {
+            channel: Model::reference_defaults(Polarity::N),
+            temperature: OperatingTemperature::Ambient,
+            junctions: [Junction::default(); 2],
+            overlap: [1e-10, 2e-10, 3e-10],
+            resistance: if series {
+                [17., 29., 13., 43.]
+            } else {
+                [0.; 4]
+            },
+            resistance_temperature: [ResistanceTemperature::default(); 4],
+            shunt: 2e-6,
+            noise: None,
+        };
+        let artifact = device.artifact(
+            Geometry {
+                length: 1e-6,
+                width: 4e-6,
+                parallel: 2.,
+                series: 3.,
+            },
+            [5; 16],
+        )?;
+        let biases: Vec<_> = [(0.8, 1.6), (0.05, 0.8), (-0.4, 1.2), (1.2, 0.2)]
+            .into_iter()
+            .map(|(d, g)| {
+                let mut x = vec![d, g, 0., -0.4];
+                if series {
+                    x.extend([d - 0.01, g - 0.01, 0.01, -0.39]);
+                }
+                x
+            })
+            .collect();
+        profile(&format!("ekv series={series}"), &artifact, temp, &biases)?;
     }
     Ok(())
 }
