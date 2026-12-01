@@ -1,47 +1,18 @@
 //! Executable verbatim original C for the independently additive XQY1 body-Q.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, prepare_hisim_hv_instance,
     prepare_hisim_hv_lateral_field_charge, prepare_hisim_hv_model,
 };
 
-fn native_source_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let candidate = ancestor.join(suffix);
-            if candidate
-                .join("src/spicelib/devices/hisimhv2/hsmhv2eval.c")
-                .exists()
-            {
-                let git = Command::new("git")
-                    .arg("-C")
-                    .arg(&candidate)
-                    .args(["rev-parse", "HEAD"])
-                    .output()?;
-                if !git.status.success()
-                    || String::from_utf8(git.stdout)?.trim()
-                        != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-                {
-                    return Err("HiSIM-HV lateral-field oracle requires pinned ngspice 47".into());
-                }
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("pinned ngspice 47 source checkout not found".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn extract_original(
-    root: &Path,
+    root: &PinnedNativeSource,
     variant: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (folder, prefix, temp_file, eval_file) = match variant {
@@ -49,9 +20,8 @@ fn extract_original(
         ModelVariant::HiSimHv2 => ("hisimhv2", "HSMHV2", "hsmhv2temp.c", "hsmhv2eval.c"),
         _ => return Err("not a HiSIM-HV family".into()),
     };
-    let folder = root.join("src/spicelib/devices").join(folder);
-    let temp = fs::read_to_string(folder.join(temp_file))?;
-    let eval = fs::read_to_string(folder.join(eval_file))?;
+    let temp = root.device_file(&format!("{folder}/{temp_file}"))?;
+    let eval = root.device_file(&format!("{folder}/{eval_file}"))?;
     let coefficient_start = temp
         .find(&format!("here->{prefix}_cqyb0 = C_m2um"))
         .ok_or("upstream body-field geometry coefficient missing")?;
@@ -178,84 +148,11 @@ fn prepared(
     ))
 }
 
-fn run_original(
-    source: &str,
-    cases: &[[f64; 7]],
-) -> Result<Vec<[f64; 7]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let original = dir.path().join("original-lateral-field.c");
-    let executable = dir.path().join("original-lateral-field");
-    fs::write(&original, source)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&original)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "original ngspice C lateral-field compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or("original C lateral-field stdin absent")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let finished = child.wait_with_output()?;
-    if !finished.status.success() {
-        return Err(format!(
-            "original C lateral-field output failed: {}",
-            String::from_utf8_lossy(&finished.stderr)
-        )
-        .into());
-    }
-    let text = String::from_utf8(finished.stdout)?;
-    let rows = text
-        .lines()
-        .map(|line| {
-            let values = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            values.try_into().map_err(|v: Vec<f64>| {
-                format!("original C returned {} values instead of seven", v.len()).into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 7]>, Box<dyn std::error::Error>>>()?;
-    if rows.len() != cases.len() {
-        return Err(format!(
-            "original C gave {} rows for {} input cases",
-            rows.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(rows)
-}
-
 #[test]
 #[ignore = "requires pinned original ngspice 47 source and managed sccache C compiler"]
 fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = native_source_root()?;
+    let root = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let native_c = extract_original(&root, variant)?;
         let mut cases = Vec::new();
@@ -293,7 +190,7 @@ fn original_hv1_hv2_body_lateral_charge_increment_and_stamps_match_rust()
                 }
             }
         }
-        let native = run_original(&native_c, &cases)?;
+        let native = run_native::<7, _>(&native_c, &cases)?;
         for (row, (c, rust)) in native.iter().zip(&expected).enumerate() {
             for (field, (&cv, &rv)) in c.iter().zip(rust).enumerate() {
                 let tolerance = 4e-12f64.mul_add(cv.abs().max(rv.abs()), 1e-23);

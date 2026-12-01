@@ -6,13 +6,7 @@
 //! Rust implementation, avoiding a hand-translated C formula fixture.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvDrainBias, HiSimHvDrainCurrent, HiSimHvElectricalGradient,
@@ -20,23 +14,10 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_instance, prepare_hisim_hv_model, prepare_hisim_hv_transport,
 };
 
-fn source_checkout() -> Result<PathBuf, String> {
-    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in crate_root.ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let checkout = ancestor.join(suffix);
-            if checkout
-                .join("src/spicelib/devices/hisimhv1/hsmhvld.c")
-                .is_file()
-            {
-                return Ok(checkout);
-            }
-        }
-    }
-    Err("ngspice 47 source checkout not found in an ancestor's projects/ngspice or ngspice; this opt-in native oracle requires its C source".to_owned())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
-fn extract_native_source(version: u8, checkout: &Path) -> Result<String, String> {
+fn extract_native_source(version: u8, checkout: &PinnedNativeSource) -> Result<String, String> {
     let family = if version == 1 { "hisimhv1" } else { "hisimhv2" };
     let source_name = if version == 1 {
         "hsmhvld.c"
@@ -44,11 +25,7 @@ fn extract_native_source(version: u8, checkout: &Path) -> Result<String, String>
         "hsmhv2ld.c"
     };
     let prefix = if version == 1 { "HSMHV" } else { "HSMHV2" };
-    let path = checkout
-        .join("src/spicelib/devices")
-        .join(family)
-        .join(source_name);
-    let source = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let source = checkout.device_file(&format!("{family}/{source_name}"))?;
     let macro_start = source
         .find("#define Fn_SU(")
         .ok_or("native Fn_SU macro missing")?;
@@ -207,78 +184,6 @@ fn prepare(
     Ok(prepare_hisim_hv_transport(&model, &instance, 311.15, rise)?)
 }
 
-fn run_native(
-    source: &str,
-    cases: &[[f64; 17]],
-) -> Result<Vec<[f64; 23]>, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let source_file = temp.path().join("thermal-source.c");
-    let executable = temp.path().join("thermal-source");
-    fs::write(&source_file, source)?;
-    let status = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&source_file)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !status.status.success() {
-        return Err(format!(
-            "native ngspice C extraction failed to compile: {}",
-            String::from_utf8_lossy(&status.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or("no native oracle input pipe")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let native = child.wait_with_output()?;
-    if !native.status.success() {
-        return Err(format!(
-            "native C source oracle failed: {}",
-            String::from_utf8_lossy(&native.stderr)
-        )
-        .into());
-    }
-    let output = String::from_utf8(native.stdout)?;
-    let mut results = Vec::with_capacity(cases.len());
-    for line in output.lines() {
-        let fields = line
-            .split_whitespace()
-            .map(str::parse::<f64>)
-            .collect::<Result<Vec<_>, _>>()?;
-        let actual: [f64; 23] = fields.try_into().map_err(|fields: Vec<f64>| {
-            format!(
-                "C source oracle yielded {} fields rather than 23",
-                fields.len()
-            )
-        })?;
-        results.push(actual);
-    }
-    if results.len() != cases.len() {
-        return Err(format!(
-            "C source oracle emitted {} rows for {} inputs",
-            results.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(results)
-}
-
 /// Case coordinates are explicit, because the two voltage partitions and the
 /// original C power limiter must be tested across bias, thermal and channel modes.
 #[derive(Clone, Copy)]
@@ -381,22 +286,7 @@ fn power_case(
 #[ignore = "requires ngspice 47 source checkout and existing managed sccache C compiler"]
 fn original_hv1_and_hv2_c_power_blocks_match_rust_thermal_derivatives()
 -> Result<(), Box<dyn std::error::Error>> {
-    let checkout = source_checkout()?;
-    let revision = Command::new("git")
-        .args(["-C"])
-        .arg(&checkout)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    let source_commit = String::from_utf8(revision.stdout)?;
-    if !revision.status.success()
-        || source_commit.trim() != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-    {
-        return Err(format!(
-            "expected pinned ngspice 47 source revision, got {}",
-            source_commit.trim()
-        )
-        .into());
-    }
+    let checkout = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let version = if variant == ModelVariant::HiSimHv1 {
             1
@@ -442,7 +332,7 @@ fn original_hv1_and_hv2_c_power_blocks_match_rust_thermal_derivatives()
                 }
             }
         }
-        let native = run_native(&native_source, &native_inputs)?;
+        let native = run_native::<23, _>(&native_source, &native_inputs)?;
         for (index, (c_row, rust_row)) in native.iter().zip(&rust_results).enumerate() {
             for (column, (&c_value, &rust_value)) in c_row.iter().zip(rust_row).enumerate() {
                 let tolerance = 5e-11f64.mul_add(c_value.abs().max(rust_value.abs()), 5e-11);

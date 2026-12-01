@@ -66,3 +66,63 @@ See [v3.2 qualification](../../docs/bsim3-v32-qualification.md) and
 [v3.3 extraction](../../docs/bsim3-v33-extraction.md) for precise support
 boundaries and independent native reference evidence. The circuit consumer
 owns source selection, topology, accepted setup events and integration.
+
+## BSIMSOI 4.4 prepared assembly
+
+The `soi::BsimSoiGroup` API binds ordered source instances to an immutable
+prepared model. Each selected artifact binds the supplied terminals in source
+order and allocates only the active hidden roles. Every candidate replays the
+entire ordered model group, including the shared model mutations and CV oxide
+cache; instance parameter names use `i{index}_{source_name}`. Numeric
+geometry slots are expressed in physical SI units. Source flags, initial
+condition vectors and original parameter presence remain intact. Structural
+changes require a new artifact. A consumer changing a group candidate must
+prepare all affected instances from the same parameter vector.
+
+The residual and storage assembly uses physical electrical coordinate
+differences and relative thermal coordinates (kelvin above the shared
+circuit reference). The local thermal rise is computed without subtracting
+absolute temperatures; only material evaluation needs absolute kelvin.
+Channel, neutral-body,
+junction, leakage, gate tunneling, contact, access and RF paths have explicit
+conservative incidence. Intrinsic and overlap charge derivatives use their
+respective gate coordinates; distributed junctions use their own local body
+nodes. Heat balance and stored thermal energy occupy the thermal row. Noise
+sources are independent PSDs with explicit terminal-pair injections. No
+integration history or heap allocation belongs to the Newton evaluation.
+
+Executable tests qualify candidate replay and rollback, conservative Jacobians
+across 576 topology/gradient cases, and a 336-record ngspice 47 clamped DC/AC
+reference. The raw reference is retained. For AC entries affected by the
+native omitted intrinsic gate/backgate capacitance or CAPMOD2 bulk thermal
+derivative, the independent stored-charge finite differences qualify the
+physical Jacobian at the original tolerance. The separate 120-record
+intrinsic gradient fixture and generator document that correction. Native
+DC distributed-body and reverse gate-current Jacobian omissions are likewise
+not copied into the physical conservative assembly.
+
+
+The ABI 8 physical residual layout retains the channel, neutral-body
+collector, individual junction mechanisms, impact/leakage, edge/channel
+gate currents and each resistor separately. Thermal conduction and
+negative generated power are independent owned contributions; the
+thermal tolerance uses the physical residual domain. Homogeneous batch
+rollback and commit include the contribution and tolerance buffers,
+not just residual, charge and Jacobians.
+
+The independent native transient fixture qualifies 48 clamped electrical
+and thermal trajectories across both polarities, SOIMOD 0–2, CAPMOD 2–3,
+self-heating and both conduction directions. All 6,144 adjacent accepted
+backward-Euler timestep comparisons pass at 5e-5 relative plus 1e-11
+absolute and a floating-point charge-subtraction bound. The raw reference
+is preserved. Heated PMOS in native B4SOIload omits polarity in several
+thermal capacitance matrix terms and incorrectly uses physical rather
+than normalized temperature partials in the companion RHS before the
+final polarity conversion. The independent correction script
+`.github/scripts/bsim-soi/bsim_soi_transient_reference_correction.py` repairs only those signs
+in pinned ngspice revision 972dbf45db1e47d18bc4fda5d8bb829aff2d0e05.
+The corrected fixture is used only for the heated PMOS cases; no Rust
+charge law or acceptance tolerance is altered. Reproduce the native
+fixtures with `.github/scripts/bsim-soi/bsim_soi_transient_reference.py OUTPUT --ngspice EXECUTABLE`
+using the raw or independently corrected native executable. The reference
+build configuration is documented in model-compact-intrinsic's README.

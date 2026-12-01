@@ -1,13 +1,7 @@
 //! Verbatim source-C oracle for both HiSIM-HV physical fringing capacitors.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvFringing,
@@ -15,36 +9,11 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_model,
 };
 
-fn pinned_checkout() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for name in ["projects/ngspice", "ngspice"] {
-            let candidate = ancestor.join(name);
-            if candidate
-                .join("src/spicelib/devices/hisimhv2/hsmhv2temp.c")
-                .exists()
-            {
-                let revision = Command::new("git")
-                    .arg("-C")
-                    .arg(&candidate)
-                    .args(["rev-parse", "HEAD"])
-                    .output()?;
-                if !revision.status.success()
-                    || String::from_utf8(revision.stdout)?.trim()
-                        != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-                {
-                    return Err(
-                        "fringing oracle requires original ngspice 47 revision 972dbf45".into(),
-                    );
-                }
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("pinned ngspice 47 checkout absent".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn original_expressions(
-    root: &Path,
+    root: &PinnedNativeSource,
     variant: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (folder, prefix, temp_file, eval_file) = match variant {
@@ -52,9 +21,8 @@ fn original_expressions(
         ModelVariant::HiSimHv2 => ("hisimhv2", "HSMHV2", "hsmhv2temp.c", "hsmhv2eval.c"),
         _ => return Err("non-HiSIM-HV fringing oracle family".into()),
     };
-    let source = root.join("src/spicelib/devices").join(folder);
-    let temp = fs::read_to_string(source.join(temp_file))?;
-    let eval = fs::read_to_string(source.join(eval_file))?;
+    let temp = root.device_file(&format!("{folder}/{temp_file}"))?;
+    let eval = root.device_file(&format!("{folder}/{eval_file}"))?;
     let temp_statement_start = temp
         .find(&format!("here->{prefix}_cfrng = C_EOX"))
         .ok_or("original C fringing coefficient source missing")?;
@@ -138,79 +106,6 @@ fn prepare(
     Ok((prepare_hisim_hv_fringing(&model, &instance)?, instance))
 }
 
-fn run_original_c(
-    program: &str,
-    cases: &[[f64; 7]],
-) -> Result<Vec<[f64; 6]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("original-hisim-fringe.c");
-    let binary = dir.path().join("original-hisim-fringe");
-    fs::write(&source, program)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-O2", "-std=c11"])
-        .arg(&source)
-        .args(["-lm", "-o"])
-        .arg(&binary)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "upstream C fringing test compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&binary)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or("missing original C stdin")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "upstream C fringing evaluator failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    let values = String::from_utf8(output.stdout)?
-        .lines()
-        .map(|line| {
-            let value = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            value.try_into().map_err(|v: Vec<f64>| {
-                format!(
-                    "fringing original C emitted {} fields (expected six)",
-                    v.len()
-                )
-                .into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 6]>, Box<dyn std::error::Error>>>()?;
-    if values.len() != cases.len() {
-        return Err(format!(
-            "original C emitted {} rows for {} cases",
-            values.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(values)
-}
-
 fn compare_original_values(variant: ModelVariant, native: &[[f64; 6]], rust: &[[f64; 6]]) {
     for (row, (actual, expected)) in native.iter().zip(rust).enumerate() {
         for (column, (c, r)) in actual.iter().zip(expected).enumerate() {
@@ -227,7 +122,7 @@ fn compare_original_values(variant: ModelVariant, native: &[[f64; 6]], rust: &[[
 #[ignore = "requires pinned ngspice-47 original C and managed sccache compiler"]
 fn hv1_and_hv2_original_fringing_charge_and_stamping_match_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = pinned_checkout()?;
+    let root = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let source = original_expressions(&root, variant)?;
         let mut cases = Vec::new();
@@ -261,7 +156,7 @@ fn hv1_and_hv2_original_fringing_charge_and_stamping_match_rust()
                 }
             }
         }
-        let native = run_original_c(&source, &cases)?;
+        let native = run_native::<6, _>(&source, &cases)?;
         compare_original_values(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original fringing C cases × six outputs match",

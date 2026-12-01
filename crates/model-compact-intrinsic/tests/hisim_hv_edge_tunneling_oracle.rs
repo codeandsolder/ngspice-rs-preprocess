@@ -2,13 +2,7 @@
 //! leakage, extracted directly from pinned ngspice 47 C conversion/eval paths.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, ModelVariant, ParameterScope, ParameterValue, PreparedHiSimHvEdgeTunneling,
@@ -16,34 +10,11 @@ use model_compact_intrinsic::{
     prepare_hisim_hv_model,
 };
 
-fn ngspice47() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    for ancestor in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        for suffix in ["projects/ngspice", "ngspice"] {
-            let path = ancestor.join(suffix);
-            if path
-                .join("src/spicelib/devices/hisimhv2/hsmhv2eval.c")
-                .exists()
-            {
-                let revision = Command::new("git")
-                    .arg("-C")
-                    .arg(&path)
-                    .args(["rev-parse", "HEAD"])
-                    .output()?;
-                if !revision.status.success()
-                    || String::from_utf8(revision.stdout)?.trim()
-                        != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-                {
-                    return Err("requires pinned original ngspice-47 source".into());
-                }
-                return Ok(path);
-            }
-        }
-    }
-    Err("pinned ngspice 47 checkout not available".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn original_program(
-    source_root: &Path,
+    source_root: &PinnedNativeSource,
     family: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (folder, prefix, set_file, eval_file) = match family {
@@ -51,9 +22,8 @@ fn original_program(
         ModelVariant::HiSimHv2 => ("hisimhv2", "HSMHV2", "hsmhv2set.c", "hsmhv2eval.c"),
         _ => return Err("not a HiSIM-HV family".into()),
     };
-    let folder = source_root.join("src/spicelib/devices").join(folder);
-    let setup = fs::read_to_string(folder.join(set_file))?;
-    let evaluate = fs::read_to_string(folder.join(eval_file))?;
+    let setup = source_root.device_file(&format!("{folder}/{set_file}"))?;
+    let evaluate = source_root.device_file(&format!("{folder}/{eval_file}"))?;
     let source_line = |source: &str, marker: &str| -> Result<String, Box<dyn std::error::Error>> {
         source
             .lines()
@@ -200,86 +170,6 @@ fn raw_native_parameters(
     ])
 }
 
-fn run_original_c(
-    original: &str,
-    cases: &[[f64; 9]],
-) -> Result<Vec<[f64; 10]>, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("original-edge-tunneling.c");
-    let binary = dir.path().join("original-edge-tunneling");
-    fs::write(&source, original)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&source)
-        .args(["-lm", "-o"])
-        .arg(&binary)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "native HiSIM-HV C edge tunneling compilation failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut child = Command::new(&binary)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().ok_or("native C stdin unavailable")?;
-    // Drain stdout concurrently while streaming the entire case matrix.
-    // Writing all inputs first can deadlock when both OS pipes fill.
-    let output = std::thread::scope(|scope| -> Result<_, Box<dyn std::error::Error>> {
-        let writer = scope.spawn(move || -> std::io::Result<()> {
-            for case in cases {
-                writeln!(
-                    input,
-                    "{}",
-                    case.iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )?;
-            }
-            Ok(())
-        });
-        let output = child.wait_with_output()?;
-        writer
-            .join()
-            .map_err(|_| "native C input writer panicked")??;
-        Ok(output)
-    })?;
-    if !output.status.success() {
-        return Err(format!(
-            "native HiSIM-HV C edge tunneling failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    let text = String::from_utf8(output.stdout)?;
-    let rows = text
-        .lines()
-        .map(|line| {
-            let vals = line
-                .split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?;
-            vals.try_into().map_err(|v: Vec<f64>| {
-                format!("native C returned {} scalars instead of ten", v.len()).into()
-            })
-        })
-        .collect::<Result<Vec<[f64; 10]>, Box<dyn std::error::Error>>>()?;
-    if rows.len() != cases.len() {
-        return Err(format!(
-            "native C emitted {} rows for {} test cases",
-            rows.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(rows)
-}
-
 fn check_native_match(variant: ModelVariant, c_rows: &[[f64; 10]], rust_rows: &[[f64; 10]]) {
     for (index, (c, r)) in c_rows.iter().zip(rust_rows).enumerate() {
         for (column, (&c_value, &rust_value)) in c.iter().zip(r).enumerate() {
@@ -296,7 +186,7 @@ fn check_native_match(variant: ModelVariant, c_rows: &[[f64; 10]], rust_rows: &[
 #[ignore = "requires pinned original ngspice 47 and managed sccache C compiler"]
 fn original_hv1_hv2_direct_gate_edge_tunneling_matches_rust()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = ngspice47()?;
+    let root = PinnedNativeSource::discover()?;
     for variant in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let source = original_program(&root, variant)?;
         let mut inputs = Vec::new();
@@ -350,7 +240,7 @@ fn original_hv1_hv2_direct_gate_edge_tunneling_matches_rust()
                 }
             }
         }
-        let native = run_original_c(&source, &inputs)?;
+        let native = run_native::<10, _>(&source, &inputs)?;
         check_native_match(variant, &native, &expected);
         eprintln!(
             "{variant:?}: {} original C gate edge tunneling cases × 10 fields agree",

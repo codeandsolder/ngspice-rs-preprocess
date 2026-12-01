@@ -2,13 +2,7 @@
 //! Q, dQ/dV and dQ/dT source/drain branches, run through managed sccache.
 #![cfg(target_os = "linux")]
 
-use std::{
-    fmt::Write as _,
-    fs,
-    io::Write as _,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use std::fmt::Write as _;
 
 use model_compact_intrinsic::{
     BoundParameters, HiSimHvJunctionBias, ModelVariant, ParameterScope, ParameterValue,
@@ -27,22 +21,11 @@ const HV2_MODEL: &[&str] = &[
     "tcjbs", "tcjbssw", "tcjbsswg",
 ];
 
-fn upstream_checkout() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for ancestor in root.ancestors() {
-        let candidate = ancestor.join("projects/ngspice");
-        if candidate
-            .join("src/spicelib/devices/hisimhv2/hsmhv2eval_dio.c")
-            .is_file()
-        {
-            return Ok(candidate);
-        }
-    }
-    Err("ngspice 47 checkout must be available beneath an ancestor's projects/ngspice".into())
-}
+mod hisim_hv_native_common;
+use hisim_hv_native_common::{PinnedNativeSource, run_native};
 
 fn compiled_c_source(
-    checkout: &Path,
+    checkout: &PinnedNativeSource,
     family: ModelVariant,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (path, prefix, fields) = match family {
@@ -50,7 +33,7 @@ fn compiled_c_source(
         ModelVariant::HiSimHv2 => ("hisimhv2/hsmhv2eval_dio.c", "HSMHV2", HV2_MODEL),
         _ => return Err("unsupported HiSIM-HV source family".into()),
     };
-    let c = fs::read_to_string(checkout.join("src/spicelib/devices").join(path))?;
+    let c = checkout.device_file(path)?;
     let start_token = if family == ModelVariant::HiSimHv1 {
         "tcjbd = model->HSMHV_tcjbd ;"
     } else {
@@ -217,79 +200,6 @@ fn native_input(
     Ok(values)
 }
 
-fn execute_native(
-    source: &str,
-    cases: &[Vec<f64>],
-) -> Result<Vec<[f64; 6]>, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("original-junction.c");
-    let executable = temp.path().join("original-junction");
-    fs::write(&path, source)?;
-    let compiled = Command::new("sccache")
-        .args(["cc", "-std=c11", "-O2"])
-        .arg(&path)
-        .args(["-lm", "-o"])
-        .arg(&executable)
-        .output()?;
-    if !compiled.status.success() {
-        return Err(format!(
-            "compilation of original C junction formulas failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        )
-        .into());
-    }
-    let mut process = Command::new(&executable)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = process
-        .stdin
-        .take()
-        .ok_or("original C process stdin missing")?;
-    for case in cases {
-        writeln!(
-            stdin,
-            "{}",
-            case.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
-    }
-    drop(stdin);
-    let result = process.wait_with_output()?;
-    if !result.status.success() {
-        return Err(format!(
-            "original C junction process failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        )
-        .into());
-    }
-    let lines = String::from_utf8(result.stdout)?;
-    let native = lines
-        .lines()
-        .map(|line| {
-            line.split_whitespace()
-                .map(str::parse::<f64>)
-                .collect::<Result<Vec<_>, _>>()?
-                .try_into()
-                .map_err(|v: Vec<f64>| {
-                    format!("C returned {} values instead of six", v.len()).into()
-                })
-        })
-        .collect::<Result<Vec<[f64; 6]>, Box<dyn std::error::Error>>>()?;
-    if native.len() != cases.len() {
-        return Err(format!(
-            "C returned {} rows for {} input cases",
-            native.len(),
-            cases.len()
-        )
-        .into());
-    }
-    Ok(native)
-}
-
 fn assert_native_matches(family: ModelVariant, native: &[[f64; 6]], expected: &[[f64; 6]]) {
     for (row, (c, rust)) in native.iter().zip(expected).enumerate() {
         for (column, (c_value, rust_value)) in c.iter().zip(rust).enumerate() {
@@ -305,17 +215,7 @@ fn assert_native_matches(family: ModelVariant, native: &[[f64; 6]], expected: &[
 #[test]
 #[ignore = "requires pinned ngspice 47 C source and managed sccache C compiler"]
 fn original_hv1_hv2_junction_depletion_c_matches_rust() -> Result<(), Box<dyn std::error::Error>> {
-    let source_root = upstream_checkout()?;
-    let revision = Command::new("git")
-        .arg("-C")
-        .arg(&source_root)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    if !revision.status.success()
-        || String::from_utf8(revision.stdout)?.trim() != "972dbf45db1e47d18bc4fda5d8bb829aff2d0e05"
-    {
-        return Err("junction oracle expects the pinned ngspice 47 checkout".into());
-    }
+    let source_root = PinnedNativeSource::discover()?;
     for family in [ModelVariant::HiSimHv1, ModelVariant::HiSimHv2] {
         let original = compiled_c_source(&source_root, family)?;
         let mut input_cases = Vec::new();
@@ -391,7 +291,7 @@ fn original_hv1_hv2_junction_depletion_c_matches_rust() -> Result<(), Box<dyn st
                 }
             }
         }
-        let native = execute_native(&original, &input_cases)?;
+        let native = run_native::<6, _>(&original, &input_cases)?;
         assert_native_matches(family, &native, &expected);
         eprintln!(
             "{family:?}: {} native-C junction cases × 6 charge/capacitance/thermal fields agree",
