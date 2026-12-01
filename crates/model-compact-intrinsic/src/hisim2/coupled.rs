@@ -72,7 +72,7 @@ const fn lift(field: HiSim2BiasDifferential) -> D {
     }
 }
 
-fn compose(value: f64, partials: [f64; 5], inputs: [D; 5]) -> D {
+fn compose<const N: usize>(value: f64, partials: [f64; N], inputs: [D; N]) -> D {
     D {
         value,
         gradient: std::array::from_fn(|i| {
@@ -147,9 +147,9 @@ impl HiSim2Enhancement {
         })
     }
 
-    fn potential(self, inputs: [D; 5]) -> Result<(D, HiSim2SurfaceZone), ModelError> {
+    fn potential(self, inputs: [D; 5]) -> Result<(D, Option<D>, HiSim2SurfaceZone), ModelError> {
         let [body, drain, gate, scale, minimum] = inputs.map(|input| input.value);
-        let point = self.poisson.evaluate(HiSim2PoissonInput {
+        let (point, raw) = self.poisson.evaluate_with_offset(HiSim2PoissonInput {
             body,
             effective_drain: drain,
             effective_gate: gate,
@@ -158,6 +158,7 @@ impl HiSim2Enhancement {
         })?;
         Ok((
             compose(point.potential_v, point.partials, inputs),
+            raw.map(|raw| compose(raw.value, raw.partials, inputs)),
             point.zone,
         ))
     }
@@ -210,29 +211,22 @@ impl HiSim2Enhancement {
             inputs,
         );
         let effective_gate = bias.gate - self.threshold.flatband() + reduction - lift(bias.poly);
-        let (source, zone) =
+        let (source, raw, zone) =
             self.potential([bias.body, D::constant(0.), effective_gate, scale, minimum])?;
-        let (effective_drain, drain) = if zone == HiSim2SurfaceZone::Accumulation {
-            (D::constant(0.), source)
-        } else {
+        let (effective_drain, difference) = if let Some(raw) = raw {
             let [_, effective] = self.drain.evaluate_jets(
                 bias.drain,
                 effective_gate + bias.shift,
                 shifted_body,
                 inverse,
             )?;
-            let (drain, _) =
-                self.potential([bias.body, effective, effective_gate, scale, minimum])?;
-            (
-                effective,
-                if drain.value < source.value {
-                    source
-                } else {
-                    drain
-                },
-            )
+            let inputs = [bias.body, effective, raw, scale];
+            let (drop, partials) = self.poisson.evaluate_drop(inputs.map(|v| v.value))?;
+            (effective, compose(drop, partials, inputs))
+        } else {
+            (D::constant(0.), D::constant(0.))
         };
-        let difference = drain - source;
+        let drain = source + difference;
         let symmetric = self.symmetric_surface(source, difference, bias.drain);
         if ![
             reduction,
@@ -269,7 +263,7 @@ impl HiSim2Enhancement {
             return Ok((self.trial(bias, 0.)?, [0.; 3]));
         }
         let base_gate = bias.gate - self.threshold.flatband() - lift(bias.poly);
-        let (initial, _) = self.potential([
+        let (initial, _, _) = self.potential([
             bias.body,
             D::constant(0.),
             base_gate,

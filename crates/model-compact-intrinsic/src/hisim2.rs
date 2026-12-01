@@ -15,6 +15,8 @@ pub use channel_charge::{
     HiSim2ChannelCharge, HiSim2ChannelChargeInput, HiSim2ChannelChargePoint,
     HiSim2ChargeDifferential,
 };
+mod conduction;
+pub use conduction::{HiSim2Conduction, HiSim2ConductionInput, HiSim2ConductionPoint};
 mod coupled;
 pub use coupled::{HiSim2Enhancement, HiSim2EnhancementInput, HiSim2EnhancementPoint};
 mod electrostatic;

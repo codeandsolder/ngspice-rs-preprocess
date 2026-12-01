@@ -1267,3 +1267,220 @@ fn channel_charge_independent_partials_and_symmetry() -> TestResult {
     println!("{comparisons} independent charge partials; max scaled error {max_error:e}");
     Ok(())
 }
+
+#[test]
+fn native_channel_conduction() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2BiasDifferential, HiSim2ConductionInput, HiSim2SurfaceZone, HiSim2SymmetryAddition,
+    };
+    let mut max_error = [0_f64; 10];
+    let mut comparisons = 0;
+    for (fixture, rows) in [
+        (include_str!("fixtures/hisim2/conduction_binned.txt"), 24),
+        (include_str!("fixtures/hisim2/conduction_default.txt"), 38),
+        (include_str!("fixtures/hisim2/conduction_direct.txt"), 24),
+        (
+            include_str!("fixtures/hisim2/conduction_direct_quantum.txt"),
+            24,
+        ),
+        (
+            include_str!("fixtures/hisim2/conduction_low_doping.txt"),
+            32,
+        ),
+        (
+            include_str!("fixtures/hisim2/conduction_pmos_transition.txt"),
+            32,
+        ),
+        (
+            include_str!("fixtures/hisim2/conduction_reciprocal.txt"),
+            24,
+        ),
+        (
+            include_str!("fixtures/hisim2/conduction_reciprocal_quantum.txt"),
+            24,
+        ),
+        (include_str!("fixtures/hisim2/conduction_disabled.txt"), 13),
+        (include_str!("fixtures/hisim2/conduction_density.txt"), 13),
+        (include_str!("fixtures/hisim2/conduction_inversion.txt"), 13),
+        (include_str!("fixtures/hisim2/conduction_ptl.txt"), 13),
+        (include_str!("fixtures/hisim2/conduction_gdl.txt"), 13),
+        (include_str!("fixtures/hisim2/conduction_combined.txt"), 13),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let law = instance.conduction().unwrap();
+        let mut count = 0;
+        for line in output.lines() {
+            let v = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(v.len(), 37);
+            let field = |value| HiSim2BiasDifferential {
+                value,
+                gradient: [0.; 3],
+            };
+            let zone = if v[3] == 1. {
+                HiSim2SurfaceZone::Depletion
+            } else if v[3] == 2. {
+                HiSim2SurfaceZone::Transition
+            } else {
+                assert_eq!(v[3], 3.);
+                HiSim2SurfaceZone::Inversion
+            };
+            let input = HiSim2ConductionInput {
+                bias: [v[4], v[5], v[6]],
+                symmetry: HiSim2SymmetryAddition {
+                    voltage: v[7],
+                    drain_slope: v[8],
+                    body_slope: 0.,
+                },
+                source: field(v[9]),
+                difference: field(v[10]),
+                oxide_capacitance: field(v[11]),
+                source_inversion: field(v[12]),
+                bulk: field(v[13]),
+                inversion: field(v[14]),
+                drift_diffusion: field(v[15]),
+                transition_weight: field(if zone == HiSim2SurfaceZone::Inversion {
+                    1.
+                } else {
+                    v[16]
+                }),
+                symmetry_weight: field(v[17]),
+                zone,
+            };
+            let result = law
+                .evaluate(&input)
+                .unwrap_or_else(|e| panic!("{e} at {line}"));
+            let actual = [
+                result.pinch_off,
+                result.length_reduction,
+                result.channel_length,
+                result.transverse_field,
+                result.universal_mobility,
+                result.longitudinal_field,
+                result.mobility,
+                result.drift_current,
+                result.parasitic_current,
+                result.current,
+            ];
+            let expected = v[27..37].iter().copied();
+            for (i, (field, expected)) in actual.iter().zip(expected).enumerate() {
+                if i == 0 && zone == HiSim2SurfaceZone::Depletion {
+                    continue;
+                }
+                let scale = field.value.abs().max(expected.abs());
+                let floor = match i {
+                    0 => 1e-12,
+                    1 | 2 => 1e-20,
+                    3 | 5 => 1e-9,
+                    4 | 6 => 1e-16,
+                    _ => 1e-18,
+                };
+                let error = (field.value - expected).abs();
+                max_error[i] = max_error[i].max(error);
+                assert!(
+                    error <= 5e-10 * scale + floor,
+                    "conduction field {i} at {line}: {:.17e} != {expected:.17e}",
+                    field.value
+                );
+                comparisons += 1;
+            }
+            count += 1;
+        }
+        assert_eq!(count, rows);
+    }
+    println!(
+        "{comparisons} native-input, high-precision conduction values; maximum absolute errors {max_error:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn coupled_channel_conduction_derivatives() -> TestResult {
+    use model_compact_intrinsic::{
+        HiSim2ChannelChargeInput, HiSim2ConductionInput, HiSim2EnhancementInput,
+    };
+    let mut comparisons = 0;
+    let mut max_error = 0_f64;
+    for fixture in [
+        include_str!("fixtures/hisim2/conduction_default.txt"),
+        include_str!("fixtures/hisim2/conduction_density.txt"),
+        include_str!("fixtures/hisim2/conduction_inversion.txt"),
+        include_str!("fixtures/hisim2/conduction_combined.txt"),
+    ] {
+        let (instance, _) = prepare_fixture(fixture)?;
+        let electrostatics = instance.enhancement().unwrap();
+        let charge = instance.channel_charge().unwrap();
+        let conduction = instance.conduction().unwrap();
+        let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
+            let confined = instance.bias().confine_body(bias[0])?;
+            let input = HiSim2EnhancementInput {
+                bias,
+                symmetry: instance.bias().symmetry(confined, bias[1])?,
+            };
+            let point = electrostatics.evaluate(input)?;
+            let charges = charge.evaluate(HiSim2ChannelChargeInput {
+                body_v: bias[0],
+                effective_gate_v: point.effective_gate.value,
+                oxide_capacitance: point.gate.oxide_capacitance_f_m2.value,
+                source_v: point.source.value,
+                difference_v: point.difference.value,
+            })?;
+            let transport = conduction.evaluate(&HiSim2ConductionInput::from_channel(
+                input, &point, &charges,
+            ))?;
+            Ok([
+                transport.pinch_off,
+                transport.length_reduction,
+                transport.channel_length,
+                transport.transverse_field,
+                transport.universal_mobility,
+                transport.longitudinal_field,
+                transport.mobility,
+                transport.drift_current,
+                transport.parasitic_current,
+                transport.current,
+            ])
+        };
+        for bias in [
+            [-0.3, 0.07, -0.6],
+            [-0.3, 0.2, 0.1],
+            [-0.3, 0.5, 1.7],
+            [0., 0.4, 1.],
+            [0., 1.5, 2.5],
+            [0., 0.001, 2.],
+        ] {
+            let actual = evaluate(bias)?;
+            for i in 0..3 {
+                let step = 1e-6 * bias[i].abs().max(0.01);
+                let mut plus = bias;
+                let mut minus = bias;
+                plus[i] += step;
+                minus[i] -= step;
+                let hi = evaluate(plus)?;
+                let lo = evaluate(minus)?;
+                for (j, ((field, hi), lo)) in actual.iter().zip(hi).zip(lo).enumerate() {
+                    let derivative = (hi.value - lo.value) / (2. * step);
+                    let scale = field.gradient[i]
+                        .abs()
+                        .max(field.value.abs() / bias[i].abs().max(0.01))
+                        .max(1e-18);
+                    let error = (derivative - field.gradient[i]).abs() / scale;
+                    max_error = max_error.max(error);
+                    assert!(
+                        error <= 1e-5,
+                        "conduction derivative {j}:{i} at {bias:?}: {derivative:.17e} != {:.17e}; scaled error {error:e}",
+                        field.gradient[i]
+                    );
+                    comparisons += 1;
+                }
+            }
+        }
+        let zero = evaluate([0., 0., 1.5])?;
+        assert_eq!(zero[1].value, 0.);
+        assert_eq!(zero[9].value, 0.);
+    }
+    println!("{comparisons} coupled conduction derivatives; maximum scaled error {max_error:e}");
+    Ok(())
+}

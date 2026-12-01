@@ -6,6 +6,7 @@ use super::{
     bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
     channel_charge::{HiSim2ChannelCharge, prepare_charge},
+    conduction::{HiSim2Conduction, prepare_conduction},
     coupled::HiSim2Enhancement,
     electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
     integer,
@@ -71,6 +72,7 @@ pub struct PreparedHiSim2Instance {
     gate: HiSim2GateElectrostatics,
     poisson: Option<HiSim2ChannelPoisson>,
     charge: Option<HiSim2ChannelCharge>,
+    conduction: Option<HiSim2Conduction>,
     poly: HiSim2PolyDepletion,
     drain: Option<HiSim2EffectiveDrain>,
     threshold: HiSim2Threshold,
@@ -186,6 +188,12 @@ impl PreparedHiSim2Instance {
     #[must_use = "depletion-mode occurrences use a different physical charge law"]
     pub const fn channel_charge(&self) -> Option<HiSim2ChannelCharge> {
         self.charge
+    }
+
+    /// Frozen enhancement-mode channel-length modulation and mobility law.
+    #[must_use = "depletion-mode occurrences require their own transport law"]
+    pub const fn conduction(&self) -> Option<HiSim2Conduction> {
+        self.conduction
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -557,6 +565,17 @@ pub fn prepare_hisim2_instance(
     };
     let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
     let charge = poisson.map(|_| prepare_charge(&channel.electrostatics, &temperature));
+    let conduction = if poisson.is_some() {
+        Some(prepare_conduction(
+            model.parameters(),
+            &binned,
+            &channel,
+            geometry,
+            &temperature,
+        )?)
+    } else {
+        None
+    };
     let threshold = prepare_threshold(model.parameters(), &binned, &channel, geometry)?;
     let surface_symmetry = positive(
         real(model.parameters(), "pzadd0")?,
@@ -575,6 +594,7 @@ pub fn prepare_hisim2_instance(
         gate,
         poisson,
         charge,
+        conduction,
         poly,
         drain,
         threshold,
