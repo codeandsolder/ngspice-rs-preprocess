@@ -174,7 +174,7 @@ pub fn artifact(
         Incidence::branch(3, layout.drain),
         Incidence::branch(3, layout.source),
     ]);
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual = ResidualLayout::dense(&equations, terms, true)?;
     let descriptor = Descriptor {
         family: "bsim3v0".into(),
         fingerprint,

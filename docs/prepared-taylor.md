@@ -17,10 +17,13 @@ same order as public terminals. No limiting or timestep integration occurs.
 
 For width `n` and degree `p`, the input is `(p+1)*n` scalars. The output is
 four caller-owned arrays: `current` (F) and `charge` (Q) each `(p+1)*n`,
-`conductance` (dF/dx) and `capacitance` (dQ/dx) each `(p+1)*n*n`.
-All are degree-major; matrix entries within each degree are row-major.
-In particular, `G[k*n*n+i*n+j]` is the kth normalized coefficient of the
-instantaneous physical partial derivative of F_i with respect to x_j,
+`conductance` (dF/dx) has `(p+1)*g_slots` scalars and `capacitance`
+(dQ/dx) has `(p+1)*c_slots` scalars, where the independent derivative
+patterns are part of the immutable descriptor. All arrays are degree-major;
+derivative slots within each degree are sorted by physical row then column.
+For a declared coordinate (i,j), `G[k*g_slots+slot(i,j)]` is the kth
+normalized coefficient of the instantaneous physical partial derivative of
+F_i with respect to x_j; omitted coordinates are structural zeros,
 not the derivative of an integrated companion residual.
 The chain rule in coefficient form is
 

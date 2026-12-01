@@ -75,7 +75,7 @@ fn probe(width: usize, mixed: bool) -> Result<(Descriptor, LinearProbe)> {
         };
         tolerances.push(tolerance);
     }
-    let residual = Layout::new(&equations, Vec::new())?;
+    let residual = Layout::dense(&equations, Vec::new(), false)?;
     Ok((
         Descriptor {
             family: "validation_probe".into(),

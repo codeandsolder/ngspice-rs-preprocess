@@ -176,7 +176,7 @@ pub fn artifact(
             }
         }
     }
-    let residual = Layout::new(&equations, terms)?;
+    let residual = Layout::dense(&equations, terms, false)?;
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),

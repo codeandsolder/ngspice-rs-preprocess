@@ -14,6 +14,8 @@ pub struct BatchOutput {
     width: usize,
     lanes: usize,
     terms: usize,
+    conductance_slots: usize,
+    capacitance_slots: usize,
     pub current: Vec<f64>,
     pub conductance: Vec<f64>,
     pub charge: Vec<f64>,
@@ -37,17 +39,24 @@ impl BatchOutput {
         let cells = width
             .checked_mul(lanes)
             .ok_or(Error::Shape("batch dimensions"))?;
-        let entries = cells
-            .checked_mul(width)
+        let conductance_slots = descriptor.residual.conductance().slots();
+        let capacitance_slots = descriptor.residual.capacitance().slots();
+        let g_entries = conductance_slots
+            .checked_mul(lanes)
+            .ok_or(Error::Shape("batch dimensions"))?;
+        let c_entries = capacitance_slots
+            .checked_mul(lanes)
             .ok_or(Error::Shape("batch dimensions"))?;
         Ok(Self {
             width,
             lanes,
             terms,
+            conductance_slots,
+            capacitance_slots,
             current: allocate(cells)?,
-            conductance: allocate(entries)?,
+            conductance: allocate(g_entries)?,
             charge: allocate(cells)?,
-            capacitance: allocate(entries)?,
+            capacitance: allocate(c_entries)?,
             residual: allocate(contributions)?,
             tolerances: allocate_tolerances(cells)?,
         })
@@ -76,13 +85,14 @@ impl BatchOutput {
     // All callers establish the complete output shape before traversal.
     fn point_in_shape(&mut self, lane: usize) -> Point<'_> {
         let row = lane * self.width..(lane + 1) * self.width;
-        let jac = row.start * self.width..row.end * self.width;
+        let g = lane * self.conductance_slots..(lane + 1) * self.conductance_slots;
+        let c = lane * self.capacitance_slots..(lane + 1) * self.capacitance_slots;
         let terms = lane * self.terms..(lane + 1) * self.terms;
         Point {
             current: &mut self.current[row.clone()],
             charge: &mut self.charge[row.clone()],
-            conductance: &mut self.conductance[jac.clone()],
-            capacitance: &mut self.capacitance[jac],
+            conductance: &mut self.conductance[g],
+            capacitance: &mut self.capacitance[c],
             residual: residual::Output {
                 values: &mut self.residual[terms],
                 tolerances: &mut self.tolerances[row],
@@ -92,11 +102,10 @@ impl BatchOutput {
 
     const fn validate_shape(&self) -> Result<()> {
         let cells = self.width * self.lanes;
-        let entries = cells * self.width;
         if self.current.len() != cells
             || self.charge.len() != cells
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
+            || self.conductance.len() != self.lanes * self.conductance_slots
+            || self.capacitance.len() != self.lanes * self.capacitance_slots
             || self.residual.len() != self.lanes * self.terms
             || self.tolerances.len() != cells
         {
@@ -436,6 +445,8 @@ impl<K: Kernel> PreparedTile<K> {
         if self.data.len() != out.lanes
             || descriptor.equations.len() != out.width
             || descriptor.residual.terms().len() != out.terms
+            || descriptor.residual.conductance().slots() != out.conductance_slots
+            || descriptor.residual.capacitance().slots() != out.capacitance_slots
             || coordinates.len() != out.width * out.lanes
         {
             return Err(Error::Shape("tile input"));

@@ -228,7 +228,7 @@ impl Layout {
     /// # Errors
     /// Allocation failure.
     pub fn point_buffer(self) -> Result<PointBuffer, Error> {
-        PointBuffer::with_dimensions(self.count(), self.residual_count())
+        PointBuffer::dense(self.count(), self.residual_count())
     }
 }
 

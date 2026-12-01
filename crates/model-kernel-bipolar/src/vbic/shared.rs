@@ -99,7 +99,7 @@ pub fn artifact(
     let equations = equations(layout)?;
     let mut terms = Vec::new();
     layout.visit_residual(|term| terms.push(term));
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual = ResidualLayout::dense(&equations, terms, false)?;
     Artifact::new(
         Descriptor {
             family: "vbic".into(),

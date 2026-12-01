@@ -448,7 +448,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                     coefficients[width + i] = slope;
                     coefficients[2 * width + i] = curvature;
                 }
-                let mut series_buffer = TaylorBuffer::new(width, ORDER)?;
+                let mut series_buffer = TaylorBuffer::new(compiled.descriptor(), ORDER)?;
                 compiled.evaluate_taylor(
                     &prepared,
                     TaylorInput {
@@ -571,7 +571,7 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
         // Both tanh and atan have the same first and third coefficients;
         // they diverge at degree five. Q is their physical antiderivative.
         let scale = (gate.cgdmax - gate.cgdmin) / (1. + std::f64::consts::FRAC_PI_2);
-        let mut out = TaylorBuffer::new(width, 6)?;
+        let mut out = TaylorBuffer::new(a.descriptor(), 6)?;
         let sign = polarity.sign();
         for direction in [-1., 1.] {
             let mut x = [0.; 21];
@@ -634,7 +634,7 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
         let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(300.15))])?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 6);
-        let mut buffer = TaylorBuffer::new(width, 2)?;
+        let mut buffer = TaylorBuffer::new(a.descriptor(), 2)?;
         for direction in [-1., 1.] {
             // Normalized drain, gate, thermal slope; independent expected
             // signed surface slope. Each case lands on a distinct join.
@@ -770,7 +770,7 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
             let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(T))])?;
             let width = a.descriptor().equations.len();
             assert_eq!(width, 6);
-            let mut buffer = TaylorBuffer::new(width, 2)?;
+            let mut buffer = TaylorBuffer::new(a.descriptor(), 2)?;
             for direction in [-1., 1.] {
                 let drain = if site == 7 { -0.5 } else { 6. };
                 let x = [

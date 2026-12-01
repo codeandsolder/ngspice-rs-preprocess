@@ -115,7 +115,7 @@ fn check_derivatives(
         .collect();
     germ.extend(&slope);
     germ.resize(width * (MAX_ORDER + 1), 0.);
-    let mut buffer = TaylorBuffer::new(width, MAX_ORDER)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), MAX_ORDER)?;
     let out = &mut buffer.point();
     artifact
         .evaluate_taylor(

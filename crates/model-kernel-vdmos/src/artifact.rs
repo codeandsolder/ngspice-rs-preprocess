@@ -72,7 +72,7 @@ impl Layout {
             }
             terms.push(Incidence::Owned { row: case });
         }
-        ResidualLayout::new(equations, terms)
+        ResidualLayout::dense(equations, terms, false)
     }
 
     fn new(model: &PreparedModel, self_heating: bool) -> (Self, Vec<Equation>) {
