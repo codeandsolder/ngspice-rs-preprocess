@@ -48,8 +48,7 @@ pub struct Edges {
 }
 
 /// Immutable edge leakage evaluator sharing the native poly-depletion law.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreparedBsim4Gidl(PreparedBsim4Pair<PreparedBsim4Bias, Edges>);
+pub type PreparedBsim4Gidl = PreparedBsim4Pair<PreparedBsim4Bias, Edges>;
 
 impl Bsim4InstanceDefaults<'_> {
     /// Prepare gate-induced leakage at the native operating temperature.
@@ -58,7 +57,6 @@ impl Bsim4InstanceDefaults<'_> {
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gidl(&self, temperature_k: f64) -> Result<PreparedBsim4Gidl> {
         self.prepare_native_pair(temperature_k, PreparedBsim4Bias::new, Edges::new)
-            .map(PreparedBsim4Gidl)
     }
 }
 
@@ -73,7 +71,7 @@ impl PreparedBsim4Gidl {
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim4GidlPoint<S>> {
-        self.0.evaluate(
+        self.evaluate_with(
             voltages,
             guards,
             PreparedBsim4Bias::evaluate,

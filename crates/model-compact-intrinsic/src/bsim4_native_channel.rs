@@ -138,13 +138,13 @@ fn local(
 
 /// A constitutive law with its already-prepared prerequisite stage.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PreparedBsim4Pair<P, L> {
+pub struct PreparedBsim4Pair<P, L> {
     stage: P,
     law: L,
 }
 
 impl<P, L: Copy> PreparedBsim4Pair<P, L> {
-    pub(super) fn evaluate<S: Scalar, Point, Output>(
+    pub(super) fn evaluate_with<S: Scalar, Point, Output>(
         &self,
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,

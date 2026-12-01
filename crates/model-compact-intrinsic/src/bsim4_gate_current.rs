@@ -84,8 +84,7 @@ pub struct GateLaw {
 }
 
 /// Immutable native gate-current preparation sharing the saturation stage.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PreparedBsim4GateCurrent(PreparedBsim4Pair<PreparedBsim4Saturation, GateLaw>);
+pub type PreparedBsim4GateCurrent = PreparedBsim4Pair<PreparedBsim4Saturation, GateLaw>;
 
 impl Bsim4InstanceDefaults<'_> {
     /// Prepare gate tunneling at the native operating temperature.
@@ -94,7 +93,6 @@ impl Bsim4InstanceDefaults<'_> {
     /// Invalid physical parameters or nonrepresentable preparation.
     pub fn prepare_gate_current(&self, temperature_k: f64) -> Result<PreparedBsim4GateCurrent> {
         self.prepare_native_pair(temperature_k, PreparedBsim4Saturation::new, GateLaw::new)
-            .map(PreparedBsim4GateCurrent)
     }
 }
 
@@ -108,7 +106,7 @@ impl PreparedBsim4GateCurrent {
         voltages: Bsim4Bias<S>,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim4GateCurrentPoint<S>> {
-        self.0.evaluate(
+        self.evaluate_with(
             voltages,
             guards,
             PreparedBsim4Saturation::evaluate,
