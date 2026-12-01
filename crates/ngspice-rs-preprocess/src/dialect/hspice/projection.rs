@@ -176,7 +176,7 @@ impl LoweredExpansion {
             {
                 output.optional_ports.insert(row, signature);
             }
-            if text.starts_with("* deferred PSpice U-device ")
+            if text.starts_with("* deferred PSpice digital device ")
                 && let Some(declaration) = digital.remove(&index)
             {
                 output.digital.insert(row, declaration);

@@ -3,6 +3,7 @@
 use super::{
     digital_corners::{BoundTiming, DelaySelection, SelectedTiming},
     digital_instance::{DigitalInstance, Primitive},
+    digital_interface::{self, BoundInterface, InterfaceKind, InterfaceModel},
     digital_io::{BoundIo, IoModel},
     digital_options::{DigitalOptions, InitialState},
     digital_strength::{BoundStrength, DriveScale},
@@ -56,6 +57,8 @@ pub struct DigitalDeclaration {
     pub instance: Located<DigitalInstance>,
     /// Base-to-derived timing model declarations, empty only for untimed pulls.
     pub timing: Vec<Located<TimingModel>>,
+    /// Base-to-derived explicit analog/digital interface model declarations.
+    pub interface: Vec<Located<InterfaceModel>>,
     /// Base-to-derived I/O model declarations.
     pub io: Vec<Located<IoModel>>,
 }
@@ -72,6 +75,8 @@ pub struct BoundDigital<'a> {
     pub selection: Option<DelaySelection>,
     /// Complete path corners before applying topology-dependent loading.
     pub timing: BoundTiming<'a>,
+    /// Numeric explicit interface material, when present.
+    pub interface: Option<BoundInterface>,
     /// Bound I/O characteristics and interface references.
     pub io: BoundIo,
     /// Source-specific output strength and contention margin.
@@ -124,6 +129,18 @@ impl DigitalDeclaration {
         let instance_level = self.resolve_selector("IO_LEVEL", &mut resolve_number, budget)?;
         let level = options.interface_level.override_with(instance_level)?;
         let timing = self.bind_timing(options.timing_scales, &mut resolve_number, budget)?;
+        let interface = match primitive {
+            Primitive::Interface { initial, .. } => Some(digital_interface::bind(
+                &self.interface,
+                initial,
+                &mut resolve_number,
+                budget,
+            )?),
+            _ => {
+                ensure!(self.interface.is_empty(), "unexpected interface model");
+                None
+            }
+        };
         let io = self.bind_io(level, resolve_number, resolve_name, budget)?;
         let strength = DriveScale::new(options)?.bind(io.drive_low, io.drive_high)?;
         let initialization =
@@ -133,6 +150,7 @@ impl DigitalDeclaration {
             options,
             selection,
             timing,
+            interface,
             io,
             strength,
             initialization,
@@ -267,6 +285,61 @@ impl Capture<'_> {
     fn instance(&self, text: &str, line: usize, last_line: usize) -> Result<DigitalDeclaration> {
         let scope = self.scopes.scope(line)?;
         let instance = DigitalInstance::parse(text, line, self.scopes.budget())?;
+        self.bind_instance(instance, line, last_line, scope)
+    }
+
+    fn interface_instance(
+        &self,
+        text: &str,
+        line: usize,
+        last_line: usize,
+    ) -> Result<Option<DigitalDeclaration>> {
+        let spans = lexical::waveform_tokens(text.as_bytes())?;
+        let fields = spans
+            .iter()
+            .map(|span| &text[span.clone()])
+            .collect::<Vec<_>>();
+        let expected = if text.starts_with(['n', 'N']) {
+            InterfaceKind::Driver
+        } else {
+            InterfaceKind::Receiver
+        };
+        let index = if expected == InterfaceKind::Driver {
+            4
+        } else {
+            3
+        };
+        let Some(model) = fields.get(index) else {
+            return Ok(None);
+        };
+        let scope = self.scopes.scope(line)?;
+        let Some(model_line) = self.scopes.find_model(scope, &model.to_ascii_lowercase())? else {
+            return Ok(None);
+        };
+        if !self.scopes.is_pspice_model(model_line) {
+            return Ok(None);
+        }
+        let card = self.scopes.declaration(model_line)?;
+        let Some(kind) = InterfaceKind::from_family(&card.family) else {
+            return Ok(None);
+        };
+        ensure!(
+            kind == expected,
+            "wrong interface model family for {}",
+            fields[0]
+        );
+        let instance = DigitalInstance::parse_interface(text, line, kind, self.scopes.budget())?;
+        self.bind_instance(instance, line, last_line, scope)
+            .map(Some)
+    }
+
+    fn bind_instance(
+        &self,
+        instance: DigitalInstance,
+        line: usize,
+        last_line: usize,
+        scope: usize,
+    ) -> Result<DigitalDeclaration> {
         let timing = if let Some(name) = &instance.timing_model {
             self.model(scope, name, |card| {
                 let model = TimingModel::from_card(card)?;
@@ -282,6 +355,12 @@ impl Capture<'_> {
         } else {
             Vec::new()
         };
+        let interface = instance
+            .interface_model
+            .as_deref()
+            .map(|name| self.model(scope, name, InterfaceModel::from_card))
+            .transpose()?
+            .unwrap_or_default();
         let io = self.model(scope, &instance.io_model, IoModel::from_card)?;
         Ok(DigitalDeclaration {
             instance: Located {
@@ -289,6 +368,7 @@ impl Capture<'_> {
                 declaration: instance,
             },
             timing,
+            interface,
             io,
         })
     }
@@ -377,6 +457,21 @@ pub(super) fn capture(
             declarations.digital.push(declaration);
         } else if first
             .first()
+            .is_some_and(|byte| matches!(byte, b'n' | b'N' | b'o' | b'O'))
+            && dialects.at_mapped(origins, statement.line)? == SourceDialect::Pspice
+        {
+            let text = std::str::from_utf8(&statement.text)?;
+            if let Some(declaration) =
+                capture.interface_instance(text, statement.line, statement.last_line)?
+            {
+                ensure!(
+                    conditional_depth == 0,
+                    "conditional PSpice interface requires topology binding"
+                );
+                declarations.digital.push(declaration);
+            }
+        } else if first
+            .first()
             .is_some_and(|byte| matches!(byte, b's' | b'S' | b'w' | b'W'))
             && dialects.at_mapped(origins, statement.line)?.is_pspice()
         {
@@ -440,6 +535,65 @@ pub fn capture_linked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_interfaces_share_occurrence_capture_with_digital_primitives() -> Result<()> {
+        use super::super::{digital_instance::PinRole, digital_interface::InterfaceState};
+        let input = b".model io UIO()\n.model base DINPUT(S0NAME=\"0\" S0RLO=10 S0RHI=1k S0TSW=4n)\n.subckt cell p g a d\n.model drv AKO:base DINPUT(S0RLO={local})\nN1 a g p drv DGTLNET = d io IS=0\n.model recv DOUTPUT(S0NAME=\"0\" S0VLO=-1 S0VHI=2 S1NAME=\"1\" S1VLO=1 S1VHI=6)\nO1 a g recv DGTLNET=d io\n.ends\n";
+        let budget = WorkBudget::default();
+        let statements = lexical::statements_with_syntax(input, lexical::CommentSyntax::Pspice)?;
+        let origins = (1..=8).collect::<Vec<_>>();
+        let dialects = SourceDialects::Uniform(SourceDialect::Pspice);
+        let scopes = Scopes::collect(&statements, &origins, dialects, &budget)?;
+        let declarations = capture(&statements, &scopes, &origins, dialects)?;
+        let [driver, receiver] = declarations.digital.as_slice() else {
+            anyhow::bail!("missing interface occurrences");
+        };
+        assert_eq!(driver.interface.len(), 2);
+        assert!(driver.interface[0].location.scope.is_empty());
+        assert_eq!(driver.interface[1].location.scope, ["cell"]);
+        assert_eq!(
+            driver.instance.declaration.primitive,
+            Primitive::Interface {
+                direction: InterfaceKind::Driver,
+                initial: Some(InterfaceState::Low)
+            }
+        );
+        assert_eq!(
+            driver
+                .instance
+                .declaration
+                .pins
+                .iter()
+                .map(|pin| pin.role)
+                .collect::<Vec<_>>(),
+            [
+                PinRole::AnalogSignal,
+                PinRole::AnalogReference,
+                PinRole::AnalogHigh,
+                PinRole::Input
+            ]
+        );
+        assert_eq!(
+            receiver
+                .instance
+                .declaration
+                .pins
+                .iter()
+                .map(|pin| pin.role)
+                .collect::<Vec<_>>(),
+            [
+                PinRole::AnalogSignal,
+                PinRole::AnalogReference,
+                PinRole::Output
+            ]
+        );
+        assert_eq!(
+            receiver.interface[0].declaration.kind,
+            InterfaceKind::Receiver
+        );
+        Ok(())
+    }
 
     #[test]
     fn lexical_model_layers_keep_own_declaration_scope() -> Result<()> {

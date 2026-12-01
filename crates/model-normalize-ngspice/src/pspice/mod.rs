@@ -22,6 +22,7 @@ use std::{
 
 pub mod digital_corners;
 pub mod digital_instance;
+pub mod digital_interface;
 pub mod digital_io;
 pub mod digital_options;
 pub mod digital_source;
@@ -603,6 +604,18 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
             io.name
         );
     }
+    if let Some(interface) = digital_interface::InterfaceModel::from_card(&card)? {
+        if functions.transfers.is_some() {
+            return Ok(format!(
+                "* deferred PSpice interface model {}",
+                interface.name
+            ));
+        }
+        bail!(
+            "PSpice interface model {} requires occurrence-bound native digital execution",
+            interface.name
+        );
+    }
     let family = card.family.to_ascii_lowercase();
     for p in &card.parameters {
         let name = p.name.to_ascii_lowercase();
@@ -832,7 +845,7 @@ fn rewrite_statements(
                     pin.node.name.clone_from(&functions.ground);
                 }
             }
-            let comment = format!("* deferred PSpice U-device {first}");
+            let comment = format!("* deferred PSpice digital device {first}");
             functions
                 .scopes
                 .budget()

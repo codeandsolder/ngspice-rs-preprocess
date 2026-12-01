@@ -75,7 +75,11 @@ pub(in crate::dialect::hspice) struct Graph {
 
 const fn direction(role: PinRole) -> Option<InterfaceDirection> {
     match role {
-        PinRole::Power | PinRole::Ground => None,
+        PinRole::Power
+        | PinRole::Ground
+        | PinRole::AnalogSignal
+        | PinRole::AnalogReference
+        | PinRole::AnalogHigh => None,
         PinRole::Output | PinRole::Q | PinRole::QBar => Some(InterfaceDirection::Drive),
         _ => Some(InterfaceDirection::Receive),
     }
@@ -253,6 +257,9 @@ impl Lanes<'_> {
                 [((P::Input, 0), false)],
                 (P::Output, 0),
             )?,
+            Primitive::Interface { .. } => {
+                anyhow::bail!("explicit electrical interface requires physical binding")
+            }
             Primitive::Pull { high, lanes } => {
                 for lane in 0..lanes {
                     self.lane(Operation::Constant(high), [], (P::Output, lane))?;

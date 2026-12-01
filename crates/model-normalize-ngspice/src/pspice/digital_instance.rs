@@ -1,6 +1,10 @@
 //! Typed source pin layouts for the documented digital primitive families.
 
-use super::{digital_timing::TimingFamily, nodes::NodeReference};
+use super::{
+    digital_interface::{InterfaceKind, InterfaceState},
+    digital_timing::TimingFamily,
+    nodes::NodeReference,
+};
 use crate::{
     lexical,
     model_card::{ModelParameter, parse_assignments},
@@ -158,6 +162,13 @@ pub enum Primitive {
     },
     /// Transport delay line (not an inertial buffer).
     DelayLine,
+    /// Explicit electrical interface with independent analog terminals.
+    Interface {
+        /// Driver or receiver.
+        direction: InterfaceKind,
+        /// Optional driver initial-state override.
+        initial: Option<InterfaceState>,
+    },
     /// Constant-state drive with strength supplied by the I/O model.
     Pull {
         /// High for pull-up, low for pull-down.
@@ -180,7 +191,7 @@ impl Primitive {
             } => TimingFamily::GatedLatch,
             Self::Sequential { .. } => TimingFamily::EdgeFlipFlop,
             Self::DelayLine => TimingFamily::DelayLine,
-            Self::Pull { .. } => return None,
+            Self::Pull { .. } | Self::Interface { .. } => return None,
         })
     }
 
@@ -281,6 +292,7 @@ impl Primitive {
             }
             Self::DelayLine => layout.extend([PinGroup(P::Input, 1), PinGroup(P::Output, 1)]),
             Self::Pull { lanes, .. } => layout.push(PinGroup(P::Output, lanes)),
+            Self::Interface { .. } => anyhow::bail!("interface pins use their physical layout"),
         }
         Ok(layout)
     }
@@ -296,6 +308,12 @@ pub enum PinRole {
     Power,
     /// Digital reference.
     Ground,
+    /// Physical analog signal.
+    AnalogSignal,
+    /// Low/reference terminal of the analog interface.
+    AnalogReference,
+    /// High terminal of an analog driver.
+    AnalogHigh,
     /// Logic input, group-major.
     Input,
     /// Logic output.
@@ -354,8 +372,10 @@ pub struct DigitalInstance {
     pub primitive: Primitive,
     /// All pins in source order, including supplies.
     pub pins: Vec<Pin>,
-    /// Timing model name; absent only for untimed pulls.
+    /// Timing model name; absent for untimed pulls and electrical interfaces.
     pub timing_model: Option<String>,
+    /// Explicit electrical interface model name, if present.
+    pub interface_model: Option<String>,
     /// I/O model name.
     pub io_model: String,
     /// Original instance selector assignments in order.
@@ -404,6 +424,93 @@ fn pin_count(layout: &[PinGroup]) -> Result<usize> {
 }
 
 impl DigitalInstance {
+    /// Parse an event-connected N or O device. A file-based device has a
+    /// different execution contract and must not be silently treated as a bridge.
+    ///
+    /// # Errors
+    /// Invalid terminal layout, model references or digital connection.
+    pub fn parse_interface(
+        text: &str,
+        source_line: usize,
+        direction: InterfaceKind,
+        budget: &WorkBudget,
+    ) -> Result<Self> {
+        budget.charge(Resource::ScannedBytes, text.len())?;
+        let spans = lexical::waveform_tokens(text.as_bytes())?;
+        let fields = spans
+            .iter()
+            .map(|span| &text[span.clone()])
+            .collect::<Vec<_>>();
+        let name = *fields.first().context("missing interface device name")?;
+        let driver = direction == InterfaceKind::Driver;
+        ensure!(
+            name.len() > 1
+                && if driver {
+                    name.starts_with(['n', 'N'])
+                } else {
+                    name.starts_with(['o', 'O'])
+                },
+            "wrong interface instance designator"
+        );
+        let model_index = if driver { 4 } else { 3 };
+        let model = *fields
+            .get(model_index)
+            .context("missing interface model name")?;
+        let tail = fields
+            .get(model_index + 1..)
+            .context("missing interface connection")?;
+        let [key, "=", digital, io, selectors @ ..] = tail else {
+            anyhow::bail!("file-driven digital interfaces require a separate execution contract");
+        };
+        ensure!(
+            key.eq_ignore_ascii_case("DGTLNET"),
+            "expected event-connected DGTLNET interface"
+        );
+        let initial = match selectors {
+            [] => None,
+            [key, "=", value] if driver && key.eq_ignore_ascii_case("IS") => {
+                Some(InterfaceState::parse(value)?)
+            }
+            _ => anyhow::bail!("unsupported digital interface instance selector"),
+        };
+        let mut roles = vec![PinRole::AnalogSignal, PinRole::AnalogReference];
+        if driver {
+            roles.push(PinRole::AnalogHigh);
+        }
+        let mut pins = roles
+            .into_iter()
+            .zip(&fields[1..model_index])
+            .map(|(role, name)| {
+                Ok(Pin {
+                    role,
+                    ordinal: 0,
+                    node: NodeReference::parse(name)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        pins.push(Pin {
+            role: if driver {
+                PinRole::Input
+            } else {
+                PinRole::Output
+            },
+            ordinal: 0,
+            node: NodeReference::parse(digital)?,
+        });
+        budget.charge(Resource::GeneratedNodes, pins.len())?;
+        budget.charge(Resource::EmittedBytes, text.len())?;
+        Ok(Self {
+            name: name.to_owned(),
+            source_line,
+            primitive: Primitive::Interface { direction, initial },
+            pins,
+            timing_model: None,
+            interface_model: Some(model.to_owned()),
+            io_model: (*io).to_owned(),
+            selectors: Vec::new(),
+        })
+    }
+
     /// Parse a logical U-device statement without evaluating timing expressions.
     ///
     /// # Errors
@@ -490,6 +597,7 @@ impl DigitalInstance {
             primitive,
             pins,
             timing_model: primitive.timing_family().map(|_| models[0].to_owned()),
+            interface_model: None,
             io_model: models[model_count - 1].to_owned(),
             selectors,
         })
