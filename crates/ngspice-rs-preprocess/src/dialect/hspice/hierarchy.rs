@@ -339,7 +339,7 @@ impl<'a> ModelFrame<'a> {
     }
 }
 
-struct Binder<'a> {
+struct Binder<'a, 'd> {
     target: ModelTarget,
     budget: &'a WorkBudget,
     source: &'a ModelLibrary,
@@ -352,9 +352,9 @@ struct Binder<'a> {
     instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
     optional_ports: &'a BTreeMap<usize, OptionalPorts>,
-    digital: &'a BTreeMap<usize, DigitalDeclaration>,
+    digital: &'d BTreeMap<usize, DigitalDeclaration>,
     digital_scopes: Vec<digital::ScopeFrame>,
-    pending_digital: Vec<digital::Pending<'a>>,
+    pending_digital: Vec<digital::Pending<'d>>,
     root_ports: Vec<BTreeMap<String, String>>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
     bound_waveforms: Vec<PreparedWaveform>,
@@ -375,7 +375,7 @@ struct Binder<'a> {
     limit: usize,
 }
 
-impl<'a> Binder<'a> {
+impl<'a, 'd> Binder<'a, 'd> {
     fn account(&mut self, text: String, line: usize) -> Result<(String, usize)> {
         self.budget.charge(Resource::GeneratedNodes, 1)?;
         self.budget
@@ -1106,7 +1106,7 @@ impl<'a> Binder<'a> {
         default_temperature: f64,
         swept_root_parameters: &BTreeSet<String>,
         plan: Option<&analysis_plan::AnalysisPlan>,
-    ) -> Result<BoundRows<'a>> {
+    ) -> Result<BoundRows<'d>> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
