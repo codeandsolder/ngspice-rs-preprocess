@@ -52,8 +52,10 @@ mod bsim4_instance;
 mod bsim4_intrinsic;
 mod bsim4_material;
 mod bsim4_model;
+mod bsim4_native_body;
 mod bsim4_native_channel;
 mod bsim4_native_device;
+mod bsim4_native_gate;
 mod bsim4_native_junction;
 mod bsim4_native_series;
 mod bsim4_noise;
@@ -85,6 +87,7 @@ pub use bsim4_instance::Bsim4InstanceDefaults;
 pub use bsim4_intrinsic::{Bsim4IntrinsicPoint, Bsim4TerminalCurrents, PreparedBsim4Intrinsic};
 pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
+pub use bsim4_native_body::{Bsim4NativeBodyBranch, Bsim4NativeBodyNetwork};
 pub use bsim4_native_channel::{
     Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
 };
@@ -92,6 +95,9 @@ pub use bsim4_native_device::{
     Bsim4NativeBias, Bsim4NativeBody, Bsim4NativeComponents, Bsim4NativeGate,
     Bsim4NativeOccurrenceMetadata, Bsim4NativeSeriesConnection, Bsim4NativeSeriesLaw,
     Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
+};
+pub use bsim4_native_gate::{
+    Bsim4NativeGateBranch, Bsim4NativeGatePoint, Bsim4NativeGateVoltages, PreparedBsim4NativeGate,
 };
 pub use bsim4_native_junction::PreparedBsim4NativeJunctions;
 pub use bsim4_native_series::{Bsim4NativeSeriesPoint, PreparedBsim4NativeSeries};

@@ -450,3 +450,29 @@ operating points each (three releases, both polarities, two temperatures,
 positive or zero squares, forward/reverse/near-threshold bias), comparing
 288 current and directional derivative values. The ordinary regression
 also checks second-order germs, fixed sheet resistance and alias semantics.
+
+### Native gate and bulk networks
+
+The gate preparation retains the physical electrode resistance (RSHG,
+XGW, NGCON, NF, mask length minus XGL and effective junction width).
+RGATEMOD=2 combines electrode and channel relaxation conductances;
+RGATEMOD=3 retains the midgate node and a separate channel relaxation
+branch. The relaxation germ uses the shared per-finger beta and Ids/Vds
+conductance before velocity limiting, multiplied by XRCRG1 and NF. The
+same quantity is available to NQS even without a gate resistor. Native
+gate noise uses the full electrode conductance in V450 mode 2, versus the
+release-specific series-reduced coefficient in V464/V470.
+
+RBODYMOD=1 resolves all five physical resistor values with native GBMIN and
+small-resistance resets. RBODYMOD=2 uses effective length/width/finger
+geometry and exact given-bit precedence to select one-, three- or five-
+resistor noise participation. Artificial contact ties and GBMIN-only edges
+retain their native conductance but no artificial thermal noise. Both local
+junction contacts and bulk prime remain separate nodes.
+
+Independent native tests verify 288 body contact and external terminal KCL
+values across 96 circuits; 432 gate relaxation and complex branch-current
+values across 192 circuits. The legacy midgate OP reference can stall at
+excessively tight solver tolerances; the gate witness uses a convergent
+solver configuration while retaining the same comparison thresholds. The
+reference GCRG ask includes M, unlike the physical prepared conductance.

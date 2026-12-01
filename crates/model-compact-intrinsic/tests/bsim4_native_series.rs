@@ -70,7 +70,7 @@ impl Case {
     }
 }
 
-fn bias(values: [f64; 3]) -> Bsim4Bias<f64> {
+const fn bias(values: [f64; 3]) -> Bsim4Bias<f64> {
     let [gate, drain, bulk] = values;
     Bsim4Bias { gate, drain, bulk }
 }
@@ -107,15 +107,24 @@ fn series_germs_preserve_original_terminal_identity() -> TestResult {
                     std::array::from_fn(|i| drop_slope[i].mul_add(t, drops[i])),
                 )
             };
-            let h = 1e-3;
-            let [a, b, c, d, e] = [at(-2. * h)?, at(-h)?, at(0.)?, at(h)?, at(2. * h)?];
-            for i in 0..2 {
-                let p = points[i].ok_or("missing series branch")?;
-                let [a, b, c, d, e] =
-                    [a, b, c, d, e].map(|row| row[i].map(|v| v.current_a).unwrap_or(f64::NAN));
-                close("center", p.current_a.coefficient(0), c, 2e-13, 1e-16);
-                let first = (a - 8. * b + 8. * d - e) / (12. * h);
-                let second = (-a + 16. * b - 30. * c + 16. * d - e) / (24. * h * h);
+            let step = 1e-3;
+            let samples = [
+                at(-2. * step)?,
+                at(-step)?,
+                at(0.)?,
+                at(step)?,
+                at(2. * step)?,
+            ];
+            for (index, point) in points.into_iter().enumerate() {
+                let p = point.ok_or("missing series branch")?;
+                let [minus2, minus1, zero, plus1, plus2] =
+                    samples.map(|row| row[index].map_or(f64::NAN, |v| v.current_a));
+                close("center", p.current_a.coefficient(0), zero, 2e-13, 1e-16);
+                let first = 8.0f64.mul_add(plus1 - minus1, minus2 - plus2) / (12. * step);
+                let second = 16.0f64.mul_add(
+                    (minus1 - zero) + (plus1 - zero),
+                    -((minus2 - zero) + (plus2 - zero)),
+                ) / (24. * step * step);
                 close("first germ", p.current_a.coefficient(1), first, 2e-8, 1e-12);
                 close(
                     "second germ",
@@ -208,9 +217,9 @@ fn observe(case: Case, external: [f64; 3]) -> TestResult<Sample> {
     })
 }
 
-fn derivative(samples: &[Sample; 5], field: impl Fn(&Sample) -> f64, h: f64) -> f64 {
-    let [a, b, _, d, e] = samples.each_ref().map(field);
-    (a - 8. * b + 8. * d - e) / (12. * h)
+fn derivative(samples: &[Sample; 5], field: impl Fn(&Sample) -> f64, step: f64) -> f64 {
+    let [minus2, minus1, _, plus1, plus2] = samples.each_ref().map(field);
+    8.0f64.mul_add(plus1 - minus1, minus2 - plus2) / (12. * step)
 }
 
 #[test]

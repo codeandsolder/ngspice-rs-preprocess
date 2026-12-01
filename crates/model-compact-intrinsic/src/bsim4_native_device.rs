@@ -4,8 +4,9 @@
 
 use crate::{
     Bsim4Bias, Bsim4ChargePoint, Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults,
-    Bsim4OverlapPoint, Bsim4Revision, Bsim4TerminalCurrents, ModelError, MosJunctionPoint,
-    MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeJunctions, PreparedBsim4NativeSeries,
+    Bsim4NativeBodyNetwork, Bsim4OverlapPoint, Bsim4Revision, Bsim4TerminalCurrents, ModelError,
+    MosJunctionPoint, MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeGate,
+    PreparedBsim4NativeJunctions, PreparedBsim4NativeSeries,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -123,6 +124,8 @@ pub struct PreparedBsim4NativeOccurrence {
     junctions: PreparedBsim4NativeJunctions,
     metadata: Bsim4NativeOccurrenceMetadata,
     series: PreparedBsim4NativeSeries,
+    gate: PreparedBsim4NativeGate,
+    body: Option<Bsim4NativeBodyNetwork>,
 }
 
 impl Bsim4ModelDefaults {
@@ -189,11 +192,24 @@ impl Bsim4ModelDefaults {
                 };
                 let series =
                     PreparedBsim4NativeSeries::new(native, metadata.series_law, metadata.series)?;
+                let gate = PreparedBsim4NativeGate::prepare(
+                    instance,
+                    native,
+                    metadata.gate,
+                    metadata.transient_nqs || metadata.ac_nqs,
+                )?;
+                let body = Bsim4NativeBodyNetwork::prepare(
+                    instance,
+                    metadata.body,
+                    native.size.transport.binned.size,
+                )?;
                 Ok(PreparedBsim4NativeOccurrence {
                     intrinsic,
                     junctions,
                     metadata,
                     series,
+                    gate,
+                    body,
                 })
             })
             .collect()
@@ -289,6 +305,18 @@ impl PreparedBsim4NativeOccurrence {
     #[must_use = "series currents require the actual external-to-prime voltage drops"]
     pub const fn series(&self) -> &PreparedBsim4NativeSeries {
         &self.series
+    }
+
+    /// Prepared native electrode and distributed gate branches.
+    #[must_use = "the gate network determines physical gate current and relaxation"]
+    pub const fn gate(&self) -> &PreparedBsim4NativeGate {
+        &self.gate
+    }
+
+    /// Native body branches; absent only for direct bulk connectivity.
+    #[must_use = "the body network determines the local junction contact connectivity"]
+    pub const fn body(&self) -> Option<&Bsim4NativeBodyNetwork> {
+        self.body.as_ref()
     }
 
     /// Evaluate each physical law at its own coordinates, recording the
