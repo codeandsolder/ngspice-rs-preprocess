@@ -6,8 +6,7 @@
 
 mod binding;
 
-pub(crate) use binding::validate;
-pub use binding::{BoundProbeMeasurement, bind_probe_measurements, resolve};
+pub use binding::{BoundProbeMeasurement, bind_probe_measurements, resolve, validate};
 
 use crate::{AnalysisKind, arguments};
 use anyhow::{Context, Result, ensure};

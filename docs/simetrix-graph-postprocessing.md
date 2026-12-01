@@ -16,7 +16,10 @@ applicable fixed-probe commands require explicit consumer binding. The legacy
 `MeasureSpec` property alone is not a measurement execution request. Consumers
 must not interpret graph declarations as `.KEEP` or silently accept active
 measurement operations they cannot execute. The plan validator recomputes graph
-activity and checks typed declarations against their source statements.
+activity and checks typed declarations against their source statements. The
+prepared bundle reader and writer validation use the same contract even for
+unsupported scripts, which remain transportable but cannot be executed. The
+new typed directive variants require the current manifest version.
 
 The `bind_probe_measurements` API selects an actual root analysis entry and
 returns graph and post-process declarations in post-process source order.

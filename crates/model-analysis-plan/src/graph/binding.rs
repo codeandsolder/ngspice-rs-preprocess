@@ -155,7 +155,14 @@ fn validate_entry(entry: &PlanEntry) -> Result<()> {
             entry.origin
         ),
         _ => ensure!(
-            !graph_dialect(entry) || !matches!(entry.command.as_str(), ".GRAPH" | ".POST_PROCESS"),
+            !graph_dialect(entry)
+                || (!matches!(entry.command.as_str(), ".GRAPH" | ".POST_PROCESS")
+                    && !entry
+                        .statement
+                        .split_ascii_whitespace()
+                        .next()
+                        .is_some_and(|command| command.eq_ignore_ascii_case(".GRAPH")
+                            || command.eq_ignore_ascii_case(".POST_PROCESS"))),
             "missing typed graph operation at {:?}",
             entry.origin
         ),
@@ -172,6 +179,11 @@ fn validate_entry(entry: &PlanEntry) -> Result<()> {
     Ok(())
 }
 
+/// Check the graph wire contract independently of execution support.
+/// Unsupported scripts remain transportable, but inconsistent source intent
+/// or an unjustified inactive disposition is not a valid plan.
+/// # Errors
+/// Malformed graph declaration or inconsistent typed source/activity metadata.
 pub fn validate(plan: &AnalysisPlan) -> Result<()> {
     for entry in &plan.entries {
         validate_entry(entry)?;

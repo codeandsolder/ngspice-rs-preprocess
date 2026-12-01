@@ -1,11 +1,12 @@
 //! Synthetic graph/measurement association witnesses, independent of retention.
 use anyhow::{Context, Result};
 use ngspice_rs_preprocess::{
-    Cancellation, InputFormat, Options, Request, SourceInput, WorkBudget,
+    Cancellation, InputFormat, Options, PreparedBundle, Request, SourceInput, WorkBudget,
     analysis_plan::{
         AnalysisPlan, Directive, DirectiveOrigin, Disposition,
         graph::{GraphAnalysis, GraphSetting, PostProcessIntent, bind_probe_measurements},
     },
+    bundle::{read_bundle, validate, write_manifest},
     prepare,
 };
 use std::fs;
@@ -14,7 +15,7 @@ const SPEC: &str = r"Gain\sMargin\s(dB\sPlot)|0|0|0|0";
 const GRAPH: &str = r#".GRAPH "db(:out/:in)" Curvelabel="Gain" analysis="ac" userid=Probe1$GAIN. MeasureSpec="Gain\sMargin\s(dB\sPlot)|0|0|0|0""#;
 const POST: &str = r".post_process probe_measure Probe1$GAIN. Gain\sMargin\s(dB\sPlot)|0|0|0|0";
 
-fn plan(body: &str) -> Result<AnalysisPlan> {
+fn prepared(body: &str) -> Result<PreparedBundle> {
     let directory = tempfile::tempdir()?;
     let source = directory.path().join("graph.net");
     fs::write(
@@ -36,7 +37,13 @@ fn plan(body: &str) -> Result<AnalysisPlan> {
     let electrical = std::str::from_utf8(&bundle.primary.bytes)?;
     assert!(!electrical.to_ascii_lowercase().contains(".graph "));
     assert!(!electrical.to_ascii_lowercase().contains(".post_process "));
-    bundle.analysis_plan.context("missing typed graph plan")
+    Ok(bundle)
+}
+
+fn plan(body: &str) -> Result<AnalysisPlan> {
+    prepared(body)?
+        .analysis_plan
+        .context("missing typed graph plan")
 }
 
 #[test]
@@ -206,5 +213,51 @@ fn mixed_dialect_graph_identifiers_are_not_interchangeable() -> Result<()> {
     plan.entries.remove(0);
     resolve(&mut plan, &WorkBudget::default())?;
     assert!(plan.validate_supported().is_err());
+    Ok(())
+}
+
+#[test]
+fn graph_wire_roundtrip_and_activity_validation() -> Result<()> {
+    for (body, expected) in [
+        (format!("{GRAPH}\n{POST}\n.op"), Disposition::Inactive),
+        (
+            format!("{GRAPH}\n{POST}\n.ac lin 3 100 300"),
+            Disposition::RequiresBinding,
+        ),
+        (
+            ".post_process external_script.sxscr argument\n.op".into(),
+            Disposition::Unsupported,
+        ),
+    ] {
+        let bundle = prepared(&body)?;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        for artifact in bundle.artifacts() {
+            fs::write(path.join(&artifact.filename), &artifact.bytes)?;
+        }
+        let manifest = path.join("manifest.json");
+        validate(&bundle)?;
+        write_manifest(&bundle, fs::File::create(&manifest)?)?;
+        let mut restored = read_bundle(path, &WorkBudget::default())?;
+        assert_eq!(restored.analysis_plan, bundle.analysis_plan);
+        let plan = restored
+            .analysis_plan
+            .as_mut()
+            .context("missing wire graph plan")?;
+        let post = plan
+            .entries
+            .iter_mut()
+            .find(|entry| entry.command == ".POST_PROCESS")
+            .context("missing wire post-process")?;
+        assert_eq!(post.disposition, expected);
+        post.disposition = if expected == Disposition::Inactive {
+            Disposition::Metadata
+        } else {
+            Disposition::Inactive
+        };
+        assert!(validate(&restored).is_err());
+        write_manifest(&restored, fs::File::create(&manifest)?)?;
+        assert!(read_bundle(path, &WorkBudget::default()).is_err());
+    }
     Ok(())
 }
