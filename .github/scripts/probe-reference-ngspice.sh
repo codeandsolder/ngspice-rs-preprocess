@@ -43,12 +43,22 @@ export HOME="$probe/home"
 export SPICE_LIB_DIR="$destination/share/ngspice"
 export SPICE_SCRIPTS="$SPICE_LIB_DIR/scripts"
 export SPICE_HELP_DIR="$SPICE_LIB_DIR/helpdir"
-if ! result=$(cd "$probe" && "$destination/bin/ngspice" -b test.cir 2>&1); then
-    printf '%s\n' "$result" >&2
-    exit 1
-fi
-printf '%s\n' "$result"
-[[ "$result" == *"v(out) = 2.000000e+00"* &&
-   "$result" == *"v(loghi) = 5.000000e+00"* &&
-   "$result" == *"v(loglo) = 0.000000e+00"* ]]
-[[ "$result" != *"Error"* && "$result" != *"not been loaded"* ]]
+# Both solver implementations must actually execute the analog and logic ABI.
+# The --version banner alone only confirms that KLU was compiled in.
+for solver in sparse klu; do
+    sed "1a.options $solver" "$probe/test.cir" > "$probe/selected.cir"
+    if ! result=$(cd "$probe" && "$destination/bin/ngspice" -b selected.cir 2>&1); then
+        printf '%s\n' "$result" >&2
+        exit 1
+    fi
+    printf '%s\n' "$result"
+    if [[ "$solver" == klu ]]; then
+        [[ "$result" == *"Using KLU as Direct Linear Solver"* ]]
+    else
+        [[ "$result" == *"Using SPARSE 1.3 as Direct Linear Solver"* ]]
+    fi
+    [[ "$result" == *"v(out) = 2.000000e+00"* &&
+       "$result" == *"v(loghi) = 5.000000e+00"* &&
+       "$result" == *"v(loglo) = 0.000000e+00"* ]]
+    [[ "$result" != *"Error"* && "$result" != *"not been loaded"* ]]
+done

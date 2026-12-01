@@ -17,8 +17,8 @@ Before accepting the reference, the source-archive gate verifies the actual
 installed file names and SHA-256 values against
 `.github/scripts/reference-runtime.sha256`, verifies the independent module's
 source and recipe identity against the packaged input manifest, and executes
-ngspice's version/KLU, analog gain and supplemental logic probes in the actual
-test runtime. Missing, changed or unexpected files and mismatched source
+ngspice's version and analog gain and supplemental logic probes using both
+SPARSE and KLU in the actual test runtime. Missing, changed or unexpected files and mismatched source
 recipes are errors. Independent numerical tests and both existing logic
 examples still execute on every candidate.
 
