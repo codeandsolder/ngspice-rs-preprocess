@@ -38,3 +38,16 @@ The channel fixtures record 44 layout/material coefficients per case. The
 transport fixtures record 16 size-dependent transport coefficients per case,
 including the post-temperature SC3 value. Both use the same setup harness;
 select the VALUE rows with the channel: or transport: prefix, respectively.
+
+The bias fixtures use an observation-only copy of hsm2eval.c from the same
+source revision. Immediately before the unique `Vdsc = Vdse ;` statement,
+print Vbsc, Vbsc_dVbse, Vbsc_dVbse_dVbs and flg_vbsc using full precision.
+Immediately before both `Vgsz = Vgs + Vzadd ;` statements, print Vzadd,
+Vzadd_dVds and Vzadd_dVbs. Compile that copy instead of hsm2eval.c with the
+same harness and options. No physical expressions or control flow change.
+The rows are normalized VBS, VDS, followed by those seven observed values.
+Use GMIN=1e-12, VGS=1.7 V, VBD_JCT=VBS-VDS and VBS_JCT=VBS; internal series
+correction is disabled by the model cards. Reverse body confinement is a
+linear extrapolation evaluation point: the native slope is one although
+the derivative of the actual confined voltage is zero. Enhancement-mode
+symmetry intentionally uses a zero body derivative, unlike depletion mode.
