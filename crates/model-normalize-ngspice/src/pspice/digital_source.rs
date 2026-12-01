@@ -709,19 +709,19 @@ U1 BUF p g a y t io IO_LEVEL=1 IO_LEVEL=2
             [
                 (
                     "THDCLKTY".to_owned(),
-                    (-4e-9_f64).to_bits(),
+                    parse_spice_constant("-4n")?.to_bits(),
                     0_f64.to_bits(),
                     1
                 ),
                 (
                     "TSUDCLKMN".to_owned(),
-                    (-2e-9_f64).to_bits(),
+                    parse_spice_constant("-2n")?.to_bits(),
                     0_f64.to_bits(),
                     1
                 ),
                 (
                     "TWPCLMX".to_owned(),
-                    (-3e-9_f64).to_bits(),
+                    parse_spice_constant("-3n")?.to_bits(),
                     0_f64.to_bits(),
                     2
                 ),
