@@ -190,27 +190,41 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
         let rows = data(&dir.path().join(filename))?;
         ensure!(rows.len() >= minimum, "missing {filename} samples");
         for row in rows {
-            let [_, x, p, y, z, u, s, w, q] = row.as_slice() else {
+            let [
+                _,
+                input,
+                base,
+                conditional,
+                limited,
+                power,
+                signed_power,
+                inverted,
+                squared,
+            ] = row.as_slice()
+            else {
                 anyhow::bail!("unexpected {filename} row");
             };
-            near(*p, 27.)?;
-            // Use the actual solved x, not the nominal sweep coordinate.
+            near(*base, 27.)?;
+            // Use the actual solved input, not the nominal sweep coordinate.
             // At the discontinuity C's Newton trial can lie one ULP on
             // either side of the final printed voltage. Check both output
             // states there, and exact strict threshold for the static base.
-            if (*x - 0.5).abs() > 8. * f64::EPSILON {
-                near(*y, if *x > 0.5 { 10. } else { 20. })
-                    .with_context(|| format!("{filename}: x={x:.17e}"))?;
-                near(*w, if *x > 0.5 { 0. } else { 1. })?;
+            if (*input - 0.5).abs() > 8. * f64::EPSILON {
+                near(*conditional, if *input > 0.5 { 10. } else { 20. })
+                    .with_context(|| format!("{filename}: input={input:.17e}"))?;
+                near(*inverted, if *input > 0.5 { 0. } else { 1. })?;
             } else {
-                near(*w, w.round())?;
-                ensure!((0. ..=1.).contains(w), "invalid Boolean value {w}");
-                near(*y, 10.0_f64.mul_add(*w, 10.))?;
+                near(*inverted, inverted.round())?;
+                ensure!(
+                    (0. ..=1.).contains(inverted),
+                    "invalid Boolean value {inverted}"
+                );
+                near(*conditional, 10.0_f64.mul_add(*inverted, 10.))?;
             }
-            near(*z, x.clamp(-2., 2.))?;
-            near(*u, x * x)?;
-            near(*s, x.signum() * x * x)?;
-            near(*q, x * x)?;
+            near(*limited, input.clamp(-2., 2.))?;
+            near(*power, input * input)?;
+            near(*signed_power, input.signum() * input * input)?;
+            near(*squared, input * input)?;
         }
     }
     Ok(())
@@ -307,7 +321,7 @@ fn vendor_operator_precedence_and_table_limiter_dc_sweep() -> Result<()> {
             if (x - 0.5).abs() <= 8. * f64::EPSILON && (3..8).contains(&index) {
                 assert!((0. ..=1.).contains(&actual));
             } else if x.abs() <= 8. * f64::EPSILON && index == 20 {
-                assert!(actual == 5. || actual == 8.);
+                assert!([5.0_f64.to_bits(), 8.0_f64.to_bits()].contains(&actual.to_bits()));
             } else {
                 near(actual, expected).with_context(|| format!("x={x}, column={index}"))?;
             }
@@ -357,7 +371,9 @@ fn vendor_ac_slopes_preserve_interpolation_and_exponential_limiting() -> Result<
     let row = rows.first().context("missing AC row")?;
     assert_eq!(row.len(), 15);
     near(row[0], 1000.)?;
-    for (actual, expected) in row[1..].chunks_exact(2).zip([
+    let (pairs, remainder) = row[1..].as_chunks::<2>();
+    assert_eq!(remainder, &[] as &[f64]);
+    for (actual, expected) in pairs.iter().zip([
         1.,
         -2.,
         0.606_530_659_712_633_4,
@@ -921,7 +937,7 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
     for (item, (dc, startup, frequency, stop_after)) in bundle.independent_sources.iter().zip([
         (7., 2., 1e6, Some(1.5e-6)),
         (2., 2., -1e6, Some(-1.5e-6)),
-        (0.139292023575, 0.139292023575, 1e6, Some(1.5e-6)),
+        (0.139_292_023_575, 0.139_292_023_575, 1e6, Some(1.5e-6)),
         (2., 2., 0., None),
     ]) {
         let wave = item.resolve_waveform(parse_spice_constant)?;
@@ -958,11 +974,15 @@ fn vendor_sine_phase_and_finite_count_preserve_dc_and_startup() -> Result<()> {
         let a_time = time + 1e-6;
         let b_time = (time - 1e-6).max(0.);
         let a = (2. * (-1e5 * a_time).exp()).mul_add(
-            (std::f64::consts::TAU * 1e6 * a_time + 30_f64.to_radians()).sin(),
+            (std::f64::consts::TAU * 1e6)
+                .mul_add(a_time, 30_f64.to_radians())
+                .sin(),
             1.,
         );
         let b = (2. * (1e5 * b_time).exp()).mul_add(
-            (-std::f64::consts::TAU * 1e6 * b_time + 30_f64.to_radians()).sin(),
+            (-std::f64::consts::TAU * 1e6)
+                .mul_add(b_time, 30_f64.to_radians())
+                .sin(),
             1.,
         );
         for (&actual, expected) in row[1..].iter().zip([a, b, 3.]) {
@@ -1034,7 +1054,12 @@ fn exponential_sources_preserve_independent_edges_and_source_bias() -> Result<()
         (7., 1.786_938_680_574_733, -1e-6, 5e-6),
         (1., 1., 5e-6, 1e-6),
         (1., 1., 0., 5e-6),
-        (1.6973037388046939, 1.6973037388046939, -2e-6, -1e-6),
+        (
+            1.697_303_738_804_693_9,
+            1.697_303_738_804_693_9,
+            -2e-6,
+            -1e-6,
+        ),
     ]) {
         let waveform = declaration.resolve_waveform(parse_spice_constant)?;
         let Forcing::Exponential(exp) = waveform.forcing else {
@@ -1506,7 +1531,10 @@ fn structured_pwl_binds_symbolic_counts_in_occurrence_and_rejects_malformed_sect
         let Forcing::StructuredPwl(program) = bound.forcing else {
             anyhow::bail!("missing bound repeat program");
         };
-        near(program.value_at(count.trunc() * 2. + 1., true)?, gain * 9.)?;
+        near(
+            program.value_at(count.trunc().mul_add(2., 1.), true)?,
+            gain * 9.,
+        )?;
         near(program.value_at(1., true)?, gain * 3.)?;
     }
     for source in [
@@ -1775,7 +1803,7 @@ fn current_trigger_terminates_suffix_without_binding_control() -> Result<()> {
         .find(|line| line.starts_with("Iignored "))
         .context("missing current source")?;
     assert!(!line.to_ascii_lowercase().contains("ac"), "{line}");
-    assert!(!line.contains("7"), "{line}");
+    assert!(!line.contains('7'), "{line}");
     let line = native
         .lines()
         .find(|line| line.starts_with("Irepeat "))
@@ -2315,7 +2343,7 @@ fn prepared_phase_selection_respects_runtime_symbol_shadowing() -> Result<()> {
         &bundle.primary.bytes,
         RootKind::Deck,
         &dialects,
-        Default::default(),
+        ngspice_rs_preprocess::WorkBudget::default(),
     )?;
     for line in text.lines().filter(|line| line.starts_with('B')) {
         let (_, expression) = line
@@ -2376,7 +2404,6 @@ fn repeated_voltage_trigger_clauses_bind_in_order_and_last_wins() -> Result<()> 
                 },
             )?;
             let ordered = match index {
-                0 => vec![0., 1.],
                 1 => vec![1., 0.],
                 2 => vec![0., gate],
                 3 => vec![1. - gate, gate],
@@ -2565,7 +2592,7 @@ fn repeated_voltage_trigger_native_reference() -> Result<()> {
             let Forcing::Triggered { control, .. } = &waveform.forcing else {
                 anyhow::bail!("missing native reference trigger");
             };
-            let active = bind_trigger_scalar(&control, resolve)?;
+            let active = bind_trigger_scalar(control, resolve)?;
             let actual = trigger_reference_sample(&waveform, active)?;
             let expected: f64 = expected.parse()?;
             // Native transient measurements store single-precision voltage

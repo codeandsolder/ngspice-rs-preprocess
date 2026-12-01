@@ -618,7 +618,7 @@ fn parse_pwl(
 }
 
 enum ParsedSource {
-    Waveform(ParsedWaveform),
+    Waveform(Box<ParsedWaveform>),
     Constant(Vec<TriggerClause>),
 }
 
@@ -662,7 +662,7 @@ fn parse_source(
         };
         prefix.append(&mut parsed.triggers);
         parsed.triggers = prefix;
-        return Ok(ParsedSource::Waveform(parsed));
+        return Ok(ParsedSource::Waveform(Box::new(parsed)));
     }
     Ok(ParsedSource::Constant(prefix))
 }
@@ -996,7 +996,7 @@ impl SourcePass<'_, '_> {
         )?;
         match parsed {
             ParsedSource::Waveform(parsed) => {
-                self.lower_waveform(statement, text, &fields, parsed, replacements)
+                self.lower_waveform(statement, text, &fields, *parsed, replacements)
             }
             ParsedSource::Constant(triggers) => {
                 self.lower_constant(statement, text, &fields, triggers, replacements)
@@ -1141,11 +1141,11 @@ impl SourcePass<'_, '_> {
                 artifact: self.artifact.to_owned(),
                 scope: self.scope.clone(),
                 source: name.clone(),
-                kind: PreparedSourceKind::Waveform(PreparedWaveform {
+                kind: PreparedSourceKind::Waveform(Box::new(PreparedWaveform {
                     spec,
                     idle_in_pop: "0".to_owned(),
                     dc_override,
-                }),
+                })),
             };
             let initial = if bind.aliases.is_empty() {
                 declaration.resolve_waveform(parse_spice_constant)?.dc

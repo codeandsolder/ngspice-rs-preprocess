@@ -256,11 +256,11 @@ impl Parsed {
             artifact: artifact.to_owned(),
             scope: scope.to_vec(),
             source: self.name.clone(),
-            kind: PreparedSourceKind::Waveform(PreparedWaveform {
+            kind: PreparedSourceKind::Waveform(Box::new(PreparedWaveform {
                 spec: self.spec.clone(),
                 dc_override: None,
                 idle_in_pop: self.idle_in_pop.clone(),
-            }),
+            })),
         }
     }
 

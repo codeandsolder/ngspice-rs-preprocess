@@ -70,10 +70,7 @@ fn constant_voltage_triggers_are_validation_only_and_preserve_bias() -> Result<(
 }
 
 #[test]
-fn trigger_runtime_admission_is_distinct_from_user_macro_scope() -> Result<()> {
-    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
-    use model_preprocess_command::WorkBudget;
-    use ngspice_rs_preprocess::waveform::PreparedSourceKind;
+fn trigger_runtime_rejects_names_outside_its_own_namespace() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("trigger-phase.cir");
     // Native LTspice 24.0.12: a bare scalar parameter or a user function
@@ -123,6 +120,15 @@ fn trigger_runtime_admission_is_distinct_from_user_macro_scope() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+#[test]
+fn trigger_runtime_admits_reference_qualified_intrinsics_without_evaluation() -> Result<()> {
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::waveform::PreparedSourceKind;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("trigger-runtime.cir");
     // Admit the measured runtime vocabulary without evaluating stateful laws.
     for expression in [
         "time",
@@ -203,6 +209,15 @@ fn trigger_runtime_admission_is_distinct_from_user_macro_scope() -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn trigger_static_groups_resolve_in_source_scope() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use ngspice_rs_preprocess::waveform::PreparedSourceKind;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("trigger-static.cir");
     for expression in ["{gate}", "{threshold(gate)}", "{1/4}", "{0.3}"] {
         fs::write(
             &root,
@@ -276,6 +291,54 @@ fn trigger_static_groups_fall_back_to_restricted_runtime_in_the_actual_occurrenc
                 assert!(law.contains("ltspice_runtime_value(2.5e-1)"), "{law}");
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn runtime_intrinsic_and_static_macro_have_independent_namespaces() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_preprocess_command::WorkBudget;
+    use ngspice_rs_preprocess::waveform::PreparedSourceKind;
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("trigger-shadow.cir");
+    fs::write(&root, b"title\n.func sin(x) {2+x}\n.subckt cell p n\n.func sin(x) {3+x}\nV1 p n 2 TRIGGER {sin(0)} TRIGGER sin(0)\n.ends cell\nV2 a 0 2 TRIGGER {sin(0)} TRIGGER sin(0)\nX1 b 0 cell\n.end\n")?;
+    let bundle = prepared(&root, InputFormat::LtspiceDeck)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    assert_eq!(bundle.independent_sources.len(), 2);
+    for declaration in &bundle.independent_sources {
+        let scope = if declaration.scope.is_empty() {
+            0
+        } else {
+            library
+                .scopes
+                .iter()
+                .position(|scope| scope.name.as_deref() == Some("cell"))
+                .context("missing trigger declaration scope")?
+        };
+        let PreparedSourceKind::ValidateVoltageControls(control) = &declaration.kind else {
+            anyhow::bail!("missing validation-only trigger");
+        };
+        let mut clauses = Vec::new();
+        let runtime = control.bind(
+            &WorkBudget::default(),
+            |text| library.evaluate_scalar(scope, text, &[]).map(Some),
+            |text| {
+                clauses.push(text.to_owned());
+                Ok(text.to_owned())
+            },
+        )?;
+        let [static_law, runtime_law] = clauses.as_slice() else {
+            anyhow::bail!("missing ordered controls");
+        };
+        near(
+            library.evaluate_scalar(scope, static_law, &[])?,
+            if scope == 0 { 2. } else { 3. },
+        )?;
+        // Do not evaluate this law using the source macro resolver:
+        // sin belongs to the consumer's intrinsic-only runtime namespace.
+        assert_eq!(runtime_law, "sin(ltspice_runtime_value(0))");
+        assert_eq!(&runtime, runtime_law);
     }
     Ok(())
 }

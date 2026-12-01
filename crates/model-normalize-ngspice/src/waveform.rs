@@ -39,7 +39,7 @@ pub struct PreparedSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "fields", rename_all = "kebab-case")]
 pub enum PreparedSourceKind {
-    Waveform(PreparedWaveform),
+    Waveform(Box<PreparedWaveform>),
     ValidateVoltageControls(TriggerControl),
 }
 
@@ -329,9 +329,10 @@ impl ExponentialDefaults {
     }
 }
 
-/// A trigger program after lexical runtime admission, with deferred static
-/// substitutions. Runtime text belongs to the restricted LTspice trigger
-/// namespace, never the ordinary user-defined behavioral macro namespace.
+/// A runtime trigger program with deferred static substitutions.
+///
+/// Runtime text belongs to the restricted `LTspice` trigger namespace,
+/// never the ordinary user-defined behavioral macro namespace.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TriggerExpression {

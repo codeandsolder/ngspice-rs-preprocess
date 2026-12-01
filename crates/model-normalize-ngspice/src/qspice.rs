@@ -642,11 +642,11 @@ pub fn lower_linked(linked: &LinkedSource, kind: RootKind, budget: &WorkBudget) 
                     .to_owned(),
                     scope: declarations.scope_names(statement.line)?,
                     source: std::str::from_utf8(name)?.to_owned(),
-                    kind: PreparedSourceKind::Waveform(PreparedWaveform {
+                    kind: PreparedSourceKind::Waveform(Box::new(PreparedWaveform {
                         spec: WaveformSpec::Qspice(binding.waveform),
                         dc_override: binding.dc_override,
                         idle_in_pop: "0".to_owned(),
-                    }),
+                    })),
                 });
             }
             continue;
