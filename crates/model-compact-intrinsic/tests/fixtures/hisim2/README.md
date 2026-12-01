@@ -33,3 +33,8 @@ invokes the unmodified original HSM2evaluate routine directly, rather than
 reimplementing its diode equations in the harness. Junction voltages are
 independent to exercise body-network branches; all biases are polarity
 normalized. No circuit is solved.
+
+The channel fixtures record 44 layout/material coefficients per case. The
+transport fixtures record 16 size-dependent transport coefficients per case,
+including the post-temperature SC3 value. Both use the same setup harness;
+select the VALUE rows with the channel: or transport: prefix, respectively.

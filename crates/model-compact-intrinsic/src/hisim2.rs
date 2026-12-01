@@ -11,10 +11,12 @@ mod junction;
 pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};
 mod rules;
 mod temperature;
+mod transport;
 pub use instance::{
     HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, prepare_hisim2_instance,
 };
 pub use temperature::{HiSim2JunctionTemperature, HiSim2Temperature};
+pub use transport::HiSim2TransportPreparation;
 
 use crate::{
     BoundParameters, ModelError, ModelVariant, MosPolarity, ParameterScope, ParameterValue,
