@@ -39,7 +39,7 @@ fn native_depletion_drain_biases() -> TestResult {
         for (i, p) in [p.channel, p.drift].into_iter().enumerate() {
             let expected = row[10 + i];
             let error = (p.value - expected).abs();
-            if error > 1e-9 * expected.abs().max(p.value.abs()) + 2e-13 {
+            if error > 1e-9f64.mul_add(expected.abs().max(p.value.abs()), 2e-13) {
                 failures[i] += 1;
                 if failures[i] <= 5 || error > max_error[i] {
                     eprintln!(
@@ -82,22 +82,38 @@ fn independent_depletion_drain_jacobian() -> TestResult {
                         offset[axis] = n * step;
                         eval(&row, offset)
                     };
-                    let a = ev(-2.)?;
-                    let b = ev(-1.)?;
-                    let c = ev(1.)?;
-                    let d = ev(2.)?;
-                    for (i, (p, a, b, c, d)) in [
-                        (p.channel, a.channel, b.channel, c.channel, d.channel),
-                        (p.drift, a.drift, b.drift, c.drift, d.drift),
+                    let minus_two = ev(-2.)?;
+                    let minus_one = ev(-1.)?;
+                    let plus_one = ev(1.)?;
+                    let plus_two = ev(2.)?;
+                    for (i, (p, minus_two, minus_one, plus_one, plus_two)) in [
+                        (
+                            p.channel,
+                            minus_two.channel,
+                            minus_one.channel,
+                            plus_one.channel,
+                            plus_two.channel,
+                        ),
+                        (
+                            p.drift,
+                            minus_two.drift,
+                            minus_one.drift,
+                            plus_one.drift,
+                            plus_two.drift,
+                        ),
                     ]
                     .into_iter()
                     .enumerate()
                     {
-                        let fd = ((a.value - d.value) + 8. * (c.value - b.value)) / (12. * step);
+                        let fd = 8.0f64.mul_add(
+                            plus_one.value - minus_one.value,
+                            minus_two.value - plus_two.value,
+                        ) / (12. * step);
                         let exact = p.gradient[axis];
-                        let budget = 2e-5 * fd.abs().max(exact.abs())
-                            + 64. * f64::EPSILON * p.value.abs() / step
-                            + 1e-9;
+                        let budget = 2e-5f64.mul_add(
+                            fd.abs().max(exact.abs()),
+                            64. * f64::EPSILON * p.value.abs() / step,
+                        ) + 1e-9;
                         assert!(
                             (fd - exact).abs() <= budget,
                             "gate {gate} drain {drain} exponent {exponent} axis {axis} output {i}: FD {fd:e}, AD {exact:e}"

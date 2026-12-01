@@ -238,13 +238,13 @@ fn local_lateral_charge_derivatives() -> TestResult {
                     let p = evaluate(x)?;
                     for axis in 0..4 {
                         let h = if axis == 3 { 0.01 } else { 1e-5 };
-                        let mut a = x;
-                        let mut b = x;
-                        a[axis] += h;
-                        b[axis] -= h;
+                        let mut high_bias = x;
+                        let mut low_bias = x;
+                        high_bias[axis] += h;
+                        low_bias[axis] -= h;
                         close(
                             p.gradient[axis],
-                            (evaluate(a)?.value - evaluate(b)?.value) / (2. * h),
+                            (evaluate(high_bias)?.value - evaluate(low_bias)?.value) / (2. * h),
                             3e-5,
                             1e-23,
                             (family, config, x, axis),

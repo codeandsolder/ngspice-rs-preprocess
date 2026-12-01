@@ -96,7 +96,7 @@ fn prepare(
     Ok((model, instance))
 }
 
-fn currents(p: HiSimHvLeakagePoint) -> [model_compact_intrinsic::HiSimHvIntrinsicScalar; 5] {
+const fn currents(p: HiSimHvLeakagePoint) -> [model_compact_intrinsic::HiSimHvIntrinsicScalar; 5] {
     [
         p.gate_to_drain,
         p.gate_to_source,
@@ -191,12 +191,12 @@ fn local_terminal_leakage_derivatives() -> TestResult {
                         let p = evaluate(x)?;
                         for axis in 0..4 {
                             let h = if axis == 3 { 0.01 } else { 1e-5 };
-                            let mut a = x;
-                            let mut b = x;
-                            a[axis] += h;
-                            b[axis] -= h;
-                            let plus = evaluate(a)?;
-                            let minus = evaluate(b)?;
+                            let mut high_bias = x;
+                            let mut low_bias = x;
+                            high_bias[axis] += h;
+                            low_bias[axis] -= h;
+                            let plus = evaluate(high_bias)?;
+                            let minus = evaluate(low_bias)?;
                             for i in 0..5 {
                                 close(
                                     p[i].gradient[axis],
@@ -271,12 +271,12 @@ fn local_depletion_leakage_derivatives() -> TestResult {
                     let p = evaluate(x)?;
                     for axis in 0..4 {
                         let h = if axis == 3 { 0.01 } else { 1e-5 };
-                        let mut a = x;
-                        let mut b = x;
-                        a[axis] += h;
-                        b[axis] -= h;
-                        let plus = evaluate(a)?;
-                        let minus = evaluate(b)?;
+                        let mut high_bias = x;
+                        let mut low_bias = x;
+                        high_bias[axis] += h;
+                        low_bias[axis] -= h;
+                        let plus = evaluate(high_bias)?;
+                        let minus = evaluate(low_bias)?;
                         for i in 0..5 {
                             close(
                                 p[i].gradient[axis],

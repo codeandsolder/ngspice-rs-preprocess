@@ -19,11 +19,20 @@ fn prepare(
         ("cordrift", ParameterValue::Integer(1)),
         (
             "cosubnode",
-            ParameterValue::Integer(i32::from(row[7] == 1.)),
+            ParameterValue::Integer(i32::from(matches!(row[7], 1.))),
         ),
-        ("coovlp", ParameterValue::Integer(i32::from(row[6] != 4.))),
-        ("coadov", ParameterValue::Integer(i32::from(row[6] == 3.))),
-        ("coqovsm", ParameterValue::Integer(i32::from(row[6] != 3.))),
+        (
+            "coovlp",
+            ParameterValue::Integer(i32::from(!matches!(row[6], 4.))),
+        ),
+        (
+            "coadov",
+            ParameterValue::Integer(i32::from(matches!(row[6], 3.))),
+        ),
+        (
+            "coqovsm",
+            ParameterValue::Integer(i32::from(!matches!(row[6], 3.))),
+        ),
     ];
     for name in ["corsrd", "coisti", "coisub", "coiigs", "cogidl", "conqs"] {
         fields.push((name, ParameterValue::Integer(0)));
@@ -51,7 +60,7 @@ fn prepare(
         [("rdrcx", cx), ("rdrqover", qover), ("rdrbb", bb)]
             .map(|(n, v)| (n, ParameterValue::Real(v))),
     );
-    if row[6] == 2. {
+    if matches!(row[6], 2.) {
         fields.extend(
             [
                 ("rdrbbtmp", 0.001),
@@ -129,7 +138,7 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
         let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
         let drift = prepare_hisim_hv_drift(&model, &instance)?.ok_or("drift law disabled")?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[1] + 273.15, 0.)?;
-        let reversed = row[8] == 1.;
+        let reversed = matches!(row[8], 1.);
         let (source, drain, gate, bulk, outer_drain) = if reversed {
             (
                 row[13],
@@ -157,7 +166,11 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
             reversed,
             drain_drop_v: outer_drain - row[13],
             source_drop_v: -row[14],
-            substrate_voltage_v: if row[7] == 1. { Some(row[12]) } else { None },
+            substrate_voltage_v: if matches!(row[7], 1.) {
+                Some(row[12])
+            } else {
+                None
+            },
         };
         let state = channel.evaluate_with_parasitics(
             intrinsic,
@@ -177,7 +190,7 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
         {
             let error = (actual - expected).abs();
             let relative = error / actual.abs().max(expected.abs()).max(1e-16);
-            if error > 5e-6 * actual.abs().max(expected.abs()) + 1e-15 {
+            if error > 5e-6f64.mul_add(actual.abs().max(expected.abs()), 1e-15) {
                 failures[i] += 1;
                 if failures[i] <= 12 || relative > worst[i] {
                     eprintln!(
@@ -249,59 +262,65 @@ fn independent_drift_jacobians() -> TestResult {
                         &temperature.temperature,
                     )
                 };
-                for drop in [-0.8, -0.02, 0.02, 0.8] {
-                    let x = [4.1, 2.3, -0.4, 346., 4.5, 3.2, -0.5, drop, -0.03, -0.7];
-                    let p = eval(x)?;
-                    for axis in 0..10 {
-                        let h = if axis == 3 { 1e-2 } else { 1e-5 };
-                        let perturb = |offset: f64| {
-                            let mut y = x;
-                            y[axis] += offset * h;
-                            eval(y)
-                        };
-                        let a = perturb(-2.)?;
-                        let b = perturb(-1.)?;
-                        let c = perturb(1.)?;
-                        let d = perturb(2.)?;
-                        for (name, value, av, bv, cv, dv) in [
-                            (
-                                "Rd",
-                                p.drain_resistance_ohm,
-                                a.drain_resistance_ohm.value,
-                                b.drain_resistance_ohm.value,
-                                c.drain_resistance_ohm.value,
-                                d.drain_resistance_ohm.value,
-                            ),
-                            (
-                                "Id",
-                                p.drain_current_a,
-                                a.drain_current_a.value,
-                                b.drain_current_a.value,
-                                c.drain_current_a.value,
-                                d.drain_current_a.value,
-                            ),
-                            (
-                                "Is",
-                                p.source_current_a,
-                                a.source_current_a.value,
-                                b.source_current_a.value,
-                                c.source_current_a.value,
-                                d.source_current_a.value,
-                            ),
-                        ] {
-                            let numerical = ((av - dv) + 8. * (cv - bv)) / (12. * h);
-                            let analytical = value.gradient[axis];
-                            let roundoff = 32. * f64::EPSILON * value.value.abs() / h;
-                            assert!(
-                                (numerical - analytical).abs()
-                                    <= 2e-5 * numerical.abs().max(analytical.abs())
-                                        + roundoff
-                                        + 1e-12,
-                                "card {card} reversed {reversed} substrate {substrate} drop {drop} {name} axis {axis}: AD={analytical:e} FD={numerical:e}"
-                            );
-                        }
-                    }
-                }
+                check_drift_derivatives(eval, (card, reversed, substrate))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_drift_derivatives(
+    eval: impl Fn([f64; 10]) -> Result<model_compact_intrinsic::HiSimHvDriftPoint, ModelError>,
+    (card, reversed, substrate): (i32, bool, bool),
+) -> TestResult {
+    for drop in [-0.8, -0.02, 0.02, 0.8] {
+        let bias = [4.1, 2.3, -0.4, 346., 4.5, 3.2, -0.5, drop, -0.03, -0.7];
+        let point = eval(bias)?;
+        for axis in 0..10 {
+            let step = if axis == 3 { 1e-2 } else { 1e-5 };
+            let perturb = |offset: f64| {
+                let mut perturbed = bias;
+                perturbed[axis] = offset.mul_add(step, perturbed[axis]);
+                eval(perturbed)
+            };
+            let minus_two = perturb(-2.)?;
+            let minus_one = perturb(-1.)?;
+            let plus_one = perturb(1.)?;
+            let plus_two = perturb(2.)?;
+            for (name, value, av, bv, cv, dv) in [
+                (
+                    "Rd",
+                    point.drain_resistance_ohm,
+                    minus_two.drain_resistance_ohm.value,
+                    minus_one.drain_resistance_ohm.value,
+                    plus_one.drain_resistance_ohm.value,
+                    plus_two.drain_resistance_ohm.value,
+                ),
+                (
+                    "Id",
+                    point.drain_current_a,
+                    minus_two.drain_current_a.value,
+                    minus_one.drain_current_a.value,
+                    plus_one.drain_current_a.value,
+                    plus_two.drain_current_a.value,
+                ),
+                (
+                    "Is",
+                    point.source_current_a,
+                    minus_two.source_current_a.value,
+                    minus_one.source_current_a.value,
+                    plus_one.source_current_a.value,
+                    plus_two.source_current_a.value,
+                ),
+            ] {
+                let numerical = 8.0f64.mul_add(cv - bv, av - dv) / (12. * step);
+                let analytical = value.gradient[axis];
+                let roundoff = 32. * f64::EPSILON * value.value.abs() / step;
+                assert!(
+                    (numerical - analytical).abs()
+                        <= 2e-5f64.mul_add(numerical.abs().max(analytical.abs()), roundoff) + 1e-12,
+                    "card {card} reversed {reversed} substrate {substrate} drop {drop} {name} axis {axis}: AD={analytical:e} FD={numerical:e}"
+                );
             }
         }
     }

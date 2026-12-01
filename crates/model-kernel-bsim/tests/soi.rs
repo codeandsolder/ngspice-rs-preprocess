@@ -542,6 +542,17 @@ fn native_clamped_terminal_residual_and_admittance() -> TestResult {
     Ok(())
 }
 
+fn snapshot(out: &model_kernel_api::batch::BatchOutput) -> [Vec<u64>; 5] {
+    [
+        &out.current,
+        &out.charge,
+        &out.conductance,
+        &out.capacitance,
+        &out.residual,
+    ]
+    .map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+}
+
 #[test]
 fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     use model_kernel_api::batch::{BatchOutput, LaneUpdate, PreparedTile};
@@ -576,16 +587,6 @@ fn homogeneous_batch_replacements_are_transactional() -> TestResult {
     let xy = [x.as_slice(), x.as_slice()].concat();
     let mut out = BatchOutput::new(artifact.descriptor(), 2)?;
     tile.evaluate(&xy, &mut out)?;
-    let snapshot = |out: &BatchOutput| {
-        [
-            &out.current,
-            &out.charge,
-            &out.conductance,
-            &out.capacitance,
-            &out.residual,
-        ]
-        .map(|v| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
-    };
     let before = snapshot(&out);
     let tolerances = out.tolerances.clone();
     let updates = [

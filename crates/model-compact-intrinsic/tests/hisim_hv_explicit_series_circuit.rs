@@ -7,12 +7,37 @@ use model_compact_intrinsic::{
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+fn add_temperature_series_parameters(fields: &mut Vec<(&str, ParameterValue)>) {
+    fields.extend(
+        [
+            ("rdtemp1", 0.00002),
+            ("rdtemp2", 1e-8),
+            ("rdvdtemp1", 0.00003),
+            ("rdvdtemp2", 1e-8),
+            ("rds", 1.5),
+            ("rdsp", 0.7),
+            ("rdvds", 2.),
+            ("rdvdsp", 0.8),
+            ("rdvdl", 0.02),
+            ("rdvdlp", 1.1),
+            ("rdslp1", 0.3),
+            ("rdict1", 0.7),
+            ("rdslp2", 0.8),
+            ("rdict2", 0.2),
+            ("rdov11", 0.4),
+            ("rdov12", 1.2),
+            ("rdov13", 0.6),
+        ]
+        .map(|(name, value)| (name, ParameterValue::Real(value))),
+    );
+}
+
 fn prepare(
     row: &[f64],
     cotemp: Option<i32>,
     zero_substrate: bool,
 ) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
-    let variant = if row[0] == 1. {
+    let variant = if matches!(row[0], 1.) {
         ModelVariant::HiSimHv1
     } else {
         ModelVariant::HiSimHv2
@@ -24,13 +49,16 @@ fn prepare(
         ),
         (
             "corsrd",
-            ParameterValue::Integer(if row[1] == 1. { 1 } else { 3 }),
+            ParameterValue::Integer(if matches!(row[1], 1.) { 1 } else { 3 }),
         ),
         (
             "cosubnode",
-            ParameterValue::Integer(i32::from(row[9] == 1.)),
+            ParameterValue::Integer(i32::from(matches!(row[9], 1.))),
         ),
-        ("cosym", ParameterValue::Integer(i32::from(row[8] == 2.))),
+        (
+            "cosym",
+            ParameterValue::Integer(i32::from(matches!(row[8], 2.))),
+        ),
     ];
     if variant == ModelVariant::HiSimHv2 {
         fields.push(("cordrift", ParameterValue::Integer(0)));
@@ -52,7 +80,7 @@ fn prepare(
             ("lovers", 3e-7),
             ("rsh", 10.),
             ("rd", 0.005),
-            ("rs", if row[8] == 2. { 0.005 } else { 0.003 }),
+            ("rs", if matches!(row[8], 2.) { 0.005 } else { 0.003 }),
         ]
         .map(|(name, value)| (name, ParameterValue::Real(value))),
     );
@@ -71,29 +99,8 @@ fn prepare(
         ]
         .map(|(name, value)| (name, ParameterValue::Real(value))),
     );
-    if row[8] == 2. {
-        fields.extend(
-            [
-                ("rdtemp1", 0.00002),
-                ("rdtemp2", 1e-8),
-                ("rdvdtemp1", 0.00003),
-                ("rdvdtemp2", 1e-8),
-                ("rds", 1.5),
-                ("rdsp", 0.7),
-                ("rdvds", 2.),
-                ("rdvdsp", 0.8),
-                ("rdvdl", 0.02),
-                ("rdvdlp", 1.1),
-                ("rdslp1", 0.3),
-                ("rdict1", 0.7),
-                ("rdslp2", 0.8),
-                ("rdict2", 0.2),
-                ("rdov11", 0.4),
-                ("rdov12", 1.2),
-                ("rdov13", 0.6),
-            ]
-            .map(|(name, value)| (name, ParameterValue::Real(value))),
-        );
+    if matches!(row[8], 2.) {
+        add_temperature_series_parameters(&mut fields);
     }
     if let Some(mode) = cotemp {
         fields.push(("cotemp", ParameterValue::Integer(mode)));
@@ -166,7 +173,7 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
             prepare_hisim_hv_explicit_series(&model, &instance)?.ok_or("series law disabled")?;
         assert_eq!(series.prime_nodes(), [true, true]);
         let temp = prepare_hisim_hv_temperature(&model, &instance, row[3] + 273.15, 0.)?;
-        let reversed = row[10] == 1.;
+        let reversed = matches!(row[10], 1.);
         let (gate, drain, body) = if reversed {
             (row[11] - row[12], -row[12], row[13] - row[12])
         } else {
@@ -178,7 +185,11 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
             body_source: body,
             drain_drop: drain - row[15],
             source_drop: -row[16],
-            substrate_voltage: if row[9] == 1. { Some(row[14]) } else { None },
+            substrate_voltage: if matches!(row[9], 1.) {
+                Some(row[14])
+            } else {
+                None
+            },
         };
         let point = series.evaluate(bias, &temp)?;
         let d = point.drain.ok_or("drain prime absent")?;
@@ -189,7 +200,7 @@ fn compare_native(fixture: &str, expected_count: usize, zero_substrate: bool) ->
         {
             let error = (actual - expected).abs();
             let relative = error / expected.abs().max(actual.abs()).max(1e-15);
-            if error > 5e-6 * expected.abs().max(actual.abs()) + 1e-14 {
+            if error > 5e-6f64.mul_add(expected.abs().max(actual.abs()), 1e-14) {
                 failures[i] += 1;
                 if relative > worst[i] {
                     worst[i] = relative;
@@ -255,23 +266,24 @@ fn independent_series_jacobians() -> TestResult {
                             let h = if axis == 3 { 1e-2 } else { 1e-5 };
                             let perturb = |offset: f64| {
                                 let mut y = x;
-                                y[axis] += offset * h;
+                                y[axis] = offset.mul_add(h, y[axis]);
                                 evaluate(y)
                             };
-                            let a = perturb(-2.)?;
-                            let b = perturb(-1.)?;
-                            let c = perturb(1.)?;
-                            let d = perturb(2.)?;
+                            let minus_two = perturb(-2.)?;
+                            let minus_one = perturb(-1.)?;
+                            let plus_one = perturb(1.)?;
+                            let plus_two = perturb(2.)?;
                             for i in 0..4 {
-                                let numerical = ((a[i].value - d[i].value)
-                                    + 8. * (c[i].value - b[i].value))
-                                    / (12. * h);
+                                let numerical = 8.0f64.mul_add(
+                                    plus_one[i].value - minus_one[i].value,
+                                    minus_two[i].value - plus_two[i].value,
+                                ) / (12. * h);
                                 let exact = analytical[i].gradient[axis];
                                 let bound =
                                     32. * f64::EPSILON * analytical[i].value.abs() / h + 1e-12;
                                 assert!(
                                     (numerical - exact).abs()
-                                        <= 2e-5 * exact.abs().max(numerical.abs()) + bound,
+                                        <= 2e-5f64.mul_add(exact.abs().max(numerical.abs()), bound),
                                     "family={family} card={card} cotemp={cotemp} substrate={substrate} axis={axis} output={i}, analytic={exact:e}, FD={numerical:e}"
                                 );
                             }

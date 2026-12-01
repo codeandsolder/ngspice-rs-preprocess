@@ -22,7 +22,7 @@ fn inputs(row: &[f64; 8], offset: [f64; 4], fermi: f64) -> HiSimHvDepletionSurfa
             },
         ),
         inverse_thermal_voltage: state(row[2], [0., 0., 0., -0.1]),
-        oxide_capacitance: state(row[3], [0.00001, 0.00002, 0.00003, -0.000001]),
+        oxide_capacitance: state(row[3], [0.00001, 0.00002, 0.00003, -0.000_001]),
         intrinsic_carrier_density: state(row[6], [0., 0., 0., row[6] * 0.03]),
         depletion_doping: row[4],
         substrate_doping: row[5],
@@ -32,7 +32,7 @@ fn inputs(row: &[f64; 8], offset: [f64; 4], fermi: f64) -> HiSimHvDepletionSurfa
 fn evaluate(row: &[f64; 8], offset: [f64; 4]) -> Result<HiSimHvDepletionSurfacePoint, ModelError> {
     evaluate_hisim_hv_depletion_surface(&inputs(row, offset, 0.))
 }
-fn outputs(p: &HiSimHvDepletionSurfacePoint) -> [Jet; 6] {
+const fn outputs(p: &HiSimHvDepletionSurfacePoint) -> [Jet; 6] {
     [
         p.surface,
         p.buried,
@@ -72,7 +72,10 @@ fn native_depletion_surface() -> TestResult {
         };
         for (i, p) in outputs(&p).into_iter().enumerate() {
             let expected = row[9 + i];
-            let tol = 2e-8 * expected.abs().max(p.value.abs()) + if i < 3 { 2e-10 } else { 2e-12 };
+            let tol = 2e-8f64.mul_add(
+                expected.abs().max(p.value.abs()),
+                if i < 3 { 2e-10 } else { 2e-12 },
+            );
             if (p.value - expected).abs() > tol {
                 failures[i] += 1;
                 if failures[i] <= 15 {
@@ -103,17 +106,20 @@ fn independent_depletion_surface_jacobian() -> TestResult {
                         offset[axis] = n * step;
                         evaluate(&row, offset).map(|p| outputs(&p))
                     };
-                    let a = ev(-2.)?;
-                    let b = ev(-1.)?;
-                    let c = ev(1.)?;
-                    let d = ev(2.)?;
+                    let minus_two = ev(-2.)?;
+                    let minus_one = ev(-1.)?;
+                    let plus_one = ev(1.)?;
+                    let plus_two = ev(2.)?;
                     for i in 0..6 {
-                        let fd = ((a[i].value - d[i].value) + 8. * (c[i].value - b[i].value))
-                            / (12. * step);
+                        let fd = 8.0f64.mul_add(
+                            plus_one[i].value - minus_one[i].value,
+                            minus_two[i].value - plus_two[i].value,
+                        ) / (12. * step);
                         let exact = p[i].gradient[axis];
-                        let budget = 2e-5 * fd.abs().max(exact.abs())
-                            + 64. * f64::EPSILON * p[i].value.abs() / step
-                            + if i < 3 { 1e-8 } else { 1e-10 };
+                        let budget = 2e-5f64.mul_add(
+                            fd.abs().max(exact.abs()),
+                            64. * f64::EPSILON * p[i].value.abs() / step,
+                        ) + if i < 3 { 1e-8 } else { 1e-10 };
                         assert!(
                             (fd - exact).abs() <= budget,
                             "gate {gate} body {body} thickness {thickness:e} axis {axis} output {i}: FD {fd:e}, AD {exact:e}"
@@ -126,15 +132,22 @@ fn independent_depletion_surface_jacobian() -> TestResult {
     Ok(())
 }
 
-fn endpoint_outputs(p: &HiSimHvDepletionEndpointPoint) -> [Jet; 13] {
-    let [a, b, c, d, e, f] = outputs(&p.surface);
+const fn endpoint_outputs(p: &HiSimHvDepletionEndpointPoint) -> [Jet; 13] {
+    let [
+        surface_potential,
+        buried_potential,
+        junction_potential,
+        surface_charge_density,
+        buried_charge_density,
+        substrate_charge_density,
+    ] = outputs(&p.surface);
     [
-        a,
-        b,
-        c,
-        d,
-        e,
-        f,
+        surface_potential,
+        buried_potential,
+        junction_potential,
+        surface_charge_density,
+        buried_charge_density,
+        substrate_charge_density,
         p.accumulation_charge,
         p.substrate_inversion,
         p.surface_depletion,
@@ -152,7 +165,7 @@ fn transport_tolerance(
     parameters: &[f64; 8],
     mut tolerance: f64,
 ) -> f64 {
-    let precise_tolerance = 2e-8 * precise.abs().max(actual.abs()) + 2e-12;
+    let precise_tolerance = 2e-8f64.mul_add(precise.abs().max(actual.abs()), 2e-12);
     assert!(
         (actual - precise).abs() <= precise_tolerance,
         "row {index}: extended precision transport {precise:e}, Rust {actual:e}"
@@ -209,8 +222,10 @@ fn native_depletion_endpoint() -> TestResult {
         };
         for (i, p) in endpoint_outputs(&p).into_iter().enumerate() {
             let expected = row[9 + i];
-            let mut tol =
-                2e-8 * expected.abs().max(p.value.abs()) + if i < 3 { 2e-10 } else { 2e-12 };
+            let mut tol = 2e-8f64.mul_add(
+                expected.abs().max(p.value.abs()),
+                if i < 3 { 2e-10 } else { 2e-12 },
+            );
             if i == 11 {
                 let precise = row[22];
                 tol = transport_tolerance(index, p.value, expected, precise, &parameters, tol);
@@ -252,17 +267,20 @@ fn independent_depletion_endpoint_jacobian() -> TestResult {
                             offset[axis] = n * step;
                             eval(offset)
                         };
-                        let a = ev(-2.)?;
-                        let b = ev(-1.)?;
-                        let c = ev(1.)?;
-                        let d = ev(2.)?;
+                        let minus_two = ev(-2.)?;
+                        let minus_one = ev(-1.)?;
+                        let plus_one = ev(1.)?;
+                        let plus_two = ev(2.)?;
                         for i in 0..13 {
-                            let fd = ((a[i].value - d[i].value) + 8. * (c[i].value - b[i].value))
-                                / (12. * step);
+                            let fd = 8.0f64.mul_add(
+                                plus_one[i].value - minus_one[i].value,
+                                minus_two[i].value - plus_two[i].value,
+                            ) / (12. * step);
                             let exact = p[i].gradient[axis];
-                            let budget = 2e-5 * fd.abs().max(exact.abs())
-                                + 64. * f64::EPSILON * p[i].value.abs() / step
-                                + if i < 3 { 1e-8 } else { 1e-10 };
+                            let budget = 2e-5f64.mul_add(
+                                fd.abs().max(exact.abs()),
+                                64. * f64::EPSILON * p[i].value.abs() / step,
+                            ) + if i < 3 { 1e-8 } else { 1e-10 };
                             assert!(
                                 (fd - exact).abs() <= budget,
                                 "gate {gate} body {body} thickness {thickness:e} fermi {fermi} axis {axis} output {i}: FD {fd:e}, AD {exact:e}"
@@ -306,7 +324,10 @@ fn native_depletion_drain_surface() -> TestResult {
         };
         for (i, p) in outputs(&p).into_iter().enumerate() {
             let expected = row[10 + i];
-            let tol = 2e-8 * expected.abs().max(p.value.abs()) + if i < 3 { 2e-10 } else { 2e-12 };
+            let tol = 2e-8f64.mul_add(
+                expected.abs().max(p.value.abs()),
+                if i < 3 { 2e-10 } else { 2e-12 },
+            );
             if (p.value - expected).abs() > tol {
                 failures[i] += 1;
                 if failures[i] <= 15 {
@@ -371,8 +392,10 @@ fn native_depletion_drain_endpoint() -> TestResult {
         ];
         for (i, p) in actual.into_iter().enumerate() {
             let expected = row[10 + i];
-            let mut tolerance =
-                2e-8 * expected.abs().max(p.value.abs()) + if i < 3 { 2e-10 } else { 2e-12 };
+            let mut tolerance = 2e-8f64.mul_add(
+                expected.abs().max(p.value.abs()),
+                if i < 3 { 2e-10 } else { 2e-12 },
+            );
             if i == 9 {
                 tolerance =
                     transport_tolerance(index, p.value, expected, row[20], &parameters, tolerance);

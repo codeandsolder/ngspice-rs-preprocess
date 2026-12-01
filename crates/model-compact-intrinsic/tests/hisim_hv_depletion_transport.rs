@@ -81,7 +81,7 @@ fn eval(row: &[f64; 41], offset: [f64; 4]) -> Result<HiSimHvDepletionChannelPoin
         &endpoint(true),
     )
 }
-fn outputs(p: &HiSimHvDepletionChannelPoint) -> [Jet; 11] {
+const fn outputs(p: &HiSimHvDepletionChannelPoint) -> [Jet; 11] {
     [
         p.integrals.surface_difference,
         p.integrals.drift_diffusion_integral,
@@ -114,8 +114,10 @@ fn native_depletion_transport() -> TestResult {
             let expected = row[41 + i];
             let err = (p.value - expected).abs();
             if err
-                > 1e-10 * expected.abs().max(p.value.abs())
-                    + if (6..9).contains(&i) { 1e-22 } else { 1e-15 }
+                > 1e-10f64.mul_add(
+                    expected.abs().max(p.value.abs()),
+                    if (6..9).contains(&i) { 1e-22 } else { 1e-15 },
+                )
             {
                 failures[i] += 1;
                 if failures[i] <= 3 || err > max_error[i] {
@@ -166,13 +168,15 @@ fn independent_depletion_transport_jacobians() -> TestResult {
             let plus_one = ev(1.)?;
             let plus_two = ev(2.)?;
             for i in 0..11 {
-                let fd = ((minus_two[i].value - plus_two[i].value)
-                    + 8. * (plus_one[i].value - minus_one[i].value))
-                    / (12. * step);
+                let fd = 8.0f64.mul_add(
+                    plus_one[i].value - minus_one[i].value,
+                    minus_two[i].value - plus_two[i].value,
+                ) / (12. * step);
                 let exact = actual[i].gradient[axis];
-                let budget = 2e-5 * fd.abs().max(exact.abs())
-                    + 64. * f64::EPSILON * actual[i].value.abs() / step
-                    + if (6..9).contains(&i) { 1e-15 } else { 1e-12 };
+                let budget = 2e-5f64.mul_add(
+                    fd.abs().max(exact.abs()),
+                    64. * f64::EPSILON * actual[i].value.abs() / step,
+                ) + if (6..9).contains(&i) { 1e-15 } else { 1e-12 };
                 assert!(
                     (fd - exact).abs() <= budget,
                     "field {i} axis {axis} input={row:?}, FD={fd:e} AD={exact:e}"

@@ -666,9 +666,10 @@ fn impact_and_feedback_independent_voltage_and_temperature_derivatives() -> Test
                             let higher = evaluate(hi)?;
                             let lower = evaluate(lo)?;
                             for field in 0..4 {
-                                let numerical = (8. * (high[field].value - low[field].value)
-                                    - (higher[field].value - lower[field].value))
-                                    / (12. * step);
+                                let numerical = 8.0f64.mul_add(
+                                    high[field].value - low[field].value,
+                                    -(higher[field].value - lower[field].value),
+                                ) / (12. * step);
                                 close(
                                     point[field].gradient[axis],
                                     numerical,

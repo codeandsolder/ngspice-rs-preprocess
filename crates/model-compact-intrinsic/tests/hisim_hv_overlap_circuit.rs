@@ -60,7 +60,7 @@ fn prepare(
         ]
         .map(|(n, v)| (n, ParameterValue::Real(v))),
     );
-    if variant == ModelVariant::HiSimHv2 && row[7] == 5. {
+    if variant == ModelVariant::HiSimHv2 && matches!(row[7], 5.) {
         fields.push(("qovadd", ParameterValue::Real(0.001)));
     }
     let model = prepare_hisim_hv_model(&BoundParameters::bind(
@@ -151,7 +151,7 @@ fn native_overlap_charge(
             let expected = row[11 + field];
             let error = (actual - expected).abs();
             let relative = error / actual.abs().max(expected.abs()).max(1e-27);
-            if error > 5e-7 * actual.abs().max(expected.abs()) + 2e-26 {
+            if error > 5e-7f64.mul_add(actual.abs().max(expected.abs()), 2e-26) {
                 failures += 1;
                 if failures <= 25 || relative > worst {
                     eprintln!(
@@ -333,67 +333,7 @@ fn native_constant_and_fringe_ac_network() -> TestResult {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "native AC fixture width")?;
-        let variant = if row[0] == 1. {
-            ModelVariant::HiSimHv1
-        } else {
-            ModelVariant::HiSimHv2
-        };
-        let mut fields = vec![
-            (
-                if row[1] < 0. { "pmos" } else { "nmos" },
-                ParameterValue::Flag(true),
-            ),
-            ("coadov", ParameterValue::Integer(1)),
-        ];
-        for name in [
-            "corsrd", "coisti", "coisub", "coovlp", "coovlps", "conqs", "coiigs", "cogidl",
-        ] {
-            fields.push((name, ParameterValue::Integer(0)));
-        }
-        if variant == ModelVariant::HiSimHv2 {
-            fields.push(("cordrift", ParameterValue::Integer(0)));
-        }
-        fields.extend(
-            [
-                ("xqy", 0.),
-                ("xqy1", 0.),
-                ("loverld", 5e-7),
-                ("lovers", 3e-7),
-                (
-                    "cgbo",
-                    if row[7] == 0. || row[7] == 3. {
-                        3e-10
-                    } else {
-                        0.
-                    },
-                ),
-                ("tpoly", if row[7] >= 2. { 150e-9 } else { 0. }),
-            ]
-            .map(|(n, v)| (n, ParameterValue::Real(v))),
-        );
-        if row[7] != 1. {
-            fields.extend(
-                [
-                    ("cgdo", if row[7] == 2. { 0. } else { 4e-10 }),
-                    ("cgso", if row[7] == 2. { 0. } else { 2e-10 }),
-                ]
-                .map(|(n, v)| (n, ParameterValue::Real(v))),
-            );
-        }
-        let model = prepare_hisim_hv_model(&BoundParameters::bind(
-            variant,
-            ParameterScope::Model,
-            fields,
-        )?)?;
-        let instance = prepare_hisim_hv_instance(
-            &model,
-            &BoundParameters::bind(
-                variant,
-                ParameterScope::Instance,
-                [("l", row[3]), ("w", row[4]), ("m", row[5]), ("nf", row[6])]
-                    .map(|(n, v)| (n, ParameterValue::Real(v))),
-            )?,
-        )?;
+        let (model, instance) = prepare_constant_network(&row)?;
         let channel = prepare_hisim_hv_normal_channel(&model, &instance)?;
         let temp = prepare_hisim_hv_transport(&model, &instance, row[2] + 273.15, 0.)?;
         let intrinsic = HiSimHvIntrinsicBias {
@@ -406,7 +346,7 @@ fn native_constant_and_fringe_ac_network() -> TestResult {
             vds: row[10],
             vbs: row[11],
         };
-        let reverse = row[8] == 1.;
+        let reverse = matches!(row[8], 1.);
         let state = channel.evaluate_with_parasitics(intrinsic, external, 0., reverse, &temp)?;
         let core = state.channel.intrinsic.electrostatics.terminal_charges;
         let q = state.quasistatic_charge_network()?;
@@ -425,4 +365,71 @@ fn native_constant_and_fringe_ac_network() -> TestResult {
     }
     assert_eq!(count, 1536);
     Ok(())
+}
+
+fn prepare_constant_network(
+    row: &[f64; 16],
+) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
+    let variant = if matches!(row[0], 1.) {
+        ModelVariant::HiSimHv1
+    } else {
+        ModelVariant::HiSimHv2
+    };
+    let mut fields = vec![
+        (
+            if row[1] < 0. { "pmos" } else { "nmos" },
+            ParameterValue::Flag(true),
+        ),
+        ("coadov", ParameterValue::Integer(1)),
+    ];
+    for name in [
+        "corsrd", "coisti", "coisub", "coovlp", "coovlps", "conqs", "coiigs", "cogidl",
+    ] {
+        fields.push((name, ParameterValue::Integer(0)));
+    }
+    if variant == ModelVariant::HiSimHv2 {
+        fields.push(("cordrift", ParameterValue::Integer(0)));
+    }
+    fields.extend(
+        [
+            ("xqy", 0.),
+            ("xqy1", 0.),
+            ("loverld", 5e-7),
+            ("lovers", 3e-7),
+            (
+                "cgbo",
+                if matches!(row[7], 0.) || matches!(row[7], 3.) {
+                    3e-10
+                } else {
+                    0.
+                },
+            ),
+            ("tpoly", if row[7] >= 2. { 150e-9 } else { 0. }),
+        ]
+        .map(|(n, v)| (n, ParameterValue::Real(v))),
+    );
+    if !matches!(row[7], 1.) {
+        fields.extend(
+            [
+                ("cgdo", if matches!(row[7], 2.) { 0. } else { 4e-10 }),
+                ("cgso", if matches!(row[7], 2.) { 0. } else { 2e-10 }),
+            ]
+            .map(|(n, v)| (n, ParameterValue::Real(v))),
+        );
+    }
+    let model = prepare_hisim_hv_model(&BoundParameters::bind(
+        variant,
+        ParameterScope::Model,
+        fields,
+    )?)?;
+    let instance = prepare_hisim_hv_instance(
+        &model,
+        &BoundParameters::bind(
+            variant,
+            ParameterScope::Instance,
+            [("l", row[3]), ("w", row[4]), ("m", row[5]), ("nf", row[6])]
+                .map(|(n, v)| (n, ParameterValue::Real(v))),
+        )?,
+    )?;
+    Ok((model, instance))
 }

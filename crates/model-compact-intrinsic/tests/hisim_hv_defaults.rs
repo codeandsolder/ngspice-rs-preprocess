@@ -265,7 +265,7 @@ fn hv2_native_parameter_resets_are_disclosed() -> Result<(), ModelError> {
             &[(name, ParameterValue::Real(midpoint))],
         )?;
         assert_eq!(param(&model, name)?, &ParameterValue::Real(midpoint));
-        assert!(model.adjustments().is_empty());
+        assert_eq!(model.adjustments(), []);
     }
     let model = prepare(
         ModelVariant::HiSimHv2,
@@ -288,6 +288,6 @@ fn hv2_native_parameter_resets_are_disclosed() -> Result<(), ModelError> {
         &[("scp22", ParameterValue::Real(0.0007))],
     )?;
     assert_eq!(param(&hv1, "scp22")?, &ParameterValue::Real(0.0007));
-    assert!(hv1.adjustments().is_empty());
+    assert_eq!(hv1.adjustments(), []);
     Ok(())
 }

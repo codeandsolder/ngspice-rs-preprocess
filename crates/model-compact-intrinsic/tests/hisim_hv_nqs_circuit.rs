@@ -13,7 +13,7 @@ fn prepare(
     enabled: bool,
     depletion: bool,
 ) -> Result<(PreparedHiSimHvModel, PreparedHiSimHvInstance), ModelError> {
-    let variant = if row[0] == 1. {
+    let variant = if matches!(row[0], 1.) {
         ModelVariant::HiSimHv1
     } else {
         ModelVariant::HiSimHv2
@@ -36,7 +36,7 @@ fn prepare(
     if depletion {
         fields.push(("codep", ParameterValue::Integer(1)));
     }
-    let [dly1, dly2, dly3] = if row[7] == 0. {
+    let [dly1, dly2, dly3] = if matches!(row[7], 0.) {
         [100e-12, 0.7, 0.8e-6]
     } else {
         [300e-12, 0.2, 2e-6]
@@ -73,7 +73,7 @@ fn close(a: f64, b: f64, relative: f64, absolute: f64, ctx: impl std::fmt::Debug
         "{ctx:?}: {a:e} vs {b:e}"
     );
 }
-fn equilibrium(point: HiSimHvNqsEquilibrium) -> HiSimHvNqsState {
+const fn equilibrium(point: HiSimHvNqsEquilibrium) -> HiSimHvNqsState {
     HiSimHvNqsState {
         inversion_charge_c: point.inversion_charge_c.value,
         bulk_charge_c: point.bulk_charge_c.value,
@@ -113,7 +113,7 @@ fn native_nqs_ac_response(fixture: &str, depletion: bool, expected_count: usize)
             vds: bias.vds,
             vbs: bias.vbs,
         };
-        let reverse = row[8] == 1.;
+        let reverse = matches!(row[8], 1.);
         let (eq, q) = if depletion {
             let channel = prepare_hisim_hv_depletion_channel(&model, &instance)?;
             let state = channel.evaluate_with_parasitics(bias, outer, 0., reverse, &temp)?;
@@ -132,7 +132,7 @@ fn native_nqs_ac_response(fixture: &str, depletion: bool, expected_count: usize)
         let response = |r: model_compact_intrinsic::HiSimHvNqsScalar, coordinate: usize| {
             let dc = -axis(&r.gradient, row[9], reverse) / r.gradient[coordinate];
             let x = omega / r.gradient[coordinate];
-            let re = dc / (1. + x * x);
+            let re = dc / x.mul_add(x, 1.);
             (re, -x * re)
         };
         let (ir, ii) = response(p.inversion_residual_a, 4);
@@ -147,16 +147,21 @@ fn native_nqs_ac_response(fixture: &str, depletion: bool, expected_count: usize)
             rows.swap(0, 1);
         }
         for (i, (dynamic, qs)) in rows.into_iter().enumerate() {
-            let real = axis(&dynamic.gradient, row[9], reverse)
-                + dynamic.gradient[4] * ir
-                + dynamic.gradient[5] * br
-                - axis(&qs.gradient, row[9], reverse);
-            let imag = dynamic.gradient[4] * ii + dynamic.gradient[5] * bi;
+            let real = f64::mul_add(
+                dynamic.gradient[5],
+                br,
+                f64::mul_add(
+                    dynamic.gradient[4],
+                    ir,
+                    axis(&dynamic.gradient, row[9], reverse),
+                ),
+            ) - axis(&qs.gradient, row[9], reverse);
+            let imag = f64::mul_add(dynamic.gradient[5], bi, dynamic.gradient[4] * ii);
             for (part, actual) in [omega * imag, -omega * real].into_iter().enumerate() {
                 let expected = row[14 + 2 * i + part];
                 let error = (actual - expected).abs();
                 let relative = error / actual.abs().max(expected.abs()).max(1e-12);
-                if error > 5e-6 * actual.abs().max(expected.abs()) + 1e-12 {
+                if error > 5e-6f64.mul_add(actual.abs().max(expected.abs()), 1e-12) {
                     failures += 1;
                     if failures <= 20 || relative > worst {
                         eprintln!(
@@ -190,6 +195,19 @@ fn paired_native_depletion_nqs_ac_response() -> TestResult {
         true,
         5760,
     )
+}
+
+const fn trial_rows(p: &HiSimHvNqsPoint) -> [model_compact_intrinsic::HiSimHvNqsScalar; 8] {
+    [
+        p.inversion_residual_a,
+        p.bulk_residual_a,
+        p.inversion_state_c,
+        p.bulk_state_c,
+        p.gate_charge_c,
+        p.drain_charge_c,
+        p.source_charge_c,
+        p.body_charge_c,
+    ]
 }
 
 #[test]
@@ -229,22 +247,10 @@ fn independent_nqs_trial_rows() -> TestResult {
                         bulk_charge_c: x[5],
                     })?)
             };
-            let rows = |p: HiSimHvNqsPoint| {
-                [
-                    p.inversion_residual_a,
-                    p.bulk_residual_a,
-                    p.inversion_state_c,
-                    p.bulk_state_c,
-                    p.gate_charge_c,
-                    p.drain_charge_c,
-                    p.source_charge_c,
-                    p.body_charge_c,
-                ]
-            };
             for g in [-2., 0.2, 1.3, 3., 5., 8.] {
                 for d in [0.1, 1.6, 8.] {
                     let x = [g, d, -0.23, 315., -2e-13, -1e-13];
-                    let values = rows(evaluate(x)?);
+                    let values = trial_rows(&evaluate(x)?);
                     for i in 0..6 {
                         let h = match i {
                             3 => 0.1,
@@ -255,25 +261,27 @@ fn independent_nqs_trial_rows() -> TestResult {
                         let mut b = x;
                         a[i] += h;
                         b[i] -= h;
-                        let high = rows(evaluate(a)?);
-                        let low = rows(evaluate(b)?);
-                        a[i] = x[i] + 2. * h;
-                        b[i] = x[i] - 2. * h;
-                        let high2 = rows(evaluate(a)?);
-                        let low2 = rows(evaluate(b)?);
+                        let high = trial_rows(&evaluate(a)?);
+                        let low = trial_rows(&evaluate(b)?);
+                        a[i] = 2.0f64.mul_add(h, x[i]);
+                        b[i] = 2.0f64.mul_add(-h, x[i]);
+                        let high2 = trial_rows(&evaluate(a)?);
+                        let low2 = trial_rows(&evaluate(b)?);
                         for (j, p) in values.iter().enumerate() {
                             let floor = if j < 2 { 1e-10 } else { 1e-23 };
                             let rounding = 8.
                                 * f64::EPSILON
-                                * (8. * (high[j].value.abs() + low[j].value.abs())
-                                    + high2[j].value.abs()
-                                    + low2[j].value.abs())
+                                * (8.0f64.mul_add(
+                                    high[j].value.abs() + low[j].value.abs(),
+                                    high2[j].value.abs(),
+                                ) + low2[j].value.abs())
                                 / (12. * h);
                             close(
                                 p.gradient[i],
-                                (8. * (high[j].value - low[j].value)
-                                    - (high2[j].value - low2[j].value))
-                                    / (12. * h),
+                                8.0f64.mul_add(
+                                    high[j].value - low[j].value,
+                                    -(high2[j].value - low2[j].value),
+                                ) / (12. * h),
                                 3e-5,
                                 floor + rounding,
                                 (family, config, x, i, j),
@@ -292,33 +300,38 @@ fn independent_nqs_trial_rows() -> TestResult {
                     }
                 }
             }
-            let (model, instance) = prepare(
-                &[family, 1., 27., 4e-6, 30e-6, 3., 3., config],
-                false,
-                depletion,
-            )?;
-            let b = HiSimHvIntrinsicBias {
-                vgs: 3.,
-                vds: 2.,
-                vbs: 0.,
-            };
-            let t = prepare_hisim_hv_transport(&model, &instance, 300., 0.)?;
-            let outer = HiSimHvExternalBias {
-                vgs: b.vgs,
-                vds: b.vds,
-                vbs: b.vbs,
-            };
-            let target = if depletion {
-                prepare_hisim_hv_depletion_channel(&model, &instance)?
-                    .evaluate_with_parasitics(b, outer, 0., false, &t)?
-                    .nqs
-            } else {
-                prepare_hisim_hv_normal_channel(&model, &instance)?
-                    .evaluate_with_parasitics(b, outer, 0., false, &t)?
-                    .nqs
-            };
-            assert!(target.is_none());
+            check_disabled_nqs(family, config, depletion)?;
         }
     }
+    Ok(())
+}
+
+fn check_disabled_nqs(family: f64, config: f64, depletion: bool) -> TestResult {
+    let (model, instance) = prepare(
+        &[family, 1., 27., 4e-6, 30e-6, 3., 3., config],
+        false,
+        depletion,
+    )?;
+    let b = HiSimHvIntrinsicBias {
+        vgs: 3.,
+        vds: 2.,
+        vbs: 0.,
+    };
+    let t = prepare_hisim_hv_transport(&model, &instance, 300., 0.)?;
+    let outer = HiSimHvExternalBias {
+        vgs: b.vgs,
+        vds: b.vds,
+        vbs: b.vbs,
+    };
+    let target = if depletion {
+        prepare_hisim_hv_depletion_channel(&model, &instance)?
+            .evaluate_with_parasitics(b, outer, 0., false, &t)?
+            .nqs
+    } else {
+        prepare_hisim_hv_normal_channel(&model, &instance)?
+            .evaluate_with_parasitics(b, outer, 0., false, &t)?
+            .nqs
+    };
+    assert!(target.is_none());
     Ok(())
 }
