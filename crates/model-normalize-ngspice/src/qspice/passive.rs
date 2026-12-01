@@ -392,7 +392,7 @@ impl Card<'_> {
             }
             let coefficients = self.vector.take().or_else(|| {
                 self.thermal.iter().any(Option::is_some).then(|| {
-                    self.thermal
+                    std::mem::take(&mut self.thermal)
                         .map(|value| value.unwrap_or_else(|| "0".to_owned()))
                         .into()
                 })
