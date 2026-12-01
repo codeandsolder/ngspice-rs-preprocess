@@ -297,6 +297,12 @@ fn parse_function(
 }
 
 impl ModelLibrary {
+    /// Whether a normalized node name denotes a circuit-wide electrical net.
+    #[must_use = "node scope determines electrical identity"]
+    pub fn is_global_node(&self, name: &str) -> bool {
+        name == "0" || self.globals.contains(&name.to_ascii_lowercase())
+    }
+
     /// Parse lexical `.param`, `.subckt`, `.ends` and `.model` declarations
     /// from one plaintext, already-linked source buffer. Unrecognized circuit
     /// cards are left to the topology parser. `.control` scripts are excluded.

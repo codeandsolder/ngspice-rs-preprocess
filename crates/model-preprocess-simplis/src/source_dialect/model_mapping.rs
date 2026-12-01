@@ -939,6 +939,7 @@ impl ModelSelection {
         );
         let device = match kind {
             PhysicalKind::Diode => Device::NativeDiode,
+            PhysicalKind::BjtGummelPoon => Device::GummelPoonNative,
             PhysicalKind::Mos1 => Device::Mos1,
             PhysicalKind::Mos2 => Device::Mos2,
             PhysicalKind::Mos3 => Device::Mos3,

@@ -5,7 +5,7 @@
 
 use crate::{
     SourceStatement,
-    lexical::{CommentSyntax, normalize_nbsp, statements_with_syntax},
+    lexical::{CommentSyntax, normalize_nbsp_with, statements_with_syntax},
 };
 use anyhow::{Context, Result, bail, ensure};
 use model_preprocess_command::{AdmittedSource, Resource, SourceSession, WorkBudget};
@@ -338,10 +338,11 @@ impl SourceDialect {
         )
     }
 
-    const fn comment_syntax(self) -> CommentSyntax {
+    pub(crate) const fn comment_syntax(self) -> CommentSyntax {
         match self {
             Self::Hspice => CommentSyntax::Hspice,
             Self::Simetrix => CommentSyntax::Simetrix,
+            Self::Pspice => CommentSyntax::Pspice,
             _ => CommentSyntax::Native,
         }
     }
@@ -534,7 +535,8 @@ struct Record {
 
 fn records(bytes: &[u8], first_line: usize, dialect: SourceDialect) -> Result<Vec<Record>> {
     let physical_count = bytes.split_inclusive(|byte| *byte == b'\n').count();
-    let normalized = normalize_nbsp(bytes);
+    let normalized =
+        normalize_nbsp_with(bytes, |_| Ok::<_, anyhow::Error>(dialect.comment_syntax()))?;
     let normalized = normalized.as_deref().unwrap_or(bytes);
     let mut result = Vec::new();
     let mut cursor = 0;
