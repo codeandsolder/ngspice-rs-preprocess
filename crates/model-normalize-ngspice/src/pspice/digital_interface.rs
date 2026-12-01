@@ -1,5 +1,6 @@
 //! Explicit mixed-domain N/O source declarations and ordered physical states.
-//! PSpice A/D Reference Manual 9.0, pp. 324–330. A state ordinal is
+//!
+//! `PSpice` A/D Reference Manual 9.0, pp. 324–330. A state ordinal is
 //! independent of its logic label; receiver hysteresis depends on that order.
 
 use super::digital_source::{Located, Location};
@@ -20,7 +21,7 @@ pub enum InterfaceKind {
 }
 
 impl InterfaceKind {
-    pub(super) fn from_family(family: &str) -> Option<Self> {
+    pub(super) const fn from_family(family: &str) -> Option<Self> {
         if family.eq_ignore_ascii_case("DINPUT") {
             Some(Self::Driver)
         } else if family.eq_ignore_ascii_case("DOUTPUT") {

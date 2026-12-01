@@ -129,17 +129,16 @@ impl DigitalDeclaration {
         let instance_level = self.resolve_selector("IO_LEVEL", &mut resolve_number, budget)?;
         let level = options.interface_level.override_with(instance_level)?;
         let timing = self.bind_timing(options.timing_scales, &mut resolve_number, budget)?;
-        let interface = match primitive {
-            Primitive::Interface { initial, .. } => Some(digital_interface::bind(
+        let interface = if let Primitive::Interface { initial, .. } = primitive {
+            Some(digital_interface::bind(
                 &self.interface,
                 initial,
                 &mut resolve_number,
                 budget,
-            )?),
-            _ => {
-                ensure!(self.interface.is_empty(), "unexpected interface model");
-                None
-            }
+            )?)
+        } else {
+            ensure!(self.interface.is_empty(), "unexpected interface model");
+            None
         };
         let io = self.bind_io(level, resolve_number, resolve_name, budget)?;
         let strength = DriveScale::new(options)?.bind(io.drive_low, io.drive_high)?;

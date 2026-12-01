@@ -606,15 +606,15 @@ fn switch_instance(text: &str, line: usize, functions: &mut Functions) -> Result
     Ok(rewritten.text)
 }
 
-fn model(line: usize, functions: &mut Functions) -> Result<String> {
-    let switch = functions.switches.law(line);
-    let mut card = match functions.switches.card(line, functions.scopes.budget())? {
-        Some(card) => card,
-        None => functions.scopes.model(line)?,
-    };
-    if let Some(timing) = digital_timing::TimingModel::from_card(&card)? {
-        if functions.transfers.is_some() {
-            return Ok(format!("* deferred PSpice timing model {}", timing.name));
+// Keep digital declarations out of native analog model emission. The
+// occurrence elaborator consumes their original typed source identity.
+fn digital_model(card: &ModelCard, deferred: bool) -> Result<Option<String>> {
+    if let Some(timing) = digital_timing::TimingModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!(
+                "* deferred PSpice timing model {}",
+                timing.name
+            )));
         }
         bail!(
             "PSpice digital timing model {} ({:?}) requires occurrence-bound digital timing",
@@ -622,26 +622,38 @@ fn model(line: usize, functions: &mut Functions) -> Result<String> {
             timing.family
         );
     }
-    if let Some(io) = digital_io::IoModel::from_card(&card)? {
-        if functions.transfers.is_some() {
-            return Ok(format!("* deferred PSpice I/O model {}", io.name));
+    if let Some(io) = digital_io::IoModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!("* deferred PSpice I/O model {}", io.name)));
         }
         bail!(
             "PSpice digital I/O model {} requires occurrence-bound native digital execution",
             io.name
         );
     }
-    if let Some(interface) = digital_interface::InterfaceModel::from_card(&card)? {
-        if functions.transfers.is_some() {
-            return Ok(format!(
+    if let Some(interface) = digital_interface::InterfaceModel::from_card(card)? {
+        if deferred {
+            return Ok(Some(format!(
                 "* deferred PSpice interface model {}",
                 interface.name
-            ));
+            )));
         }
         bail!(
             "PSpice interface model {} requires occurrence-bound native digital execution",
             interface.name
         );
+    }
+    Ok(None)
+}
+
+fn model(line: usize, functions: &mut Functions) -> Result<String> {
+    let switch = functions.switches.law(line);
+    let mut card = match functions.switches.card(line, functions.scopes.budget())? {
+        Some(card) => card,
+        None => functions.scopes.model(line)?,
+    };
+    if let Some(model) = digital_model(&card, functions.transfers.is_some())? {
+        return Ok(model);
     }
     let family = card.family.to_ascii_lowercase();
     for p in &card.parameters {
