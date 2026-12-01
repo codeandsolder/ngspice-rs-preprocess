@@ -6,6 +6,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    derivative::{Pattern, Patterns},
     noise::{Injection, Sink, Source},
     residual::{Incidence, Layout},
     taylor::TaylorCapability,
@@ -94,14 +95,23 @@ pub fn artifact(
         changes_topology: false,
     })
     .collect();
-    let residual = Layout::dense(
+    let residual = Layout::new(
         &equations,
         vec![
             Incidence::branch(0, 2),
             Incidence::branch(0, 3),
             Incidence::branch(2, 3),
         ],
-        false,
+        Patterns {
+            conductance: Pattern::sparse(
+                4,
+                [0, 2, 3]
+                    .into_iter()
+                    .flat_map(|row| (0..4).map(move |col| (row, col))),
+            )?,
+            capacitance: Pattern::dense(4)?,
+            admittance: None,
+        },
     )?;
     Artifact::new(
         Descriptor {
@@ -166,7 +176,7 @@ impl Kernel for IntrinsicKernel {
     ) -> Result<()> {
         if out.current.len() != 4
             || out.charge.len() != 4
-            || out.conductance.len() != 16
+            || out.conductance.len() != 12
             || out.capacitance.len() != 16
         {
             return Err(Error::Shape("EKV intrinsic point"));
@@ -179,8 +189,14 @@ impl Kernel for IntrinsicKernel {
         }
         out.current.copy_from_slice(&linear.point.current);
         out.charge.copy_from_slice(&linear.point.charge);
-        out.conductance
-            .copy_from_slice(linear.conductance.as_flattened());
+        if linear.conductance[1].iter().any(|&value| value != 0.) {
+            return Err(Error::Schema(
+                "undeclared intrinsic EKV gate current derivative",
+            ));
+        }
+        for (index, row) in [0, 2, 3].into_iter().enumerate() {
+            out.conductance[index * 4..index * 4 + 4].copy_from_slice(&linear.conductance[row]);
+        }
         out.capacitance
             .copy_from_slice(linear.capacitance.as_flattened());
         Ok(())

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Point, Result,
+    derivative::{Builder, Patterns, SmallSlots},
     noise::Sink,
     residual::{Incidence, Layout},
     trial::TrialCapabilities,
 };
 
-use super::{branch, domain, noise_branch, parameter};
+use super::{BoundBranch, domain, noise_branch, parameter};
 use crate::ltspice_semiconductor::{Instance, PreparedBranch, PreparedInstance, SourceModel};
 
 mod recovery;
@@ -76,6 +77,92 @@ impl Topology {
             + self.sidewall.has_series() as usize
             + self.recovery as usize
     }
+    fn patterns(self) -> Result<Patterns> {
+        let mut g = Builder::new(self.width())?;
+        let mut c = Builder::new(self.width())?;
+        if self.recovery {
+            let core = self.bulk_node();
+            let state = self.state_node();
+            g.row(core, [0, 1, core])?;
+            g.row(state, [core, state])?;
+            g.branch(0, 1, [core, state])?;
+            c.row(core, [0, 1, core])?;
+            c.insert(state, state)?;
+        }
+        for (branch, node, side) in [
+            (self.bulk, self.bulk_node(), false),
+            (self.sidewall, self.side_node(), true),
+        ] {
+            if branch == BranchTopology::Absent || (self.recovery && !(side && branch.has_series()))
+            {
+                continue;
+            }
+            g.branch(node, 1, [node, 1])?;
+            c.branch(node, 1, [node, 1])?;
+            if branch.has_series() {
+                g.branch(0, node, [0, node])?;
+            }
+        }
+        Ok(Patterns {
+            conductance: g.finish(),
+            capacitance: c.finish(),
+            admittance: None,
+        })
+    }
+}
+
+const MAX_ROWS: usize = 5;
+
+#[derive(Clone, Copy, Debug)]
+struct JunctionSlots {
+    current: BoundBranch,
+    storage: BoundBranch,
+    series: Option<BoundBranch>,
+}
+
+impl JunctionSlots {
+    fn bind(layout: &Layout, node: usize, series: bool) -> Result<Self> {
+        Ok(Self {
+            current: BoundBranch::bind(layout.conductance(), node, 1)?,
+            storage: BoundBranch::bind(layout.capacitance(), node, 1)?,
+            series: if series {
+                Some(BoundBranch::bind(layout.conductance(), 0, node)?)
+            } else {
+                None
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Slots {
+    conductance: SmallSlots<MAX_ROWS>,
+    capacitance: SmallSlots<MAX_ROWS>,
+    junctions: [Option<JunctionSlots>; 2],
+}
+
+impl Slots {
+    fn bind(topology: Topology, layout: &Layout) -> Result<Self> {
+        let mut junctions = [None; 2];
+        for (index, (branch, node)) in [
+            (topology.bulk, topology.bulk_node()),
+            (topology.sidewall, topology.side_node()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if branch != BranchTopology::Absent
+                && (!topology.recovery || (index == 1 && branch.has_series()))
+            {
+                junctions[index] = Some(JunctionSlots::bind(layout, node, branch.has_series())?);
+            }
+        }
+        Ok(Self {
+            conductance: SmallSlots::bind(layout.conductance())?,
+            capacitance: SmallSlots::bind(layout.capacitance())?,
+            junctions,
+        })
+    }
 }
 
 /// Immutable topology and resolved source model.
@@ -84,6 +171,7 @@ pub struct SemiconductorKernel {
     model: SourceModel,
     topology: Topology,
     absolute_temperature: bool,
+    slots: Slots,
 }
 
 /// Construct an artifact for the reference instance's topology and temperature
@@ -176,7 +264,8 @@ pub fn artifact(
             }
         }
     }
-    let residual = Layout::dense(&equations, terms, false)?;
+    let residual = Layout::new(&equations, terms, topology.patterns()?)?;
+    let slots = Slots::bind(topology, &residual)?;
     Artifact::new(
         Descriptor {
             family: FAMILY.into(),
@@ -194,6 +283,7 @@ pub fn artifact(
             model: *model,
             topology,
             absolute_temperature,
+            slots,
         },
     )
 }
@@ -273,8 +363,8 @@ impl Kernel for SemiconductorKernel {
         if coordinates.len() != width
             || out.current.len() != width
             || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
+            || out.conductance.len() != self.slots.conductance.slots()
+            || out.capacitance.len() != self.slots.capacitance.slots()
         {
             return Err(Error::Shape("LTspice diode point"));
         }
@@ -285,7 +375,14 @@ impl Kernel for SemiconductorKernel {
         out.residual.electrical();
         let mut term = 0;
         if let Some(recovery) = instance.recovery {
-            term = recovery::evaluate(self.topology, instance, recovery, coordinates, out)?;
+            term = recovery::evaluate(
+                self.topology,
+                &self.slots,
+                instance,
+                recovery,
+                coordinates,
+                out,
+            )?;
             if self.topology.sidewall.has_series() {
                 let branch = instance
                     .sidewall
@@ -293,6 +390,7 @@ impl Kernel for SemiconductorKernel {
                     .ok_or(Error::Shape("recovery sidewall"))?;
                 evaluate_junction(
                     branch,
+                    self.slots.junctions[1].ok_or(Error::Shape("recovery sidewall slots"))?,
                     self.topology.side_node(),
                     coordinates,
                     out,
@@ -300,9 +398,20 @@ impl Kernel for SemiconductorKernel {
                 )?;
             }
         } else {
-            for (junction, node, _) in self.junctions(instance) {
+            for ((junction, node, _), slots) in self
+                .junctions(instance)
+                .into_iter()
+                .zip(self.slots.junctions)
+            {
                 if let Some(junction) = junction {
-                    evaluate_junction(junction, node, coordinates, out, &mut term)?;
+                    evaluate_junction(
+                        junction,
+                        slots.ok_or(Error::Shape("diode junction slots"))?,
+                        node,
+                        coordinates,
+                        out,
+                        &mut term,
+                    )?;
                 }
             }
         }
@@ -360,6 +469,7 @@ impl Kernel for SemiconductorKernel {
 
 fn evaluate_junction(
     junction: &PreparedBranch,
+    slots: JunctionSlots,
     node: usize,
     coordinates: &[f64],
     out: &mut Point<'_>,
@@ -371,28 +481,21 @@ fn evaluate_junction(
         .total;
     out.residual.set(*term, value.current)?;
     *term += 1;
-    branch(
+    slots.current.stamp(
         out.current,
         out.conductance,
-        node,
-        1,
         value.current,
         value.conductance,
     );
-    branch(
-        out.charge,
-        out.capacitance,
-        node,
-        1,
-        value.charge,
-        value.capacitance,
-    );
-    if junction.resistance() != 0. {
+    slots
+        .storage
+        .stamp(out.charge, out.capacitance, value.charge, value.capacitance);
+    if let Some(series) = slots.series {
         let g = junction.resistance().recip();
         let current = (coordinates[0] - coordinates[node]) * g;
         out.residual.set(*term, current)?;
         *term += 1;
-        branch(out.current, out.conductance, 0, node, current, g);
+        series.stamp(out.current, out.conductance, current, g);
     }
     Ok(())
 }
