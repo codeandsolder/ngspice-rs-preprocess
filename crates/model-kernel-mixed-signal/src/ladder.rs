@@ -313,9 +313,7 @@ impl R2rLadder {
     }
 }
 
-/// A star elimination retains the actual arms, so products of transfer
-/// ratios with current or noise scales need not form underflowing ratios
-/// first. The denominator is scaled only if its actual sum overflows.
+/// Reusable transfer ratios in the ordinary representable domain.
 #[derive(Clone, Copy)]
 struct Ratios {
     reference: f64,
@@ -323,6 +321,9 @@ struct Ratios {
     internal: f64,
 }
 
+/// A star elimination retains the actual arms, so products of transfer
+/// ratios with current or noise scales need not form underflowing ratios
+/// first. The denominator is scaled only if its actual sum overflows.
 #[derive(Clone, Copy)]
 struct Elimination {
     reference: f64,

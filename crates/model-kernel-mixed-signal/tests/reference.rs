@@ -220,6 +220,29 @@ fn exact_derivatives_match_the_current_not_the_alternate_tangent() -> TestResult
     Ok(())
 }
 
+// Independent complex KCL solution for the loaded internal ladder node.
+fn loaded_ladder_node(
+    ladder: R2rLadder,
+    [cp, cn]: [f64; 2],
+    [dp, sp, rp]: [f64; 3],
+    w: f64,
+) -> [f64; 2] {
+    let total = ladder.reference_output + ladder.return_output;
+    let denominator_re = (cp + cn).mul_add(1e-12, total);
+    let denominator_im = (cp + cn) * w;
+    let rhs_re = 1e-12_f64.mul_add(
+        cn.mul_add(sp, cp * dp),
+        ladder
+            .return_output
+            .mul_add(sp, ladder.reference_output * rp),
+    );
+    let rhs_im = w * cn.mul_add(sp, cp * dp);
+    let denominator = denominator_im.mul_add(denominator_im, denominator_re * denominator_re);
+    let z_re = rhs_im.mul_add(denominator_im, rhs_re * denominator_re) / denominator;
+    let z_im = rhs_re.mul_add(-denominator_im, rhs_im * denominator_re) / denominator;
+    [z_re, z_im]
+}
+
 #[test]
 fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResult {
     for line in include_str!("fixtures/driver_ac.tsv").lines().skip(1) {
@@ -278,21 +301,8 @@ fn explicit_alternate_small_signal_tangent_matches_reference_basis() -> TestResu
         )?;
         let col = col.parse::<usize>()?;
         let [dp, sp, rp, op] = [0, 1, 2, 3].map(|i| f64::from(u8::from(col == i)));
-        // Independent complex KCL solution for the loaded internal ladder
-        // node. The pure material driver returns real local derivatives.
         let w = std::f64::consts::TAU * freq;
-        let denominator_re = (cp + cn).mul_add(1e-12, total);
-        let denominator_im = (cp + cn) * w;
-        let rhs_re = 1e-12_f64.mul_add(
-            cn.mul_add(sp, cp * dp),
-            ladder
-                .return_output
-                .mul_add(sp, ladder.reference_output * rp),
-        );
-        let rhs_im = w * cn.mul_add(sp, cp * dp);
-        let denominator = denominator_im.mul_add(denominator_im, denominator_re * denominator_re);
-        let z_re = rhs_im.mul_add(denominator_im, rhs_re * denominator_re) / denominator;
-        let z_im = rhs_re.mul_add(-denominator_im, rhs_im * denominator_re) / denominator;
+        let [z_re, z_im] = loaded_ladder_node(ladder, [cp, cn], [dp, sp, rp], w);
         let mut actual = [[0.; 2]; 4];
         for (quadrature, z, dp, sp, rp, op) in
             [(0, z_re, dp, sp, rp, op), (1, z_im, 0., 0., 0., 0.)]
