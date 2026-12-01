@@ -43,7 +43,7 @@ impl PreparedInstance {
     }
 
     /// Physical augmented F/Q system, in D/G/S/B/deficit order.
-    /// The signed deficit is measured in units of NQS_STATE_SCALE;
+    /// The signed deficit is measured in units of `NQS_STATE_SCALE`;
     /// zero is DC equilibrium. Integration and history are solver-owned.
     /// # Errors
     /// NQS disabled or invalid constitutive inputs/outputs.
