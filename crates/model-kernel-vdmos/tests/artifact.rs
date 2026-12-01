@@ -615,14 +615,14 @@ fn verify_electrical_guard(
     site: u16,
     expected: f64,
     direction: f64,
-) {
+) -> Result<()> {
     use model_kernel_api::taylor::GuardPredicate;
     let point = out.point();
     let guards = point.guards.records();
     let guard = guards
         .iter()
         .find(|guard| guard.site == site)
-        .expect("guard site must be present");
+        .ok_or(Error::Shape("guard site must be present"))?;
     let predicate = if matches!(site, 1..=3) {
         GuardPredicate::Greater
     } else {
@@ -646,6 +646,7 @@ fn verify_electrical_guard(
     if site == 5 {
         assert_eq!(guards.iter().any(|guard| guard.site == 6), guard.selected);
     }
+    Ok(())
 }
 
 #[test]
@@ -736,9 +737,9 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
                 };
 
                 a.evaluate_taylor(&p, input, &mut buffer.point())?;
-                verify_electrical_guard(&mut buffer, site, expected, direction);
+                verify_electrical_guard(&mut buffer, site, expected, direction)?;
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
-                verify_electrical_guard(&mut buffer, site, expected, direction);
+                verify_electrical_guard(&mut buffer, site, expected, direction)?;
             }
         }
     }

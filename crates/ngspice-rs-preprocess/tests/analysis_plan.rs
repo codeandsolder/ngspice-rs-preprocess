@@ -444,9 +444,9 @@ fn native_rc_candidate(
     directory: &Path,
     name: &str,
     electrical: &[u8],
-    candidate: RcCandidate<'_>,
+    candidate: &RcCandidate<'_>,
 ) -> Result<f64> {
-    let RcCandidate {
+    let &RcCandidate {
         resistance,
         temperature,
         timing,
@@ -569,7 +569,7 @@ fn simetrix_nested_sweeps_bind_only_the_selected_analysis_and_match_native_cases
             directory.path(),
             &format!("prepared-{ordinal}"),
             &bundle.primary.bytes,
-            RcCandidate {
+            &RcCandidate {
                 resistance: r,
                 temperature: temp,
                 timing: arguments,
