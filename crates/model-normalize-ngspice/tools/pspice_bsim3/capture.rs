@@ -441,8 +441,13 @@ pub fn capture(manifest: &Path, runs: &Path, output: &Path, mode: Mode) -> Resul
         let (case, tables) =
             capture_case(&parser, mode, spec, &deck, &dir).with_context(|| label)?;
         if let Some(key) = &case.table_sha256 {
-            if let Some(previous) = tables_by_sha256.insert(key.clone(), tables.clone()) {
-                ensure!(previous == tables, "table digest collision");
+            match tables_by_sha256.entry(key.clone()) {
+                std::collections::btree_map::Entry::Occupied(previous) => {
+                    ensure!(previous.get() == &tables, "table digest collision");
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(tables);
+                }
             }
         }
         cases.push(case);

@@ -13,10 +13,10 @@ struct Model {
 
 impl Model {
     fn number(&self, magnitude: &str, negative: bool) -> String {
-        if (self.polarity == "PMOS") != negative {
-            format!("-{magnitude}")
-        } else {
+        if (self.polarity == "PMOS") == negative {
             magnitude.to_owned()
+        } else {
+            format!("-{magnitude}")
         }
     }
 
@@ -93,10 +93,10 @@ M1 D G S B MOD L=1U W=5U AD=2P AS=3P PD=7U PS=9U NRD=0 NRS=0
     fn ac(&self, geometry: u8, excited: &str) -> (Spec, String) {
         let stem = self.stem();
         let card = self.card();
-        let d = self.number("0.1", false);
-        let g = self.number("0.8", false);
-        let b = self.number("0.2", true);
-        let (l, w) = if geometry == 0 {
+        let drain = self.number("0.1", false);
+        let gate = self.number("0.8", false);
+        let bulk = self.number("0.2", true);
+        let (length, width) = if geometry == 0 {
             ("1", "5")
         } else {
             ("0.6", "2")
@@ -110,11 +110,11 @@ M1 D G S B MOD L=1U W=5U AD=2P AS=3P PD=7U PS=9U NRD=0 NRS=0
         );
         let deck = format!(
             "Complex terminal response {stem} geometry={geometry} excitation={excited}
-VD D 0 DC {d} AC {ed}
-VG G 0 DC {g} AC {eg}
+VD D 0 DC {drain} AC {ed}
+VG G 0 DC {gate} AC {eg}
 VS S 0 DC 0 AC {es}
-VB B 0 DC {b} AC {eb}
-M1 D G S B MOD L={l}U W={w}U AD=2P AS=3P PD=7U PS=9U NRD=0 NRS=0
+VB B 0 DC {bulk} AC {eb}
+M1 D G S B MOD L={length}U W={width}U AD=2P AS=3P PD=7U PS=9U NRD=0 NRS=0
 {card}{MODEL32}
 {OPTIONS}
 .AC LIN 3 1MEG 1G
