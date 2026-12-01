@@ -157,8 +157,10 @@ fn prepare_card(
     for name in ["bjtoff", "debug"] {
         default(&mut card, name, ParameterValue::Integer(0))?;
     }
-    default(&mut card, "off", ParameterValue::Flag(false))?;
+    // FD/DD setters omit offGiven, so native setup clears OFF even when
+    // explicitly requested. PD sets offGiven and retains the card value.
     if model.variant() == ModelVariant::Bsim3SoiPd {
+        default(&mut card, "off", ParameterValue::Flag(false))?;
         for (name, value) in [
             ("nbc", 0.0),
             ("nseg", 1.0),
@@ -170,6 +172,9 @@ fn prepare_card(
         ] {
             default(&mut card, name, ParameterValue::Real(value))?;
         }
+    } else {
+        let off = slot(&card, "off")?;
+        card.values[usize::from(off)] = Some(ParameterValue::Flag(false));
     }
     positive(real(&card, "m")?, "m")?;
     Ok(card)
