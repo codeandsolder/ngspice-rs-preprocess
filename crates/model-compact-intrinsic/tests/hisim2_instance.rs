@@ -689,7 +689,7 @@ fn native_channel_end_poisson_equations() -> TestResult {
             assert_eq!(values[22], 1., "native root must have converged");
             assert_eq!(zone, values[21], "native region at {line}");
             assert!(
-                (point.potential_v - values[17]).abs() <= 1e-12 + 2e-13 * values[17].abs(),
+                (point.potential_v - values[17]).abs() <= 2e-13f64.mul_add(values[17].abs(), 1e-12),
                 "potential at {line}: {:.17e} != {:.17e}",
                 point.potential_v,
                 values[17]
@@ -700,10 +700,12 @@ fn native_channel_end_poisson_equations() -> TestResult {
             // constitutive derivative includes the missing chain term and
             // is independently finite-difference tested below.
             for i in 0..3 {
-                let gradient = point.partials[0] * f64::from(u8::from(i == 0))
-                    + (1..4)
+                let gradient = point.partials[0].mul_add(
+                    f64::from(u8::from(i == 0)),
+                    (1..4)
                         .map(|k| point.partials[k] * values[5 + (k - 1) * 3 + i])
-                        .sum::<f64>();
+                        .sum::<f64>(),
+                );
                 let expected = values[18 + i];
                 assert!(
                     (gradient - expected).abs() <= 2e-11 * expected.abs().max(1.),
@@ -805,7 +807,7 @@ fn native_polysilicon_and_effective_drain() -> TestResult {
                     };
                     let roundoff = 32. * f64::EPSILON * subtraction_scale;
                     assert!(
-                        (actual - expected).abs() <= 2e-12 * scale + roundoff,
+                        (actual - expected).abs() <= 2e-12f64.mul_add(scale, roundoff),
                         "post-gate field {i}:{offset} at {line}: {actual:.17e} != {expected:.17e}"
                     );
                 }
@@ -1051,7 +1053,9 @@ fn native_coupled_enhancement_electrostatics() -> TestResult {
             // these native witnesses converge to sub-picovolt agreement.
             let tolerance = 3e-12;
             for (i, (field, expected)) in actual.iter().zip(&v[11..]).enumerate() {
-                if (i == 7 && v[3] == 0.) || (i == 3 && zone == -1.) {
+                if (i == 7 && v[3] == 0.)
+                    || (i == 3 && result.zone == HiSim2SurfaceZone::Accumulation)
+                {
                     continue;
                 }
                 let mode = usize::from(v[3] != 0.);
@@ -1164,7 +1168,7 @@ fn native_channel_charge_integrals() -> TestResult {
             };
             let actual = fields(result);
             for (i, (field, expected)) in actual.iter().zip(&v[17..]).enumerate() {
-                if zone == -1. && i < 2 {
+                if result.zone == HiSim2SurfaceZone::Accumulation && i < 2 {
                     continue;
                 }
                 let scale = field.value.abs().max(expected.abs());
@@ -1179,17 +1183,19 @@ fn native_channel_charge_integrals() -> TestResult {
                 let error = (field.value - expected).abs();
                 max_error[i] = max_error[i].max(error);
                 assert!(
-                    error <= 5e-11 * scale + floor,
+                    error <= 5e-11f64.mul_add(scale, floor),
                     "charge field {i} at {line}: {:.17e} != {expected:.17e}",
                     field.value
                 );
                 // Retain original C witnesses and separately measure their
                 // rounding error against the independent 100-digit law.
                 let native = v[9 + i];
-                if !(zone == -1. && (i == 5 || i == 7)) && !(zone != 2. && i == 7) {
+                if !(result.zone == HiSim2SurfaceZone::Accumulation && (i == 5 || i == 7))
+                    && !(result.zone != HiSim2SurfaceZone::Transition && i == 7)
+                {
                     assert!(
                         (field.value - native).abs()
-                            <= 5e-11 * scale + floor + (native - expected).abs(),
+                            <= 5e-11f64.mul_add(scale, floor) + (native - expected).abs(),
                         "native charge field {i} at {line}"
                     );
                 }
@@ -1294,11 +1300,47 @@ fn channel_charge_independent_partials_and_symmetry() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn native_channel_conduction() -> TestResult {
+fn conduction_witness_input(v: &[f64]) -> model_compact_intrinsic::HiSim2ConductionInput {
     use model_compact_intrinsic::{
         HiSim2BiasDifferential, HiSim2ConductionInput, HiSim2SurfaceZone, HiSim2SymmetryAddition,
     };
+    let field = |value| HiSim2BiasDifferential {
+        value,
+        gradient: [0.; 3],
+    };
+    let zone = match v[3] {
+        1. => HiSim2SurfaceZone::Depletion,
+        2. => HiSim2SurfaceZone::Transition,
+        3. => HiSim2SurfaceZone::Inversion,
+        other => panic!("unknown conduction zone {other}"),
+    };
+    HiSim2ConductionInput {
+        bias: [v[4], v[5], v[6]],
+        symmetry: HiSim2SymmetryAddition {
+            voltage: v[7],
+            drain_slope: v[8],
+            body_slope: 0.,
+        },
+        source: field(v[9]),
+        difference: field(v[10]),
+        oxide_capacitance: field(v[11]),
+        source_inversion: field(v[12]),
+        bulk: field(v[13]),
+        inversion: field(v[14]),
+        drift_diffusion: field(v[15]),
+        transition_weight: field(if zone == HiSim2SurfaceZone::Inversion {
+            1.
+        } else {
+            v[16]
+        }),
+        symmetry_weight: field(v[17]),
+        zone,
+    }
+}
+
+#[test]
+fn native_channel_conduction() -> TestResult {
+    use model_compact_intrinsic::HiSim2SurfaceZone;
     let mut max_error = [0_f64; 10];
     let mut comparisons = 0;
     for (fixture, rows) in [
@@ -1341,40 +1383,8 @@ fn native_channel_conduction() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 37);
-            let field = |value| HiSim2BiasDifferential {
-                value,
-                gradient: [0.; 3],
-            };
-            let zone = if v[3] == 1. {
-                HiSim2SurfaceZone::Depletion
-            } else if v[3] == 2. {
-                HiSim2SurfaceZone::Transition
-            } else {
-                assert_eq!(v[3], 3.);
-                HiSim2SurfaceZone::Inversion
-            };
-            let input = HiSim2ConductionInput {
-                bias: [v[4], v[5], v[6]],
-                symmetry: HiSim2SymmetryAddition {
-                    voltage: v[7],
-                    drain_slope: v[8],
-                    body_slope: 0.,
-                },
-                source: field(v[9]),
-                difference: field(v[10]),
-                oxide_capacitance: field(v[11]),
-                source_inversion: field(v[12]),
-                bulk: field(v[13]),
-                inversion: field(v[14]),
-                drift_diffusion: field(v[15]),
-                transition_weight: field(if zone == HiSim2SurfaceZone::Inversion {
-                    1.
-                } else {
-                    v[16]
-                }),
-                symmetry_weight: field(v[17]),
-                zone,
-            };
+            let input = conduction_witness_input(&v);
+            let zone = input.zone;
             let result = law
                 .evaluate(&input)
                 .unwrap_or_else(|e| panic!("{e} at {line}"));
@@ -1406,7 +1416,7 @@ fn native_channel_conduction() -> TestResult {
                 let error = (field.value - expected).abs();
                 max_error[i] = max_error[i].max(error);
                 assert!(
-                    error <= 5e-10 * scale + floor,
+                    error <= 5e-10f64.mul_add(scale, floor),
                     "conduction field {i} at {line}: {:.17e} != {expected:.17e}",
                     field.value
                 );
@@ -1574,7 +1584,7 @@ fn native_sti_edge_channel() -> TestResult {
                 let error = (field.value - expected).abs();
                 max_error[i] = max_error[i].max(error);
                 assert!(
-                    error <= 5e-10 * scale + floor,
+                    error <= 5e-10f64.mul_add(scale, floor),
                     "STI field {i} at {line}: {:.17e} != {expected:.17e}",
                     field.value
                 );
@@ -1689,6 +1699,25 @@ fn coupled_sti_derivatives() -> TestResult {
     Ok(())
 }
 
+fn assert_series_equations(
+    point: &model_compact_intrinsic::HiSim2ChannelSolution,
+    bias: [f64; 3],
+    resistance: [f64; 3],
+) {
+    for (i, (field, r)) in point.internal_bias.iter().zip(resistance).enumerate() {
+        let residual = r.mul_add(point.current.value, field.value - bias[i]);
+        let scale = bias[i]
+            .abs()
+            .max(field.value.abs())
+            .max((r * point.current.value).abs())
+            .max(1e-300);
+        assert!(
+            residual.abs() <= 5e-12 * scale,
+            "series residual {resistance:?} {bias:?} {i}: {residual:e}"
+        );
+    }
+}
+
 #[test]
 fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
     use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation, HiSim2SeriesMode};
@@ -1741,18 +1770,7 @@ fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
                 [0., 0.1, -3.],
             ] {
                 let point = evaluate(bias)?;
-                for (i, (field, r)) in point.internal_bias.iter().zip(resistance).enumerate() {
-                    let residual = r.mul_add(point.current.value, field.value - bias[i]);
-                    let scale = bias[i]
-                        .abs()
-                        .max(field.value.abs())
-                        .max((r * point.current.value).abs())
-                        .max(1e-300);
-                    assert!(
-                        residual.abs() <= 5e-12 * scale,
-                        "series residual {mode}:{orientation:?} RD={rd} RS={rs} {bias:?} {i}: {residual:e}"
-                    );
-                }
+                assert_series_equations(&point, bias, resistance);
                 let fields = |point: model_compact_intrinsic::HiSim2ChannelSolution| {
                     [
                         point.current,
@@ -1806,9 +1824,18 @@ fn enhancement_series_resistance_residual_and_jacobian() -> TestResult {
     Ok(())
 }
 
+fn fixture_orientation(value: f64) -> model_compact_intrinsic::HiSim2Orientation {
+    use model_compact_intrinsic::HiSim2Orientation;
+    match value {
+        1. => HiSim2Orientation::Normal,
+        -1. => HiSim2Orientation::Reverse,
+        other => panic!("unknown native orientation {other}"),
+    }
+}
+
 #[test]
 fn native_enhancement_series_solution() -> TestResult {
-    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2Orientation};
+    use model_compact_intrinsic::HiSim2ChannelInput;
     let mut max_error = [0_f64; 4];
     let mut comparisons = 0;
     for fixture in [
@@ -1830,11 +1857,7 @@ fn native_enhancement_series_solution() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 28);
-            let orientation = if v[1] == 1. {
-                HiSim2Orientation::Normal
-            } else {
-                HiSim2Orientation::Reverse
-            };
+            let orientation = fixture_orientation(v[1]);
             let point = law
                 .evaluate(HiSim2ChannelInput {
                     body: instance.bias().confine_body(v[5])?,
@@ -1852,7 +1875,7 @@ fn native_enhancement_series_solution() -> TestResult {
             // CORSRD=2 performs a single post-evaluation Newton update
             // without re-evaluating the channel. The actual current-law
             // coordinates are the confined external biases in this mode.
-            let expected = if v[0] == 2. {
+            let expected = if matches!(v[0], 2.) {
                 [v[8], v[9], v[10], v[14]]
             } else {
                 [v[11], v[12], v[13], v[14]]
@@ -1860,11 +1883,11 @@ fn native_enhancement_series_solution() -> TestResult {
             // Bound by the native 5e-13 V surface/series iteration tolerance
             // and its 1e-15 A early-exit current tolerance, plus the observed
             // residual of its actual internal resistance equations.
-            let residual = if v[0] == 1. {
-                (v[18] * v[14] + v[11] - v[8])
+            let residual = if matches!(v[0], 1.) {
+                (v[18].mul_add(v[14], v[11]) - v[8])
                     .abs()
-                    .max(((v[18] + v[19]) * v[14] + v[12] - v[9]).abs())
-                    .max((v[18] * v[14] + v[13] - v[10]).abs())
+                    .max(((v[18] + v[19]).mul_add(v[14], v[12]) - v[9]).abs())
+                    .max((v[18].mul_add(v[14], v[13]) - v[10]).abs())
             } else {
                 0.
             };
@@ -1874,7 +1897,7 @@ fn native_enhancement_series_solution() -> TestResult {
                 let scale = value.abs().max(expected.abs());
                 let floor = if i == 3 { 2e-15 } else { 1e-12 + residual };
                 assert!(
-                    error <= 1e-10 * scale + floor,
+                    error <= 1e-10f64.mul_add(scale, floor),
                     "native series field {i}: {value:.17e} != {expected:.17e}: {line}"
                 );
                 comparisons += 1;
@@ -1889,11 +1912,23 @@ fn native_enhancement_series_solution() -> TestResult {
     Ok(())
 }
 
+fn assert_intrinsic_charge_conservation(
+    actual: &[model_compact_intrinsic::HiSim2BiasDifferential; 5],
+) {
+    // Sum terminal charges (not the auxiliary total inversion).
+    for i in 0..4 {
+        let components = [actual[0], actual[2], actual[3], actual[4]];
+        let values = components.map(|q| if i == 3 { q.value } else { q.gradient[i] });
+        assert!(
+            values.into_iter().sum::<f64>().abs()
+                <= 16. * f64::EPSILON * values.into_iter().map(f64::abs).sum::<f64>()
+        );
+    }
+}
+
 #[test]
 fn intrinsic_terminal_charge_integration() -> TestResult {
-    use model_compact_intrinsic::{
-        HiSim2ChannelInput, HiSim2IntrinsicChargePoint, HiSim2Orientation,
-    };
+    use model_compact_intrinsic::{HiSim2ChannelInput, HiSim2IntrinsicChargePoint};
     let fields = |point: HiSim2IntrinsicChargePoint| {
         [
             point.bulk,
@@ -1925,11 +1960,7 @@ fn intrinsic_terminal_charge_integration() -> TestResult {
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
             assert_eq!(v.len(), 28);
-            let orientation = if v[1] == 1. {
-                HiSim2Orientation::Normal
-            } else {
-                HiSim2Orientation::Reverse
-            };
+            let orientation = fixture_orientation(v[1]);
             let evaluate = |bias: [f64; 3]| -> Result<_, ModelError> {
                 let solution = law.evaluate(HiSim2ChannelInput {
                     body: instance.bias().confine_body(bias[0])?,
@@ -1945,21 +1976,13 @@ fn intrinsic_terminal_charge_integration() -> TestResult {
                 let error = (field.value - expected).abs();
                 max_error = max_error.max(error);
                 assert!(
-                    error <= 5e-10 * field.value.abs().max(expected.abs()) + 2e-26,
+                    error <= 5e-10f64.mul_add(field.value.abs().max(expected.abs()), 2e-26),
                     "terminal charge field {i}: {:?} != {expected:e}: {line}",
                     field.value
                 );
                 comparisons += 1;
             }
-            // Sum terminal charges (not the auxiliary total inversion).
-            for i in 0..4 {
-                let components = [actual[0], actual[2], actual[3], actual[4]];
-                let values = components.map(|q| if i == 3 { q.value } else { q.gradient[i] });
-                assert!(
-                    values.into_iter().sum::<f64>().abs()
-                        <= 16. * f64::EPSILON * values.into_iter().map(f64::abs).sum::<f64>()
-                );
-            }
+            assert_intrinsic_charge_conservation(&actual);
             for i in 0..3 {
                 if i == 1 && bias[i] == 0. {
                     continue;
@@ -2025,7 +2048,7 @@ fn native_impact_ionization_and_bulk_feedback() -> TestResult {
             };
             let zone = if v[11] != 0. {
                 HiSim2SurfaceZone::Depletion
-            } else if v[12] == 2. {
+            } else if matches!(v[12], 2.) {
                 HiSim2SurfaceZone::Transition
             } else {
                 HiSim2SurfaceZone::Inversion
@@ -2082,7 +2105,7 @@ fn native_impact_ionization_and_bulk_feedback() -> TestResult {
                     0.
                 };
                 assert!(
-                    error <= 5e-9 * a.abs().max(b.abs()) + floor,
+                    error <= 5e-9f64.mul_add(a.abs().max(b.abs()), floor),
                     "impact {i}: {a:e} != {b:e}, bound {floor:e}: {line}"
                 );
                 comparisons += 1;
@@ -2165,7 +2188,7 @@ fn impact_coupled_bias_derivatives() -> TestResult {
     Ok(())
 }
 
-fn leakage_fields(
+const fn leakage_fields(
     point: model_compact_intrinsic::HiSim2LeakagePoint,
 ) -> [model_compact_intrinsic::HiSim2BiasDifferential; 6] {
     [
@@ -2232,7 +2255,7 @@ fn native_gate_tunneling_and_induced_leakage() -> TestResult {
                 let error = (a.value - b).abs();
                 errors[i] = errors[i].max(error);
                 assert!(
-                    error <= 5e-9 * a.value.abs().max(b.abs()) + 1e-32,
+                    error <= 5e-9f64.mul_add(a.value.abs().max(b.abs()), 1e-32),
                     "leakage {i}: {:e} != {b:e}, {line}",
                     a.value
                 );
@@ -2254,7 +2277,7 @@ fn native_gate_tunneling_and_induced_leakage() -> TestResult {
                     let error = (a.value - b).abs();
                     coupled_errors[i] = coupled_errors[i].max(error);
                     assert!(
-                        error <= 2e-7 * a.value.abs().max(b.abs()) + 1e-30,
+                        error <= 2e-7f64.mul_add(a.value.abs().max(b.abs()), 1e-30),
                         "coupled leakage {i}: {:e} != {b:e}, {line}",
                         a.value
                     );
@@ -2266,7 +2289,7 @@ fn native_gate_tunneling_and_induced_leakage() -> TestResult {
             for i in [1, 2] {
                 for (a, &b) in fields[i].gradient.iter().zip(&v[21 + 3 * i..24 + 3 * i]) {
                     assert!(
-                        (*a - b).abs() <= 2e-12 * a.abs().max(b.abs()) + 1e-32,
+                        (*a - b).abs() <= 2e-12f64.mul_add(a.abs().max(b.abs()), 1e-32),
                         "overlap derivative {i}: {a:e} != {b:e}: {line}"
                     );
                     comparisons += 1;
@@ -2350,23 +2373,24 @@ fn coupled_leakage_derivatives() -> TestResult {
     Ok(())
 }
 
+fn assert_physical_conservation<const N: usize>(residual: &[f64; N], matrix: &[[f64; N]; N]) {
+    let scale = residual[..6].iter().map(|v| v.abs()).sum::<f64>();
+    assert!(residual[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+    for row in matrix {
+        let scale = row[..6].iter().map(|v| v.abs()).sum::<f64>();
+        assert!(row[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
+    }
+    for col in 0..N {
+        let scale = matrix[..6].iter().map(|row| row[col].abs()).sum::<f64>();
+        assert!(
+            matrix[..6].iter().map(|row| row[col]).sum::<f64>().abs() <= 16. * f64::EPSILON * scale
+        );
+    }
+}
+
 fn assert_core_conservation(point: &model_compact_intrinsic::HiSim2CorePoint) {
-    for values in [point.current, point.charge] {
-        let scale = values.iter().map(|v| v.abs()).sum::<f64>();
-        assert!(values.iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
-    }
-    for matrix in [point.conductance, point.capacitance] {
-        for row in matrix {
-            let scale = row.iter().map(|v| v.abs()).sum::<f64>();
-            assert!(row.iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
-        }
-        for col in 0..6 {
-            let scale = matrix.iter().map(|row| row[col].abs()).sum::<f64>();
-            assert!(
-                matrix.iter().map(|row| row[col]).sum::<f64>().abs() <= 16. * f64::EPSILON * scale
-            );
-        }
-    }
+    assert_physical_conservation(&point.current, &point.conductance);
+    assert_physical_conservation(&point.charge, &point.capacitance);
 }
 
 const CORE_FIXTURES: [&str; 6] = [
@@ -2449,7 +2473,7 @@ fn native_physical_core_residual() -> TestResult {
                         } else {
                             0.
                         };
-                    if err > 2e-7 * a.abs().max(b.abs()) + floor {
+                    if err > 2e-7f64.mul_add(a.abs().max(b.abs()), floor) {
                         failures += 1;
                         bad.push((
                             err / (a.abs().max(b.abs()).max(floor)),
@@ -2682,10 +2706,10 @@ fn additional_terminal_charge_reference() -> TestResult {
                 let expected = v[6 + i];
                 let error = (actual - expected).abs();
                 let rounding = 16. * f64::EPSILON * (a.charge[i].abs() + b.charge[i].abs());
-                let bound = 2e-8 * expected.abs().max(actual.abs())
-                    + rounding
-                    + 1e-28
-                    + lateral_roundoff * lateral_partition[i];
+                let bound = lateral_roundoff.mul_add(
+                    lateral_partition[i],
+                    2e-8f64.mul_add(expected.abs().max(actual.abs()), rounding) + 1e-28,
+                );
                 max_error = max_error.max(error);
                 max_original_difference = max_original_difference.max((v[16 + i] - expected).abs());
                 if error > bound {
@@ -2793,6 +2817,50 @@ const NQS_FIXTURES: [&str; 6] = [
     include_str!("fixtures/hisim2/nqs_zero_diffusion.txt"),
 ];
 
+fn assert_nqs_relaxation_equations(
+    sample: &model_compact_intrinsic::HiSim2NqsSample,
+    point: &model_compact_intrinsic::HiSim2NqsPoint,
+    dt: f64,
+    previous: [f64; 2],
+    rates: [f64; 2],
+) {
+    use model_compact_intrinsic::HISIM2_NQS_STATE_SCALE as SCALE;
+    let equilibrium = sample.equilibrium.map(|q| q.value);
+    let delay = sample.delay.map(|q| q.value);
+    for i in 0..2 {
+        let residual = point.current[i + 6];
+        let storage = point.charge[i + 6];
+        if dt > 0. {
+            let rate = (storage - previous[i]) / dt;
+            assert!(
+                (residual + rate).abs()
+                    <= 2e-10f64.mul_add(
+                        residual.abs() + rate.abs(),
+                        64. * f64::EPSILON * (storage.abs() + previous[i].abs()) / dt
+                    )
+            );
+        }
+        let algebraic = point.current[i + 8];
+        let roundoff = 64.
+            * f64::EPSILON
+            * delay[i].mul_add(rates[i].abs(), storage.abs() + equilibrium[i].abs())
+            / SCALE;
+        let cancellation = if dt > 0. {
+            64. * f64::EPSILON * delay[i] / dt * (storage.abs() + previous[i].abs()) / SCALE
+        } else {
+            0.
+        };
+        assert!(
+            algebraic.abs() <= roundoff + cancellation + 1e-28,
+            "card state {i}: {algebraic:e} with bound {:e}; dt {dt:e}, delay {:e}, equilibrium {:e}, previous {:e}",
+            roundoff + cancellation + 1e-28,
+            delay[i],
+            equilibrium[i],
+            previous[i]
+        );
+    }
+}
+
 #[test]
 fn native_hisim2_nqs_relaxation() -> TestResult {
     use model_compact_intrinsic::HISIM2_NQS_STATE_SCALE as SCALE;
@@ -2819,8 +2887,10 @@ fn native_hisim2_nqs_relaxation() -> TestResult {
                 if dt == 0. || delay[i] == 0. {
                     equilibrium[i]
                 } else {
-                    (previous[i] * (delay[i] / (dt + delay[i])))
-                        + equilibrium[i] * (dt / (dt + delay[i]))
+                    equilibrium[i].mul_add(
+                        dt / (dt + delay[i]),
+                        previous[i] * (delay[i] / (dt + delay[i])),
+                    )
                 }
             });
             let rates = if dt == 0. {
@@ -2830,36 +2900,7 @@ fn native_hisim2_nqs_relaxation() -> TestResult {
             };
             let state = [charges[0] / SCALE, charges[1] / SCALE, rates[0], rates[1]];
             let point = sample.evaluate(state)?;
-            for i in 0..2 {
-                let residual = point.current[i + 6];
-                let storage = point.charge[i + 6];
-                if dt > 0. {
-                    let rate = (storage - previous[i]) / dt;
-                    assert!(
-                        (residual + rate).abs()
-                            <= 2e-10 * (residual.abs() + rate.abs())
-                                + 64. * f64::EPSILON * (storage.abs() + previous[i].abs()) / dt
-                    );
-                }
-                let algebraic = point.current[i + 8];
-                let roundoff = 64.
-                    * f64::EPSILON
-                    * (storage.abs() + equilibrium[i].abs() + delay[i] * rates[i].abs())
-                    / SCALE;
-                let cancellation = if dt > 0. {
-                    64. * f64::EPSILON * delay[i] / dt * (storage.abs() + previous[i].abs()) / SCALE
-                } else {
-                    0.
-                };
-                assert!(
-                    algebraic.abs() <= roundoff + cancellation + 1e-28,
-                    "card state {i}: {algebraic:e} with bound {:e}; dt {dt:e}, delay {:e}, equilibrium {:e}, previous {:e}",
-                    roundoff + cancellation + 1e-28,
-                    delay[i],
-                    equilibrium[i],
-                    previous[i]
-                );
-            }
+            assert_nqs_relaxation_equations(&sample, &point, dt, previous, rates);
             let actual = [
                 delay[0],
                 delay[1],
@@ -2877,16 +2918,14 @@ fn native_hisim2_nqs_relaxation() -> TestResult {
             ];
             for (index, (a, b)) in actual.into_iter().zip(&v[9..22]).enumerate() {
                 let error = (a - b).abs();
-                let floor = if index < 2 {
-                    1e-49
-                } else if index == 2 {
-                    1e-14
-                } else {
-                    1e-28
+                let floor = match index {
+                    0 | 1 => 1e-49,
+                    2 => 1e-14,
+                    _ => 1e-28,
                 };
                 let scaled = error / (a.abs().max(b.abs()) + floor);
                 worst = worst.max(scaled);
-                if error > 2e-7 * a.abs().max(b.abs()) + floor {
+                if error > 2e-7f64.mul_add(a.abs().max(b.abs()), floor) {
                     failures += 1;
                     bad.push((scaled, index, a, *b, row));
                 }
@@ -2942,35 +2981,21 @@ fn hisim2_nqs_external_and_state_jacobians() -> TestResult {
                 let qs = core.evaluate(voltage, 1e-12)?;
                 assert_ne!(dc.body_region, HiSim2BodyBiasRegion::ReverseExtrapolation);
                 for (a, b) in dc.charge[..6].iter().zip(qs.charge) {
-                    assert!((a - b).abs() <= 16. * f64::EPSILON * a.abs().max(b.abs()) + 1e-28);
+                    assert!(
+                        (a - b).abs() <= (16. * f64::EPSILON).mul_add(a.abs().max(b.abs()), 1e-28)
+                    );
                 }
                 let state = [
-                    eq[0] - sign * 2e-6,
-                    eq[1] + sign * 3e-6,
+                    sign.mul_add(-2e-6, eq[0]),
+                    sign.mul_add(3e-6, eq[1]),
                     sign * 2e-4,
                     -sign * 3e-4,
                 ];
                 let point = sample.evaluate(state)?;
                 let values: [f64; 10] =
                     std::array::from_fn(|i| if i < 6 { voltage[i] } else { state[i - 6] });
-                for (residual, matrix) in [
-                    (&point.current, &point.conductance),
-                    (&point.charge, &point.capacitance),
-                ] {
-                    let scale = residual[..6].iter().map(|v| v.abs()).sum::<f64>();
-                    assert!(residual[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
-                    for col in 0..10 {
-                        let scale = matrix[..6].iter().map(|row| row[col].abs()).sum::<f64>();
-                        assert!(
-                            matrix[..6].iter().map(|row| row[col]).sum::<f64>().abs()
-                                <= 16. * f64::EPSILON * scale
-                        );
-                    }
-                    for row in matrix {
-                        let scale = row[..6].iter().map(|v| v.abs()).sum::<f64>();
-                        assert!(row[..6].iter().sum::<f64>().abs() <= 16. * f64::EPSILON * scale);
-                    }
-                }
+                assert_physical_conservation(&point.current, &point.conductance);
+                assert_physical_conservation(&point.charge, &point.capacitance);
                 let evaluate = |x: [f64; 10]| {
                     core.nqs_sample(x[..6].try_into().unwrap(), 1e-12)?
                         .evaluate(x[6..].try_into().unwrap())
