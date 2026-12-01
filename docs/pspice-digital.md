@@ -155,3 +155,13 @@ actual DC print coordinates and transient STEP candidate coordinates for
 both signs, both directions, and zero. Source expressions bind before
 magnitude conversion. This preserves the original reference decks in
 end-to-end switch qualification without a source rewrite.
+
+The executable bundle witness runner is
+`cargo run -p ngspice-rs-preprocess --example pspice_threshold_reference -- /path/to/spice-rs`.
+It prepares every independently authored deck, validates and materializes its
+artifact manifest, removes the original source file, and runs the consumer's
+`simulate-bundle` command. It checks all DC rows, continuous-law samples,
+initial and final states, ordered transition brackets, and diagnostic reasons
+for invalid models. A case-name prefix can restrict a diagnostic run, but
+qualification requires the complete set. It does not substitute a rewritten
+native deck for the prepared bundle or treat a failed simulation as a pass.
