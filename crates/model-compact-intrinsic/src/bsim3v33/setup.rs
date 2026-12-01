@@ -2473,8 +2473,10 @@ mod parameter_tests {
                         (germ.value() - base).abs() <= 8. * f64::EPSILON * scale,
                         "base {i} {model_name} {instance_name}"
                     );
-                    let tolerance =
-                        2e-6 * actual.abs().max(expected.abs()) + 64. * f64::EPSILON * scale / h;
+                    let tolerance = 2e-6_f64.mul_add(
+                        actual.abs().max(expected.abs()),
+                        64. * f64::EPSILON * scale / h,
+                    );
                     assert!(
                         (actual - expected).abs() <= tolerance,
                         "{i} {model_name} {instance_name}: {actual:.17e} != {expected:.17e} tol={tolerance:.3e}"

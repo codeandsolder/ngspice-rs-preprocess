@@ -3110,16 +3110,117 @@ fn sensitivity_reference(
     sample(&a, &p, voltage)
 }
 
+fn parameter_direction(
+    scope: Option<ParameterScope>,
+    name: &str,
+) -> TestResult<model_kernel_bsim::bsim3v33::ParameterDirection> {
+    use model_kernel_bsim::bsim3v33::ParameterDirection;
+    let Some(scope) = scope else {
+        return Ok(ParameterDirection::Temperature);
+    };
+    let slot = ModelVariant::Bsim3V33
+        .parameter(scope, name)
+        .ok_or("sensitivity slot")?
+        .slot;
+    Ok(if scope == ParameterScope::Model {
+        ParameterDirection::Model(slot)
+    } else {
+        ParameterDirection::Instance(slot)
+    })
+}
+
+fn check_parameter_abi_point(
+    kernel: &Artifact<Bsim3V33Kernel>,
+    candidate: &Prepared<Bsim3V33Kernel>,
+    polarity: MosPolarity,
+    capmod: i32,
+    nqs: i32,
+    drain: f64,
+) -> TestResult {
+    use model_kernel_api::taylor::arithmetic::Scalar;
+    use model_kernel_bsim::bsim3v33::OperatingAsk;
+    let sign = if polarity == MosPolarity::Nmos {
+        1.
+    } else {
+        -1.
+    };
+    let mut voltage = vec![drain, 1.8, 0., drain.min(0.) - 0.35, drain - 0.01, 0.01];
+    if nqs == 1 {
+        voltage.push(-1.8e-6);
+    }
+    for v in &mut voltage {
+        *v *= sign;
+    }
+    for (scope, name, raw) in [
+        (Some(ParameterScope::Model), "vth0", sign * 0.6),
+        (Some(ParameterScope::Model), "tox", 8e-9),
+        (Some(ParameterScope::Model), "rsh", 25.),
+        (Some(ParameterScope::Instance), "l", 1e-6),
+        (Some(ParameterScope::Instance), "m", 2.),
+        (Some(ParameterScope::Instance), "nrd", 2.),
+        (Some(ParameterScope::Instance), "ad", 2e-12),
+        (None, "temperature", 335.),
+    ] {
+        let direction = parameter_direction(scope, name)?;
+        let mut buffer = PointBuffer::new(kernel.descriptor())?;
+        let mut out = buffer.point();
+        let result = kernel
+            .evaluate_parameter(candidate, direction, &voltage, &mut out)
+            .map_err(|error| {
+                format!("{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name}: {error}")
+            })?;
+        assert!(
+            result
+                .observations
+                .ask(OperatingAsk::DrainCurrent)
+                .ok_or("drain ask")?
+                .is_finite()
+        );
+        let step = raw.abs() * 2e-5;
+        let plus = sensitivity_reference(polarity, capmod, nqs, name, scope, raw + step, &voltage)?;
+        let minus =
+            sensitivity_reference(polarity, capmod, nqs, name, scope, raw - step, &voltage)?;
+        for (kind, actual, high, low) in [
+            ("F", &*out.current, &plus.current, &minus.current),
+            (
+                "branch",
+                &*out.residual.values,
+                &plus.components,
+                &minus.components,
+            ),
+            ("Q", &*out.charge, &plus.charge, &minus.charge),
+            (
+                "J",
+                &*out.conductance,
+                &plus.conductance,
+                &minus.conductance,
+            ),
+            (
+                "C",
+                &*out.capacitance,
+                &plus.capacitance,
+                &minus.capacitance,
+            ),
+        ] {
+            assert_eq!(actual.len(), high.len());
+            assert_eq!(actual.len(), low.len());
+            for (i, ((value, upper), lower)) in actual.iter().zip(high).zip(low).enumerate() {
+                let expected = (upper - lower) / (2. * step);
+                let label = format!(
+                    "{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name} {kind}[{i}]"
+                );
+                let numerical_floor =
+                    128. * f64::EPSILON * upper.abs().max(lower.abs()) / (2. * step);
+                close(&label, *value, expected, 8e-5, numerical_floor);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
-    use model_kernel_api::taylor::arithmetic::Scalar;
-    use model_kernel_bsim::bsim3v33::{OperatingAsk, ParameterDirection};
     for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
-        let sign = if polarity == MosPolarity::Nmos {
-            1.
-        } else {
-            -1.
-        };
         for capmod in 0..=3 {
             for nqs in [0, 1] {
                 let (a, _) = artifact(
@@ -3136,103 +3237,7 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
                 )?;
                 let candidate = a.prepare(&values(&a), Temp::uniform(335.))?;
                 for drain in [-0.8_f64, 0.8] {
-                    let mut voltage =
-                        vec![drain, 1.8, 0., drain.min(0.) - 0.35, drain - 0.01, 0.01];
-                    if nqs == 1 {
-                        voltage.push(-1.8e-6);
-                    }
-                    for v in &mut voltage {
-                        *v *= sign;
-                    }
-                    for (scope, name, raw) in [
-                        (Some(ParameterScope::Model), "vth0", sign * 0.6),
-                        (Some(ParameterScope::Model), "tox", 8e-9),
-                        (Some(ParameterScope::Model), "rsh", 25.),
-                        (Some(ParameterScope::Instance), "l", 1e-6),
-                        (Some(ParameterScope::Instance), "m", 2.),
-                        (Some(ParameterScope::Instance), "nrd", 2.),
-                        (Some(ParameterScope::Instance), "ad", 2e-12),
-                        (None, "temperature", 335.),
-                    ] {
-                        let direction = match scope {
-                            Some(scope) => {
-                                let slot = ModelVariant::Bsim3V33
-                                    .parameter(scope, name)
-                                    .ok_or("sensitivity slot")?
-                                    .slot;
-                                if scope == ParameterScope::Model {
-                                    ParameterDirection::Model(slot)
-                                } else {
-                                    ParameterDirection::Instance(slot)
-                                }
-                            }
-                            None => ParameterDirection::Temperature,
-                        };
-                        let mut buffer = PointBuffer::new(a.descriptor())?;
-                        let mut out = buffer.point();
-                        let result = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)
-                            .map_err(|error| format!("{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name}: {error}"))?;
-                        assert!(
-                            result
-                                .observations
-                                .ask(OperatingAsk::DrainCurrent)
-                                .ok_or("drain ask")?
-                                .is_finite()
-                        );
-                        let h = raw.abs() * 2e-5;
-                        let plus = sensitivity_reference(
-                            polarity,
-                            capmod,
-                            nqs,
-                            name,
-                            scope,
-                            raw + h,
-                            &voltage,
-                        )?;
-                        let minus = sensitivity_reference(
-                            polarity,
-                            capmod,
-                            nqs,
-                            name,
-                            scope,
-                            raw - h,
-                            &voltage,
-                        )?;
-                        for (kind, actual, high, low) in [
-                            ("F", &*out.current, &plus.current, &minus.current),
-                            (
-                                "branch",
-                                &*out.residual.values,
-                                &plus.components,
-                                &minus.components,
-                            ),
-                            ("Q", &*out.charge, &plus.charge, &minus.charge),
-                            (
-                                "J",
-                                &*out.conductance,
-                                &plus.conductance,
-                                &minus.conductance,
-                            ),
-                            (
-                                "C",
-                                &*out.capacitance,
-                                &plus.capacitance,
-                                &minus.capacitance,
-                            ),
-                        ] {
-                            assert_eq!(actual.len(), high.len());
-                            assert_eq!(actual.len(), low.len());
-                            for (i, ((a, p), m)) in actual.iter().zip(high).zip(low).enumerate() {
-                                let expected = (p - m) / (2. * h);
-                                let label = format!(
-                                    "{polarity:?} capmod={capmod} nqs={nqs} drain={drain} {name} {kind}[{i}]"
-                                );
-                                let numerical_floor =
-                                    128. * f64::EPSILON * p.abs().max(m.abs()) / (2. * h);
-                                close(&label, *a, expected, 8e-5, numerical_floor);
-                            }
-                        }
-                    }
+                    check_parameter_abi_point(&a, &candidate, polarity, capmod, nqs, drain)?;
                 }
             }
         }
@@ -3242,7 +3247,7 @@ fn exact_parameter_abi_tracks_independent_prepared_points() -> TestResult {
 
 #[test]
 fn parameter_asks_and_currents_match_ngspice_perturbations() -> TestResult {
-    use model_kernel_bsim::bsim3v33::{OperatingAsk, ParameterDirection};
+    use model_kernel_bsim::bsim3v33::OperatingAsk;
     let mut lines = include_str!("fixtures/bsim3v33-sensitivity-ngspice47.txt").lines();
     let asks = lines
         .next()
@@ -3254,100 +3259,104 @@ fn parameter_asks_and_currents_match_ngspice_perturbations() -> TestResult {
     assert_eq!(asks.len(), 15);
     let mut count = 0;
     for line in lines {
-        let row: Vec<_> = line.split_whitespace().collect();
-        let [
-            sign,
-            temperature,
-            capmod,
-            d,
-            g,
-            s,
-            b,
-            scope,
-            name,
-            raw,
-            h,
-            reference @ ..,
-        ] = row.as_slice()
-        else {
-            return Err("invalid parameter witness".into());
-        };
-        let sign: f64 = sign.parse()?;
-        let temp: f64 = temperature.parse()?;
-        let capmod: i32 = capmod.parse()?;
-        let voltage = [d.parse()?, g.parse()?, s.parse()?, b.parse()?];
-        let raw: f64 = raw.parse()?;
-        let h: f64 = h.parse()?;
-        let polarity = if sign > 0. {
-            MosPolarity::Nmos
-        } else {
-            MosPolarity::Pmos
-        };
-        let mut context = model(polarity, 1, capmod)?.at_temperature(temp + 273.15)?;
-        let (a, candidate) = artifact(
-            &mut context,
-            &instance([0., 0.], 2.)?,
-            1e-12,
-            [100; 16],
-            ChargeRequirement::QuasiStatic,
-        )?;
-        let direction = match *scope {
-            "temperature" => ParameterDirection::Temperature,
-            "model" => ParameterDirection::Model(
-                ModelVariant::Bsim3V33
-                    .parameter(ParameterScope::Model, name)
-                    .ok_or("model slot")?
-                    .slot,
-            ),
-            "instance" => ParameterDirection::Instance(
-                ModelVariant::Bsim3V33
-                    .parameter(ParameterScope::Instance, name)
-                    .ok_or("instance slot")?
-                    .slot,
-            ),
-            _ => return Err("unknown scope".into()),
-        };
-        let mut buffer = PointBuffer::new(a.descriptor())?;
-        let mut out = buffer.point();
-        let sensitivity = a.evaluate_parameter(&candidate, direction, &voltage, &mut out)?;
-        let observed = &sensitivity.observations;
-        let actual = asks
-            .iter()
-            .map(|&ask| {
-                observed
-                    .ask(ask)
-                    .ok_or("missing ask")
-                    .map(|v| v.coefficient(1))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .chain(out.current.iter().copied());
-        let reference = reference
-            .iter()
-            .map(|s| s.parse::<f64>())
-            .collect::<Result<Vec<_>, _>>()?;
-        let width = asks.len() + 4;
-        assert_eq!(reference.len(), 2 * width);
-        for (i, (a, (&low, &high))) in actual
-            .zip(reference[..width].iter().zip(&reference[width..]))
-            .enumerate()
-        {
-            let expected = (high - low) / (2. * h);
-            // ngspice solves an independent constrained circuit to obtain
-            // these asks. Account for the measured point scale in the
-            // cancellation error of the centered verification difference.
-            let floor = 1e-7 * low.abs().max(high.abs()) / raw.abs();
-            close(
-                &format!("{sign} {capmod} {voltage:?} {name} field {i}"),
-                a,
-                expected,
-                3e-4,
-                floor,
-            );
-        }
+        check_ngspice_parameter_row(line, &asks)?;
         count += 1;
     }
     assert_eq!(count, 128);
+    Ok(())
+}
+
+fn check_ngspice_parameter_row(
+    line: &str,
+    asks: &[model_kernel_bsim::bsim3v33::OperatingAsk],
+) -> TestResult {
+    let row: Vec<_> = line.split_whitespace().collect();
+    let [
+        sign,
+        temperature,
+        capmod,
+        drain,
+        gate,
+        source,
+        bulk,
+        scope,
+        name,
+        raw,
+        step,
+        reference @ ..,
+    ] = row.as_slice()
+    else {
+        return Err("invalid parameter witness".into());
+    };
+    let sign: f64 = sign.parse()?;
+    let temp: f64 = temperature.parse()?;
+    let capmod: i32 = capmod.parse()?;
+    let voltage = [
+        drain.parse()?,
+        gate.parse()?,
+        source.parse()?,
+        bulk.parse()?,
+    ];
+    let raw: f64 = raw.parse()?;
+    let step: f64 = step.parse()?;
+    let polarity = if sign > 0. {
+        MosPolarity::Nmos
+    } else {
+        MosPolarity::Pmos
+    };
+    let mut context = model(polarity, 1, capmod)?.at_temperature(temp + 273.15)?;
+    let (kernel, candidate) = artifact(
+        &mut context,
+        &instance([0., 0.], 2.)?,
+        1e-12,
+        [100; 16],
+        ChargeRequirement::QuasiStatic,
+    )?;
+    let scope = match *scope {
+        "temperature" => None,
+        "model" => Some(ParameterScope::Model),
+        "instance" => Some(ParameterScope::Instance),
+        _ => return Err("unknown scope".into()),
+    };
+    let direction = parameter_direction(scope, name)?;
+    let mut buffer = PointBuffer::new(kernel.descriptor())?;
+    let mut out = buffer.point();
+    let sensitivity = kernel.evaluate_parameter(&candidate, direction, &voltage, &mut out)?;
+    let observed = &sensitivity.observations;
+    let actual = asks
+        .iter()
+        .map(|&ask| {
+            observed
+                .ask(ask)
+                .ok_or("missing ask")
+                .map(|v| v.coefficient(1))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .chain(out.current.iter().copied());
+    let reference = reference
+        .iter()
+        .map(|s| s.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let width = asks.len() + 4;
+    assert_eq!(reference.len(), 2 * width);
+    for (i, (value, (&low, &high))) in actual
+        .zip(reference[..width].iter().zip(&reference[width..]))
+        .enumerate()
+    {
+        let expected = (high - low) / (2. * step);
+        // ngspice solves an independent constrained circuit to obtain
+        // these asks. Account for the measured point scale in the
+        // cancellation error of the centered verification difference.
+        let floor = 1e-7 * low.abs().max(high.abs()) / raw.abs();
+        close(
+            &format!("{sign} {capmod} {voltage:?} {name} field {i}"),
+            value,
+            expected,
+            3e-4,
+            floor,
+        );
+    }
     Ok(())
 }
 
@@ -3436,7 +3445,7 @@ fn parameter_germs_at_zero_follow_the_positive_source_direction() -> TestResult 
                         for (i, (((x, b), f), m)) in
                             actual.iter().zip(base).zip(full).zip(half).enumerate()
                         {
-                            let expected = (4. * (m - b) - (f - b)) / h;
+                            let expected = 4.0_f64.mul_add(m - b, -(f - b)) / h;
                             let floor = 512. * f64::EPSILON * f.abs().max(m.abs()).max(b.abs()) / h;
                             close(
                                 &format!("{polarity:?} capmod={capmod} {name} d={d} index={i}"),
