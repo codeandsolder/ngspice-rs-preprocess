@@ -45,6 +45,7 @@ mod bsim4_channel_transport;
 mod bsim4_current;
 mod bsim4_electrostatics;
 mod bsim4_eot;
+mod bsim4_gidl;
 mod bsim4_instance;
 mod bsim4_material;
 mod bsim4_model;
@@ -68,6 +69,7 @@ pub use bsim4_electrostatics::{
     Bsim4GateTunneling,
 };
 pub use bsim4_eot::{Bsim4EotExtraction, PreparedBsim4NativeModel};
+pub use bsim4_gidl::{Bsim4GidlPoint, PreparedBsim4Gidl};
 pub use bsim4_instance::Bsim4InstanceDefaults;
 pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
 pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};

@@ -258,3 +258,26 @@ the center rather than differencing across the floor. The same
 mode-boundary exclusion as in prior stages applies to central drain
 derivatives at zero drain bias. No numerical comparison tolerances were
 relaxed.
+
+## Gate-induced drain and source leakage
+
+The original-terminal GIDL/GISL evaluator preserves the common 4.5.0
+edge coefficients, independent 4.6.4 and 4.7.0 edge coefficients,
+custom-material electrical field scale and flatband correction, and the
+4.7.0 exponential body-bias option. The edge currents include finger
+multiplicity but not parallel instance multiplicity. The exact native
+exponential pole uses the upper bound for a constant point; a
+directional Taylor germ selects its one-sided limit, including the
+flat zero limit of a negative essential singularity. Guard sites record
+field activation, exponential floor and the body continuation.
+
+Independent native C witnesses cover 64 cases, 704 bias points and
+5,632 current and first-derivative comparisons. The 4.7 exponential
+branch reports field-only drain/source partials; converting those
+partials to original source-referenced voltages requires including the
+body derivative in the drain current and excluding it from the GISL
+drain derivative. An independent four-point stencil with 10 uV
+increments confirms all 264 exponential-mode drain derivatives with
+maximum scaled error 8.13e-11. The actual scalar outputs are unchanged
+from the original native double arithmetic. The prior cubic body law
+reports its partials with the body contribution already included.
