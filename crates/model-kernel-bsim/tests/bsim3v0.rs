@@ -269,11 +269,21 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
                     .ok_or("parameter slot")
             };
             values[slot("l")?] *= 1.2;
-            let candidate = artifact.prepare(&values, 330.15)?;
+            let candidate = artifact.prepare(
+                &values,
+                model_kernel_api::TemperatureContext::uniform(330.15),
+            )?;
             assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
             assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);
             values[slot("nrd")?] = if squares[0] > 0. { 0. } else { 2. };
-            assert!(artifact.prepare(&values, 330.15).is_err());
+            assert!(
+                artifact
+                    .prepare(
+                        &values,
+                        model_kernel_api::TemperatureContext::uniform(330.15)
+                    )
+                    .is_err()
+            );
         }
     }
     Ok(())

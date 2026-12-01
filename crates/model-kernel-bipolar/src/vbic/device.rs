@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{EvaluationError, Temperature};
 use model_kernel_api::{
-    Error, Point, PointBuffer,
+    Error, Point, PointBuffer, TemperatureContext,
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence},
 };
@@ -233,12 +233,13 @@ impl Layout {
 }
 
 /// Prepared nominal source equations and fixed geometry.
-/// Thermal coordinates use absolute kelvin; the native temperature-rise voltage
-/// is the difference from the instance effective ambient temperature.
+/// Thermal coordinates are rises above the common circuit reference.
+/// Native thermal flow uses the difference from the effective instance ambient rise.
 #[derive(Clone, Copy, Debug)]
 pub struct Prepared {
     layout: Layout,
     baseline: temperature::Prepared,
+    baseline_rise: f64,
     family: Family,
     noise: noise::Prepared,
     scale: f64,
@@ -648,14 +649,24 @@ impl Prepared {
     pub fn new(
         model: &binding::Model,
         instance: binding::Instance,
-        ambient: Temperature,
+        temperature: TemperatureContext,
     ) -> Result<Self, Error> {
         let layout = Layout::new(model);
-        let instance_ambient = instance.ambient(ambient).map_err(domain)?;
+        let instance_ambient = instance
+            .ambient(Temperature::new(temperature.ambient_kelvin()).map_err(domain)?)
+            .map_err(domain)?;
+        let baseline_rise = instance
+            .temperature_celsius()
+            .map_or(temperature.ambient_rise, |celsius| {
+                celsius + 273.15 - temperature.reference_kelvin
+            })
+            + instance.delta_kelvin()
+            + model.nominal().value(Coefficient::Dtemp);
         let t = model.nominal().prepare(instance_ambient).map_err(domain)?;
         Ok(Self {
             layout,
             baseline: t,
+            baseline_rise,
             family: Family::new(&t)?,
             // Native resistor-noise temperature follows the instance ambient,
             // excluding model DTEMP and live thermal rise.
@@ -710,7 +721,7 @@ impl Prepared {
         point.charge.fill(0.0);
         point.conductance.fill(0.0);
         point.capacitance.fill(0.0);
-        let baseline = self.baseline.temperature().kelvin();
+        let baseline = self.baseline_rise;
         let thermal_family;
         let family = if let Some(row) = self.layout.thermal_row() {
             let profile = self.baseline.at_rise(x[row] - baseline).map_err(domain)?;

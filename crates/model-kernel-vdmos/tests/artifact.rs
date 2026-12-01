@@ -56,8 +56,8 @@ fn generalized_jacobian_matches_numerical_derivatives()
                         "gate_prime" => 5. * sign,
                         "source_prime" => 0.1 * sign,
                         "body_prime" => 0.02 * sign,
-                        "junction" => 340.,
-                        "case" => 320.,
+                        "junction" => 30.,
+                        "case" => 10.,
                         "recovery" => 1e-8,
                         name => return Err(Error::Domain(format!("unexpected row: {name}"))),
                     })
@@ -158,8 +158,8 @@ fn recovery_row_transformation_preserves_physical_current()
         let sign = polarity.sign();
         x[idx("drain")?] = -0.55 * sign;
         x[idx("gate")?] = -sign;
-        x[idx("junction")?] = 330.;
-        x[idx("case")?] = 310.;
+        x[idx("junction")?] = 30.;
+        x[idx("case")?] = 10.;
         x[idx("recovery")?] = 2e-9;
         let raw = model
             .bind(Instance {
@@ -296,7 +296,7 @@ fn selective_lanes_reuse_actual_vdmos_physics_and_noise()
             &[LaneUpdate {
                 lane: 1,
                 values: &[3.],
-                ambient_kelvin: 375.,
+                temperature: model_kernel_api::TemperatureContext::uniform(375.),
             }],
         )?
         .commit();
@@ -381,8 +381,8 @@ fn changing_temperature_backward_euler_recovery_is_equivalent()
                     "drain" => -0.5 * sign,
                     "gate" => -sign,
                     "source" => 0.,
-                    "junction" => 350.,
-                    "case" => 315.,
+                    "junction" => 50.,
+                    "case" => 15.,
                     "recovery" => qp,
                     name => return Err(Error::Domain(format!("unexpected row: {name}"))),
                 })
@@ -435,8 +435,8 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         "gate_prime" => (5. * sign, 0.025 * sign, -0.001),
                         "source_prime" => (0.1 * sign, 0.003, -0.002),
                         "body_prime" => (0.02 * sign, 0.007, 0.001),
-                        "junction" => (if grading_one { 300.15 } else { 340. }, 0.7, -0.1),
-                        "case" => (320., 0.3, 0.05),
+                        "junction" => (if grading_one { 300.15 - 310. } else { 30. }, 0.7, -0.1),
+                        "case" => (10., 0.3, 0.05),
                         "recovery" => (1e-8, 2e-10, -1e-11),
                         name => return Err(format!("unexpected coordinate {name}").into()),
                     };
@@ -672,8 +672,8 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
                     drain * sign,
                     gate * sign,
                     0.,
-                    300.15,
-                    300.15,
+                    0.,
+                    0.,
                     1e-12,
                     drain_rate * sign,
                     gate_rate * sign,
@@ -773,8 +773,8 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                     drain * sign,
                     4.5 * sign,
                     0.,
-                    T,
-                    T,
+                    0.,
+                    0.,
                     1e-12,
                     0.,
                     0.,

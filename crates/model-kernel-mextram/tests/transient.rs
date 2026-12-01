@@ -30,7 +30,10 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
             ..Occurrence::default()
         };
         let artifact = artifact(&model, occurrence, [3; 16])?;
-        let instance = artifact.prepare(&[multiplicity, occurrence.gmin], ambient)?;
+        let instance = artifact.prepare(
+            &[multiplicity, occurrence.gmin],
+            model_kernel_api::TemperatureContext::uniform(ambient),
+        )?;
         let layout = model_kernel_mextram::Layout::new(&model, true, ThermalMode::External)?;
         let width = layout.count();
         let coarse = rows
@@ -57,7 +60,7 @@ fn independent_time_domain_clamp_currents() -> Result<(), Box<dyn std::error::Er
                         node.name()
                     }
                 );
-                x.push(row[4].parse::<f64>()?);
+                x.push(row[4].parse::<f64>()? - if node == Node::Thermal { ambient } else { 0. });
                 rate.push(row[5].parse::<f64>()?);
             }
             let mut point = buffer.point();

@@ -181,7 +181,10 @@ impl Device {
             geometry.parallel,
             geometry.series,
         ];
-        kernel.prepare(&values, self.channel.nominal_temperature)?;
+        kernel.prepare(
+            &values,
+            model_kernel_api::TemperatureContext::uniform(self.channel.nominal_temperature),
+        )?;
         let parameters = ["length", "width", "parallel", "series"]
             .into_iter()
             .zip(values)
@@ -277,7 +280,12 @@ fn noise_branch(sink: &mut dyn Sink, name: &str, ends: [usize; 2], density: f64)
 impl Kernel for DeviceKernel {
     type Prepared = Instance;
 
-    fn prepare(&self, values: &[f64], temperature: f64) -> Result<Instance> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        context: model_kernel_api::TemperatureContext,
+    ) -> Result<Instance> {
+        let temperature = context.ambient_kelvin();
         let &[length, width, parallel, series] = values else {
             return Err(Error::Shape("EKV device geometry slots"));
         };

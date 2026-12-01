@@ -1,8 +1,6 @@
 //! Physical Taylor coefficients in normalized local time. No integration,
 //! history or numerical trial limiting crosses this interface.
-use crate::{
-    Artifact, Capability, EquationKind, EquationOutput, Error, Kernel, Prepared, Result, allocate,
-};
+use crate::{Artifact, Capability, EquationOutput, Error, Kernel, Prepared, Result, allocate};
 
 pub mod arithmetic;
 mod guards;
@@ -178,12 +176,13 @@ impl<K: Kernel> Artifact<K> {
     ) -> Result<()> {
         out.guards.reset();
         self.check(instance)?;
-        self.evaluate_taylor_data(&instance.data, input, out)
+        self.evaluate_taylor_data(&instance.data, instance.reference_kelvin, input, out)
     }
 
     pub(super) fn evaluate_taylor_data(
         &self,
         data: &K::Prepared,
+        reference_kelvin: f64,
         input: TaylorInput<'_>,
         out: &mut TaylorPoint<'_>,
     ) -> Result<()> {
@@ -199,15 +198,13 @@ impl<K: Kernel> Artifact<K> {
         if input.coefficients.len() != shape.rows {
             return Err(Error::Shape("Taylor input dimensions"));
         }
-        if input.coefficients.iter().any(|v| !v.is_finite())
-            || descriptor
-                .equations
-                .iter()
-                .zip(input.coefficients)
-                .any(|(eq, value)| eq.kind == EquationKind::Thermal && *value <= 0.)
-        {
+        if input.coefficients.iter().any(|v| !v.is_finite()) {
             return Err(Error::Domain("invalid physical Taylor germ".into()));
         }
+        self.check_coordinates(
+            reference_kelvin,
+            &input.coefficients[..descriptor.equations.len()],
+        )?;
         out.check(shape)?;
         for degree in 0..=input.order {
             out.point(shape, degree).reset(descriptor.charge);

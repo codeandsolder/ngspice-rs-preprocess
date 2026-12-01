@@ -329,7 +329,7 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                                 x[row] = value;
                             }
                         }
-                        x[thermal] = kelvin;
+                        x[thermal] = kelvin - ambient.kelvin();
                         let mut center = PointBuffer::new(artifact.descriptor())?;
                         let mut above = PointBuffer::new(artifact.descriptor())?;
                         let mut below = PointBuffer::new(artifact.descriptor())?;
@@ -412,7 +412,7 @@ fn native_ngspice47_hot_collector_noise() -> TestResult {
         let model = Model::new(&dynamic_model(2, fields[3] == "1"), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
         let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
-        let x = [1.2, number(2)?, 0., -0.1, ambient.kelvin() + number(1)?];
+        let x = [1.2, number(2)?, 0., -0.1, number(1)?];
         let mut sink = Noise::default();
         artifact.evaluate_noise(&candidate, &x, number(4)?, &mut sink)?;
         let spectrum = sink
@@ -453,7 +453,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         let model = Model::new(&dynamic_model(first[0].parse()?, false), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
         let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
-        let mut x = [1.2, 0.68, 0., -0.1, ambient.kelvin()];
+        let mut x = [1.2, 0.68, 0., -0.1, 0.];
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut previous_time = 0.;
         let mut previous_heat = 0.;
@@ -497,7 +497,7 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                 }
                 assert!(converged, "thermal trapezoidal step failed: {line}");
             }
-            let rise = x[4] - ambient.kelvin();
+            let rise = x[4];
             let expected = number(4)?;
             assert!(
                 (rise - expected).abs() <= 2e-4 * rise.abs().max(expected.abs()) + 2e-7,

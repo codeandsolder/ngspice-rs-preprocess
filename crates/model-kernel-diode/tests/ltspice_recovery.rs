@@ -94,7 +94,10 @@ impl Circuit {
             .iter()
             .map(|p| p.default)
             .collect::<Vec<_>>();
-        let candidate = artifact.prepare(&values, 300.15)?;
+        let candidate = artifact.prepare(
+            &values,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )?;
         let width = artifact.descriptor().equations.len();
         let point = PointBuffer::new(artifact.descriptor())?;
         Ok(Self {
@@ -393,7 +396,15 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
             .map(|p| p.default)
             .collect::<Vec<_>>();
         slots[0] = 0.;
-        assert!(circuit.artifact.prepare(&slots, 300.15).is_err());
+        assert!(
+            circuit
+                .artifact
+                .prepare(
+                    &slots,
+                    model_kernel_api::TemperatureContext::uniform(300.15)
+                )
+                .is_err()
+        );
     }
     Ok(())
 }

@@ -202,7 +202,7 @@ fn every_electrical_topology_and_phase_jacobian() -> TestResult {
                             x[b] = 2e-4;
                         }
                         if let Some(row) = layout.thermal_row() {
-                            x[row] = 343.15;
+                            x[row] = 343.15 - 300.15;
                         }
                         check_jacobian(
                             &p,
@@ -510,7 +510,7 @@ fn ihp_sg13g2_forced_temperature_matches_native_dc_and_ac() -> TestResult {
         let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
-        x[thermal] = ambient + rise;
+        x[thermal] = *rise;
         let x = solve_local(&p, x, true)?;
         let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
@@ -620,7 +620,7 @@ fn shared_artifact_runtime_geometry_and_temperature_batch() -> TestResult {
                 local[second] = 0.002 * values[1];
             }
             if let Some(row) = layout.thermal_row() {
-                local[row] = temp + values[2] + 10.;
+                local[row] = values[2] + 10.;
             }
             coordinates.extend(local);
         }
@@ -766,7 +766,7 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
         let p = Prepared::new(&model, instance, Temperature::new(ambient)?)?;
         let thermal = p.layout().thermal_row().ok_or("thermal topology missing")?;
         let mut x = initial(p.layout(), 1., [*collector, *base, 0., *substrate]);
-        x[thermal] = ambient;
+        x[thermal] = 0.;
         let x = solve(&p, x)?;
         let mut buffer = p.layout().point_buffer()?;
         let mut point = buffer.point();
@@ -776,7 +776,7 @@ fn ihp_sg13g2_free_thermal_equilibrium_matches_native() -> TestResult {
             close(*actual, *expected, 1e-5, 3e-13);
         }
         close(x[p.layout().node(Node::Ci)], *ci, 2e-7, 1e-10);
-        close(x[thermal] - ambient, *rise, 1e-5, 1e-8);
+        close(x[thermal], *rise, 1e-5, 1e-8);
         close(point.current[thermal], 0., 0., 2e-14);
     }
     Ok(())

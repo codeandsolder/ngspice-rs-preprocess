@@ -202,6 +202,7 @@ pub fn artifact(
             nqs,
         },
         Bsim3V0Prepared { physical, gmin },
+        model_kernel_api::TemperatureContext::uniform(temperature),
     )
 }
 
@@ -343,7 +344,12 @@ impl Bsim3V0Kernel {
 
 impl Kernel for Bsim3V0Kernel {
     type Prepared = Bsim3V0Prepared;
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared> {
+    fn prepare(
+        &self,
+        values: &[f64],
+        context: model_kernel_api::TemperatureContext,
+    ) -> Result<Self::Prepared> {
+        let ambient_kelvin = context.ambient_kelvin();
         let Some((&gmin, values)) = values.split_last() else {
             return Err(Error::Shape("BSIM3v0 parameters"));
         };

@@ -230,7 +230,14 @@ mod tests {
             (bound.model.junctions.xp, 0.1),
             (bound.model.temperature.tref, 20.),
             (bound.occurrence.multiplicity, 6.),
-            (bound.occurrence.temperature.resolve(300.)?, 343.15),
+            (
+                bound
+                    .occurrence
+                    .temperature
+                    .resolve(model_kernel_api::TemperatureContext::uniform(300.))?
+                    .ambient_kelvin(),
+                343.15,
+            ),
         ] {
             assert!((actual - expected).abs() <= 1e-13 * expected.abs());
         }
@@ -253,7 +260,16 @@ mod tests {
             assert!((gain.mul_add(-100., bound.model.base.bf)).abs() < 1e-12);
             assert!(bound.model.distributed_base);
             assert_eq!(bound.model.reverse_gain, ReverseGain::NoOhmicAsymptote);
-            assert!((bound.occurrence.temperature.resolve(300.)? - 310.).abs() < 1e-12);
+            assert!(
+                (bound
+                    .occurrence
+                    .temperature
+                    .resolve(model_kernel_api::TemperatureContext::uniform(300.))?
+                    .ambient_kelvin()
+                    - 310.)
+                    .abs()
+                    < 1e-12
+            );
             assert!((bound.model.prepare(310., 1.)?.ambient() - 317.).abs() < 1e-12);
         }
         for (name, value) in [

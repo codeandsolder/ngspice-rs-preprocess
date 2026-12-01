@@ -30,8 +30,8 @@ fn points(
             "gate" | "gate_prime" => (4. * sign, 100. * sign),
             "source" | "source_prime" => (0., 0.),
             "body_prime" => (0., 10. * sign),
-            "junction" => (300.15, 100_000.),
-            "case" => (300.15, -1000.),
+            "junction" => (0., 100_000. - 300.15),
+            "case" => (0., -1000. - 300.15),
             "recovery" => (0., 1e-10),
             name => return Err(Error::Domain(format!("unexpected equation {name}"))),
         };
@@ -255,8 +255,8 @@ fn thermal_trial_near_constitutive_boundary_retains_a_valid_point()
     model.diode.vj = 0.01;
     let compiled = artifact(Arc::new(model.prepare()?), true, [11; 16])?;
     let prepared = compiled.prepare(&[1.], 300.15)?;
-    let previous = [0.25, 4., 0., 300.15, 300.15];
-    let proposed = [0.25, 4., 0., 309.15, 300.15];
+    let previous = [0.25, 4., 0., 0., 0.];
+    let proposed = [0.25, 4., 0., 309.15 - 300.15, 0.];
     let mut point = PointBuffer::new(compiled.descriptor())?;
     compiled.evaluate(&prepared, &previous, &mut point.point())?;
     assert!(

@@ -38,7 +38,10 @@ fn intrinsic_contract() -> Result<()> {
         let kernel = artifact(Model::reference_defaults(polarity), GEOMETRY, None, [1; 16])?;
         assert_eq!(kernel.descriptor().charge, Capability::Computed);
         assert_eq!(kernel.descriptor().noise, Capability::Zero);
-        let prepared = kernel.prepare(&SLOTS, 300.15)?;
+        let prepared = kernel.prepare(
+            &SLOTS,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )?;
         let sign = if polarity == Polarity::N { 1. } else { -1. };
         let mut buffer = PointBuffer::new(kernel.descriptor())?;
         for drain in [-1., -0.1, 0., 0.1, 1., 3.] {
@@ -72,7 +75,10 @@ fn reference_noise() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }),
             [2; 16],
         )?;
-        let prepared = kernel.prepare(&SLOTS, 300.15)?;
+        let prepared = kernel.prepare(
+            &SLOTS,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )?;
         for line in fixture.lines().skip(1) {
             let row: Vec<f64> = line
                 .split_whitespace()

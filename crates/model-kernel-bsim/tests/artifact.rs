@@ -157,17 +157,26 @@ fn structural_candidates_and_polarity_are_transactional() -> TestResult {
     );
     assert_eq!(desc.equations[4].binding, Binding::Hidden);
     assert_eq!(desc.equations[5].binding, Binding::Hidden);
-    let base = artifact.prepare(&instance.slots(), 300.15)?;
+    let base = artifact.prepare(
+        &instance.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.15),
+    )?;
     let mut updated = instance;
     updated.drain_squares = 3.;
-    let candidate = artifact.prepare(&updated.slots(), 350.)?;
+    let candidate = artifact.prepare(
+        &updated.slots(),
+        model_kernel_api::TemperatureContext::uniform(350.),
+    )?;
     let coordinates = [1.2, 1.7, 0., -0.3, 1.1, 0.1];
     let first = sample(&artifact, &base, &coordinates)?;
     let second = sample(&artifact, &candidate, &coordinates)?;
     assert_ne!(first.current, second.current);
     updated.drain_squares = 0.;
     assert!(matches!(
-        artifact.prepare(&updated.slots(), 300.15),
+        artifact.prepare(
+            &updated.slots(),
+            model_kernel_api::TemperatureContext::uniform(300.15)
+        ),
         Err(Error::Unsupported(_))
     ));
     let one_hidden = artifact_for(Arc::clone(&model), updated, [2; 16])?;
@@ -230,7 +239,10 @@ fn complete_nodal_law_has_exact_jacobians_in_both_polarities_and_orientations() 
             for sheet in [0., 52.] {
                 let artifact =
                     artifact_for(family_model(variant, pmos, sheet)?, reference(), [3; 16])?;
-                let instance = artifact.prepare(&reference().slots(), 310.)?;
+                let instance = artifact.prepare(
+                    &reference().slots(),
+                    model_kernel_api::TemperatureContext::uniform(310.),
+                )?;
                 for forward in [false, true] {
                     let (drain, source) = if forward { (1.1, 0.1) } else { (0.1, 1.1) };
                     for bulk in [-0.4, 0.16] {
@@ -269,10 +281,16 @@ impl Sink for Sources {
 fn noise_and_parallel_multiplicity_follow_physical_branch_scaling() -> TestResult {
     let artifact = artifact_for(model(false, 52.)?, reference(), [4; 16])?;
     let coordinates = [1.2, 1.7, 0., -0.3, 1.1, 0.1];
-    let single = artifact.prepare(&reference().slots(), 300.)?;
+    let single = artifact.prepare(
+        &reference().slots(),
+        model_kernel_api::TemperatureContext::uniform(300.),
+    )?;
     let mut double = reference();
     double.multiplier *= 2.;
-    let double = artifact.prepare(&double.slots(), 600.)?;
+    let double = artifact.prepare(
+        &double.slots(),
+        model_kernel_api::TemperatureContext::uniform(600.),
+    )?;
     let a = sample(&artifact, &single, &coordinates)?;
     let b = sample(&artifact, &double, &coordinates)?;
     for (left, right) in [
@@ -330,7 +348,10 @@ fn native_ngspice_operating_points_include_hidden_series_nodes() -> TestResult {
                 reference,
                 [5; 16],
             )?;
-            let prepared = artifact.prepare(&reference.slots(), 300.15)?;
+            let prepared = artifact.prepare(
+                &reference.slots(),
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            )?;
             let mut coords = vec![drain, gate, source, bulk];
             if sheet > 0. {
                 // The native reference supplies the external series current.
@@ -365,9 +386,15 @@ fn gmin_is_a_single_consistent_junction_conductance() -> TestResult {
         ..reference()
     };
     let artifact = artifact_for(model(false, 0.)?, reference, [6; 16])?;
-    let baseline = artifact.prepare(&reference.slots(), 300.15)?;
+    let baseline = artifact.prepare(
+        &reference.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.15),
+    )?;
     let gmin = 1e-5;
-    let candidate = artifact.prepare(&Instance { gmin, ..reference }.slots(), 300.15)?;
+    let candidate = artifact.prepare(
+        &Instance { gmin, ..reference }.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.15),
+    )?;
     let coordinates = [1.2, 1.7, 0.1, -0.3];
     let a = sample(&artifact, &baseline, &coordinates)?;
     let b = sample(&artifact, &candidate, &coordinates)?;
@@ -412,7 +439,10 @@ fn physical_noise_density_from_native_dc_measurements() -> TestResult {
         ..reference()
     };
     let artifact = artifact_for(model(false, 0.)?, reference, [7; 16])?;
-    let prepared = artifact.prepare(&reference.slots(), 300.15)?;
+    let prepared = artifact.prepare(
+        &reference.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.15),
+    )?;
     let coordinates = [1.204_300_731_234_587_5, 1.7, 0.1, -0.3];
     // Independent ngspice 47 DC measurements at a fixed drain voltage
     // (noise-dc.cir). The gate sweep measures the total device gm.
@@ -458,12 +488,21 @@ fn structural_resolution_is_independent_of_channel_preparation() -> TestResult {
     let mut invalid = reference();
     invalid.drain_squares = 0.;
     invalid.length = 0.;
-    assert!(a.prepare(&invalid.slots(), 300.15).is_err());
+    assert!(
+        a.prepare(
+            &invalid.slots(),
+            model_kernel_api::TemperatureContext::uniform(300.15)
+        )
+        .is_err()
+    );
     let valid = Instance {
         length: 10e-6,
         ..invalid
     };
-    let prepared = a.prepare(&valid.slots(), 300.15)?;
+    let prepared = a.prepare(
+        &valid.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.15),
+    )?;
     assert_eq!(a.descriptor().equations.len(), 5);
     sample(&a, &prepared, &[0.5, 1.5, 0., -0.3, 0.02])?;
     Ok(())
@@ -485,7 +524,10 @@ fn trial_policy_is_coherent_for_both_polarities_orientations_and_series_shapes()
                     ..reference()
                 };
                 let artifact = artifact_for(Arc::clone(&model), reference, [9; 16])?;
-                let prepared = artifact.prepare(&reference.slots(), 300.15)?;
+                let prepared = artifact.prepare(
+                    &reference.slots(),
+                    model_kernel_api::TemperatureContext::uniform(300.15),
+                )?;
                 let width = artifact.descriptor().equations.len();
                 let drain = if squares[0] > 0. { 4 } else { 0 };
                 let source = if squares[1] > 0. { width - 1 } else { 2 };

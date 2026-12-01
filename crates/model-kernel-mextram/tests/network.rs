@@ -118,7 +118,10 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
         .collect::<Vec<_>>();
     for case in CASES {
         let artifact = case.artifact()?;
-        let instance = artifact.prepare(&[case.multiplicity, 1e-13], case.ambient + 273.15)?;
+        let instance = artifact.prepare(
+            &[case.multiplicity, 1e-13],
+            model_kernel_api::TemperatureContext::uniform(case.ambient + 273.15),
+        )?;
         let layout =
             model_kernel_mextram::Layout::new(&case.model(), case.substrate, case.thermal)?;
         let width = layout.count();
@@ -137,7 +140,12 @@ fn full_nodal_residual_and_jacobians() -> std::result::Result<(), Box<dyn std::e
                 node.name()
             };
             assert_eq!(reference[row][2], name);
-            coordinates[row] = reference[row][3].parse()?;
+            coordinates[row] = reference[row][3].parse::<f64>()?
+                - if node == Node::Thermal {
+                    case.ambient + 273.15
+                } else {
+                    0.
+                };
         }
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut point = buffer.point();
@@ -210,7 +218,14 @@ fn topology_collapse_and_external_terminal_order() -> Result<()> {
                     let mut model = Model::default();
                     model.resistances.rcblx = outer;
                     model.resistances.rcbli = inner;
-                    let device = Device::new(&model, 300., 1., substrate, thermal, 1e-13)?;
+                    let device = Device::new(
+                        &model,
+                        model_kernel_api::TemperatureContext::uniform(300.),
+                        1.,
+                        substrate,
+                        thermal,
+                        1e-13,
+                    )?;
                     let layout = device.layout();
                     assert_eq!(
                         layout.count(),

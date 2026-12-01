@@ -18,7 +18,10 @@ fn polarity_and_thermal_trial_limits_preserve_the_physical_point() -> Result<()>
         };
         let layout = Layout::new(&model, true, occurrence.thermal)?;
         let artifact = artifact(&model, occurrence, [6; 16])?;
-        let instance = artifact.prepare(&[1., occurrence.gmin], 300.)?;
+        let instance = artifact.prepare(
+            &[1., occurrence.gmin],
+            model_kernel_api::TemperatureContext::uniform(300.),
+        )?;
         let width = layout.count();
         let thermal = layout
             .node(Node::Thermal)
@@ -28,10 +31,10 @@ fn polarity_and_thermal_trial_limits_preserve_the_physical_point() -> Result<()>
             .ok_or(model_kernel_api::Error::Shape("base row"))?;
         let sign = if polarity == Polarity::Npn { 1. } else { -1. };
         let mut previous = vec![0.; width];
-        previous[thermal] = 300.;
+        previous[thermal] = 0.;
         let mut proposed = previous.clone();
         proposed[base] = sign * 100.;
-        proposed[thermal] = -100.;
+        proposed[thermal] = -400.;
         let mut actual = vec![0.; width];
         let outcome = artifact.linearize_trial(
             &instance,
@@ -44,7 +47,7 @@ fn polarity_and_thermal_trial_limits_preserve_the_physical_point() -> Result<()>
             &mut actual,
         )?;
         assert_eq!(outcome, TrialOutcome::Limited);
-        assert!(actual[thermal] > 0. && actual[thermal] < 300.);
+        assert!(actual[thermal] > -300. && actual[thermal] < 0.);
         assert!(actual[base] * sign > 0. && actual[base] * sign < 100.);
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         artifact.evaluate(&instance, &actual, &mut buffer.point())?;

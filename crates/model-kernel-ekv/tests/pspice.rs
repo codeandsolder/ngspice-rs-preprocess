@@ -156,8 +156,18 @@ fn occurrence_geometry_and_parasitic_binding() -> Result<()> {
     close(zero.device.junctions[0].saturation_current, 8e-14);
     close(zero.device.junctions[1].saturation_current, 8e-14);
     let artifact = bound.artifact([1; 16])?;
-    assert!(artifact.prepare(&[2e-6, 4e-6, 2., 3.], 300.).is_err());
-    let prepared = artifact.prepare(&bound.slots(), 300.)?;
+    assert!(
+        artifact
+            .prepare(
+                &[2e-6, 4e-6, 2., 3.],
+                model_kernel_api::TemperatureContext::uniform(300.)
+            )
+            .is_err()
+    );
+    let prepared = artifact.prepare(
+        &bound.slots(),
+        model_kernel_api::TemperatureContext::uniform(300.),
+    )?;
     let mut buffer = PointBuffer::new(artifact.descriptor())?;
     artifact.evaluate(
         &prepared,
@@ -229,14 +239,26 @@ fn absolute_and_relative_temperature_affect_actual_artifact() -> Result<()> {
             .try_into()
             .map_err(|_| model_kernel_api::Error::Shape("four terminals"))
     };
-    let cold = currents(absolute, 273.15)?;
-    let hot = currents(absolute, 400.)?;
+    let cold = currents(
+        absolute,
+        model_kernel_api::TemperatureContext::uniform(273.15),
+    )?;
+    let hot = currents(
+        absolute,
+        model_kernel_api::TemperatureContext::uniform(400.),
+    )?;
     assert_eq!(cold.map(f64::to_bits), hot.map(f64::to_bits));
-    let same = currents(relative, 313.15)?;
+    let same = currents(
+        relative,
+        model_kernel_api::TemperatureContext::uniform(313.15),
+    )?;
     for (a, e) in same.into_iter().zip(cold) {
         close(a, e);
     }
-    let different = currents(relative, 273.15)?;
+    let different = currents(
+        relative,
+        model_kernel_api::TemperatureContext::uniform(273.15),
+    )?;
     assert!((different[0] - cold[0]).abs() > 1e-10);
     Ok(())
 }

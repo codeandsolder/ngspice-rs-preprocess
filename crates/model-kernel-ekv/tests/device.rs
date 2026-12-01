@@ -126,7 +126,10 @@ fn independent_device_matrices() -> std::result::Result<(), Box<dyn std::error::
         }
         for model in [device(polarity), source_device(polarity)?] {
             let artifact = model.artifact(GEOMETRY, [3; 16])?;
-            let prepared = artifact.prepare(&SLOTS, 300.15)?;
+            let prepared = artifact.prepare(
+                &SLOTS,
+                model_kernel_api::TemperatureContext::uniform(300.15),
+            )?;
             let mut buffer = PointBuffer::new(artifact.descriptor())?;
             let mut point = buffer.point();
             artifact.evaluate(&prepared, &voltage, &mut point)?;
@@ -195,7 +198,10 @@ fn structural_nodes_and_noise() -> Result<()> {
                 .all(|e| e.binding == Binding::Hidden)
         );
         assert_eq!(desc.noise, Capability::Computed);
-        let prepared = artifact.prepare(&SLOTS, 300.15)?;
+        let prepared = artifact.prepare(
+            &SLOTS,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )?;
         let mut voltage = vec![0.; width];
         voltage[0] = 1.;
         voltage[1] = 0.7;
@@ -217,7 +223,10 @@ fn trial_limiting_preserves_series_nodes_and_exact_residuals() -> Result<()> {
     use model_kernel_api::trial::{TrialInput, TrialOutcome, TrialPhase};
     for polarity in [Polarity::N, Polarity::P] {
         let artifact = device(polarity).artifact(GEOMETRY, [5; 16])?;
-        let prepared = artifact.prepare(&SLOTS, 300.15)?;
+        let prepared = artifact.prepare(
+            &SLOTS,
+            model_kernel_api::TemperatureContext::uniform(300.15),
+        )?;
         let sign = if polarity == Polarity::N { 1. } else { -1. };
         let previous = [0.; 8];
         let raw = [0., sign, 0., 0., -10. * sign, sign, -12. * sign, 0.];
