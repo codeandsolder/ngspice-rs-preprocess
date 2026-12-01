@@ -1,0 +1,133 @@
+temperature 345.15
+m corsrd -1
+m rsh 80
+m rd 0.001
+m rs 0.002
+m corg 1
+m rshg 15
+m corbnet 1
+m gbmin 1.0000000000000001e-09
+m xl 1e-08
+m xw 2e-08
+m xld 1e-08
+m xwd 2e-08
+m ll 1e-13
+m lln 1
+m wl 1e-13
+m wln 1
+m lld 2e-08
+m wld 1e-08
+m lbinn 0.80000000000000004
+m wbinn 1.2
+m vfbcl 0.02
+m vfbclp 0.5
+i l 1.9999999999999999e-06
+i w 1.2e-05
+i nf 3
+i m 2
+i nrd 2
+i nrs 3
+i ngcon 2
+i xgw 9.9999999999999995e-08
+i xgl 9.9999999999999995e-08
+i rbdb 0.0001
+i rbpb 100
+i rbps 30
+i rbsb 50
+i rbpd 20
+i temp 40
+i dtemp 5
+--
+gate_length_m 2.0099999999999998e-06
+gate_width_per_finger_m 4.0199999999999996e-06
+bin:vmax 100000
+bin:bgtmp1 9.0249999999999998e-05
+bin:bgtmp2 9.9999999999999995e-08
+bin:eg0 1.1785000000000001
+bin:lover 2.9999999999999997e-08
+bin:vfbover 0
+bin:nover 1.0000000000000001e+25
+bin:wl2 0
+bin:vfbc -1.014106912317172
+bin:nsubc 4.9999999999999999e+23
+bin:nsubp 9.9999999999999998e+23
+bin:scp1 1
+bin:scp2 0
+bin:scp3 0
+bin:sc1 1
+bin:sc2 0
+bin:sc3 0
+bin:sc4 0
+bin:pgd1 0
+bin:ndep 1
+bin:ninv 0.5
+bin:muecb0 1000
+bin:muecb1 100
+bin:mueph1 25000
+bin:vtmp 0
+bin:wvth0 0
+bin:muesr1 1000000000000000
+bin:muetmp 1.5
+bin:sub1 10
+bin:sub2 25
+bin:svds 0.80000000000000004
+bin:svbs 0.5
+bin:svgs 0.80000000000000004
+bin:nsti 4.9999999999999999e+23
+bin:wsti 0
+bin:scsti1 0
+bin:scsti2 0
+bin:vthsti 0
+bin:muesti1 0
+bin:muesti2 0
+bin:muesti3 1
+bin:nsubpsti1 0
+bin:nsubpsti2 0
+bin:nsubpsti3 1
+bin:nsubcsti1 0
+bin:nsubcsti2 0
+bin:nsubcsti3 1
+bin:cgso 0
+bin:cgdo 0
+bin:js0 4.9999999999999998e-07
+bin:js0sw 0
+bin:nj 1
+bin:cisbk 0
+bin:clm1 0.69999999999999996
+bin:clm2 2
+bin:clm3 1
+bin:wfc 0
+bin:gidl1 0.20000000000000001
+bin:gidl2 3000000000
+bin:gleak1 50
+bin:gleak2 1000000000
+bin:gleak3 0.059999999999999998
+bin:gleak6 0.25
+bin:glksd1 1.0000000000000001e-17
+bin:glksd2 500000000
+bin:glkb1 5.0000000000000004e-16
+bin:glkb2 100
+bin:nftrp 100000000000000
+bin:nfalp 9.9999999999999991e-22
+bin:vdiffj 0.00059999999999999995
+bin:ibpc1 0
+bin:ibpc2 0
+effective_length_m 1.989014778325123e-06
+effective_width_per_finger_m 3.9795037220843665e-06
+effective_width_m 1.19385111662531e-05
+drain_prime 1
+source_prime 1
+gate_prime 1
+body_network 1
+rd 243.76253839982377
+rs 407.52507679964754
+gd 0.0082047061584153824
+gs 0.0049076734509353017
+internal_gd 0
+internal_gs 0
+gg 2.0019636529145939
+gbdb 2000
+gbpb 0.020000001999999999
+gbps 0.066666668666666665
+gbsb 0.040000002
+gbpd 0.100000002

@@ -1,0 +1,184 @@
+/* Independent reference harness for the original HiSIM2 setup and temperature
+ * routines. Compile with the configured upstream source, not a copied model.
+ * Matrix allocation and node allocation are stubs: no circuit is solved.
+ */
+#include "ngspice/ngspice.h"
+#include "ngspice/cktdefs.h"
+#include "ngspice/cpextern.h"
+#include "ngspice/const.h"
+#include "hsm2def.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+extern IFparm HSM2mPTable[], HSM2pTable[];
+extern int HSM2mPTSize, HSM2pTSize;
+extern int HSM2mParam(int, IFvalue *, GENmodel *);
+extern int HSM2param(int, IFvalue *, GENinstance *, IFvalue *);
+extern int HSM2setup(SMPmatrix *, GENmodel *, CKTcircuit *, int *);
+extern int HSM2temp(GENmodel *, CKTcircuit *);
+
+double CONSTvt0 = CONSTboltz * REFTEMP / CHARGE;
+double CONSTroot2 = 1.4142135623730950488;
+IFfrontEnd *SPfrontEnd;
+void *tmalloc(size_t size) { return calloc(1, size); }
+bool cp_getvar(char *name, enum cp_types type, void *retval, size_t rsize) {
+    (void)name; (void)type; (void)retval; (void)rsize;
+    return false;
+}
+double *SMPmakeElt(SMPmatrix *matrix, int row, int col) {
+    (void)matrix; (void)row; (void)col;
+    static double element;
+    return &element;
+}
+int CKTmkVolt(CKTcircuit *ckt, CKTnode **node, IFuid name, char *suffix) {
+    (void)ckt; (void)name; (void)suffix;
+    static CKTnode nodes[32];
+    static int used;
+    if (used == 32) return 1;
+    *node = &nodes[used];
+    (*node)->number = 5 + used++;
+    return 0;
+}
+static void errorf(int error, const char *fmt, ...) {
+    (void)error;
+    fprintf(stderr, "Native setup failed: %s\n", fmt);
+}
+static const IFparm *find(const IFparm *table, int count, const char *name) {
+    for (int i = 0; i < count; ++i)
+        if (strcmp(table[i].keyword, name) == 0) return &table[i];
+    return NULL;
+}
+#define OUT(name, value) printf("VALUE %s %.17g\n", name, (double)(value))
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    HSM2model model = {0};
+    HSM2instance device = {.HSM2dNode = 1, .HSM2gNode = 2, .HSM2sNode = 3, .HSM2bNode = 4};
+    CKTcircuit circuit = {0};
+    IFfrontEnd frontend = {0};
+    frontend.IFerrorf = errorf;
+    SPfrontEnd = &frontend;
+    model.gen.GENinstances = (GENinstance *)&device;
+    model.HSM2modName = "model";
+    device.gen.GENmodPtr = (GENmodel *)&model;
+    device.HSM2name = "device";
+    circuit.CKTtemp = strtod(argv[1], NULL);
+    char scope, keyword[128];
+    double scalar;
+    int read;
+    while ((read = scanf(" %c %127s %lf", &scope, keyword, &scalar)) == 3) {
+        const IFparm *spec = scope == 'm' ? find(HSM2mPTable, HSM2mPTSize, keyword)
+            : scope == 'i' ? find(HSM2pTable, HSM2pTSize, keyword) : NULL;
+        if (!spec) { fprintf(stderr, "Unknown input %c %s\n", scope, keyword); return 1; }
+        IFvalue value = {0};
+        switch (spec->dataType & IF_VARTYPES) {
+            case IF_REAL: value.rValue = scalar; break;
+            case IF_INTEGER: value.iValue = (int)scalar; break;
+            case IF_FLAG: value.iValue = scalar != 0.; break;
+            default: return 1;
+        }
+        int result = scope == 'm' ? HSM2mParam(spec->id, &value, (GENmodel *)&model)
+            : HSM2param(spec->id, &value, (GENinstance *)&device, NULL);
+        if (result) return 1;
+    }
+    if (read != EOF) return 1;
+    int states = 0;
+    if (HSM2setup(NULL, (GENmodel *)&model, &circuit, &states)) return 1;
+    OUT("gate_length_m", device.HSM2_lgate);
+    OUT("gate_width_per_finger_m", device.HSM2_wgate);
+    /* Size coefficients are captured immediately after setup, before temp. */
+    OUT("bin:vmax", device.pParam.HSM2_vmax);
+    OUT("bin:bgtmp1", device.pParam.HSM2_bgtmp1);
+    OUT("bin:bgtmp2", device.pParam.HSM2_bgtmp2);
+    OUT("bin:eg0", device.pParam.HSM2_eg0);
+    OUT("bin:lover", device.pParam.HSM2_lover);
+    OUT("bin:vfbover", device.pParam.HSM2_vfbover);
+    OUT("bin:nover", device.pParam.HSM2_nover);
+    OUT("bin:wl2", device.pParam.HSM2_wl2);
+    OUT("bin:vfbc", device.pParam.HSM2_vfbc);
+    OUT("bin:nsubc", device.pParam.HSM2_nsubc);
+    OUT("bin:nsubp", device.pParam.HSM2_nsubp);
+    OUT("bin:scp1", device.pParam.HSM2_scp1);
+    OUT("bin:scp2", device.pParam.HSM2_scp2);
+    OUT("bin:scp3", device.pParam.HSM2_scp3);
+    OUT("bin:sc1", device.pParam.HSM2_sc1);
+    OUT("bin:sc2", device.pParam.HSM2_sc2);
+    OUT("bin:sc3", device.pParam.HSM2_sc3);
+    OUT("bin:sc4", device.pParam.HSM2_sc4);
+    OUT("bin:pgd1", device.pParam.HSM2_pgd1);
+    OUT("bin:ndep", device.pParam.HSM2_ndep);
+    OUT("bin:ninv", device.pParam.HSM2_ninv);
+    OUT("bin:muecb0", device.pParam.HSM2_muecb0);
+    OUT("bin:muecb1", device.pParam.HSM2_muecb1);
+    OUT("bin:mueph1", device.pParam.HSM2_mueph1);
+    OUT("bin:vtmp", device.pParam.HSM2_vtmp);
+    OUT("bin:wvth0", device.pParam.HSM2_wvth0);
+    OUT("bin:muesr1", device.pParam.HSM2_muesr1);
+    OUT("bin:muetmp", device.pParam.HSM2_muetmp);
+    OUT("bin:sub1", device.pParam.HSM2_sub1);
+    OUT("bin:sub2", device.pParam.HSM2_sub2);
+    OUT("bin:svds", device.pParam.HSM2_svds);
+    OUT("bin:svbs", device.pParam.HSM2_svbs);
+    OUT("bin:svgs", device.pParam.HSM2_svgs);
+    OUT("bin:nsti", device.pParam.HSM2_nsti);
+    OUT("bin:wsti", device.pParam.HSM2_wsti);
+    OUT("bin:scsti1", device.pParam.HSM2_scsti1);
+    OUT("bin:scsti2", device.pParam.HSM2_scsti2);
+    OUT("bin:vthsti", device.pParam.HSM2_vthsti);
+    OUT("bin:muesti1", device.pParam.HSM2_muesti1);
+    OUT("bin:muesti2", device.pParam.HSM2_muesti2);
+    OUT("bin:muesti3", device.pParam.HSM2_muesti3);
+    OUT("bin:nsubpsti1", device.pParam.HSM2_nsubpsti1);
+    OUT("bin:nsubpsti2", device.pParam.HSM2_nsubpsti2);
+    OUT("bin:nsubpsti3", device.pParam.HSM2_nsubpsti3);
+    OUT("bin:nsubcsti1", device.pParam.HSM2_nsubcsti1);
+    OUT("bin:nsubcsti2", device.pParam.HSM2_nsubcsti2);
+    OUT("bin:nsubcsti3", device.pParam.HSM2_nsubcsti3);
+    OUT("bin:cgso", device.pParam.HSM2_cgso);
+    OUT("bin:cgdo", device.pParam.HSM2_cgdo);
+    OUT("bin:js0", device.pParam.HSM2_js0);
+    OUT("bin:js0sw", device.pParam.HSM2_js0sw);
+    OUT("bin:nj", device.pParam.HSM2_nj);
+    OUT("bin:cisbk", device.pParam.HSM2_cisbk);
+    OUT("bin:clm1", device.pParam.HSM2_clm1);
+    OUT("bin:clm2", device.pParam.HSM2_clm2);
+    OUT("bin:clm3", device.pParam.HSM2_clm3);
+    OUT("bin:wfc", device.pParam.HSM2_wfc);
+    OUT("bin:gidl1", device.pParam.HSM2_gidl1);
+    OUT("bin:gidl2", device.pParam.HSM2_gidl2);
+    OUT("bin:gleak1", device.pParam.HSM2_gleak1);
+    OUT("bin:gleak2", device.pParam.HSM2_gleak2);
+    OUT("bin:gleak3", device.pParam.HSM2_gleak3);
+    OUT("bin:gleak6", device.pParam.HSM2_gleak6);
+    OUT("bin:glksd1", device.pParam.HSM2_glksd1);
+    OUT("bin:glksd2", device.pParam.HSM2_glksd2);
+    OUT("bin:glkb1", device.pParam.HSM2_glkb1);
+    OUT("bin:glkb2", device.pParam.HSM2_glkb2);
+    OUT("bin:nftrp", device.pParam.HSM2_nftrp);
+    OUT("bin:nfalp", device.pParam.HSM2_nfalp);
+    OUT("bin:vdiffj", device.pParam.HSM2_vdiffj);
+    OUT("bin:ibpc1", device.pParam.HSM2_ibpc1);
+    OUT("bin:ibpc2", device.pParam.HSM2_ibpc2);
+    if (HSM2temp((GENmodel *)&model, &circuit)) return 1;
+    OUT("effective_length_m", device.HSM2_leff);
+    OUT("effective_width_per_finger_m", device.HSM2_weff);
+    OUT("effective_width_m", device.HSM2_weff_nf);
+    OUT("drain_prime", device.HSM2dNodePrime != device.HSM2dNode);
+    OUT("source_prime", device.HSM2sNodePrime != device.HSM2sNode);
+    OUT("gate_prime", device.HSM2gNodePrime != device.HSM2gNode);
+    OUT("body_network", device.HSM2bNodePrime != device.HSM2bNode);
+    OUT("rd", device.HSM2_rd);
+    OUT("rs", device.HSM2_rs);
+    OUT("gd", device.HSM2drainConductance);
+    OUT("gs", device.HSM2sourceConductance);
+    OUT("internal_gd", device.HSM2internalGd);
+    OUT("internal_gs", device.HSM2internalGs);
+    OUT("gg", device.HSM2_grg);
+    OUT("gbdb", device.HSM2_grbdb);
+    OUT("gbpb", device.HSM2_grbpb);
+    OUT("gbps", device.HSM2_grbps);
+    OUT("gbsb", device.HSM2_grbsb);
+    OUT("gbpd", device.HSM2_grbpd);
+    return 0;
+}
