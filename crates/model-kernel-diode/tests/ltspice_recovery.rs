@@ -1,4 +1,4 @@
-//! Independent LTspice 24.0.12 terminal witnesses. A dense complex reduction
+//! Independent `LTspice` 24.0.12 terminal witnesses. A dense complex reduction
 //! of the ABI Jacobian treats the hidden current states as general unknowns.
 use model_kernel_api::{
     Artifact, Binding, EquationKind, PointBuffer, Prepared,
@@ -216,7 +216,7 @@ impl Circuit {
             } else {
                 return Err(format!("unknown source {name}").into());
             };
-            power[category] += density * terminal.norm().powi(2);
+            power[category] = density.mul_add(terminal.norm().powi(2), power[category]);
         }
         Ok(power.map(f64::sqrt))
     }
@@ -237,12 +237,13 @@ fn active_recovery_floor_geometry_and_temperature() -> Result<()> {
         .lines()
         .skip(1)
     {
-        let v = row
+        let (id, data) = row.split_once('\t').ok_or("missing floor case ID")?;
+        let id: usize = id.parse()?;
+        let v = data
             .split('\t')
             .map(str::parse::<f64>)
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let &[
-            id,
             area,
             multiplier,
             series,
@@ -258,7 +259,6 @@ fn active_recovery_floor_geometry_and_temperature() -> Result<()> {
         else {
             return Err("floor witness shape".into());
         };
-        let id = id as usize;
         if let std::collections::btree_map::Entry::Vacant(slot) = circuits.entry(id) {
             let model = compile_ltspice([
                 ("is", 1e-30),
@@ -394,6 +394,11 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
         slots[0] = 0.;
         assert!(circuit.artifact.prepare(&slots, 300.15).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn inactive_recovery_preserves_static_topology() -> Result<()> {
     for (vp, tt, area, multiplier) in [
         (0., 5e-9, 1., 1.),
         (0.5, 0., 1., 1.),
@@ -528,20 +533,24 @@ fn drive(t: f64) -> f64 {
 
 impl Circuit {
     fn transient_step(&mut self, time: f64, dt: f64) -> Result<()> {
-        let p = self.point.point();
+        let point = self.point.point();
         let alpha = 2. / dt;
-        let old_f = [p.current[2], p.current[3]];
-        let old_q = [p.charge[2], p.charge[3]];
+        let old_f = [point.current[2], point.current[3]];
+        let old_q = [point.charge[2], point.charge[3]];
         self.coordinates[0] = drive(time);
         for _ in 0..32 {
             self.eval()?;
-            let p = self.point.point();
-            let residual = [0, 1]
-                .map(|i| alpha.mul_add(p.charge[i + 2] - old_q[i], p.current[i + 2] + old_f[i]));
-            let a = alpha.mul_add(p.capacitance[10], p.conductance[10]);
-            let b = alpha.mul_add(p.capacitance[11], p.conductance[11]);
-            let c = alpha.mul_add(p.capacitance[14], p.conductance[14]);
-            let d = alpha.mul_add(p.capacitance[15], p.conductance[15]);
+            let point = self.point.point();
+            let residual = [0, 1].map(|i| {
+                alpha.mul_add(
+                    point.charge[i + 2] - old_q[i],
+                    point.current[i + 2] + old_f[i],
+                )
+            });
+            let a = alpha.mul_add(point.capacitance[10], point.conductance[10]);
+            let b = alpha.mul_add(point.capacitance[11], point.conductance[11]);
+            let c = alpha.mul_add(point.capacitance[14], point.conductance[14]);
+            let d = alpha.mul_add(point.capacitance[15], point.conductance[15]);
             let det = a.mul_add(d, -b * c);
             let dr = (-residual[0]).mul_add(d, b * residual[1]) / det;
             let dz = c.mul_add(residual[0], -a * residual[1]) / det;
@@ -618,13 +627,19 @@ fn active_recovery_transient_storage() -> Result<()> {
             if uic && target == 0. {
                 continue;
             }
-            while time < target {
+            loop {
+                if time >= target {
+                    break;
+                }
                 let corner = WAVE
                     .iter()
                     .map(|(t, _)| *t)
                     .find(|t| *t > time)
                     .unwrap_or(target);
                 let next = (time + 1e-12).min(corner).min(target);
+                if next <= time {
+                    return Err("nonrepresentable transient reference step".into());
+                }
                 circuit.transient_step(next, next - time)?;
                 time = next;
             }
