@@ -1,0 +1,17 @@
+* Conditional source declaration witness
+*#SIMETRIX sep=:
+V1 supply 0 6
+X:branch1 supply 0 cell vars: N=1
+X:branch2 supply 0 cell vars: N=2
+.subckt cell p n vars: N=1
+.if {N==1}
+R:part p n 1000
+.else
+R:part p n 2000
+.endif
+.ends cell
+B1 output 0 V=V(supply)
+R1 output 0 6000
+.keep branch1.part#P branch2.part#P
+.op
+.end

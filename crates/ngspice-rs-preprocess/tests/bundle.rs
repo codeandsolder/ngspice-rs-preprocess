@@ -875,28 +875,7 @@ fn executed_name_templates_bind_each_actual_specialization() -> Result<()> {
     let output = dir.path().join("prepared");
     fs::write(
         &source,
-        br"* Expanded source occurrence witness
-*#SIMETRIX sep=:
-V1 supply 0 6
-.var I=1
-.while {I<=2} 2
-V:probe{I} p{I} 0 0
-R:load{I} supply p{I} {I*1000}
-B:out{I} out{I} 0 V=1000*I(probe{I})
-X:branch{I} supply 0 cell pinnames: Input{I} Return vars: N={I}
-.var I={I+1}
-.endwhile
-.subckt cell p n vars: N=1
-.if {N==1}
-R:part{N} p n 1000
-.else
-R:part{N-1} p n 2000
-.endif
-.ends cell
-.keep probe1#P probe2#P branch1#Input1 branch2#Input2
-.op
-.end
-",
+        include_bytes!("fixtures/retention/expanded-names.net"),
     )?;
     run("simetrix-deck", &source, &output, &[])?;
     let bundle = roundtrip(&output)?;
@@ -1021,5 +1000,43 @@ fn expanded_source_name_collisions_fail_before_translation() -> Result<()> {
             .context("colliding source expansion accepted")?;
         assert!(format!("{error:#}").contains("duplicate"), "{error:#}");
     }
+    Ok(())
+}
+
+#[test]
+fn conditional_declarations_keep_distinct_source_ordinals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("conditional-declarations.net");
+    let output = dir.path().join("prepared");
+    fs::write(
+        &source,
+        include_bytes!("fixtures/retention/conditional-declarations.net"),
+    )?;
+    run("simetrix-deck", &source, &output, &[])?;
+    let bundle = roundtrip(&output)?;
+    let mut ordinals = std::collections::BTreeSet::new();
+    let mut scopes = std::collections::BTreeSet::new();
+    for (declaration, identity) in bundle.device_identities.iter().enumerate() {
+        if identity.displayed != "part" {
+            continue;
+        }
+        let metadata = identity
+            .simetrix
+            .as_ref()
+            .context("missing source provenance")?;
+        assert_eq!(identity.declared, "R:part");
+        assert!(metadata.source_template.is_none());
+        assert!(ordinals.insert(metadata.declaration_ordinal));
+        let binding = bundle
+            .device_bindings
+            .iter()
+            .find(|binding| binding.declaration == declaration)
+            .context("missing executed source binding")?;
+        assert!(scopes.insert(binding.scope.as_deref().context("missing specialization")?));
+    }
+    assert_eq!(ordinals, std::collections::BTreeSet::from([0, 1]));
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(bundle.device_identities.len(), 7);
+    assert_eq!(bundle.device_bindings.len(), 7);
     Ok(())
 }

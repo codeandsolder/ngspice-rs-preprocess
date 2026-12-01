@@ -212,7 +212,7 @@ pub(super) fn prepare_root(
             definitions: includes.definitions,
         },
         statements,
-        name_expansions: processed.name_expansions,
+        executed_declarations: processed.executed_declarations,
         globals: processed.environment.globals,
         explicit_sources: includes.imported,
     })

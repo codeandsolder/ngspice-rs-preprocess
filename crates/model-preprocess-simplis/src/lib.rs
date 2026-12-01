@@ -249,7 +249,7 @@ pub struct Preprocessed {
     pub bytes: Vec<u8>,
     pub environment: Environment,
     pub stats: PreprocessStats,
-    name_expansions: Vec<source_dialect::NameExpansion>,
+    executed_declarations: Vec<source_dialect::ExecutedDeclaration>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1319,7 +1319,8 @@ struct PreprocessState<'a, 'catalog> {
     evaluated_conditionals: &'a mut usize,
     substituted_expressions: &'a mut usize,
     parameter_names: &'a mut BTreeSet<String>,
-    name_expansions: &'a mut Vec<source_dialect::NameExpansion>,
+    executed_declarations: &'a mut Vec<source_dialect::ExecutedDeclaration>,
+    declaration_ordinals: &'a [Option<usize>],
     substitution: Substitution,
     evaluate_parameters: bool,
     includes: Option<&'a mut hierarchy::RootIncludes<'catalog>>,
@@ -1533,12 +1534,14 @@ fn process_range(
         let (rendered, count) = substitute_line(line, state.env, mode)
             .with_context(|| format!("SIMPLIS substitution at line {}", index + 1))?;
         *state.substituted_expressions = state.substituted_expressions.saturating_add(count);
-        if mode != Substitution::None
-            && (count != 0 || line.contains("%%"))
-            && let Some(expansion) =
-                source_dialect::NameExpansion::capture(line, &rendered, &state.env.budget)?
-        {
-            state.name_expansions.push(expansion);
+        if let Some(Some(ordinal)) = state.declaration_ordinals.get(index) {
+            state
+                .executed_declarations
+                .push(source_dialect::ExecutedDeclaration::capture(
+                    *ordinal,
+                    &rendered,
+                    &state.env.budget,
+                )?);
         }
         state
             .env
@@ -1584,7 +1587,12 @@ fn run_preprocess_body_with_includes(
     let mut assigned_variables = 0usize;
     let mut evaluated_conditionals = 0usize;
     let mut substituted_expressions = 0usize;
-    let mut name_expansions = Vec::new();
+    let mut executed_declarations = Vec::new();
+    let declaration_ordinals = if substitution != Substitution::None && includes.is_none() {
+        source_dialect::declaration_ordinals(&lines, &initial.budget)?
+    } else {
+        Vec::new()
+    };
     process_range(
         &lines,
         0,
@@ -1596,7 +1604,8 @@ fn run_preprocess_body_with_includes(
             evaluated_conditionals: &mut evaluated_conditionals,
             substituted_expressions: &mut substituted_expressions,
             parameter_names,
-            name_expansions: &mut name_expansions,
+            executed_declarations: &mut executed_declarations,
+            declaration_ordinals: &declaration_ordinals,
             substitution,
             evaluate_parameters,
             includes,
@@ -1605,7 +1614,7 @@ fn run_preprocess_body_with_includes(
     Ok(Preprocessed {
         bytes: output.into_bytes(),
         environment: env,
-        name_expansions,
+        executed_declarations,
         stats: PreprocessStats {
             assigned_variables,
             evaluated_conditionals,
@@ -2478,7 +2487,7 @@ pub struct SpecializedSubcircuit {
     pub bytes: Vec<u8>,
     pub environment: Environment,
     pub stats: SpecializedSubcircuitStats,
-    name_expansions: Vec<source_dialect::NameExpansion>,
+    executed_declarations: Vec<source_dialect::ExecutedDeclaration>,
 }
 
 /// Specialize one standalone SIMPLIS `.SUBCKT ... VARS:` definition to concrete
@@ -2623,7 +2632,7 @@ fn specialize_subcircuit_with_base_mode(
     Ok(SpecializedSubcircuit {
         bytes: output.into_bytes(),
         environment: body.environment,
-        name_expansions: body.name_expansions,
+        executed_declarations: body.executed_declarations,
         stats: SpecializedSubcircuitStats {
             default_parameters,
             overridden_parameters,
