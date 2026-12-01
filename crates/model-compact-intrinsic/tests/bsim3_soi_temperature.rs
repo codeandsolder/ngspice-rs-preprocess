@@ -21,67 +21,67 @@ fn slots(parameters: &BoundParameters, name: &str) -> Result<f64, Box<dyn std::e
     }
 }
 
-fn derived(p: &Bsim3SoiPreparedOccurrence) -> BTreeMap<&'static str, f64> {
-    let m = &p.material;
-    let t = &p.transport;
-    let e = &p.electrostatics;
-    let j = &p.junction;
-    let [d, s] = j.diffusion_charge;
+fn derived(prepared: &Bsim3SoiPreparedOccurrence) -> BTreeMap<&'static str, f64> {
+    let material = &prepared.material;
+    let transport = &prepared.transport;
+    let electrostatics = &prepared.electrostatics;
+    let junction = &prepared.junction;
+    let [drain, source] = junction.diffusion_charge;
     let mut values = BTreeMap::from([
-        ("model:cox", m.oxide_capacitance),
-        ("model:cbox", m.box_capacitance),
-        ("model:csi", m.film_capacitance),
-        ("model:qsi", m.film_charge),
-        ("model:eg0", m.nominal_bandgap),
-        ("model:vtm", m.thermal_voltage),
-        ("model:vcrit", m.critical_voltage),
-        ("model:factor1", m.length_factor),
-        ("size:uatemp", t.nominal_mobility_coefficients[0]),
-        ("size:ubtemp", t.nominal_mobility_coefficients[1]),
-        ("size:uctemp", t.nominal_mobility_coefficients[2]),
-        ("size:u0temp", t.mobility),
-        ("size:vsattemp", t.saturation_velocity),
-        ("size:rds0denom", t.resistance_denominator),
-        ("size:rds0", t.intrinsic_resistance),
-        ("size:rth", t.thermal_resistance),
-        ("size:cth", t.thermal_capacitance),
-        ("size:rbody", t.body_resistance),
-        ("size:cgdo", t.overlap_capacitance[0]),
-        ("size:cgso", t.overlap_capacitance[1]),
-        ("size:cgeo", t.overlap_capacitance[2]),
-        ("size:jbjt", j.bipolar_density),
-        ("size:jdif", j.diffusion_density),
-        ("size:jrec", j.recombination_density),
-        ("size:jtun", j.tunnelling_density),
-        ("size:vfbb", e.back_flat_band),
-        ("size:phi", e.phi),
-        ("size:sqrtPhi", e.sqrt_phi),
-        ("size:phis3", e.phi_three_halves),
-        ("size:Xdep0", e.depletion_depth),
-        ("size:sqrtXdep0", e.sqrt_depletion_depth),
-        ("size:litl", e.characteristic_length),
-        ("size:vbi", e.built_in_voltage),
-        ("size:cdep0", e.depletion_capacitance),
-        ("size:vbsc", e.body_voltage_limit),
-        ("size:vfb", e.flat_band),
-        ("size:theta0vb0", e.theta_body),
-        ("size:thetaRout", e.theta_output),
-        ("size:sdt1", j.charge_transition),
-        ("size:st2", s.lower_coefficient),
-        ("size:st3", s.upper_coefficient),
-        ("size:dt2", d.lower_coefficient),
-        ("size:dt3", d.upper_coefficient),
-        ("inst:rbodyext", t.external_body_resistance),
-        ("inst:drainConductance", t.series_conductance[0]),
-        ("inst:sourceConductance", t.series_conductance[1]),
-        ("inst:csbox", s.box_capacitance),
-        ("inst:csmin", s.minimum_capacitance),
-        ("inst:cdbox", d.box_capacitance),
-        ("inst:cdmin", d.minimum_capacitance),
-        ("inst:st4", s.integration_constant),
-        ("inst:dt4", d.integration_constant),
+        ("model:cox", material.oxide_capacitance),
+        ("model:cbox", material.box_capacitance),
+        ("model:csi", material.film_capacitance),
+        ("model:qsi", material.film_charge),
+        ("model:eg0", material.nominal_bandgap),
+        ("model:vtm", material.thermal_voltage),
+        ("model:vcrit", material.critical_voltage),
+        ("model:factor1", material.length_factor),
+        ("size:uatemp", transport.nominal_mobility_coefficients[0]),
+        ("size:ubtemp", transport.nominal_mobility_coefficients[1]),
+        ("size:uctemp", transport.nominal_mobility_coefficients[2]),
+        ("size:u0temp", transport.mobility),
+        ("size:vsattemp", transport.saturation_velocity),
+        ("size:rds0denom", transport.resistance_denominator),
+        ("size:rds0", transport.intrinsic_resistance),
+        ("size:rth", transport.thermal_resistance),
+        ("size:cth", transport.thermal_capacitance),
+        ("size:rbody", transport.body_resistance),
+        ("size:cgdo", transport.overlap_capacitance[0]),
+        ("size:cgso", transport.overlap_capacitance[1]),
+        ("size:cgeo", transport.overlap_capacitance[2]),
+        ("size:jbjt", junction.bipolar_density),
+        ("size:jdif", junction.diffusion_density),
+        ("size:jrec", junction.recombination_density),
+        ("size:jtun", junction.tunnelling_density),
+        ("size:vfbb", electrostatics.back_flat_band),
+        ("size:phi", electrostatics.phi),
+        ("size:sqrtPhi", electrostatics.sqrt_phi),
+        ("size:phis3", electrostatics.phi_three_halves),
+        ("size:Xdep0", electrostatics.depletion_depth),
+        ("size:sqrtXdep0", electrostatics.sqrt_depletion_depth),
+        ("size:litl", electrostatics.characteristic_length),
+        ("size:vbi", electrostatics.built_in_voltage),
+        ("size:cdep0", electrostatics.depletion_capacitance),
+        ("size:vbsc", electrostatics.body_voltage_limit),
+        ("size:vfb", electrostatics.flat_band),
+        ("size:theta0vb0", electrostatics.theta_body),
+        ("size:thetaRout", electrostatics.theta_output),
+        ("size:sdt1", junction.charge_transition),
+        ("size:st2", source.lower_coefficient),
+        ("size:st3", source.upper_coefficient),
+        ("size:dt2", drain.lower_coefficient),
+        ("size:dt3", drain.upper_coefficient),
+        ("inst:rbodyext", transport.external_body_resistance),
+        ("inst:drainConductance", transport.series_conductance[0]),
+        ("inst:sourceConductance", transport.series_conductance[1]),
+        ("inst:csbox", source.box_capacitance),
+        ("inst:csmin", source.minimum_capacitance),
+        ("inst:cdbox", drain.box_capacitance),
+        ("inst:cdmin", drain.minimum_capacitance),
+        ("inst:st4", source.integration_constant),
+        ("inst:dt4", drain.integration_constant),
     ]);
-    if let Some(fd) = m.fd_film {
+    if let Some(fd) = material.fd_film {
         values.extend([
             ("model:csieff", fd.effective_capacitance),
             ("model:qsieff", fd.effective_charge),
@@ -89,27 +89,27 @@ fn derived(p: &Bsim3SoiPreparedOccurrence) -> BTreeMap<&'static str, f64> {
             ("model:cboxt", fd.back_series_capacitance),
             ("model:nfb", fd.backgate_coupling),
             ("model:adice", fd.drain_charge_effect),
-            ("size:csesw", s.edge_capacitance),
-            ("size:cdesw", d.edge_capacitance),
+            ("size:csesw", source.edge_capacitance),
+            ("size:cdesw", drain.edge_capacitance),
         ]);
     } else {
         values.extend([
-            ("inst:csesw", s.edge_capacitance),
-            ("inst:cdesw", d.edge_capacitance),
+            ("inst:csesw", source.edge_capacitance),
+            ("inst:cdesw", drain.edge_capacitance),
         ]);
     }
-    if let Some(v) = j.minimum_substrate_current {
+    if let Some(v) = junction.minimum_substrate_current {
         values.insert("inst:minIsub", v);
     }
-    if let Some(v) = j.high_injection {
+    if let Some(v) = junction.high_injection {
         values.insert("size:ahli0", v);
     }
-    if let Some(v) = t.oxide_ratio {
+    if let Some(v) = transport.oxide_ratio {
         values.insert("size:oxideRatio", v);
     }
-    if let Some(pd) = p.pd {
+    if let Some(pd) = prepared.pd {
         values.extend([
-            ("size:k1eff", e.effective_k1),
+            ("size:k1eff", electrostatics.effective_k1),
             ("size:arfabjt", pd.bipolar_transport_factor),
             ("size:lratio", pd.bipolar_length_ratio),
             ("size:lratiodif", pd.diffusion_length_ratio),

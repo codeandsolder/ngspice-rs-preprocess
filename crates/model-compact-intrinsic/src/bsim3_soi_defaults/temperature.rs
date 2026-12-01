@@ -164,7 +164,7 @@ impl Context<'_> {
             MosPolarity::Pmos => -1.0,
         }
     }
-    fn pd(&self) -> bool {
+    const fn pd(&self) -> bool {
         self.geometry.geometry().pd.is_some()
     }
     fn checked(&self) -> Result<bool, ModelError> {
@@ -204,43 +204,36 @@ fn limited_exp(x: f64) -> f64 {
     }
 }
 
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "Source bandgap subtraction preserves separately rounded products"
-)]
 fn bandgap(t: f64) -> f64 {
     1.16 - 7.02e-4 * t * t / (t + 1108.0)
 }
 
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "Native FD film thickness subtraction preserves the source rounding"
-)]
 fn fd_film(
-    c: &Context<'_>,
-    cox: f64,
-    cbox: f64,
-    csi: f64,
-    qsi: f64,
+    ctx: &Context<'_>,
+    gate_capacitance: f64,
+    buried_capacitance: f64,
+    film_capacitance: f64,
+    film_charge: f64,
 ) -> Result<Bsim3SoiFdFilm, ModelError> {
-    let tsi = c.m("tsi")?;
-    let doping = c.m("nch")? * 1e6;
-    let reduction = 2.0 * SILICON_PERMITTIVITY * c.m("vbsa")? / CHARGE / doping;
-    let squared = tsi * tsi;
+    let film_thickness = ctx.m("tsi")?;
+    let doping = ctx.m("nch")? * 1e6;
+    let reduction = 2.0 * SILICON_PERMITTIVITY * ctx.m("vbsa")? / CHARGE / doping;
+    let squared = film_thickness * film_thickness;
     let (effective_capacitance, effective_charge) = if squared < reduction {
-        (csi, qsi)
+        (film_capacitance, film_charge)
     } else {
         let thickness = positive((squared - reduction).sqrt(), "effective film thickness")?;
         (
             SILICON_PERMITTIVITY / thickness,
-            CHARGE * c.m("nch")? * 1e6 * thickness,
+            CHARGE * ctx.m("nch")? * 1e6 * thickness,
         )
     };
-    let front_series_capacitance = 1.0 / (1.0 / cox + 1.0 / effective_capacitance);
-    let back_series_capacitance = 1.0 / (1.0 / cbox + 1.0 / effective_capacitance);
-    let backgate_coupling = c.m("kb3")? * (1.0 / (1.0 + cbox / front_series_capacitance));
-    let series = cbox * csi / (cbox + csi);
-    let drain_charge_effect = c.m("adice0")? / (1.0 + series / cox);
+    let front_series_capacitance = 1.0 / (1.0 / gate_capacitance + 1.0 / effective_capacitance);
+    let back_series_capacitance = 1.0 / (1.0 / buried_capacitance + 1.0 / effective_capacitance);
+    let backgate_coupling =
+        ctx.m("kb3")? * (1.0 / (1.0 + buried_capacitance / front_series_capacitance));
+    let series = buried_capacitance * film_capacitance / (buried_capacitance + film_capacitance);
+    let drain_charge_effect = ctx.m("adice0")? / (1.0 + series / gate_capacitance);
     all_finite(
         [
             effective_capacitance,
@@ -262,21 +255,21 @@ fn fd_film(
     })
 }
 
-fn material(c: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, ModelError> {
+fn material(ctx: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, ModelError> {
     positive(temperature, "ambient temperature")?;
-    let nominal = positive(c.m("tnom")?, "tnom")?;
-    let tox = positive(c.m("tox")?, "tox")?;
-    let tbox = positive(c.m("tbox")?, "tbox")?;
-    let tsi = positive(c.m("tsi")?, "tsi")?;
-    let oxide_capacitance = OXIDE_PERMITTIVITY / tox;
-    let box_capacitance = OXIDE_PERMITTIVITY / tbox;
-    let film_capacitance = SILICON_PERMITTIVITY / tsi;
-    let film_charge = CHARGE * c.m("nch")? * 1e6 * tsi;
-    let fd_film = if c.pd() {
+    let nominal = positive(ctx.m("tnom")?, "tnom")?;
+    let oxide_thickness = positive(ctx.m("tox")?, "tox")?;
+    let buried_thickness = positive(ctx.m("tbox")?, "tbox")?;
+    let film_thickness = positive(ctx.m("tsi")?, "tsi")?;
+    let oxide_capacitance = OXIDE_PERMITTIVITY / oxide_thickness;
+    let box_capacitance = OXIDE_PERMITTIVITY / buried_thickness;
+    let film_capacitance = SILICON_PERMITTIVITY / film_thickness;
+    let film_charge = CHARGE * ctx.m("nch")? * 1e6 * film_thickness;
+    let fd_film = if ctx.pd() {
         None
     } else {
         Some(fd_film(
-            c,
+            ctx,
             oxide_capacitance,
             box_capacitance,
             film_capacitance,
@@ -296,7 +289,7 @@ fn material(c: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, Model
     let vt0 = 1.380_648_52e-23 * REFERENCE_TEMPERATURE / 1.602_176_620_8e-19;
     let root2 = f64::from_bits(0x3ff6_a09e_667f_3bcd);
     let critical_voltage = vt0 * (vt0 / (root2 * 1e-14)).ln();
-    let length_factor = (SILICON_PERMITTIVITY / OXIDE_PERMITTIVITY * tox).sqrt();
+    let length_factor = (SILICON_PERMITTIVITY / OXIDE_PERMITTIVITY * oxide_thickness).sqrt();
     all_finite(
         [
             oxide_capacitance,
@@ -350,7 +343,7 @@ pub fn prepare_bsim3_soi_temperature(
         }
     }
     let instance = geometry.parameters().clone();
-    let mut c = Context {
+    let mut ctx = Context {
         source,
         geometry,
         model,
@@ -359,19 +352,19 @@ pub fn prepare_bsim3_soi_temperature(
     };
     // Native zero-initialized, not-yet-derived fields.
     for name in ["gamma1", "gamma2", "vbx"] {
-        if !c.given(name)? {
-            c.set_size(name, 0.0)?;
+        if !ctx.given(name)? {
+            ctx.set_size(name, 0.0)?;
         }
     }
-    let material = material(&c, temperature_kelvin)?;
-    let pbswg = c.m("pbswg")?.max(0.1);
-    c.set_model("pbswg", pbswg)?;
-    let transport = transport::prepare(&mut c, &material)?;
-    let electrostatics = electrostatics::prepare(&mut c, &material)?;
-    let junction = junction::prepare(&mut c, &material)?;
-    let pd = if c.pd() {
+    let material = material(&ctx, temperature_kelvin)?;
+    let pbswg = ctx.m("pbswg")?.max(0.1);
+    ctx.set_model("pbswg", pbswg)?;
+    let transport = transport::prepare(&mut ctx, &material)?;
+    let electrostatics = electrostatics::prepare(&mut ctx, &material)?;
+    let junction = junction::prepare(&mut ctx, &material)?;
+    let pd = if ctx.pd() {
         Some(electrostatics::prepare_pd(
-            &mut c,
+            &mut ctx,
             &material,
             &electrostatics,
         )?)
@@ -379,15 +372,15 @@ pub fn prepare_bsim3_soi_temperature(
         None
     };
     Ok(Bsim3SoiPreparedOccurrence {
-        geometry: c.geometry,
+        geometry: ctx.geometry,
         material,
         transport,
         electrostatics,
         junction,
         pd,
-        model: c.model,
-        instance: c.instance,
-        size: c.size,
+        model: ctx.model,
+        instance: ctx.instance,
+        size: ctx.size,
         model_given: source.given.clone(),
         polarity: source.polarity(),
     })

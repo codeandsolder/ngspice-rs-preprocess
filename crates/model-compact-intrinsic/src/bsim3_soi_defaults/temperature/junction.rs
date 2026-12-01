@@ -48,32 +48,33 @@ struct Densities {
     high_injection: Option<f64>,
 }
 
-fn densities(c: &Context<'_>, m: &Bsim3SoiMaterial) -> Result<Densities, ModelError> {
-    let r = m.temperature_ratio;
-    let diode = c.s("ndiode")?;
-    let xbjt = c.m("xbjt")?;
-    let xdif = c.source.diffusion_temperature_exponent();
-    let xrec = c.m("xrec")?;
-    let xtun = c.m("xtun")?;
-    let values = if c.pd() {
-        let t = 1.115 / m.thermal_voltage * (r - 1.0);
+fn densities(ctx: &Context<'_>, material: &Bsim3SoiMaterial) -> Result<Densities, ModelError> {
+    let ratio = material.temperature_ratio;
+    let diode = ctx.s("ndiode")?;
+    let xbjt = ctx.m("xbjt")?;
+    let xdif = ctx.source.diffusion_temperature_exponent();
+    let xrec = ctx.m("xrec")?;
+    let xtun = ctx.m("xtun")?;
+    let values = if ctx.pd() {
+        let t = 1.115 / material.thermal_voltage * (ratio - 1.0);
         let b = limited_exp(xbjt * t / diode);
         let d = limited_exp(xdif * t / diode);
-        let rec = limited_exp(xrec * t / c.s("nrecf0")?);
+        let rec = limited_exp(xrec * t / ctx.s("nrecf0")?);
         Densities {
-            bipolar: c.s("isbjt")? * b,
-            diffusion: c.s("isdif")? * d,
-            recombination: c.s("isrec")? * rec,
-            tunnelling: c.s("istun")? * limited_exp(xtun * (r - 1.0)),
-            high_injection: Some(c.s("ahli")? * b),
+            bipolar: ctx.s("isbjt")? * b,
+            diffusion: ctx.s("isdif")? * d,
+            recombination: ctx.s("isrec")? * rec,
+            tunnelling: ctx.s("istun")? * limited_exp(xtun * (ratio - 1.0)),
+            high_injection: Some(ctx.s("ahli")? * b),
         }
     } else {
-        let e = (-m.nominal_bandgap / diode / m.thermal_voltage * (1.0 - r)).exp();
+        let e =
+            (-material.nominal_bandgap / diode / material.thermal_voltage * (1.0 - ratio)).exp();
         Densities {
-            bipolar: c.s("isbjt")? * r.powf(xbjt / diode) * e,
-            diffusion: c.s("isdif")? * r.powf(xdif / diode) * e,
-            recombination: c.s("isrec")? * r.powf(xrec / diode / 2.0) * e.sqrt(),
-            tunnelling: c.s("istun")? * r.powf(xtun / c.s("ntun")?),
+            bipolar: ctx.s("isbjt")? * ratio.powf(xbjt / diode) * e,
+            diffusion: ctx.s("isdif")? * ratio.powf(xdif / diode) * e,
+            recombination: ctx.s("isrec")? * ratio.powf(xrec / diode / 2.0) * e.sqrt(),
+            tunnelling: ctx.s("istun")? * ratio.powf(xtun / ctx.s("ntun")?),
             high_injection: None,
         }
     };
@@ -101,42 +102,42 @@ struct Bottom {
     clippy::suboptimal_flops,
     reason = "Native diffusion thresholds use separately rounded products and sums"
 )]
-fn bottom(c: &mut Context<'_>, m: &Bsim3SoiMaterial) -> Result<Bottom, ModelError> {
-    let nsub = c.s("nsub")?;
-    let ni = m.intrinsic_density;
-    let vt = m.thermal_voltage;
-    let polarity = c.polarity();
+fn bottom(ctx: &mut Context<'_>, material: &Bsim3SoiMaterial) -> Result<Bottom, ModelError> {
+    let nsub = ctx.s("nsub")?;
+    let ni = material.intrinsic_density;
+    let vt = material.thermal_voltage;
+    let polarity = ctx.polarity();
     let same_polarity = (nsub > 0.0 && polarity > 0.0) || (nsub < 0.0 && polarity < 0.0);
-    if !c.given("vsdfb")? {
+    if !ctx.given("vsdfb")? {
         let flat_band = if nsub > 0.0 {
             -polarity * (vt * (1e20 * nsub / ni / ni).ln() - 0.3)
         } else if nsub < 0.0 {
             -polarity * (vt * (-1e20 / nsub).ln() + 0.3)
         } else {
-            c.s("vsdfb")?
+            ctx.s("vsdfb")?
         };
-        c.set_size("vsdfb", flat_band)?;
+        ctx.set_size("vsdfb", flat_band)?;
     }
-    let flat_band = c.s("vsdfb")?;
+    let flat_band = ctx.s("vsdfb")?;
     let phi = 2.0 * vt * (nsub.abs() / ni).ln();
-    let gamma = 5.753e-12 * nsub.abs().sqrt() / m.box_capacitance;
-    if !c.given("vsdth")? {
+    let gamma = 5.753e-12 * nsub.abs().sqrt() / material.box_capacitance;
+    if !ctx.given("vsdth")? {
         let threshold = if same_polarity {
             flat_band + phi + gamma * phi.sqrt()
         } else {
             flat_band - phi - gamma * phi.sqrt()
         };
-        c.set_size("vsdth", threshold)?;
+        ctx.set_size("vsdth", threshold)?;
     }
-    let threshold = c.s("vsdth")?;
-    let minimum_density = if c.given("csdmin")? {
-        c.m("csdmin")?
+    let threshold = ctx.s("vsdth")?;
+    let minimum_density = if ctx.given("csdmin")? {
+        ctx.m("csdmin")?
     } else {
         let thickness = (2.0 * SILICON_PERMITTIVITY * phi / (CHARGE * nsub.abs() * 1e6)).sqrt();
         let density = SILICON_PERMITTIVITY / thickness;
-        density * m.box_capacitance / (density + m.box_capacitance)
+        density * material.box_capacitance / (density + material.box_capacitance)
     };
-    c.set_model("csdmin", minimum_density)?;
+    ctx.set_model("csdmin", minimum_density)?;
     all_finite(
         [flat_band, threshold, minimum_density],
         "SOI bottom capacitance",
@@ -153,29 +154,33 @@ fn bottom(c: &mut Context<'_>, m: &Bsim3SoiMaterial) -> Result<Bottom, ModelErro
     clippy::suboptimal_flops,
     reason = "Native bottom-charge interpolation preserves separately rounded products"
 )]
+#[expect(
+    clippy::imprecise_flops,
+    reason = "The original native edge-capacitance law rounds the logarithm argument before evaluating ln"
+)]
 fn diffusion_charge(
-    c: &Context<'_>,
-    m: &Bsim3SoiMaterial,
+    ctx: &Context<'_>,
+    material: &Bsim3SoiMaterial,
     b: &Bottom,
 ) -> Result<(f64, [Bsim3SoiDiffusionCharge; 2]), ModelError> {
-    let asd = c.m("asd")?;
+    let asd = ctx.m("asd")?;
     let (span, origin) = if b.same_polarity {
         (b.threshold - b.flat_band, b.flat_band)
     } else {
         (b.flat_band - b.threshold, b.threshold)
     };
     let transition = origin + asd * span;
-    let g = c.geometry.geometry();
+    let geometry = ctx.geometry.geometry();
     // PD uses drawn width, FD/DD use effective DC width.
-    let width = if c.pd() {
-        g.drawn.width_m
+    let width = if ctx.pd() {
+        geometry.drawn.width_m
     } else {
-        g.dc.width_m
+        geometry.dc.width_m
     };
     // Deliberately retain the rounded argument to log from the source.
-    let edge_factor = c.m("csdesw")? * (1.0 + c.m("tsi")? / c.m("tbox")?).ln();
+    let edge_factor = ctx.m("csdesw")? * (1.0 + ctx.m("tsi")? / ctx.m("tbox")?).ln();
     let terminal = |area: f64, perimeter: f64| -> Result<Bsim3SoiDiffusionCharge, ModelError> {
-        let box_capacitance = m.box_capacitance * area;
+        let box_capacitance = material.box_capacitance * area;
         let minimum_capacitance = b.minimum_density * area;
         let (difference, base) = if b.same_polarity {
             (box_capacitance - minimum_capacitance, minimum_capacitance)
@@ -215,26 +220,26 @@ fn diffusion_charge(
     Ok((
         transition,
         [
-            terminal(c.i("ad")?, c.i("pd")?)?,
-            terminal(c.i("as")?, c.i("ps")?)?,
+            terminal(ctx.i("ad")?, ctx.i("pd")?)?,
+            terminal(ctx.i("as")?, ctx.i("ps")?)?,
         ],
     ))
 }
 
 pub(super) fn prepare(
-    c: &mut Context<'_>,
-    m: &Bsim3SoiMaterial,
+    ctx: &mut Context<'_>,
+    material: &Bsim3SoiMaterial,
 ) -> Result<Bsim3SoiJunction, ModelError> {
-    let d = densities(c, m)?;
-    let b = bottom(c, m)?;
-    let (charge_transition, diffusion_charge) = diffusion_charge(c, m, &b)?;
-    let minimum_substrate_current = if c.pd() {
+    let d = densities(ctx, material)?;
+    let b = bottom(ctx, material)?;
+    let (charge_transition, diffusion_charge) = diffusion_charge(ctx, material, &b)?;
+    let minimum_substrate_current = if ctx.pd() {
         None
     } else {
         Some(
-            0.05 * c.geometry.geometry().dc.width_m
-                * c.m("tsi")?
-                * c.s("isdif")?.max(c.s("isrec")?),
+            0.05 * ctx.geometry.geometry().dc.width_m
+                * ctx.m("tsi")?
+                * ctx.s("isdif")?.max(ctx.s("isrec")?),
         )
     };
     all_finite(
