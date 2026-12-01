@@ -1,11 +1,14 @@
 //! Source-only specialized built-in declarations, before physical binding.
 use super::{Feature, reject};
+mod attributes;
+mod dac;
 mod transformer;
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
     linked_source::{LinkedSource, RootKind, SourceOrigin},
 };
 use anyhow::{Context, Result, ensure};
+pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe, R2rLadder};
 use model_preprocess_command::{Resource, WorkBudget};
 pub use transformer::{
     BoundTransformer, Magnetization, PREPARED_TRANSFORMER_MODEL, PhysicalTransformer, Saturation,

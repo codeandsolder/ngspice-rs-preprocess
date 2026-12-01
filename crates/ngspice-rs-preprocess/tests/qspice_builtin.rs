@@ -701,3 +701,161 @@ fn prepared_transformer_projection_preserves_lexical_inputs_and_identity() -> Re
     assert!(prepare_library(&root).is_err());
     Ok(())
 }
+
+#[test]
+fn dac_terminal_network_matches_independent_code_sweep() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::R2rLadder;
+    for line in include_str!("fixtures/qspice_dac/driven.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [
+            resistance,
+            termination,
+            twos,
+            code,
+            reference,
+            ret,
+            output,
+            iref,
+            iret,
+            iout,
+        ] = fields.as_slice()
+        else {
+            bail!("invalid DAC fixture row");
+        };
+        let code = code.parse::<u64>()? ^ if *twos == "1" { 2048 } else { 0 };
+        let ladder = R2rLadder::reduce(code, 12, *termination == "1", resistance.parse()?)?;
+        let reference = reference.parse::<f64>()?;
+        let ret = ret.parse::<f64>()?;
+        let output = output.parse::<f64>()?;
+        let actual = [
+            ladder.reference_output * (reference - output)
+                + ladder.reference_return * (reference - ret),
+            ladder.return_output * (ret - output) + ladder.reference_return * (ret - reference),
+            ladder.reference_output * (output - reference) + ladder.return_output * (output - ret),
+        ];
+        for (value, expected) in actual.into_iter().zip([iref, iret, iout]) {
+            let expected = expected.parse::<f64>()?;
+            assert!(
+                (value - expected).abs() <= 4e-17,
+                "DAC code {code}, {value:.17e} != {expected:.17e}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dac_disconnected_network_matches_power_down_measurements() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::R2rLadder;
+    for line in include_str!("fixtures/qspice_dac/off.tsv").lines().skip(1) {
+        let values = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let [
+            resistance,
+            gmin,
+            termination,
+            reference,
+            ret,
+            output,
+            iref,
+            iout,
+        ] = values.as_slice()
+        else {
+            bail!("invalid DAC power-down fixture row");
+        };
+        let ladder =
+            R2rLadder::disconnected(12, *termination != 0., *resistance, *gmin, 0.1 * gmin)?;
+        let actual_ref = ladder.reference_output * (reference - output)
+            + ladder.reference_return * (reference - ret);
+        let actual_out =
+            ladder.reference_output * (output - reference) + ladder.return_output * (output - ret);
+        for (actual, expected) in [(actual_ref, *iref), (actual_out, *iout)] {
+            let tolerance = 5e-14 * expected.abs().max(gmin.abs());
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "{line}: {actual:.17e} != {expected:.17e}"
+            );
+        }
+    }
+    let disconnected = R2rLadder::disconnected(12, true, 1e3, 0., 0.)?;
+    assert_eq!(
+        [
+            disconnected.reference_output,
+            disconnected.return_output,
+            disconnected.reference_return
+        ],
+        [0.; 3]
+    );
+    Ok(())
+}
+
+#[test]
+fn dac_measured_roles_and_lexical_occurrences() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::DacParameter;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("dac.lib");
+    let mut line = String::from(
+        "\u{feff}.subckt dac p n out reference r=1k threshold=0 twos=0\n€D p n out reference ¥",
+    );
+    for bit in 1..12 {
+        write!(line, " b{bit}")?;
+    }
+    for _ in 0..16 {
+        line.push_str(" ¥");
+    }
+    line.push_str(" DAC RDAC=123 RDAC={r} REF={threshold} TWOS={twos} LSB=1 BUFFER=10 CAPVDD=2n CAPVSS=3n M=2 IC=1 TTOL=1n\n.ends dac\n");
+    fs::write(&root, line)?;
+    let linked = linker().link(&root)?;
+    let budget = WorkBudget::default();
+    let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
+    let [device] = devices.as_slice() else {
+        bail!("expected a DAC");
+    };
+    let recipe = device.dac_recipe(&budget)?;
+    for (r, threshold, twos, expected) in [
+        (1000., 0., 0., 1_u16),
+        (2000., 2., 0., 0),
+        (1000., 0., 1., 2049),
+    ] {
+        let bound = recipe.resolve(
+            &mut |name: &str| match name {
+                "r" => Ok(r),
+                "threshold" => Ok(threshold),
+                "twos" => Ok(twos),
+                _ => bail!("unexpected parameter {name}"),
+            },
+            &budget,
+        )?;
+        assert_eq!(
+            bound.layout.reference,
+            &BuiltinPort::Node("reference".into())
+        );
+        assert_eq!(bound.layout.bits[0], BuiltinPort::Unassigned);
+        assert!(
+            bound
+                .layout
+                .reserved
+                .iter()
+                .all(|port| matches!(port, BuiltinPort::Unassigned))
+        );
+        assert_eq!(bound.parameters[&DacParameter::Resistance], r);
+        assert_eq!(bound.parameters[&DacParameter::Multiplicity], 2.);
+        assert_eq!(bound.parameters[&DacParameter::Buffer], 10.);
+        let word = bound.decode(7., -2., [-2.; 12])?;
+        assert_eq!(word, expected);
+        let ladder = bound.ladder(word)?;
+        near(
+            ladder.reference_output,
+            (f64::from(word) + 1.) / (4096. * r),
+        );
+        near(ladder.reference_output + ladder.return_output, 1. / r);
+    }
+    // Metadata alone is not electrical admission.
+    assert!(prepare_library(&root).is_err());
+    Ok(())
+}
