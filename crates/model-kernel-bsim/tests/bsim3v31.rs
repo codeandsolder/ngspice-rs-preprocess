@@ -61,6 +61,39 @@ fn exact_release_selection_and_ordered_initial_conditions() -> TestResult {
     Ok(())
 }
 
+fn check_candidate_rebinding(
+    artifact: &std::sync::Arc<
+        model_kernel_api::Artifact<model_kernel_bsim::bsim3v31::Bsim3V31Kernel>,
+    >,
+    prepared: &model_kernel_api::Prepared<model_kernel_bsim::bsim3v31::Bsim3V31Kernel>,
+    coordinates: &[f64],
+    drain_squares: f64,
+) -> TestResult {
+    let original = sample(artifact, prepared, coordinates)?;
+    let mut values: Vec<_> = artifact
+        .descriptor()
+        .parameters
+        .iter()
+        .map(|p| p.default)
+        .collect();
+    let slot = |name: &str| {
+        artifact
+            .descriptor()
+            .parameters
+            .iter()
+            .position(|p| p.name == name)
+            .ok_or("parameter slot")
+    };
+    values[slot("l")?] *= 1.2;
+    check_temperature_context(artifact, &values, coordinates)?;
+    let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
+    assert_ne!(sample(artifact, &candidate, coordinates)?, original);
+    assert_eq!(sample(artifact, prepared, coordinates)?, original);
+    values[slot("nrd")?] = if drain_squares > 0. { 0. } else { 2. };
+    assert!(artifact.prepare(&values, Temp::uniform(330.15)).is_err());
+    Ok(())
+}
+
 #[test]
 fn shared_artifact_layout_candidates_and_physical_derivatives() -> TestResult {
     for polarity in [MosPolarity::Nmos, MosPolarity::Pmos] {
@@ -140,28 +173,7 @@ fn shared_artifact_layout_candidates_and_physical_derivatives() -> TestResult {
                             0.,
                         );
                     }
-                    let original = sample(&artifact, &prepared, &coordinates)?;
-                    let mut values: Vec<_> = artifact
-                        .descriptor()
-                        .parameters
-                        .iter()
-                        .map(|p| p.default)
-                        .collect();
-                    let slot = |name: &str| {
-                        artifact
-                            .descriptor()
-                            .parameters
-                            .iter()
-                            .position(|p| p.name == name)
-                            .ok_or("parameter slot")
-                    };
-                    values[slot("l")?] *= 1.2;
-                    check_temperature_context(&artifact, &values, &coordinates)?;
-                    let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
-                    assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
-                    assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);
-                    values[slot("nrd")?] = if squares[0] > 0. { 0. } else { 2. };
-                    assert!(artifact.prepare(&values, Temp::uniform(330.15)).is_err());
+                    check_candidate_rebinding(&artifact, &prepared, &coordinates, squares[0])?;
                 }
             }
         }

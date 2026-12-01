@@ -715,22 +715,22 @@ mod tests {
         Series::from_coefficients(coefficients)
     }
 
-    fn sample(germ: Series, time: f64) -> f64 {
+    fn sample(germ: &Series, time: f64) -> f64 {
         (0..=germ.order())
             .rev()
             .fold(0., |sum: f64, n| sum.mul_add(time, germ.coefficient(n)))
     }
 
     fn check_chain<const N: usize>(
-        current: Series,
-        partials: [Series; N],
-        coordinates: [Series; N],
+        current: &Series,
+        partials: &[Series; N],
+        coordinates: &[Series; N],
         context: &str,
     ) {
         for (n, degree) in (1_u32..).take(12).enumerate() {
             let mut sum = 0.;
             let mut scale = 0.;
-            for (slope, coordinate) in partials.into_iter().zip(coordinates) {
+            for (slope, coordinate) in partials.iter().zip(coordinates) {
                 for (k, factor) in (1_u32..=degree).rev().enumerate() {
                     let term = slope.coefficient(k)
                         * f64::from(factor)
@@ -800,15 +800,15 @@ mod tests {
                                     "{polarity:?} MOBMOD={mobility} VGS={gate} VDS={drain} VBS={body} rate={rate}"
                                 );
                                 check_chain(
-                                    dc.ids,
-                                    [dc.gm, dc.gds, dc.gmbs],
-                                    coordinates,
+                                    &dc.ids,
+                                    &[dc.gm, dc.gds, dc.gmbs],
+                                    &coordinates,
                                     &format!("ids {context}"),
                                 );
                                 check_chain(
-                                    dc.isub,
-                                    [dc.gbgs, dc.gbds, dc.gbbs],
-                                    coordinates,
+                                    &dc.isub,
+                                    &[dc.gbgs, dc.gbds, dc.gbbs],
+                                    &coordinates,
                                     &format!("isub {context}"),
                                 );
                                 // Taylor reconstruction is valid only on the
@@ -822,9 +822,9 @@ mod tests {
                                     let mut scalar_trace = GuardTrace::default();
                                     let point = instance.evaluate_dc_law::<_, true>(
                                         Bias {
-                                            vgs: sample(bias.vgs, time),
-                                            vds: sample(bias.vds, time),
-                                            vbs: sample(bias.vbs, time),
+                                            vgs: sample(&bias.vgs, time),
+                                            vds: sample(&bias.vds, time),
+                                            vbs: sample(&bias.vbs, time),
                                         },
                                         &mut GuardRecorder::new(&mut scalar_trace),
                                     )?;
@@ -844,7 +844,7 @@ mod tests {
                                     ("isub", dc.isub, point.isub),
                                     ("qinv", dc.dc_inversion_charge, point.dc_inversion_charge),
                                 ] {
-                                    let observed = sample(series, time);
+                                    let observed = sample(&series, time);
                                     let tolerance = 2e-8 * observed.abs().max(value.abs());
                                     assert!(
                                         (observed - value).abs() <= tolerance,
@@ -858,6 +858,209 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    fn terminal_germ(
+        instance: &PreparedInstance,
+        voltage: &[Series; 4],
+        context: &str,
+    ) -> TestResult {
+        let mut trace = GuardTrace::default();
+        let terminal = instance.terminal_taylor(voltage, &mut GuardRecorder::new(&mut trace))?;
+        let storage = terminal.storage.ok_or("missing Taylor storage")?;
+        for row in 0..4 {
+            check_chain(
+                &storage.charge[row],
+                &storage.capacitance[row],
+                voltage,
+                &format!("charge row={row} {context}"),
+            );
+        }
+        for n in 0..=12 {
+            let charges = storage.charge.map(|q| q.coefficient(n));
+            let tolerance = 128. * f64::EPSILON * charges.iter().map(|q| q.abs()).sum::<f64>();
+            assert!(
+                charges.iter().sum::<f64>().abs() <= tolerance,
+                "{context}: KCL degree={n}"
+            );
+            for row in 0..4 {
+                for entries in [
+                    storage.capacitance[row].map(|c| c.coefficient(n)),
+                    storage
+                        .capacitance
+                        .each_ref()
+                        .map(|r| r[row].coefficient(n)),
+                ] {
+                    let tolerance =
+                        128. * f64::EPSILON * entries.iter().map(|v| v.abs()).sum::<f64>();
+                    assert!(
+                        entries.iter().sum::<f64>().abs() <= tolerance,
+                        "{context}: capacitance KCL degree={n} row={row}"
+                    );
+                }
+            }
+        }
+        let mut time = 0.001;
+        let (point, time) = loop {
+            let mut point_trace = GuardTrace::default();
+            let point = instance.terminal_law(
+                voltage.map(|v| sample(&v, time)),
+                &mut GuardRecorder::new(&mut point_trace),
+            )?;
+            if trace
+                .records()
+                .iter()
+                .map(|g| (g.site, g.selected))
+                .eq(point_trace.records().iter().map(|g| (g.site, g.selected)))
+            {
+                break (point.storage.ok_or("missing scalar storage")?, time);
+            }
+            time *= 0.5;
+            assert!(
+                time > 1e-13,
+                "{context}: no representable same-branch sample"
+            );
+        };
+        let charge_scale = point.charge.iter().map(|q| q.abs()).sum::<f64>();
+        for (actual, expected) in storage.charge.into_iter().zip(point.charge) {
+            let actual = sample(&actual, time);
+            let tolerance = 2e-8_f64.mul_add(
+                actual.abs().max(expected.abs()),
+                128. * f64::EPSILON * charge_scale,
+            );
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "{context}: sampled charge {actual:.17e} != {expected:.17e}"
+            );
+        }
+        Ok(())
+    }
+
+    fn nqs_germ(
+        instance: &PreparedInstance,
+        voltage: &[Series; 4],
+        deficit: &Series,
+        context: &str,
+    ) -> TestResult {
+        let coords = [voltage[0], voltage[1], voltage[2], voltage[3], *deficit];
+        let mut trace = GuardTrace::default();
+        let point = instance.nqs_taylor(voltage, deficit, &mut GuardRecorder::new(&mut trace))?;
+        for row in 0..5 {
+            check_chain(
+                &point.current[row],
+                &point.conductance[row],
+                &coords,
+                &format!("NQS F row={row} {context}"),
+            );
+            check_chain(
+                &point.charge[row],
+                &point.capacitance[row],
+                &coords,
+                &format!("NQS Q row={row} {context}"),
+            );
+        }
+        for n in 0..=12 {
+            for values in [&point.current[..4], &point.charge[..4]] {
+                let sum = values.iter().map(|q| q.coefficient(n)).sum::<f64>();
+                let scale = values.iter().map(|q| q.coefficient(n).abs()).sum::<f64>();
+                assert!(
+                    sum.abs() <= 128. * f64::EPSILON * scale,
+                    "{context}: NQS terminal KCL degree={n}"
+                );
+            }
+        }
+        let mut time = 0.001;
+        let (scalar, time) = loop {
+            let mut scalar_trace = GuardTrace::default();
+            let scalar = instance.nqs_law(
+                voltage.map(|v| sample(&v, time)),
+                sample(deficit, time),
+                &mut GuardRecorder::new(&mut scalar_trace),
+            )?;
+            if trace
+                .records()
+                .iter()
+                .map(|g| (g.site, g.selected))
+                .eq(scalar_trace.records().iter().map(|g| (g.site, g.selected)))
+            {
+                break (scalar, time);
+            }
+            time *= 0.5;
+            assert!(time > 1e-13, "{context}: no representable NQS sample");
+        };
+        for (series, expected) in [
+            (&point.current, &scalar.current),
+            (&point.charge, &scalar.charge),
+        ] {
+            let scale = expected.iter().map(|v| v.abs()).sum::<f64>();
+            for (actual, expected) in series.iter().zip(expected) {
+                let actual = sample(actual, time);
+                let tolerance = 2e-8_f64.mul_add(
+                    actual.abs().max(expected.abs()),
+                    128. * f64::EPSILON * scale,
+                );
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "{context}: NQS reconstruction {actual:.17e} != {expected:.17e}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn check_ac_schur(instance: &PreparedInstance, voltage: [f64; 4], context: &str) -> TestResult {
+        let point = instance.nqs_point(voltage, 0.)?;
+        let rr = point.conductance[4][4];
+        let rate = rr / point.capacitance[4][4];
+        for omega in [0., rate * 1e-3, rate, rate * 1e3] {
+            let ac = instance.ac_admittance(voltage, omega)?;
+            let ri = omega * point.capacitance[4][4];
+            let norm = rr.mul_add(rr, ri * ri);
+            for i in 0..4 {
+                for j in 0..4 {
+                    let product = point.conductance[i][4] * omega * point.capacitance[4][j];
+                    let re = point.conductance[i][j] - product * ri / norm;
+                    let im = omega.mul_add(point.capacitance[i][j], -product * rr / norm);
+                    for (actual, expected, scale) in [
+                        (
+                            ac.real[i][j],
+                            re,
+                            point.conductance[i][j].abs() + (product * ri / norm).abs(),
+                        ),
+                        (
+                            ac.imaginary[i][j],
+                            im,
+                            (omega * point.capacitance[i][j]).abs() + (product * rr / norm).abs(),
+                        ),
+                    ] {
+                        let tolerance = 2e-13_f64.mul_add(
+                            actual.abs().max(expected.abs()),
+                            128. * f64::EPSILON * scale,
+                        );
+                        assert!(
+                            (actual - expected).abs() <= tolerance,
+                            "{context}: AC Schur {actual:.17e} != {expected:.17e}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn terminal_voltage_germ(
+        sign: f64,
+        [drain, gate, body]: [f64; 3],
+        rate: f64,
+    ) -> TestResult<[Series; 4]> {
+        Ok([
+            germ(sign.mul_add(drain, 0.2), sign * rate)?,
+            germ(sign.mul_add(gate, 0.2), sign * 0.08)?,
+            germ(0.2, 0.)?,
+            germ(sign.mul_add(body, 0.2), -sign * 0.03)?,
+        ])
     }
 
     #[test]
@@ -903,7 +1106,7 @@ mod tests {
                         ],
                     )?;
                     let instance = setup.prepare_instance(&occurrence)?;
-                    let sign = if polarity == MosPolarity::Nmos {
+                    let sign: f64 = if polarity == MosPolarity::Nmos {
                         1.
                     } else {
                         -1.
@@ -918,92 +1121,22 @@ mod tests {
                         (1.2, 2.5, 0.13),
                     ] {
                         for rate in [-0.04, 0.04] {
-                            let voltage = [
-                                germ(sign * drain + 0.2, sign * rate)?,
-                                germ(sign * gate + 0.2, sign * 0.08)?,
-                                germ(0.2, 0.)?,
-                                germ(sign * body + 0.2, -sign * 0.03)?,
-                            ];
-                            let mut trace = GuardTrace::default();
-                            let terminal = instance
-                                .terminal_taylor(&voltage, &mut GuardRecorder::new(&mut trace))?;
-                            let storage = terminal.storage.ok_or("missing Taylor storage")?;
+                            let voltage = terminal_voltage_germ(sign, [drain, gate, body], rate)?;
                             let context = format!(
                                 "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body} rate={rate}"
                             );
-                            for row in 0..4 {
-                                check_chain(
-                                    storage.charge[row],
-                                    storage.capacitance[row],
-                                    voltage,
-                                    &format!("charge row={row} {context}"),
-                                );
-                            }
-                            for n in 0..=12 {
-                                let charges = storage.charge.map(|q| q.coefficient(n));
-                                let tolerance = 128.
-                                    * f64::EPSILON
-                                    * charges.iter().map(|q| q.abs()).sum::<f64>();
-                                assert!(
-                                    charges.iter().sum::<f64>().abs() <= tolerance,
-                                    "{context}: KCL degree={n}"
-                                );
-                                for row in 0..4 {
-                                    for entries in [
-                                        storage.capacitance[row].map(|c| c.coefficient(n)),
-                                        storage
-                                            .capacitance
-                                            .each_ref()
-                                            .map(|r| r[row].coefficient(n)),
-                                    ] {
-                                        let tolerance = 128.
-                                            * f64::EPSILON
-                                            * entries.iter().map(|v| v.abs()).sum::<f64>();
-                                        assert!(
-                                            entries.iter().sum::<f64>().abs() <= tolerance,
-                                            "{context}: capacitance KCL degree={n} row={row}"
-                                        );
-                                    }
-                                }
-                            }
-                            let mut time = 0.001;
-                            let (point, time) = loop {
-                                let mut point_trace = GuardTrace::default();
-                                let point = instance.terminal_law(
-                                    voltage.map(|v| sample(v, time)),
-                                    &mut GuardRecorder::new(&mut point_trace),
-                                )?;
-                                if trace
-                                    .records()
-                                    .iter()
-                                    .map(|g| (g.site, g.selected))
-                                    .eq(point_trace.records().iter().map(|g| (g.site, g.selected)))
-                                {
-                                    break (point.storage.ok_or("missing scalar storage")?, time);
-                                }
-                                time *= 0.5;
-                                assert!(
-                                    time > 1e-13,
-                                    "{context}: no representable same-branch sample"
-                                );
-                            };
-                            let charge_scale = point.charge.iter().map(|q| q.abs()).sum::<f64>();
-                            for (actual, expected) in storage.charge.into_iter().zip(point.charge) {
-                                let actual = sample(actual, time);
-                                let tolerance = 2e-8_f64.mul_add(
-                                    actual.abs().max(expected.abs()),
-                                    128. * f64::EPSILON * charge_scale,
-                                );
-                                assert!(
-                                    (actual - expected).abs() <= tolerance,
-                                    "{context}: sampled charge {actual:.17e} != {expected:.17e}"
-                                );
-                            }
+                            terminal_germ(&instance, &voltage, &context)?;
                         }
                     }
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn occurrence_nqs_selector_is_independent_of_model() -> TestResult {
+        use ParameterValue::Integer;
         // Every instance selector is independently bound, not taken from the model alone.
         let source = BoundParameters::bind(
             ModelVariant::Bsim3V1,
@@ -1077,129 +1210,23 @@ mod tests {
                         (1.2, 2.5, 0.13),
                     ] {
                         for rate in [-0.04, 0.04] {
-                            let voltage = [
-                                germ(sign * drain + 0.2, sign * rate)?,
-                                germ(sign * gate + 0.2, sign * 0.08)?,
-                                germ(0.2, 0.)?,
-                                germ(sign * body + 0.2, -sign * 0.03)?,
-                            ];
+                            let voltage = terminal_voltage_germ(sign, [drain, gate, body], rate)?;
                             let deficit = germ(sign * 1e-6, sign * rate * 1e-6)?;
-                            let coords = [voltage[0], voltage[1], voltage[2], voltage[3], deficit];
-                            let mut trace = GuardTrace::default();
-                            let point = instance.nqs_taylor(
-                                &voltage,
-                                &deficit,
-                                &mut GuardRecorder::new(&mut trace),
-                            )?;
                             let context = format!(
                                 "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body} rate={rate}"
                             );
-                            for row in 0..5 {
-                                check_chain(
-                                    point.current[row],
-                                    point.conductance[row],
-                                    coords,
-                                    &format!("NQS F row={row} {context}"),
-                                );
-                                check_chain(
-                                    point.charge[row],
-                                    point.capacitance[row],
-                                    coords,
-                                    &format!("NQS Q row={row} {context}"),
-                                );
-                            }
-                            for n in 0..=12 {
-                                for values in [&point.current[..4], &point.charge[..4]] {
-                                    let sum = values.iter().map(|q| q.coefficient(n)).sum::<f64>();
-                                    let scale =
-                                        values.iter().map(|q| q.coefficient(n).abs()).sum::<f64>();
-                                    assert!(
-                                        sum.abs() <= 128. * f64::EPSILON * scale,
-                                        "{context}: NQS terminal KCL degree={n}"
-                                    );
-                                }
-                            }
-                            let mut time = 0.001;
-                            let (scalar, time) =
-                                loop {
-                                    let mut scalar_trace = GuardTrace::default();
-                                    let scalar = instance.nqs_law(
-                                        voltage.map(|v| sample(v, time)),
-                                        sample(deficit, time),
-                                        &mut GuardRecorder::new(&mut scalar_trace),
-                                    )?;
-                                    if trace.records().iter().map(|g| (g.site, g.selected)).eq(
-                                        scalar_trace.records().iter().map(|g| (g.site, g.selected)),
-                                    ) {
-                                        break (scalar, time);
-                                    }
-                                    time *= 0.5;
-                                    assert!(time > 1e-13, "{context}: no representable NQS sample");
-                                };
-                            for (series, expected) in [
-                                (&point.current, &scalar.current),
-                                (&point.charge, &scalar.charge),
-                            ] {
-                                let scale = expected.iter().map(|v| v.abs()).sum::<f64>();
-                                for (actual, expected) in series.iter().zip(expected) {
-                                    let actual = sample(*actual, time);
-                                    let tolerance = 2e-8_f64.mul_add(
-                                        actual.abs().max(expected.abs()),
-                                        128. * f64::EPSILON * scale,
-                                    );
-                                    assert!(
-                                        (actual - expected).abs() <= tolerance,
-                                        "{context}: NQS reconstruction {actual:.17e} != {expected:.17e}"
-                                    );
-                                }
-                            }
+                            nqs_germ(&instance, &voltage, &deficit, &context)?;
                         }
                         // Compare the analytical four-terminal frequency law
                         // against the independent complex augmented Schur complement.
                         let context = format!(
                             "{polarity:?} capmod={capmod} xpart={xpart} vds={drain} vgs={gate} vbs={body}"
                         );
-                        let voltage = [sign * drain, sign * gate, 0., sign * body];
-                        let point = instance.nqs_point(voltage, 0.)?;
-                        let rr = point.conductance[4][4];
-                        let rate = rr / point.capacitance[4][4];
-                        for omega in [0., rate * 1e-3, rate, rate * 1e3] {
-                            let ac = instance.ac_admittance(voltage, omega)?;
-                            let ri = omega * point.capacitance[4][4];
-                            let norm = rr.mul_add(rr, ri * ri);
-                            for i in 0..4 {
-                                for j in 0..4 {
-                                    let product =
-                                        point.conductance[i][4] * omega * point.capacitance[4][j];
-                                    let re = point.conductance[i][j] - product * ri / norm;
-                                    let im = omega
-                                        .mul_add(point.capacitance[i][j], -product * rr / norm);
-                                    for (actual, expected, scale) in [
-                                        (
-                                            ac.real[i][j],
-                                            re,
-                                            point.conductance[i][j].abs()
-                                                + (product * ri / norm).abs(),
-                                        ),
-                                        (
-                                            ac.imaginary[i][j],
-                                            im,
-                                            (omega * point.capacitance[i][j]).abs()
-                                                + (product * rr / norm).abs(),
-                                        ),
-                                    ] {
-                                        let tolerance = 2e-13_f64.mul_add(
-                                            actual.abs().max(expected.abs()),
-                                            128. * f64::EPSILON * scale,
-                                        );
-                                        assert!(
-                                            (actual - expected).abs() <= tolerance,
-                                            "{context}: AC Schur {actual:.17e} != {expected:.17e}"
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                        check_ac_schur(
+                            &instance,
+                            [sign * drain, sign * gate, 0., sign * body],
+                            &context,
+                        )?;
                     }
                 }
             }

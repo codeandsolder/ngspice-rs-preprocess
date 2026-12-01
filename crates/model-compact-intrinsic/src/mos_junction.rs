@@ -1007,7 +1007,10 @@ mod taylor_tests {
                     return Err("expected one knee and one depletion site".into());
                 };
                 assert_eq!((forward.site, stored.site), (160, 162));
-                assert_eq!(forward.selected, bias < knee || (bias == knee && rate < 0.));
+                assert_eq!(
+                    forward.selected,
+                    bias < knee || ([knee].contains(&bias) && rate < 0.)
+                );
                 assert_eq!(stored.selected, bias < 0. || (bias == 0. && rate < 0.));
             }
         }
