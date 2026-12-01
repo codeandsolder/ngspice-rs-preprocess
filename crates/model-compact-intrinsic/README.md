@@ -107,8 +107,23 @@ and second derivatives), and the native zero-drain-voltage symmetry addition.
 Four cards and 44 bias points observe those intermediate values directly in
 the original evaluator. No accepted/trial state is mutated by these laws.
 
-Nonlinear channel transport and complete terminal artifact assembly remain
-separate work.
+The bias-dependent gate electrostatics resolves the original symmetry factor
+and quantum-oxide thickness, capacitance and Poisson coefficients, with
+analytic partials. Six cards and 72 bias points contribute 2,448 native
+scalar observations, also checked against an independent 80-digit evaluation
+of the source equations to distinguish source cancellation from model error.
+
+Enhancement-mode channel-end Poisson evaluation preserves the native
+accumulation cubic and D1/D2/D3 depletion/inversion laws. A safeguarded
+Newton root solver, log-domain carrier weighting, and independent-coordinate
+implicit partials support both source and effective-drain equations.
+230 converged native intermediate evaluations qualify the surface potentials,
+composed derivatives and branch selection, including reciprocal SCE iterations.
+The complete accumulation derivative includes the bias dependence of the
+quantum-derived minimum surface potential, omitted by the original C Jacobian.
+
+Full short-channel feedback, depletion-mode surface potentials, nonlinear
+channel transport and complete terminal artifact assembly remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 
