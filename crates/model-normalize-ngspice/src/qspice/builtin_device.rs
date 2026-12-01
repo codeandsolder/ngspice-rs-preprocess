@@ -8,8 +8,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 pub use transformer::{
-    BoundTransformer, BoundTransformerWinding, Magnetization, PhysicalTransformer, Saturation,
-    SeriesWinding, TransformerParameter, TransformerRecipe,
+    BoundTransformer, Magnetization, PREPARED_TRANSFORMER_MODEL, PhysicalTransformer, Saturation,
+    SeriesWinding, TransformerParameter, TransformerRecipe, TransformerWindingBinding,
 };
 
 /// Fixed-width QSPICE built-in device designator.
@@ -114,6 +114,67 @@ pub(crate) fn is_declaration(text: &[u8]) -> bool {
         let text = text.trim_start();
         BuiltinClass::from_statement(text.as_bytes()).is_some() || text.starts_with('×')
     })
+}
+
+pub(super) fn is_transformer(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|text| text.trim_start().starts_with('×'))
+}
+
+/// Lower a transformer to a prepared model declaration and a native anchor.
+/// The model carries lexical inputs, not prematurely resolved physical values.
+pub(super) fn project_transformer(
+    statement: &Statement,
+    origin: &SourceOrigin,
+    allocator: &mut crate::IdentifierAllocator,
+    scope: Vec<String>,
+    input_line: usize,
+    budget: &WorkBudget,
+) -> Result<(String, crate::RenamedDevice)> {
+    use std::fmt::Write as _;
+    let declaration = parse_statement(statement, origin, budget)?;
+    let BuiltinLayout::Transformer { windings } = &declaration.layout else {
+        return Err(reject(
+            origin,
+            Feature::SpecialDevice,
+            "not a transformer declaration",
+        ));
+    };
+    let recipe = declaration.transformer_recipe(budget)?;
+    let instance = String::from_utf8(allocator.fresh(b"a__qspice_transformer")?)?;
+    let model = String::from_utf8(allocator.fresh(b"__qspice_transformer_model")?)?;
+    let mut output = format!("{instance} %gd[");
+    for (index, winding) in windings.iter().enumerate() {
+        if index != 0 {
+            output.push(' ');
+        }
+        // Native typed port grammar uses punctuation for grouping. Do not
+        // reinterpret a source terminal as a port delimiter.
+        for terminal in [&winding.positive, &winding.negative] {
+            ensure!(
+                !terminal.contains(['(', ')', ',', '=', '{', '}', '"', '\'', ';'])
+                    && !matches!(terminal.as_str(), "[" | "]" | "~")
+                    && !terminal.starts_with('%'),
+                "unrepresentable transformer terminal {terminal}"
+            );
+        }
+        write!(output, "({} {})", winding.positive, winding.negative)?;
+    }
+    write!(
+        output,
+        "] {model}\n.model {model} {PREPARED_TRANSFORMER_MODEL}({})",
+        recipe.native_parameters(budget)?
+    )?;
+    budget.charge(Resource::EmittedBytes, output.len())?;
+    budget.charge(Resource::GeneratedNodes, 2)?;
+    Ok((
+        output,
+        crate::RenamedDevice {
+            input_line,
+            scope,
+            declared: declaration.instance,
+            linked: instance,
+        },
+    ))
 }
 
 fn validate_terminal(node: &str) -> Result<()> {
