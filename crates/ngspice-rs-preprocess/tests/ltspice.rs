@@ -195,7 +195,7 @@ fn scalar_intrinsics_match_documented_laws_in_native_dc_and_transient() -> Resul
             };
             near(*base, 27.)?;
             // Use the actual solved input, not the nominal sweep coordinate.
-            // At the discontinuity C'signed_power Newton trial can lie one ULP on
+            // At the discontinuity C's Newton trial can lie one ULP on
             // either side of the final printed voltage. Check both output
             // states there, and exact strict threshold for the static base.
             if (*input - 0.5).abs() > 8. * f64::EPSILON {
