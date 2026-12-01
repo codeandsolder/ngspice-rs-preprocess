@@ -498,7 +498,9 @@ pub(super) fn normalize_value_forms(
                     (group.end - 1..group.end, Vec::new()),
                 ]);
             }
-            lexical::replace_spans(&statement, body, &replacements, &mut edits);
+            if !replacements.is_empty() {
+                lexical::replace_spans(&statement, body, &replacements, &mut edits);
+            }
         }
     }
     lexical::apply_budgeted_edits(body, edits, budget)
@@ -745,12 +747,14 @@ mod value_form_tests {
 
     #[test]
     fn assignmentless_laws_match_explicit_laws_in_both_numeric_targets() -> Result<()> {
-        let input = "title\n.param p=.3\n.func adjust(x) {x+.3}\nE1 a 0 VaLuE {if(v(in)>0,adjust(v(in)),{p})}\nG1 b 0 VALUE 'if(i(Vsense)>0,2m,1m)'\nE2 c 0 VALUE\n+ {if(v(in)>0,2,0)}\nG2 d 0 VALUE {if(v(in)>0,2m,1m)} m=2\nElinear e 0 VALUE 0 {2**2}\nGlinear f 0 VOL 0 {2**2}\n.end\n";
+        let input = "title\n.param p=.3\n.func adjust(x) {x+.3}\nE1 a 0 VaLuE {if(v(in)>0,adjust(v(in)),{p})}\nG1 b 0 VALUE 'if(i(Vsense)>0,2m,1m)'\nE2 c 0 VALUE\n+ {if(v(in)>0,2,0)}\nG2 d 0 VALUE {if(v(in)>0,2m,1m)} m=2\nElinear e 0 VALUE 0 {2**2}\nGlinear f 0 VOL 0 {2**2}\nEcompact (g 0) VALUE{if(v(in)>0,2,0)}\nGcompact (h 0) VALUE'if(v(in)>0,2m,1m)'\n.end\n";
         let explicit = input
             .replace("VaLuE {", "VALUE= {")
             .replace("VALUE '", "VALUE= '")
             .replace("VALUE\n+", "VALUE=\n+")
-            .replace("VALUE {", "VALUE= {");
+            .replace("VALUE {", "VALUE= {")
+            .replace("(g 0) VALUE{", "g 0 VALUE={")
+            .replace("(h 0) VALUE'", "h 0 VALUE='");
         for target in [
             super::super::NumericTarget::Portable,
             super::super::NumericTarget::Prepared,
