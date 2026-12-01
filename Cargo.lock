@@ -248,6 +248,8 @@ dependencies = [
  "model-preprocess-command",
  "regex",
  "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
 ]
 

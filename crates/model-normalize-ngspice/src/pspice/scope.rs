@@ -306,6 +306,21 @@ impl Scopes {
             charge_card(&derived.card, &self.budget)?;
             model.name.clone_from(&derived.card.name);
             model.source_line = derived.card.source_line;
+            // An explicit version in an AKO declaration replaces the inherited
+            // selector, while duplicate selectors in one declaration remain
+            // visible to physical validation.
+            if derived
+                .card
+                .parameters
+                .iter()
+                .any(|field| field.name.eq_ignore_ascii_case("version"))
+            {
+                self.budget
+                    .charge(Resource::EvaluationSteps, model.parameters.len())?;
+                model
+                    .parameters
+                    .retain(|field| !field.name.eq_ignore_ascii_case("version"));
+            }
             super::temperature::inherit(&mut model, &derived.card, &self.budget)?;
         }
         Ok(model)
