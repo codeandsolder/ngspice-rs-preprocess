@@ -444,7 +444,7 @@ impl CanonicalGate<String> {
     }
 }
 
-impl GateRecipe<'_> {
+impl<'a> GateRecipe<'a> {
     /// Bind one electrical occurrence using its lexical parameter context.
     /// # Errors
     /// Unresolved or nonfinite attribute, invalid physical material or budget.
@@ -452,12 +452,12 @@ impl GateRecipe<'_> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<BoundGate<'_>> {
+    ) -> Result<BoundGate<'a>> {
         self.bind(context, budget)
             .map_err(|error| source_error(self.declaration, &error))
     }
 
-    pub(super) const fn layout(&self) -> GateLayout<'_> {
+    pub(super) const fn layout(&self) -> GateLayout<'a> {
         self.layout
     }
 
@@ -489,7 +489,7 @@ impl GateRecipe<'_> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<BoundGate<'_>> {
+    ) -> Result<BoundGate<'a>> {
         let parameters = resolve_scalars(&self.parameters, context, budget)?;
         let values = CanonicalGate::from_attributes(&parameters);
         let output = values.output()?;

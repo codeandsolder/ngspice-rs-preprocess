@@ -192,7 +192,7 @@ impl BoundDac<'_> {
     }
 }
 
-impl DacRecipe<'_> {
+impl<'a> DacRecipe<'a> {
     /// Bind source parameters in the current electrical occurrence.
     /// # Errors
     /// Unresolved or nonfinite parameter, or exhausted work budget.
@@ -200,7 +200,7 @@ impl DacRecipe<'_> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<BoundDac<'_>> {
+    ) -> Result<BoundDac<'a>> {
         let parameters = resolve_scalars(&self.parameters, context, budget)
             .map_err(|error| source_error(self.declaration, &error))?;
         Ok(BoundDac {

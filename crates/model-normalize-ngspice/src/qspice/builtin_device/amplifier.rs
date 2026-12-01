@@ -806,7 +806,7 @@ impl AmplifierStage {
     }
 }
 
-impl AmplifierRecipe<'_> {
+impl<'a> AmplifierRecipe<'a> {
     /// Resolve lexical scalars at one electrical occurrence.
     /// # Errors
     /// Missing, nonfinite or unrepresentable material or exhausted budget.
@@ -814,7 +814,7 @@ impl AmplifierRecipe<'_> {
         &self,
         context: &mut impl SpiceExpressionContext,
         budget: &WorkBudget,
-    ) -> Result<BoundAmplifier<'_>> {
+    ) -> Result<BoundAmplifier<'a>> {
         let mut bind = || -> Result<_> {
             let parameters = resolve_scalars(&self.parameters, context, budget)?;
             let bound = BoundAmplifier {
