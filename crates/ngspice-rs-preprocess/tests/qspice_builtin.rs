@@ -368,9 +368,9 @@ fn gate_settled_terminal_states_and_defaults_match_reference() -> Result<()> {
         {
             let conductance = bound.output.settled(state, gmin)?;
             let source =
-                (positive - voltage) * (conductance.upper + bound.output.cap_positive * gmin);
+                (positive - voltage) * (bound.output.cap_positive.mul_add(gmin, conductance.upper));
             let sink =
-                (voltage - negative) * (conductance.lower + bound.output.cap_negative * gmin);
+                (voltage - negative) * (bound.output.cap_negative.mul_add(gmin, conductance.lower));
             top -= source;
             bottom += sink;
             *output = source - sink;
@@ -389,15 +389,14 @@ fn gate_settled_terminal_states_and_defaults_match_reference() -> Result<()> {
     Ok(())
 }
 
+const OCCURRENCE_GATE_DECK: &str = "\u{feff}.subckt gate dd ss q bar a p=1k delay=1n\n¥G dd ss q bar a ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ AND RSRC=10 ROUT={p} RSINK=0 TD1={delay} TD2=-1n TRISE=2n TFALL=0 CAPVDD=-1n ZMULT=0 M=3 TEMP=85\n.ends gate\n";
+
 #[test]
 fn gate_attributes_bind_per_occurrence_and_preserve_alias_precedence() -> Result<()> {
     use model_normalize_ngspice::qspice::builtin_device::{GateParameter, GateState};
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("gate.lib");
-    fs::write(
-        &root,
-        "\u{feff}.subckt gate dd ss q bar a p=1k delay=1n\n¥G dd ss q bar a ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ ¥ AND RSRC=10 ROUT={p} RSINK=0 TD1={delay} TD2=-1n TRISE=2n TFALL=0 CAPVDD=-1n ZMULT=0 M=3 TEMP=85\n.ends gate\n",
-    )?;
+    fs::write(&root, OCCURRENCE_GATE_DECK)?;
     let linked = linker().link(&root)?;
     let budget = WorkBudget::default();
     let devices = builtin_devices(&linked, RootKind::Include, &budget)?;
@@ -429,7 +428,7 @@ fn gate_attributes_bind_per_occurrence_and_preserve_alias_precedence() -> Result
             GateState::Low
         );
         assert_eq!(
-            bound.settled_state(7., -2., [2.500001, 0., 0., 0., 0.], false)?,
+            bound.settled_state(7., -2., [2.500_001, 0., 0., 0., 0.], false)?,
             GateState::High
         );
     }
