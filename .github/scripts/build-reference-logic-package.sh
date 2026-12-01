@@ -3,7 +3,7 @@
 # reference ABI. The base simulator is not recompiled by this recipe.
 set -euo pipefail
 source_root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-image=sha256:e970b90a372a510ad54458649de15180c8c94bbbd9bb7690d3501c0efd968101
+image=sha256:f860dd775f50c5a517fc50d8e3163cf91607c5a91a120288cf9c0dd627eda5a9
 release=https://github.com/codeandsolder/ngspice/releases/download/ci-ngspice47-debian13-x86_64-r1
 archive_digest=0eec72a8450f6b654ea13ac62ea74c09a1f74093c8b3b88d098100bd0193df24f07ffe723dfe174dd576f6488f95484b2898934a20dee0865c3491b560dc6583
 patch_digest=b32beb6b3da1d453d1088584c8463d3421d6fa263de5ea315f24e8520554f41c
@@ -23,7 +23,7 @@ if [[ ${1:-} == --build ]]; then
         patch -p1 < ../cmpp-scanner-restart.patch
         ./configure --prefix=/opt/ngspice-47 --without-x --with-readline=no \
             --enable-xspice --enable-cider --enable-openmp --disable-debug \
-            'CC=/usr/local/libexec/sccache-client gcc' 'CXX=/usr/local/libexec/sccache-client g++'
+            'CC=/usr/local/libexec/sccache-client gcc' 'CXX=/usr/local/libexec/sccache-client g++' || { tail -100 config.log; exit 1; }
         make -C src/xspice/cmpp -j1
     )
     stage="$PWD/package"
@@ -36,7 +36,8 @@ if [[ ${1:-} == --build ]]; then
         printf 'upstream-sha512=%s\nscanner-patch-sha256=%s\nbase-package-sha256=%s\nbuild-image=%s\nrecipe-sha256=%s\n' \
             "$archive_digest" "$patch_digest" "$base_digest" "$image" "$identity"
         gcc --version | head -1
-        dpkg-query -W -f='${binary:Package}=${Version}\n' libc6 flex bison gcc
+        sha256sum /usr/bin/x86_64-linux-gnu-gcc-14
+        dpkg-query -W -f='${binary:Package}=${Version}\n' libc6 libc6-dev flex bison gcc gcc-14 gcc-14-x86-64-linux-gnu libgcc-14-dev libgomp1
     } > "$provenance/build-info"
     mkdir -p "$stage/usr/share/doc/codeandsolder-ngspice47-logic"
     cp "$source_root"/LICENSE* "$stage/usr/share/doc/codeandsolder-ngspice47-logic/"
@@ -67,7 +68,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 curl -fsSL --retry 3 "$release/ngspice-47-source.tar.gz" -o "$directory/ngspice-47-source.tar.gz"
 curl -fsSL --retry 3 "$release/cmpp-scanner-restart.patch" -o "$directory/cmpp-scanner-restart.patch"
-# Select the original build image explicitly, with a scratch project free of
+# Select the pinned ABI-compatible build image explicitly, with a scratch project free of
 # the *consumer* package declaration. All compilation uses managed sccache.
 sccache-runtime --image "$image" --project-dir "$directory" --host-toolchain --report-actions -- \
     bash "$source_root/.github/scripts/build-reference-logic-package.sh" --build "$directory"
