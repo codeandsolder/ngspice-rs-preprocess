@@ -266,7 +266,9 @@ pub struct AmplifierNoise {
     pub common_current: f64,
 }
 
-/// Material for a complementary rail-powered driver stage. Its command
+/// Material for a complementary rail-powered driver stage.
+///
+/// Its command
 /// voltage is already oriented and limited by the source-specific control
 /// law. Both amplifier families use the same physical stage representation.
 #[derive(Clone, Copy, Debug, PartialEq)]
