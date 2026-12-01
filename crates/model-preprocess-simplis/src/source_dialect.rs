@@ -13,8 +13,10 @@ pub const DEFAULT_PROJECTION_BYTES: usize = 128 * 1024 * 1024;
 mod identity;
 pub mod model_mapping;
 mod power;
+pub(crate) use identity::pin_name_range;
 pub use identity::{
-    DeviceIdentity, ResolvedDeviceSource, ScopedStatement, resolve_device_identities,
+    DeviceIdentity, ResolvedDeviceSource, ScopedStatement, SimetrixIdentity,
+    resolve_device_identities,
 };
 
 /// Explicit power-expression capability of the consumer.

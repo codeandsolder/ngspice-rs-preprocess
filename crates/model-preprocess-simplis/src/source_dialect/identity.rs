@@ -1,11 +1,14 @@
 //! Device identity resolution after file inclusion but before subcircuit
 //! specialization. Electrical names are scoped to their containing circuit.
 
-use super::{DialectContext, OpaqueSource};
+use super::{DialectContext, OpaqueSource, SourceDialect};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// Admitted logical source statement and its effective language.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -36,6 +39,20 @@ impl ScopedStatement {
     }
 }
 
+/// Source declaration information needed to resolve SIMetrix output names.
+/// This is lexical metadata, not a simulator occurrence or node index.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimetrixIdentity {
+    /// Source-specific device type/name delimiter.
+    pub separator: Option<char>,
+    /// For each enclosing definition, whether it is a schematic hierarchy.
+    pub schematic_scopes: Vec<bool>,
+    /// Explicit positional terminal names, if supplied on a subcircuit call.
+    /// Absent names must be resolved from the actual bound terminal arity.
+    pub pin_names: Option<Vec<String>>,
+}
+
 /// Source-level name mapping before subsequent primitive lowering and
 /// subcircuit specialization. Scope consists of source definition names.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -45,9 +62,52 @@ pub struct DeviceIdentity {
     pub declared: String,
     pub displayed: String,
     pub linked: String,
+    pub simetrix: Option<SimetrixIdentity>,
 }
 
 impl DeviceIdentity {
+    /// Validate the shape and uniqueness of retained source output names.
+    ///
+    /// # Errors
+    /// Malformed hierarchy or terminal-name declarations.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(metadata) = &self.simetrix {
+            ensure!(
+                metadata.schematic_scopes.len() == self.scope.len(),
+                "invalid schematic scope metadata for {}",
+                self.declared
+            );
+            if let Some(pins) = &metadata.pin_names {
+                ensure!(
+                    self.declared
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case(&b'X')),
+                    "pin names require a subcircuit call"
+                );
+                validate_pin_names(pins.iter().map(String::as_str))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Account for retained source-output metadata when copying or scanning.
+    ///
+    /// # Errors
+    /// Cancellation or exhausted work budget.
+    pub fn charge_retention_metadata(&self, resource: Resource, budget: &WorkBudget) -> Result<()> {
+        if let Some(metadata) = &self.simetrix {
+            budget.charge(resource, metadata.schematic_scopes.len())?;
+            if let Some(names) = &metadata.pin_names {
+                budget.charge(Resource::GeneratedNodes, names.len())?;
+                for name in names {
+                    budget.charge(resource, name.len())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Copy retained device identity and scope metadata under the work limit.
     /// # Errors
     /// Cancellation or exhausted work budget.
@@ -57,6 +117,7 @@ impl DeviceIdentity {
         for text in [&self.source, &self.declared, &self.displayed, &self.linked] {
             budget.charge(Resource::EmittedBytes, text.len())?;
         }
+        self.charge_retention_metadata(Resource::EmittedBytes, budget)?;
         Ok(self.clone())
     }
 }
@@ -70,6 +131,8 @@ pub struct ResolvedDeviceSource {
 
 #[derive(Default)]
 struct Scope {
+    schematic: bool,
+    parent: Option<usize>,
     path: Vec<String>,
     displayed: BTreeMap<String, String>,
     declared: BTreeMap<String, String>,
@@ -172,6 +235,66 @@ pub(super) fn charge_scope_copy(path: &[String], budget: &WorkBudget) -> Result<
     Ok(())
 }
 
+pub(crate) fn pin_name_range(tokens: &[&str]) -> Option<std::ops::Range<usize>> {
+    let start = tokens
+        .iter()
+        .position(|token| token.eq_ignore_ascii_case("pinnames:"))?
+        + 1;
+    let count = tokens[start..]
+        .iter()
+        .take_while(|token| {
+            !["vars:", "params:", "pinnames:"]
+                .iter()
+                .any(|marker| token.eq_ignore_ascii_case(marker))
+        })
+        .count();
+    Some(start..start + count)
+}
+
+fn validate_pin_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        ensure!(
+            !name.is_empty()
+                && !name.contains(char::is_whitespace)
+                && seen.insert(name.to_ascii_uppercase()),
+            "invalid or duplicate terminal name {name}"
+        );
+    }
+    ensure!(!seen.is_empty(), "empty pinnames declaration");
+    Ok(())
+}
+
+fn explicit_pin_names(text: &str, budget: &WorkBudget) -> Result<Option<Vec<String>>> {
+    if !text
+        .trim_start()
+        .as_bytes()
+        .first()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(&b'X'))
+    {
+        return Ok(None);
+    }
+    let tokens = crate::hierarchy::active_statement_prefix(text)
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let Some(range) = pin_name_range(&tokens) else {
+        return Ok(None);
+    };
+    ensure!(
+        !tokens[range.end..]
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case("pinnames:")),
+        "duplicate pinnames declaration"
+    );
+    let names = &tokens[range];
+    validate_pin_names(names.iter().copied())?;
+    budget.charge(Resource::GeneratedNodes, names.len())?;
+    for name in names {
+        budget.charge(Resource::EmittedBytes, name.len())?;
+    }
+    Ok(Some(names.iter().map(|name| (*name).to_owned()).collect()))
+}
+
 fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> {
     budget.charge(Resource::Statements, statements.len())?;
     let mut scopes = vec![Scope::default()];
@@ -200,10 +323,14 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     path.push(name.to_owned());
                     stack.push(scopes.len());
                     scopes.push(Scope {
+                        parent: Some(scope),
                         path,
                         ..Scope::default()
                     });
                 }
+            }
+            "*#HIERARCHY" if line.context.language == SourceDialect::Simetrix && scope != 0 => {
+                scopes[scope].schematic = true;
             }
             ".ENDS" => {
                 ensure!(
@@ -234,6 +361,15 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                     declared: first.to_owned(),
                     displayed,
                     linked,
+                    simetrix: if line.context.language == SourceDialect::Simetrix {
+                        Some(SimetrixIdentity {
+                            separator: line.context.separator,
+                            schematic_scopes: Vec::new(),
+                            pin_names: explicit_pin_names(&line.text, budget)?,
+                        })
+                    } else {
+                        None
+                    },
                 };
                 scopes[scope].insert(&mapping)?;
                 identity = Some(identities.len());
@@ -248,6 +384,19 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
         stack.len() == 1,
         "unterminated subcircuit while resolving device identities"
     );
+    for &(scope, identity) in &assignments {
+        if let Some(index) = identity
+            && let Some(metadata) = &mut identities[index].simetrix
+        {
+            let mut cursor = scope;
+            while let Some(parent) = scopes[cursor].parent {
+                budget.charge(Resource::EmittedBytes, 1)?;
+                metadata.schematic_scopes.push(scopes[cursor].schematic);
+                cursor = parent;
+            }
+            metadata.schematic_scopes.reverse();
+        }
+    }
     Ok(Scan {
         scopes,
         assignments,
