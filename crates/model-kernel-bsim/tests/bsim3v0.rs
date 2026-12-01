@@ -2,6 +2,7 @@ use model_compact_intrinsic::{
     MosPolarity,
     ParameterValue::{Integer, Real, RealVector, Text},
 };
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Artifact, Capability, EquationKind, PointBuffer, Prepared,
     ac::AcPoint,
@@ -54,9 +55,7 @@ fn native_revision_dispatch_and_ordered_source_binding() -> TestResult {
         );
     }
     for version in [None, Some("3.1"), Some("3.2"), Some("3.3"), Some("default")] {
-        let assignments = version
-            .map(|v| vec![("version", Text(v.into()))])
-            .unwrap_or_default();
+        let assignments = version.map_or_else(Vec::new, |v| vec![("version", Text(v.into()))]);
         assert!(source_model(8, MosPolarity::Nmos, 300.15, &assignments).is_err());
     }
     assert!(
@@ -269,11 +268,11 @@ fn all_structures_and_candidates_use_the_same_physical_equations() -> TestResult
                     .ok_or("parameter slot")
             };
             values[slot("l")?] *= 1.2;
-            let candidate = artifact.prepare(&values, 330.15)?;
+            let candidate = artifact.prepare(&values, Temp::uniform(330.15))?;
             assert_ne!(sample(&artifact, &candidate, &coordinates)?, original);
             assert_eq!(sample(&artifact, &prepared, &coordinates)?, original);
             values[slot("nrd")?] = if squares[0] > 0. { 0. } else { 2. };
-            assert!(artifact.prepare(&values, 330.15).is_err());
+            assert!(artifact.prepare(&values, Temp::uniform(330.15)).is_err());
         }
     }
     Ok(())
@@ -369,7 +368,9 @@ fn native_ac_terminal_admittance() -> TestResult {
             },
         )?;
         let col = (0..4)
-            .find(|&col| f64::from(u32::try_from(col).unwrap_or_default()) == row[9])
+            .find(|&col| {
+                f64::from(u32::try_from(col).unwrap_or_default()).to_bits() == row[9].to_bits()
+            })
             .ok_or("column")?;
         for out in 0..4 {
             let at = out * n + col;
@@ -378,10 +379,10 @@ fn native_ac_terminal_admittance() -> TestResult {
                 let (ar, ai) = (r[out * n + h], i[out * n + h]);
                 let (br, bi) = (r[h * n + col], i[h * n + col]);
                 let (cr, ci) = (r[h * n + h], i[h * n + h]);
-                let norm = cr * cr + ci * ci;
-                let (pr, pi) = (ar * br - ai * bi, ar * bi + ai * br);
-                real -= (pr * cr + pi * ci) / norm;
-                imag -= (pi * cr - pr * ci) / norm;
+                let norm = ci.mul_add(ci, cr * cr);
+                let (pr, pi) = (ai.mul_add(-bi, ar * br), ai.mul_add(br, ar * bi));
+                real -= (pi.mul_add(ci, pr * cr)) / norm;
+                imag -= (pr.mul_add(-ci, pi * cr)) / norm;
             }
             close(real, -row[11 + 2 * out], 2e-9, 1e-14);
             close(imag, -row[12 + 2 * out], 2e-9, 1e-14);
@@ -468,7 +469,10 @@ fn native_transient_hidden_state_trajectory() -> TestResult {
             include_str!("fixtures/bsim3v0/transient-diffusion.txt"),
         ),
     ] {
-        for ramp in reference_rows(fixture)?.chunks_exact(7) {
+        let rows = reference_rows(fixture)?;
+        let (ramps, remainder) = rows.as_chunks::<7>();
+        assert_eq!(remainder.len(), 0);
+        for ramp in ramps {
             let first = &ramp[0];
             if first[2] == 0. {
                 continue;
@@ -485,8 +489,10 @@ fn native_transient_hidden_state_trajectory() -> TestResult {
             let mut previous_q = initial.q[4];
             let mut previous_f = initial.f[4];
             for row in ramp {
-                while time < row[5] {
-                    let next = (time + 0.25e-12_f64).min(row[5]);
+                for next in std::iter::successors(
+                    (time < row[5]).then(|| (time + 0.25e-12_f64).min(row[5])),
+                    |&t| (t < row[5]).then(|| (t + 0.25e-12_f64).min(row[5])),
+                ) {
                     for (i, v) in voltage[..4].iter_mut().enumerate() {
                         *v = row[10 + i].mul_add(next - row[5], row[6 + i]);
                     }
@@ -495,8 +501,8 @@ fn native_transient_hidden_state_trajectory() -> TestResult {
                     let half_step = (next - time) * 0.5;
                     let g = point.df[24];
                     let c = point.dq[24];
-                    state =
-                        (previous_q - point.q[4] - half_step * previous_f) / (c + half_step * g);
+                    state = half_step.mul_add(-previous_f, previous_q - point.q[4])
+                        / half_step.mul_add(g, c);
                     previous_q = c.mul_add(state, point.q[4]);
                     previous_f = g * state;
                     time = next;

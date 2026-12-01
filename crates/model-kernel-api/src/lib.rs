@@ -18,7 +18,7 @@ pub mod taylor;
 pub mod trial;
 
 /// Interface revision, independent of any model-family revision.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// A missing contribution is not a known physical zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,10 +36,52 @@ pub enum Capability {
 pub enum EquationKind {
     /// Electrical potential (V), KCL (A), stored charge (C).
     Electrical,
-    /// Absolute temperature (K), heat balance (W), stored energy (J).
+    /// Temperature rise (K) above the shared reference, heat balance (W), stored energy (J).
     Thermal,
     /// Family-defined physical state, residual and stored quantity.
     Internal,
+}
+
+/// Common thermal reference and effective instance ambient.
+///
+/// All thermal coordinates are rises above the reference, even when an
+/// instance overrides its ambient.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemperatureContext {
+    pub reference_kelvin: f64,
+    /// Effective instance ambient rise above the same reference.
+    pub ambient_rise: f64,
+}
+
+impl TemperatureContext {
+    /// A model without an instance-specific ambient override.
+    #[must_use = "temperature context defines the model preparation and thermal origin"]
+    pub const fn uniform(kelvin: f64) -> Self {
+        Self {
+            reference_kelvin: kelvin,
+            ambient_rise: 0.,
+        }
+    }
+
+    /// Absolute temperature for material-law preparation.
+    #[must_use = "the absolute ambient controls physical model coefficients"]
+    pub const fn ambient_kelvin(self) -> f64 {
+        self.reference_kelvin + self.ambient_rise
+    }
+
+    /// Validate both the common reference and effective absolute ambient.
+    ///
+    /// # Errors
+    /// Either absolute temperature is nonfinite or nonpositive.
+    pub fn validate(self) -> Result<()> {
+        if [self.ambient_kelvin(), self.reference_kelvin]
+            .into_iter()
+            .any(|value| !value.is_finite() || value <= 0.)
+        {
+            return Err(Error::Domain("invalid ambient or thermal reference".into()));
+        }
+        Ok(())
+    }
 }
 
 /// Whether the caller must bind a public terminal or allocate a local state.
@@ -403,7 +445,7 @@ pub trait Kernel: Debug + Send + Sync + 'static {
     ///
     /// # Errors
     /// Invalid or unsupported model/instance parameters.
-    fn prepare(&self, values: &[f64], ambient_kelvin: f64) -> Result<Self::Prepared>;
+    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared>;
 
     /// Fill every declared residual and derivative; do not mutate history.
     ///
@@ -548,6 +590,7 @@ pub struct Artifact<K: Kernel> {
 pub struct Prepared<K: Kernel> {
     artifact: Arc<Artifact<K>>,
     data: K::Prepared,
+    reference_kelvin: f64,
 }
 
 impl<K: ObservedKernel> Artifact<K> {
@@ -572,7 +615,7 @@ impl<K: ObservedKernel> Artifact<K> {
         out: &mut Point<'_>,
     ) -> Result<K::Observations> {
         self.check(instance)?;
-        self.evaluate_with(coordinates, out, |out| {
+        self.evaluate_with(instance.reference_kelvin, coordinates, out, |out| {
             self.kernel
                 .evaluate_observed(&instance.data, coordinates, out)
         })
@@ -590,7 +633,7 @@ impl<K: ObservedNoiseKernel> Artifact<K> {
         coordinates: &[f64],
     ) -> Result<K::NoiseObservations> {
         self.check(instance)?;
-        self.check_coordinates(coordinates)?;
+        self.check_coordinates(instance.reference_kelvin, coordinates)?;
         if self.descriptor.noise != Capability::Computed {
             return Err(Error::Unsupported("observed noise law"));
         }
@@ -617,11 +660,14 @@ impl<K: Kernel> Artifact<K> {
         descriptor: Descriptor,
         kernel: K,
         data: K::Prepared,
+        temperature: TemperatureContext,
     ) -> Result<(Arc<Self>, Prepared<K>)> {
+        temperature.validate()?;
         let artifact = Self::new(descriptor, kernel)?;
         let seed = Prepared {
             artifact: Arc::clone(&artifact),
             data,
+            reference_kelvin: temperature.reference_kelvin,
         };
         Ok((artifact, seed))
     }
@@ -635,21 +681,24 @@ impl<K: Kernel> Artifact<K> {
     ///
     /// # Errors
     /// Invalid slots, temperature, topology-changing edit or family domain.
-    pub fn prepare(self: &Arc<Self>, values: &[f64], ambient_kelvin: f64) -> Result<Prepared<K>> {
+    pub fn prepare(
+        self: &Arc<Self>,
+        values: &[f64],
+        temperature: TemperatureContext,
+    ) -> Result<Prepared<K>> {
         Ok(Prepared {
             artifact: Arc::clone(self),
-            data: self.prepare_data(values, ambient_kelvin)?,
+            data: self.prepare_data(values, temperature)?,
+            reference_kelvin: temperature.reference_kelvin,
         })
     }
 
-    fn prepare_data(&self, values: &[f64], ambient_kelvin: f64) -> Result<K::Prepared> {
+    fn prepare_data(&self, values: &[f64], temperature: TemperatureContext) -> Result<K::Prepared> {
+        temperature.validate()?;
         if values.len() != self.descriptor.parameters.len() {
             return Err(Error::Shape("parameter count"));
         }
-        if !ambient_kelvin.is_finite()
-            || ambient_kelvin <= 0.
-            || values.iter().any(|value| !value.is_finite())
-        {
+        if values.iter().any(|value| !value.is_finite()) {
             return Err(Error::Domain("parameter or ambient temperature".into()));
         }
         if self
@@ -663,7 +712,7 @@ impl<K: Kernel> Artifact<K> {
                 "structural parameter edit requires new artifact",
             ));
         }
-        self.kernel.prepare(values, ambient_kelvin)
+        self.kernel.prepare(values, temperature)
     }
 
     fn check(&self, instance: &Prepared<K>) -> Result<()> {
@@ -673,12 +722,27 @@ impl<K: Kernel> Artifact<K> {
         Ok(())
     }
 
-    fn check_coordinates(&self, coordinates: &[f64]) -> Result<()> {
+    fn check_coordinates(&self, reference_kelvin: f64, coordinates: &[f64]) -> Result<()> {
         if coordinates.len() != self.descriptor.equations.len() {
             return Err(Error::Shape("coordinate count"));
         }
         if coordinates.iter().any(|value| !value.is_finite()) {
             return Err(Error::Domain("nonfinite coordinate".into()));
+        }
+        if self
+            .descriptor
+            .equations
+            .iter()
+            .zip(coordinates)
+            .any(|(equation, rise)| {
+                if equation.kind != EquationKind::Thermal {
+                    return false;
+                }
+                let absolute = reference_kelvin + rise;
+                !absolute.is_finite() || absolute <= 0.
+            })
+        {
+            return Err(Error::Domain("invalid absolute thermal coordinate".into()));
         }
         Ok(())
     }
@@ -694,27 +758,29 @@ impl<K: Kernel> Artifact<K> {
         out: &mut Point<'_>,
     ) -> Result<()> {
         self.check(instance)?;
-        self.evaluate_data(&instance.data, coordinates, out)
+        self.evaluate_data(&instance.data, instance.reference_kelvin, coordinates, out)
     }
 
     fn evaluate_data(
         &self,
         data: &K::Prepared,
+        reference_kelvin: f64,
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<()> {
-        self.evaluate_with(coordinates, out, |out| {
+        self.evaluate_with(reference_kelvin, coordinates, out, |out| {
             self.kernel.evaluate(data, coordinates, out)
         })
     }
 
     fn evaluate_with<T>(
         &self,
+        reference_kelvin: f64,
         coordinates: &[f64],
         out: &mut Point<'_>,
         evaluate: impl FnOnce(&mut Point<'_>) -> Result<T>,
     ) -> Result<T> {
-        self.check_coordinates(coordinates)?;
+        self.check_coordinates(reference_kelvin, coordinates)?;
         out.check_shape(&self.descriptor)?;
         out.reset(self.descriptor.charge);
         let result = evaluate(out)?;
@@ -734,17 +800,24 @@ impl<K: Kernel> Artifact<K> {
         sink: &mut dyn noise::Sink,
     ) -> Result<()> {
         self.check(instance)?;
-        self.evaluate_noise_data(&instance.data, coordinates, frequency, sink)
+        self.evaluate_noise_data(
+            &instance.data,
+            instance.reference_kelvin,
+            coordinates,
+            frequency,
+            sink,
+        )
     }
 
     fn evaluate_noise_data(
         &self,
         data: &K::Prepared,
+        reference_kelvin: f64,
         coordinates: &[f64],
         frequency: f64,
         sink: &mut dyn noise::Sink,
     ) -> Result<()> {
-        self.check_coordinates(coordinates)?;
+        self.check_coordinates(reference_kelvin, coordinates)?;
         if !frequency.is_finite() || frequency <= 0. {
             return Err(Error::Domain("noise frequency".into()));
         }

@@ -1,5 +1,6 @@
 //! Independent `LTspice` 24.0.12 terminal witnesses. A dense complex reduction
 //! of the ABI Jacobian treats the hidden current states as general unknowns.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Artifact, Binding, EquationKind, PointBuffer, Prepared,
     noise::{Injection, Sink, Source},
@@ -94,7 +95,7 @@ impl Circuit {
             .iter()
             .map(|p| p.default)
             .collect::<Vec<_>>();
-        let candidate = artifact.prepare(&values, 300.15)?;
+        let candidate = artifact.prepare(&values, Temp::uniform(300.15))?;
         let width = artifact.descriptor().equations.len();
         let point = PointBuffer::new(artifact.descriptor())?;
         Ok(Self {
@@ -393,7 +394,12 @@ fn recovery_derivatives_and_immutable_candidates() -> Result<()> {
             .map(|p| p.default)
             .collect::<Vec<_>>();
         slots[0] = 0.;
-        assert!(circuit.artifact.prepare(&slots, 300.15).is_err());
+        assert!(
+            circuit
+                .artifact
+                .prepare(&slots, Temp::uniform(300.15))
+                .is_err()
+        );
     }
     Ok(())
 }

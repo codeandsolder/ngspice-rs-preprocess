@@ -241,42 +241,7 @@ fn source_branch_values_reproduce_every_physical_current_and_charge_family() -> 
             sign * (op.diode.ibep.amperes + op.diode.irep.amperes - op.tunneling.amperes),
             sign * op.junction.peripheral_emitter.coulombs,
         );
-        test(
-            Branch::TransferForward,
-            sign * op.nqs.delayed_current.value,
-            0.0,
-        );
-        test(
-            Branch::TransferReverse,
-            sign * op.transfer.reverse_current.value,
-            0.0,
-        );
-        test(
-            Branch::SubstrateJunction,
-            sign * op.diode.ijsc.amperes,
-            sign * op.junction.substrate.coulombs,
-        );
-        test(
-            Branch::PeripheralSubstrateJunction,
-            0.0,
-            sign * op.junction.peripheral_substrate.coulombs,
-        );
-        test(
-            Branch::SubstrateTransfer,
-            sign * op.substrate.current.value,
-            0.0,
-        );
-        test(Branch::Avalanche, sign * op.avalanche.generation.value, 0.0);
-        test(
-            Branch::ExternalEmitterIsolation,
-            0.0,
-            op.external.external_emitter_isolation.coulombs,
-        );
-        test(
-            Branch::PeripheralEmitterIsolation,
-            0.0,
-            op.external.peripheral_emitter_isolation.coulombs,
-        );
+        check_remaining_branch_values(&op, sign, test);
     }
     Ok(())
 }
@@ -555,4 +520,43 @@ fn vertical_nqs_inactive_branch_retains_source_auxiliary_constraints() -> TestRe
     }
     assert_eq!(nominal.physical_topology()?.nqs_state_count(), 0);
     Ok(())
+}
+
+fn check_remaining_branch_values(op: &device::Output, sign: f64, test: impl Fn(Branch, f64, f64)) {
+    test(
+        Branch::TransferForward,
+        sign * op.nqs.delayed_current.value,
+        0.0,
+    );
+    test(
+        Branch::TransferReverse,
+        sign * op.transfer.reverse_current.value,
+        0.0,
+    );
+    test(
+        Branch::SubstrateJunction,
+        sign * op.diode.ijsc.amperes,
+        sign * op.junction.substrate.coulombs,
+    );
+    test(
+        Branch::PeripheralSubstrateJunction,
+        0.0,
+        sign * op.junction.peripheral_substrate.coulombs,
+    );
+    test(
+        Branch::SubstrateTransfer,
+        sign * op.substrate.current.value,
+        0.0,
+    );
+    test(Branch::Avalanche, sign * op.avalanche.generation.value, 0.0);
+    test(
+        Branch::ExternalEmitterIsolation,
+        0.0,
+        op.external.external_emitter_isolation.coulombs,
+    );
+    test(
+        Branch::PeripheralEmitterIsolation,
+        0.0,
+        op.external.peripheral_emitter_isolation.coulombs,
+    );
 }

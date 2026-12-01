@@ -1,4 +1,5 @@
 //! Observation laws must never modify the electrical or thermal residual.
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_vdmos::{
     Bias, Instance, Model, ParameterError, Polarity, PreparedModel, compile_ngspice,
     observation::{ObservationTemperature, SoaQuantity, SoaSample},
@@ -394,8 +395,8 @@ fn observation_metadata_preserves_complete_artifact_residual_and_storage() -> Re
                 annotated.descriptor().equations,
                 ordinary.descriptor().equations
             );
-            let aa = annotated.prepare(&[2.5], 320.)?;
-            let bb = ordinary.prepare(&[2.5], 320.)?;
+            let aa = annotated.prepare(&[2.5], Temp::uniform(320.))?;
+            let bb = ordinary.prepare(&[2.5], Temp::uniform(320.))?;
             let sign = polarity.sign();
             let coordinates = annotated
                 .descriptor()
@@ -410,8 +411,8 @@ fn observation_metadata_preserves_complete_artifact_residual_and_storage() -> Re
                         "gate_prime" => 5. * sign,
                         "source_prime" => 0.1 * sign,
                         "body_prime" => 0.02 * sign,
-                        "junction" => 340.,
-                        "case" => 320.,
+                        "junction" => 20.,
+                        "case" => 0.,
                         "recovery" => 1e-8,
                         name => return Err(format!("unexpected row {name}")),
                     })

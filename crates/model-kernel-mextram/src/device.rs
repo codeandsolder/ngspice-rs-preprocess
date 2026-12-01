@@ -1,10 +1,10 @@
 //! Conservative physical residuals on the reduced device topology.
 //!
-//! The thermal coordinate, when present, is absolute kelvin. Electrical
+//! The thermal coordinate, when present, is the rise above a shared reference. Electrical
 //! voltages, branch currents and charges have physical terminal polarity.
 
 use model_kernel_api::{
-    Equation, Error, Result,
+    Equation, Error, Result, TemperatureContext,
     residual::{Incidence, Layout as ResidualLayout},
     taylor::arithmetic::Scalar,
 };
@@ -258,6 +258,8 @@ impl<S> DevicePoint<S> {
 #[derive(Clone, Copy, Debug)]
 pub struct Device {
     prepared: Prepared,
+    reference_kelvin: f64,
+    ambient_rise: f64,
     layout: Layout,
     gmin: f64,
 }
@@ -269,22 +271,26 @@ impl Device {
     /// Invalid topology, physical parameters or conductance floor.
     pub fn new(
         model: &Model,
-        ambient: f64,
+        temperature: TemperatureContext,
         multiplicity: f64,
         substrate: bool,
         thermal: ThermalMode,
         gmin: f64,
     ) -> Result<Self> {
+        temperature.validate()?;
         if !gmin.is_finite() || gmin < 0. {
             return Err(Error::Domain("invalid 504.12.1 conductance floor".into()));
         }
         let layout = Layout::new(model, substrate, thermal)?;
-        let prepared = model.prepare(ambient, multiplicity)?;
+        let prepared = model.prepare(temperature.ambient_kelvin(), multiplicity)?;
+        let ambient_rise = temperature.ambient_rise + model.temperature.dta;
         if thermal != ThermalMode::Isothermal && prepared.thermal_resistance() == 0. {
             return Err(Error::Domain("thermal resistance underflow".into()));
         }
         Ok(Self {
             prepared,
+            reference_kelvin: temperature.reference_kelvin,
+            ambient_rise,
             layout,
             gmin,
         })
@@ -298,6 +304,14 @@ impl Device {
     #[must_use = "the physical preparation defines the constitutive law"]
     pub const fn prepared(&self) -> &Prepared {
         &self.prepared
+    }
+
+    pub(super) const fn reference_kelvin(&self) -> f64 {
+        self.reference_kelvin
+    }
+
+    pub(super) const fn ambient_rise(&self) -> f64 {
+        self.ambient_rise
     }
 
     /// Evaluate all current and storage equations with shared scalar
@@ -380,6 +394,7 @@ pub struct Bias<'a, S> {
     coordinates: &'a [S],
     polarity: f64,
     pub temperature: Temperature<S>,
+    thermal_rise: S,
 }
 
 impl<'a, S: Scalar> Bias<'a, S> {
@@ -392,7 +407,7 @@ impl<'a, S: Scalar> Bias<'a, S> {
         }
         let kelvin = layout.node(Node::Thermal).map_or_else(
             || S::constant(device.prepared.ambient()),
-            |row| coordinates[row],
+            |row| coordinates[row].offset(device.reference_kelvin),
         );
         let polarity = match device.prepared.model().polarity {
             Polarity::Npn => 1.,
@@ -403,6 +418,10 @@ impl<'a, S: Scalar> Bias<'a, S> {
             coordinates,
             polarity,
             temperature: device.prepared.at_temperature(kelvin)?,
+            thermal_rise: layout.node(Node::Thermal).map_or_else(
+                || S::constant(0.),
+                |row| coordinates[row].offset(-device.ambient_rise),
+            ),
         })
     }
 
@@ -631,7 +650,7 @@ impl<'a, S: Scalar> Assembly<'a, S> {
             };
         let correction = (epilayer.current - intrinsic.transfer_current - field.avalanche_current)
             * (effective - raw);
-        let rise = self.bias.temperature.kelvin.offset(-prepared.ambient());
+        let rise = self.bias.thermal_rise;
         let ambient_loss = rise.scale(prepared.thermal_resistance().recip());
         self.record(ambient_loss.value());
         self.record(-correction.value());

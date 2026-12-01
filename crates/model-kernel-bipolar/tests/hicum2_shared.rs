@@ -1,3 +1,4 @@
+use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_api::{
     Binding, EquationKind, Error, PointBuffer, Result as KernelResult,
     noise::{Injection, Sink, Source},
@@ -81,7 +82,7 @@ fn every_reduced_topology_reuses_native_physics() -> TestResult {
                 }
                 let instance = artifact.prepare(
                     &[options.area, options.multiplicity, options.dt_kelvin],
-                    temperature.kelvin(),
+                    Temp::uniform(temperature.kelvin()),
                 )?;
                 let sign = if polarity == Polarity::Npn { 1. } else { -1. };
                 let mut x = vec![0.; layout.count()];
@@ -150,7 +151,7 @@ fn correlated_noise_preserves_complex_spectrum_and_physical_nodes() -> TestResul
     let direct = model.bind(temperature, options)?;
     let layout = direct.layout();
     let artifact = shared::artifact(&model, temperature, options)?;
-    let candidate = artifact.prepare(&[1., 1., 0.], temperature.kelvin())?;
+    let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(temperature.kelvin()))?;
     let mut x = vec![0.; layout.count()];
     for node in Node::ALL {
         x[layout.node(node)] = match node {
@@ -214,9 +215,13 @@ fn topology_changing_candidates_rejected_and_live_thermal_models_supported() -> 
         ..Options::default()
     };
     let artifact = shared::artifact(&model, ambient, reference)?;
-    assert!(artifact.prepare(&[1., 1., 0., 60.], 350.).is_ok());
+    assert!(
+        artifact
+            .prepare(&[1., 1., 0., 60.], Temp::uniform(350.))
+            .is_ok()
+    );
     assert!(matches!(
-        artifact.prepare(&[10., 1., 0., 40.], 350.),
+        artifact.prepare(&[10., 1., 0., 40.], Temp::uniform(350.)),
         Err(Error::Unsupported(_))
     ));
     nominal.auxiliary.flsh = 2;
@@ -230,7 +235,7 @@ fn topology_changing_candidates_rejected_and_live_thermal_models_supported() -> 
             .iter()
             .any(|row| row.kind == EquationKind::Thermal)
     );
-    thermal_artifact.prepare(&[1., 1., 0., 40.], 350.)?;
+    thermal_artifact.prepare(&[1., 1., 0., 40.], Temp::uniform(350.))?;
     Ok(())
 }
 
@@ -291,7 +296,8 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                     let width = layout.count();
                     let thermal = layout.thermal_slot().ok_or("thermal slot missing")?;
                     let artifact = shared::artifact(&model, ambient, options)?;
-                    let instance = artifact.prepare(&[1.3, 2., 4., 42.], ambient.kelvin())?;
+                    let instance =
+                        artifact.prepare(&[1.3, 2., 4., 42.], Temp::uniform(ambient.kelvin()))?;
                     assert_eq!(
                         artifact.descriptor().equations[thermal].kind,
                         EquationKind::Thermal
@@ -311,25 +317,14 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
                         let mut x = vec![0.; width];
                         // Assign terminals last so each ideal short has one physical voltage.
                         for node in Node::ALL.into_iter().rev() {
-                            x[layout.node(node)] = sign
-                                * match node {
-                                    Node::B => vbe,
-                                    Node::Bp => vbe - 0.001,
-                                    Node::Bi => vbe - 0.002,
-                                    Node::C => vce,
-                                    Node::Ci => vce - 0.003,
-                                    Node::E => 0.,
-                                    Node::Ei => 0.001,
-                                    Node::S => -0.1,
-                                    Node::Si => -0.099,
-                                };
+                            x[layout.node(node)] = sign * thermal_electrical_bias(node, vbe, vce);
                         }
                         for (index, value) in [2e-5, 3e-5, 2e-15].into_iter().enumerate() {
                             if let Some(row) = layout.nqs_slot(index) {
                                 x[row] = value;
                             }
                         }
-                        x[thermal] = kelvin;
+                        x[thermal] = kelvin - ambient.kelvin();
                         let mut center = PointBuffer::new(artifact.descriptor())?;
                         let mut above = PointBuffer::new(artifact.descriptor())?;
                         let mut below = PointBuffer::new(artifact.descriptor())?;
@@ -383,7 +378,7 @@ fn complete_thermal_column_matches_independent_trial_repreparation() -> TestResu
     Ok(())
 }
 
-fn dynamic_model(mode: u8, correlated: bool) -> Nominal {
+const fn dynamic_model(mode: u8, correlated: bool) -> Nominal {
     let mut nominal = Nominal::source_defaults();
     nominal.transport.flcomp = 2.3;
     nominal.transport.t0 = 5e-12;
@@ -411,8 +406,8 @@ fn native_ngspice47_hot_collector_noise() -> TestResult {
         let ambient = Temperature::new(number(0)? + 273.15)?;
         let model = Model::new(&dynamic_model(2, fields[3] == "1"), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
-        let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
-        let x = [1.2, number(2)?, 0., -0.1, ambient.kelvin() + number(1)?];
+        let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(ambient.kelvin()))?;
+        let x = [1.2, number(2)?, 0., -0.1, number(1)?];
         let mut sink = Noise::default();
         artifact.evaluate_noise(&candidate, &x, number(4)?, &mut sink)?;
         let spectrum = sink
@@ -428,7 +423,8 @@ fn native_ngspice47_hot_collector_noise() -> TestResult {
             .sum::<f64>();
         let expected = number(5)?;
         assert!(
-            (spectrum - expected).abs() <= 5e-4 * spectrum.abs().max(expected.abs()) + 1e-32,
+            (spectrum - expected).abs()
+                <= 5e-4_f64.mul_add(spectrum.abs().max(expected.abs()), 1e-32),
             "hot collector PSD: {spectrum:e} vs {expected:e}; {line}"
         );
         count += 1;
@@ -447,13 +443,15 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
         .filter(|line| !line.starts_with('#'))
         .collect();
     assert_eq!(rows.len(), 3006);
-    for series in rows.chunks_exact(501) {
+    let (series_rows, remainder) = rows.as_chunks::<501>();
+    assert_eq!(remainder.len(), 0);
+    for series in series_rows {
         let first: Vec<_> = series[0].split(',').collect();
         let ambient = Temperature::new(first[1].parse::<f64>()? + 273.15)?;
         let model = Model::new(&dynamic_model(first[0].parse()?, false), None)?;
         let artifact = shared::artifact(&model, ambient, Options::default())?;
-        let candidate = artifact.prepare(&[1., 1., 0.], ambient.kelvin())?;
-        let mut x = [1.2, 0.68, 0., -0.1, ambient.kelvin()];
+        let candidate = artifact.prepare(&[1., 1., 0.], Temp::uniform(ambient.kelvin()))?;
+        let mut x = [1.2, 0.68, 0., -0.1, 0.];
         let mut buffer = PointBuffer::new(artifact.descriptor())?;
         let mut previous_time = 0.;
         let mut previous_heat = 0.;
@@ -497,10 +495,10 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                 }
                 assert!(converged, "thermal trapezoidal step failed: {line}");
             }
-            let rise = x[4] - ambient.kelvin();
+            let rise = x[4];
             let expected = number(4)?;
             assert!(
-                (rise - expected).abs() <= 2e-4 * rise.abs().max(expected.abs()) + 2e-7,
+                (rise - expected).abs() <= 2e-4_f64.mul_add(rise.abs().max(expected.abs()), 2e-7),
                 "thermal transient rise: {rise:e} vs {expected:e}; {line}"
             );
             // Away from the driven ramp, terminal current is DC plus
@@ -512,12 +510,76 @@ fn native_ngspice47_free_thermal_transient() -> TestResult {
                 let actual_ic = point.current[0];
                 assert!(
                     (actual_ic - expected_ic).abs()
-                        <= 5e-4 * actual_ic.abs().max(expected_ic.abs()) + 2e-10,
+                        <= 5e-4_f64.mul_add(actual_ic.abs().max(expected_ic.abs()), 2e-10),
                     "transient collector current: {actual_ic:e} vs {expected_ic:e}; {line}"
                 );
             }
             previous_time = time;
         }
+    }
+    Ok(())
+}
+
+const fn thermal_electrical_bias(node: Node, vbe: f64, vce: f64) -> f64 {
+    match node {
+        Node::B => vbe,
+        Node::Bp => vbe - 0.001,
+        Node::Bi => vbe - 0.002,
+        Node::C => vce,
+        Node::Ci => vce - 0.003,
+        Node::E => 0.,
+        Node::Ei => 0.001,
+        Node::S => -0.1,
+        Node::Si => -0.099,
+    }
+}
+
+#[test]
+fn sub_ulp_ambient_and_model_offsets_preserve_heat_balance() -> TestResult {
+    // Binary-exact offsets isolate the coordinate precision from rounding of the test data.
+    const STEP: f64 = f64::from_bits(950_u64 << 52);
+    let mut nominal = Nominal::source_defaults();
+    nominal.auxiliary.flsh = 2;
+    nominal.auxiliary.rth = 200.;
+    nominal.auxiliary.cth = 2e-9;
+    nominal.coefficients.dt = STEP;
+    let model = Model::new(&nominal, None)?;
+    let ambient = Temperature::new(300.15)?;
+    let artifact = shared::artifact(&model, ambient, Options::default())?;
+    let temperature = Temp {
+        reference_kelvin: ambient.kelvin(),
+        ambient_rise: -3. * STEP,
+    };
+    let prepared = artifact.prepare(&[1., 1., STEP], temperature)?;
+    let row = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .position(|row| row.kind == EquationKind::Thermal)
+        .ok_or("thermal row")?;
+    let mut x = vec![0.; artifact.descriptor().equations.len()];
+    let mut out = PointBuffer::new(artifact.descriptor())?;
+    for rise in [-STEP, 0., STEP] {
+        x[row] = rise;
+        assert_eq!(
+            (ambient.kelvin() + rise).to_bits(),
+            ambient.kelvin().to_bits()
+        );
+        artifact.evaluate(&prepared, &x, &mut out.point())?;
+        let relative = rise + STEP;
+        let expected = relative / 200.;
+        let expected_charge = relative * 2e-9;
+        let point = out.point();
+        assert!(
+            (point.current[row] - expected).abs() <= 1e-14 * expected.abs(),
+            "rise {rise:e}, current {:e}, expected {expected:e}",
+            point.current[row]
+        );
+        assert!(
+            (point.charge[row] - expected_charge).abs() <= 1e-14 * expected_charge.abs(),
+            "rise {rise:e}, charge {:e}, expected {expected_charge:e}",
+            point.charge[row]
+        );
     }
     Ok(())
 }
