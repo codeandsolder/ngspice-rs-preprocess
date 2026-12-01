@@ -510,7 +510,7 @@ mod tests {
                 let mut matrix = vec![0.; width * width];
                 let first = 0;
                 let last = electrical()
-                    .last()
+                    .next_back()
                     .ok_or(Error::Shape("test electrical rows"))?;
                 for value in [
                     f64::from_bits(1),
