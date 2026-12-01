@@ -260,7 +260,11 @@ fn verify_jacobian(
         let lo = sample(artifact, prepared, &lo)?;
         for row in 0..n {
             close(
-                point.conductance[row * n + column],
+                artifact.descriptor().residual.conductance().value(
+                    point.conductance,
+                    row,
+                    column,
+                )?,
                 (hi[row] - lo[row]) / (2. * step),
                 4e-5,
                 5e-13,
@@ -271,7 +275,11 @@ fn verify_jacobian(
             let roundoff =
                 8. * f64::EPSILON * (hi[row + n].abs() + lo[row + n].abs()) / (2. * step);
             close(
-                point.capacitance[row * n + column],
+                artifact.descriptor().residual.capacitance().value(
+                    point.capacitance,
+                    row,
+                    column,
+                )?,
                 (hi[row + n] - lo[row + n]) / (2. * step),
                 4e-5,
                 1e-22 + roundoff,

@@ -198,14 +198,22 @@ fn check_jacobian(
         for row in 0..n {
             close(
                 "nodal dI",
-                base.conductance[row * n + column],
+                artifact.descriptor().residual.conductance().value(
+                    &base.conductance,
+                    row,
+                    column,
+                )?,
                 (plus.current[row] - minus.current[row]) / (2. * h),
                 2e-6,
                 5e-12,
             );
             close(
                 "nodal dQ",
-                base.capacitance[row * n + column],
+                artifact.descriptor().residual.capacitance().value(
+                    &base.capacitance,
+                    row,
+                    column,
+                )?,
                 (plus.charge[row] - minus.charge[row]) / (2. * h),
                 2e-6,
                 1e-19,
@@ -228,16 +236,27 @@ fn complete_nodal_law_has_exact_jacobians_in_both_polarities_and_orientations() 
     for variant in [ModelVariant::Bsim1, ModelVariant::Bsim2] {
         for pmos in [false, true] {
             let polarity = if pmos { -1. } else { 1. };
-            for sheet in [0., 52.] {
-                let artifact =
-                    artifact_for(family_model(variant, pmos, sheet)?, reference(), [3; 16])?;
-                let instance = artifact.prepare(&reference().slots(), Temp::uniform(310.))?;
+            for series in [[0., 0.], [1., 0.], [0., 1.], [1., 1.]] {
+                let source = Instance {
+                    drain_squares: series[0],
+                    source_squares: series[1],
+                    ..reference()
+                };
+                let artifact = artifact_for(family_model(variant, pmos, 52.)?, source, [3; 16])?;
+                let instance = artifact.prepare(&source.slots(), Temp::uniform(310.))?;
+                let descriptor = artifact.descriptor();
+                let width = descriptor.equations.len();
+                assert!(descriptor.residual.conductance().slots() < width * width);
+                assert_eq!(descriptor.residual.capacitance().slots(), 16);
                 for forward in [false, true] {
                     let (drain, source) = if forward { (1.1, 0.1) } else { (0.1, 1.1) };
                     for bulk in [-0.4, 0.16] {
                         let mut coordinates = vec![drain, 1.7, source, bulk];
-                        if sheet > 0. {
-                            coordinates.extend([drain - 0.03, source + 0.02]);
+                        if series[0] > 0. {
+                            coordinates.push(drain - 0.03);
+                        }
+                        if series[1] > 0. {
+                            coordinates.push(source + 0.02);
                         }
                         let coordinates = coordinates
                             .into_iter()
@@ -386,25 +405,24 @@ fn gmin_is_a_single_consistent_junction_conductance() -> TestResult {
     {
         close("single gmin", y - x, expected, 1e-12, 1e-18);
     }
-    for ((x, y), expected) in a.conductance.iter().zip(&b.conductance).zip([
-        g,
-        0.,
-        0.,
-        -g,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        g,
-        -g,
-        -g,
-        0.,
-        -g,
-        2. * g,
-    ]) {
-        close("single gmin Jacobian", y - x, expected, 1e-12, 1e-18);
+    let expected = [
+        [g, 0., 0., -g],
+        [0., 0., 0., 0.],
+        [0., 0., g, -g],
+        [-g, 0., -g, 2. * g],
+    ];
+    let pattern = artifact.descriptor().residual.conductance();
+    for (row, values) in expected.iter().enumerate() {
+        for (column, &expected) in values.iter().enumerate() {
+            close(
+                "single gmin Jacobian",
+                pattern.value(&b.conductance, row, column)?
+                    - pattern.value(&a.conductance, row, column)?,
+                expected,
+                1e-12,
+                1e-18,
+            );
+        }
     }
     Ok(())
 }

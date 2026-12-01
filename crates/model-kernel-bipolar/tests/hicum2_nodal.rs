@@ -110,12 +110,21 @@ fn all_32_resistor_short_combinations_reduce_and_conserve_kcl_and_charge() -> Te
                 continue;
             }
             let amount = f64::from(u32::try_from(kind.index() + 1)?);
-            branches.branches[kind.index()].current.value = amount;
-            branches.branches[kind.index()].charge.value = 2.0 * amount;
-            branches.branches[kind.index()].current.gradient.nodes[Node::Bi.index()] =
-                amount * 0.25;
-            branches.branches[kind.index()].charge.gradient.nodes[Node::Ci.index()] =
-                amount * 0.125;
+            let (from, to) = kind.nodes();
+            let data = &mut branches.branches[kind.index()];
+            if stamps::PhysicalBranch::component_count(kind) != 0 {
+                data.current.value = amount;
+                // Branch endpoints aren't necessarily current controls
+                // (e.g. forward transfer); use only known ohmic pairs.
+                if kind.resistor().is_some() && kind != Branch::Rbi {
+                    data.current.gradient.nodes[from.index()] = amount * 0.25;
+                    data.current.gradient.nodes[to.index()] = -amount * 0.25;
+                }
+            } else {
+                data.charge.value = 2. * amount;
+                data.charge.gradient.nodes[from.index()] = amount * 0.125;
+                data.charge.gradient.nodes[to.index()] = -amount * 0.125;
+            }
         }
         let reduced = layout.reduce(&branches)?;
         let sum_current: f64 = reduced.current[..layout.count()].iter().sum();
@@ -124,11 +133,11 @@ fn all_32_resistor_short_combinations_reduce_and_conserve_kcl_and_charge() -> Te
         close(sum_charge, 0.0, 0.0, 4e-13);
         for col in 0..layout.count() {
             let g_sum = (0..layout.count())
-                .map(|row| reduced.conductance[row][col])
-                .sum::<f64>();
+                .map(|row| reduced.conductance.value(row, col))
+                .sum::<Result<f64, _>>()?;
             let c_sum = (0..layout.count())
-                .map(|row| reduced.capacitance[row][col])
-                .sum::<f64>();
+                .map(|row| reduced.capacitance.value(row, col))
+                .sum::<Result<f64, _>>()?;
             close(g_sum, 0.0, 0.0, 5e-13);
             close(c_sum, 0.0, 0.0, 5e-13);
         }
@@ -142,6 +151,30 @@ fn all_32_resistor_short_combinations_reduce_and_conserve_kcl_and_charge() -> Te
         checked += 1;
     }
     assert_eq!(checked, 32);
+    Ok(())
+}
+
+#[test]
+fn rejects_unbound_derivative_and_nonphysical_transit_controls() -> TestResult {
+    let model = model();
+    let layout = Layout::new(model.physical_topology()?);
+    let mut invalid = stamps::Output::default();
+    let gradient = &mut invalid.branches[Branch::Rcx.index()].current.gradient;
+    gradient.nodes[Node::S.index()] = 1.;
+    assert!(matches!(
+        layout.reduce(&invalid),
+        Err(EvaluationError::InvalidPhysicalDomain)
+    ));
+    invalid.branches[Branch::Rcx.index()].current.gradient.nodes[Node::S.index()] = f64::NAN;
+    assert!(layout.reduce(&invalid).is_err());
+    let prepared = model.prepare(Temperature::new(300.15)?, 0.)?;
+    let (_, partial) = stamp(&prepared.device_kernel()?, layout, &input())?;
+    let mut invalid_tf = [0.; Node::COUNT];
+    invalid_tf[Node::S.index()] = 1.;
+    assert!(matches!(
+        partial.complete(Some(invalid_tf), None),
+        Err(EvaluationError::InvalidPhysicalDomain)
+    ));
     Ok(())
 }
 
@@ -194,8 +227,8 @@ fn missing_thermal_or_transit_derivative_is_explicitly_rejected() -> TestResult 
             d_thermal_current_d_rise_from_power: 0.0,
         }),
     )?;
-    assert!(with_coupling.conductance[12][12] > 0.0);
-    assert_eq!(with_coupling.capacitance[12][12], p.auxiliary.cth);
+    assert!(with_coupling.conductance.value(12, 12)? > 0.0);
+    assert_eq!(with_coupling.capacitance.value(12, 12)?, p.auxiliary.cth);
     Ok(())
 }
 
@@ -229,13 +262,13 @@ fn reduced_full_nqs_newton_jacobian_matches_independent_device_perturbations() -
         let col = layout.node(node);
         for row in 0..n {
             close(
-                full.conductance[row][col],
+                full.conductance.value(row, col)?,
                 (above.current[row] - below.current[row]) / (2.0 * h),
                 8e-3,
                 2e-8,
             );
             close(
-                full.capacitance[row][col],
+                full.capacitance.value(row, col)?,
                 (above.charge[row] - below.charge[row]) / (2.0 * h),
                 8e-3,
                 1e-17,
@@ -288,7 +321,7 @@ fn thermal_and_nqs_complete_matrix_matches_full_temperature_trial_differences() 
             .mul_add(-tf_rise, (top.charge[row] - bottom.charge[row]) / (2.0 * h));
     }
     let power_slope = (top.current[thermal_row] - bottom.current[thermal_row]) / (2.0 * h)
-        - source.conductance[thermal_row][thermal_row];
+        - source.conductance.value(thermal_row, thermal_row)?;
     assert!(power_slope.abs() > 1e-15);
     let thermal = TemperatureCoupling {
         current: source_thermal_current,
@@ -312,26 +345,26 @@ fn thermal_and_nqs_complete_matrix_matches_full_temperature_trial_differences() 
     assert_eq!(complete.layout.count(), 13);
     for row in 0..layout.count() {
         close(
-            complete.conductance[row][thermal_row],
+            complete.conductance.value(row, thermal_row)?,
             (top.current[row] - bottom.current[row]) / (2.0 * h),
             2e-3,
             2e-11,
         );
         close(
-            complete.capacitance[row][thermal_row],
+            complete.capacitance.value(row, thermal_row)?,
             (top.charge[row] - bottom.charge[row]) / (2.0 * h),
             2e-3,
             2e-17,
         );
     }
     close(
-        complete.conductance[thermal_row][thermal_row],
+        complete.conductance.value(thermal_row, thermal_row)?,
         (top.current[thermal_row] - bottom.current[thermal_row]) / (2.0 * h),
         2e-3,
         2e-11,
     );
     close(
-        complete.capacitance[thermal_row][thermal_row],
+        complete.capacitance.value(thermal_row, thermal_row)?,
         nominal.auxiliary.cth,
         0.0,
         0.0,
@@ -357,17 +390,17 @@ fn solve_nqs_ac(
     let mut rows = [[0.0_f64; 7]; 6];
     for target in 0..3 {
         let r = complete.layout.nqs_slot(target).ok_or("NQS slot absent")?;
-        rows[target][6] = -complete.conductance[r][excited];
-        rows[target + 3][6] = -omega * complete.capacitance[r][excited];
+        rows[target][6] = -complete.conductance.value(r, excited)?;
+        rows[target + 3][6] = -omega * complete.capacitance.value(r, excited)?;
         for source in 0..3 {
             let c = complete
                 .layout
                 .nqs_slot(source)
                 .ok_or("NQS source absent")?;
-            rows[target][source] = complete.conductance[r][c];
-            rows[target][source + 3] = -omega * complete.capacitance[r][c];
-            rows[target + 3][source] = omega * complete.capacitance[r][c];
-            rows[target + 3][source + 3] = complete.conductance[r][c];
+            rows[target][source] = complete.conductance.value(r, c)?;
+            rows[target][source + 3] = -omega * complete.capacitance.value(r, c)?;
+            rows[target + 3][source] = omega * complete.capacitance.value(r, c)?;
+            rows[target + 3][source + 3] = complete.conductance.value(r, c)?;
         }
     }
     // Dense partial-pivot elimination over only 6 unknowns, independent
@@ -515,13 +548,13 @@ fn analytic_transit_gradient_completes_all_npn_pnp_nqs_matrix_columns() -> TestR
                     );
                     for row in 0..map.count() {
                         close(
-                            complete.conductance[row][map.node(node)],
+                            complete.conductance.value(row, map.node(node))?,
                             (upper_stamps.current[row] - lower_stamps.current[row]) / (2.0 * delta),
                             1e-2,
                             2e-8,
                         );
                         close(
-                            complete.capacitance[row][map.node(node)],
+                            complete.capacitance.value(row, map.node(node))?,
                             (upper_stamps.charge[row] - lower_stamps.charge[row]) / (2.0 * delta),
                             1e-2,
                             1e-17,
@@ -638,12 +671,12 @@ fn native_ngspice47_forced_thermal_device_dc_ac() -> TestResult {
             [(0., 0.); 3]
         };
         for (row, reference) in [0, 1, thermal].into_iter().zip([12, 14, 16]) {
-            let mut re = local.conductance[row][excited];
-            let mut im = omega * local.capacitance[row][excited];
+            let mut re = local.conductance.value(row, excited)?;
+            let mut im = omega * local.capacitance.value(row, excited)?;
             for (state, (a, b)) in states.into_iter().enumerate() {
                 if let Some(col) = layout.nqs_slot(state) {
-                    let g = local.conductance[row][col];
-                    let c = omega * local.capacitance[row][col];
+                    let g = local.conductance.value(row, col)?;
+                    let c = omega * local.capacitance.value(row, col)?;
                     re += c.mul_add(-b, g * a);
                     im += c.mul_add(a, g * b);
                 }
@@ -717,10 +750,10 @@ fn check_reference_static_slopes(
         [(0., 0.); 3]
     };
     for (row, column) in [0, 1, thermal].into_iter().zip(18..21) {
-        let mut slope = local.conductance[row][excited];
+        let mut slope = local.conductance.value(row, excited)?;
         for (state, (value, _)) in static_states.into_iter().enumerate() {
             if let Some(col) = layout.nqs_slot(state) {
-                slope = local.conductance[row][col].mul_add(value, slope);
+                slope = local.conductance.value(row, col)?.mul_add(value, slope);
             }
         }
         let expected = number(column)?;

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    derivative::{Pattern, Patterns},
     noise::{Injection, Sink, Source},
     residual::{Incidence, Layout},
     taylor::{
@@ -29,6 +30,11 @@ pub struct DiodeKernel {
     model: PreparedModel,
     series: bool,
     absolute_temperature: bool,
+    static_junction: BoundBranch,
+    charge_junction: BoundBranch,
+    series_branch: Option<BoundBranch>,
+    g_slots: usize,
+    c_slots: usize,
 }
 
 fn domain(error: ModelError) -> Error {
@@ -84,7 +90,31 @@ pub fn artifact(
     if series {
         terms.push(Incidence::branch(0, intrinsic));
     }
-    let residual = Layout::new(&equations, terms)?;
+    let junction = branch_coordinates(intrinsic, 1);
+    let series_coordinates = series.then_some(branch_coordinates(0, intrinsic));
+    let conductance = Pattern::sparse(
+        equations.len(),
+        junction
+            .into_iter()
+            .chain(series_coordinates.into_iter().flatten()),
+    )?;
+    let capacitance = Pattern::sparse(equations.len(), junction)?;
+    let static_junction = BoundBranch::bind(&conductance, intrinsic, 1)?;
+    let charge_junction = BoundBranch::bind(&capacitance, intrinsic, 1)?;
+    let series_branch = series
+        .then(|| BoundBranch::bind(&conductance, 0, intrinsic))
+        .transpose()?;
+    let g_slots = conductance.slots();
+    let c_slots = capacitance.slots();
+    let residual = Layout::new(
+        &equations,
+        terms,
+        Patterns {
+            conductance,
+            capacitance,
+            admittance: None,
+        },
+    )?;
     Artifact::new(
         Descriptor {
             family: super::MODEL_FAMILY.into(),
@@ -108,6 +138,11 @@ pub fn artifact(
             model,
             series,
             absolute_temperature,
+            static_junction,
+            charge_junction,
+            series_branch,
+            g_slots,
+            c_slots,
         },
     )
 }
@@ -158,8 +193,50 @@ impl DiodeKernel {
     }
 }
 
-// One oriented conservative two-terminal contribution to the generalized
-// residual or storage equation and its analytic Jacobian.
+// One oriented conservative two-terminal contribution. Sparse producers
+// resolve its slots at topology binding, never at numerical evaluation.
+const fn branch_coordinates(positive: usize, negative: usize) -> [(usize, usize); 4] {
+    [
+        (positive, positive),
+        (positive, negative),
+        (negative, positive),
+        (negative, negative),
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BoundBranch {
+    positive: usize,
+    negative: usize,
+    slots: [usize; 4],
+}
+
+impl BoundBranch {
+    fn bind(pattern: &Pattern, positive: usize, negative: usize) -> Result<Self> {
+        let mut slots = [0; 4];
+        for (slot, (row, column)) in slots.iter_mut().zip(branch_coordinates(positive, negative)) {
+            *slot = pattern
+                .slot(row, column)
+                .ok_or(Error::Shape("diode branch pattern"))?;
+        }
+        Ok(Self {
+            positive,
+            negative,
+            slots,
+        })
+    }
+
+    fn stamp(self, residual: &mut [f64], jacobian: &mut [f64], value: f64, derivative: f64) {
+        residual[self.positive] += value;
+        residual[self.negative] -= value;
+        let [pp, pn, np, nn] = self.slots;
+        jacobian[pp] += derivative;
+        jacobian[pn] -= derivative;
+        jacobian[np] -= derivative;
+        jacobian[nn] += derivative;
+    }
+}
+
 fn branch(
     residual: &mut [f64],
     jacobian: &mut [f64],
@@ -169,12 +246,12 @@ fn branch(
     derivative: f64,
 ) {
     let width = residual.len();
-    residual[positive] += value;
-    residual[negative] -= value;
-    jacobian[positive * width + positive] += derivative;
-    jacobian[positive * width + negative] -= derivative;
-    jacobian[negative * width + positive] -= derivative;
-    jacobian[negative * width + negative] += derivative;
+    BoundBranch {
+        positive,
+        negative,
+        slots: branch_coordinates(positive, negative).map(|(row, column)| row * width + column),
+    }
+    .stamp(residual, jacobian, value, derivative);
 }
 
 fn noise_branch(
@@ -253,8 +330,8 @@ impl Kernel for DiodeKernel {
         let width = coordinates.len();
         if out.current.len() != width
             || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
+            || out.conductance.len() != self.g_slots
+            || out.capacitance.len() != self.c_slots
         {
             return Err(Error::Shape("diode point"));
         }
@@ -266,34 +343,23 @@ impl Kernel for DiodeKernel {
         let intrinsic = self.junction_anode();
         out.residual.electrical();
         out.residual.set(0, evaluation.current)?;
-        branch(
+        self.static_junction.stamp(
             out.current,
             out.conductance,
-            intrinsic,
-            1,
             evaluation.current,
             evaluation.conductance,
         );
-        branch(
+        self.charge_junction.stamp(
             out.charge,
             out.capacitance,
-            intrinsic,
-            1,
             evaluation.charge,
             evaluation.capacitance,
         );
-        if self.series {
+        if let Some(branch) = self.series_branch {
             let conductance = series_conductance(prepared)?;
             let current = (coordinates[0] - coordinates[intrinsic]) * conductance;
             out.residual.set(1, current)?;
-            branch(
-                out.current,
-                out.conductance,
-                0,
-                intrinsic,
-                current,
-                conductance,
-            );
+            branch.stamp(out.current, out.conductance, current, conductance);
         }
         Ok(())
     }
@@ -313,9 +379,10 @@ impl Kernel for DiodeKernel {
                 &mut model_kernel_api::taylor::GuardRecorder::new(out.guards),
             )
             .map_err(domain)?;
-        let series = if self.series {
+        let series = if let Some(branch) = self.series_branch {
             let conductance = series_conductance(prepared)?;
             Some((
+                branch,
                 (input.coordinate(width, 0)? - input.coordinate(width, intrinsic)?)
                     .scale(conductance),
                 Series::constant(conductance),
@@ -326,11 +393,10 @@ impl Kernel for DiodeKernel {
         // Direct trait callers receive the same checked dimensions as the
         // artifact interface. There is no partially indexed output on failure.
         let rows = width * (input.order + 1);
-        let matrices = rows * width;
         if out.current.len() != rows
             || out.charge.len() != rows
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
+            || out.conductance.len() != self.g_slots * (input.order + 1)
+            || out.capacitance.len() != self.c_slots * (input.order + 1)
         {
             return Err(Error::Shape("diode Taylor point"));
         }
@@ -340,32 +406,27 @@ impl Kernel for DiodeKernel {
         out.capacitance.fill(0.);
         for degree in 0..=input.order {
             let row = degree * width;
-            let matrix = row * width;
+            let g_offset = degree * self.g_slots;
+            let c_offset = degree * self.c_slots;
             let residual = &mut out.current[row..row + width];
-            let jacobian = &mut out.conductance[matrix..matrix + width * width];
-            branch(
+            let jacobian = &mut out.conductance[g_offset..g_offset + self.g_slots];
+            self.static_junction.stamp(
                 residual,
                 jacobian,
-                intrinsic,
-                1,
                 evaluation.current.coefficient(degree),
                 evaluation.conductance.coefficient(degree),
             );
-            if let Some((current, conductance)) = &series {
-                branch(
+            if let Some((branch, current, conductance)) = &series {
+                branch.stamp(
                     residual,
                     jacobian,
-                    0,
-                    intrinsic,
                     current.coefficient(degree),
                     conductance.coefficient(degree),
                 );
             }
-            branch(
+            self.charge_junction.stamp(
                 &mut out.charge[row..row + width],
-                &mut out.capacitance[matrix..matrix + width * width],
-                intrinsic,
-                1,
+                &mut out.capacitance[c_offset..c_offset + self.c_slots],
                 evaluation.charge.coefficient(degree),
                 evaluation.capacitance.coefficient(degree),
             );
@@ -403,7 +464,6 @@ impl Kernel for DiodeKernel {
         // current even when the anode has a separate series resistor.
         let old_voltage = self.junction_voltage(input.previous.coordinates)?;
         let new_voltage = self.junction_voltage(input.candidate.coordinates)?;
-        let width = input.previous.coordinates.len();
         let old_current = *input
             .previous
             .residual
@@ -417,7 +477,7 @@ impl Kernel for DiodeKernel {
         let derivative = *input
             .previous
             .jacobian
-            .get(width + self.junction_anode())
+            .get(self.static_junction.slots[2])
             .ok_or(Error::Shape("diode convergence Jacobian"))?;
         let predicted = derivative.mul_add(new_voltage - old_voltage, old_current);
         input.compare_residual(1, predicted, new_current)

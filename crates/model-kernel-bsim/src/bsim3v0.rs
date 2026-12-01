@@ -3,6 +3,7 @@
 use super::{
     Layout, SeriesNodes, domain,
     noise::emit,
+    structure::{DynamicSlots, bsim3_patterns},
     taylor::{complete_terminal_storage, stamp_taylor_output},
 };
 use model_compact_intrinsic::{
@@ -34,6 +35,7 @@ pub struct Bsim3V0Kernel {
     real_names: Vec<&'static str>,
     layout: Layout,
     nqs: bool,
+    slots: DynamicSlots,
 }
 
 #[derive(Debug)]
@@ -174,7 +176,9 @@ pub fn artifact(
         Incidence::branch(3, layout.drain),
         Incidence::branch(3, layout.source),
     ]);
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual =
+        ResidualLayout::new(&equations, terms, bsim3_patterns(layout, nqs, true, false)?)?;
+    let slots = DynamicSlots::bind(&residual)?;
     let descriptor = Descriptor {
         family: "bsim3v0".into(),
         fingerprint,
@@ -200,70 +204,44 @@ pub fn artifact(
             real_names,
             layout,
             nqs,
+            slots,
         },
         Bsim3V0Prepared { physical, gmin },
         model_kernel_api::TemperatureContext::uniform(temperature),
     )
 }
 
-// Scalar-only fixed-capacity assembly avoids heap allocation.
-struct LocalPoint {
-    current: [f64; MAX_WIDTH],
-    charge: [f64; MAX_WIDTH],
-    conductance: [f64; MAX_WIDTH * MAX_WIDTH],
-    capacitance: [f64; MAX_WIDTH * MAX_WIDTH],
-    width: usize,
-}
-impl LocalPoint {
-    const fn new(width: usize) -> Self {
-        let zero = 0.;
-        Self {
-            current: [zero; MAX_WIDTH],
-            charge: [zero; MAX_WIDTH],
-            conductance: [zero; MAX_WIDTH * MAX_WIDTH],
-            capacitance: [zero; MAX_WIDTH * MAX_WIDTH],
-            width,
-        }
-    }
+// The largest admitted G pattern is the augmented intrinsic 5x5
+// without the bulk-to-state derivative, plus three slots per series
+// resistor. C has an intrinsic 4x4 and one five-entry state row.
+const MAX_G: usize = 5 * 5 - 1 + 2 * 3;
+const MAX_C: usize = 4 * 4 + 5;
 
+struct LocalPoint<'a> {
+    current: &'a mut [f64],
+    charge: &'a mut [f64],
+    conductance: &'a mut [f64],
+    capacitance: &'a mut [f64],
+}
+
+impl LocalPoint<'_> {
     fn scatter<const N: usize>(
         &mut self,
+        slots: &DynamicSlots,
         rows: [usize; N],
         current: [f64; N],
         charge: [f64; N],
         conductance: [[f64; N]; N],
         capacitance: [[f64; N]; N],
-    ) {
-        for (i, row) in rows.into_iter().enumerate() {
-            self.current[row] = current[i];
-            self.charge[row] = charge[i];
-            for (j, column) in rows.into_iter().enumerate() {
-                self.conductance[row * self.width + column] = conductance[i][j];
-                self.capacitance[row * self.width + column] = capacitance[i][j];
-            }
-        }
-    }
-
-    fn branch(&mut self, coordinates: &[f64], a: usize, b: usize, g: f64) {
-        if a == b || g == 0. {
-            return;
-        }
-        let derivative = g;
-        let value = (coordinates[a] - coordinates[b]) * g;
-        self.current[a] += value;
-        self.current[b] -= value;
-        for (row, column, delta) in [
-            (a, a, derivative),
-            (b, b, derivative),
-            (a, b, -derivative),
-            (b, a, -derivative),
-        ] {
-            let index = row * self.width + column;
-            self.conductance[index] += delta;
-        }
+    ) -> Result<()> {
+        slots
+            .conductance
+            .scatter(self.current, self.conductance, rows, current, conductance)?;
+        slots
+            .capacitance
+            .scatter(self.charge, self.capacitance, rows, charge, capacitance)
     }
 }
-
 impl Bsim3V0Kernel {
     const fn deficit_row(&self) -> Option<usize> {
         if self.nqs {
@@ -284,12 +262,16 @@ impl Bsim3V0Kernel {
         prepared: &Bsim3V0Prepared,
         coordinates: &[f64],
         guards: &mut GuardRecorder<'_>,
-    ) -> Result<(LocalPoint, Bsim3V0TerminalSample)> {
+        point: &mut LocalPoint<'_>,
+    ) -> Result<Bsim3V0TerminalSample> {
         let width = self.width();
         if coordinates.len() != width {
             return Err(Error::Shape("BSIM3v0 coordinates"));
         }
-        let mut point = LocalPoint::new(width);
+        point.current.fill(0.);
+        point.charge.fill(0.);
+        point.conductance.fill(0.);
+        point.capacitance.fill(0.);
         let rows = self.rows();
         let voltage = rows.map(|row| coordinates[row]);
         let physical = &prepared.physical;
@@ -299,12 +281,13 @@ impl Bsim3V0Kernel {
                 .map_err(|error| domain(&error))?;
             let [d, g, s, b] = rows;
             point.scatter(
+                &self.slots,
                 [d, g, s, b, deficit],
                 augmented.current,
                 augmented.charge,
                 augmented.conductance,
                 augmented.capacitance,
-            );
+            )?;
             sample
         } else {
             let sample = physical
@@ -316,12 +299,13 @@ impl Bsim3V0Kernel {
                 .as_ref()
                 .ok_or(Error::Unsupported("BSIM3v0 storage"))?;
             point.scatter(
+                &self.slots,
                 rows,
                 sample.terminal.current,
                 storage.charge,
                 sample.terminal.conductance,
                 storage.capacitance,
-            );
+            )?;
             sample
         };
         let m = physical.multiplier;
@@ -331,14 +315,25 @@ impl Bsim3V0Kernel {
             (3, rows[0], prepared.gmin),
             (3, rows[2], prepared.gmin),
         ] {
-            point.branch(coordinates, a, b, m * g);
+            let g = m * g;
+            if a != b && g != 0. {
+                self.slots.conductance.branch(
+                    point.current,
+                    point.conductance,
+                    a,
+                    b,
+                    (coordinates[a] - coordinates[b]) * g,
+                    g,
+                )?;
+            }
         }
         complete_terminal_storage(
-            &mut point.charge[..width],
-            &mut point.capacitance[..width * width],
+            &self.slots.capacitance,
+            point.charge,
+            point.capacitance,
             rows,
-        );
-        Ok((point, sample))
+        )?;
+        Ok(sample)
     }
 }
 
@@ -406,11 +401,10 @@ impl Kernel for Bsim3V0Kernel {
             input.coordinate(width, bulk)?,
         ];
         let vectors = width * (input.order + 1);
-        let matrices = vectors * width;
         if out.current.len() != vectors
             || out.charge.len() != vectors
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
+            || out.conductance.len() != self.slots.conductance.len() * (input.order + 1)
+            || out.capacitance.len() != self.slots.capacitance.len() * (input.order + 1)
         {
             return Err(Error::Shape("BSIM3v0 Taylor point"));
         }
@@ -456,14 +450,23 @@ impl Kernel for Bsim3V0Kernel {
             series_branch(3, drain, prepared.gmin)?,
             series_branch(3, source, prepared.gmin)?,
         ];
-        stamp_taylor_output(out, rows, width, input.order, &physical, &branches);
+        stamp_taylor_output(
+            &self.slots,
+            out,
+            rows,
+            width,
+            input.order,
+            &physical,
+            &branches,
+        )?;
         for degree in 0..=input.order {
-            let square = width * width;
+            let stride = self.slots.capacitance.len();
             complete_terminal_storage(
+                &self.slots.capacitance,
                 &mut out.charge[degree * width..(degree + 1) * width],
-                &mut out.capacitance[degree * square..(degree + 1) * square],
+                &mut out.capacitance[degree * stride..(degree + 1) * stride],
                 self.rows(),
-            );
+            )?;
         }
         Ok(())
     }
@@ -544,9 +547,17 @@ impl ObservedKernel for Bsim3V0Kernel {
         coordinates: &[f64],
         out: &mut Point<'_>,
     ) -> Result<Self::Observations> {
-        let (point, sample) =
-            self.assemble(prepared, coordinates, &mut GuardRecorder::disabled())?;
-        let width = self.width();
+        let sample = self.assemble(
+            prepared,
+            coordinates,
+            &mut GuardRecorder::disabled(),
+            &mut LocalPoint {
+                current: out.current,
+                charge: out.charge,
+                conductance: out.conductance,
+                capacitance: out.capacitance,
+            },
+        )?;
         out.residual.electrical();
         let physical = &prepared.physical;
         let sign_m = physical.multiplier
@@ -578,7 +589,7 @@ impl ObservedKernel for Bsim3V0Kernel {
         }
         let mut term = 5;
         if let Some(deficit) = self.deficit_row() {
-            let rate = point.current[deficit];
+            let rate = out.current[deficit];
             let [drain, source] = if sample.channel.reverse {
                 [0.6, 0.4]
             } else {
@@ -605,12 +616,6 @@ impl ObservedKernel for Bsim3V0Kernel {
                 term += 1;
             }
         }
-        out.current.copy_from_slice(&point.current[..width]);
-        out.charge.copy_from_slice(&point.charge[..width]);
-        out.conductance
-            .copy_from_slice(&point.conductance[..width * width]);
-        out.capacitance
-            .copy_from_slice(&point.capacitance[..width * width]);
         Ok(sample)
     }
 }
@@ -654,15 +659,29 @@ impl AcKernel for Bsim3V0Kernel {
         if let Some(row) = self.deficit_row() {
             equilibrium[row] = 0.;
         }
-        let (point, _) = self.assemble(
+        let mut current = [0.; MAX_WIDTH];
+        let mut charge = [0.; MAX_WIDTH];
+        let mut conductance = [0.; MAX_G];
+        let mut capacitance = [0.; MAX_C];
+        let g = &mut conductance[..self.slots.conductance.len()];
+        let c = &mut capacitance[..self.slots.capacitance.len()];
+        self.assemble(
             prepared,
             &equilibrium[..width],
             &mut GuardRecorder::disabled(),
+            &mut LocalPoint {
+                current: &mut current[..width],
+                charge: &mut charge[..width],
+                conductance: g,
+                capacitance: c,
+            },
         )?;
-        let square = width * width;
-        out.real.copy_from_slice(&point.conductance[..square]);
-        for (value, capacitance) in out.imaginary.iter_mut().zip(&point.capacitance[..square]) {
-            *value = omega * capacitance;
+        let ac = self.slots.ac()?;
+        for row in 0..width {
+            for (col, slot) in ac.row(row) {
+                out.real[slot] = self.slots.conductance.get(g, row, col);
+                out.imaginary[slot] = omega * self.slots.capacitance.get(c, row, col);
+            }
         }
         Ok(())
     }

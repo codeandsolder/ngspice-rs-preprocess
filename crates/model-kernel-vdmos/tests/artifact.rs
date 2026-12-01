@@ -102,13 +102,19 @@ fn generalized_jacobian_matches_numerical_derivatives()
                     let q_round =
                         16. * f64::EPSILON * (pos.charge[row].abs() + neg.charge[row].abs()) / step;
                     close(
-                        center.conductance[row * width + column],
+                        descriptor
+                            .residual
+                            .conductance()
+                            .value(center.conductance, row, column)?,
                         numeric_f,
                         f_round + 1e-9,
                         2e-5,
                     );
                     close(
-                        center.capacitance[row * width + column],
+                        descriptor
+                            .residual
+                            .capacitance()
+                            .value(center.capacitance, row, column)?,
                         numeric_q,
                         q_round + 1e-16,
                         2e-5,
@@ -448,7 +454,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                     coefficients[width + i] = slope;
                     coefficients[2 * width + i] = curvature;
                 }
-                let mut series_buffer = TaylorBuffer::new(width, ORDER)?;
+                let mut series_buffer = TaylorBuffer::new(compiled.descriptor(), ORDER)?;
                 compiled.evaluate_taylor(
                     &prepared,
                     TaylorInput {
@@ -462,7 +468,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                 // row (series resistance, diode, recovery, and shunt) for this
                 // forward-body-diode case. The degree-22 value specifically
                 // detects cancellation in separately expanded exponentials.
-                if polarity == Polarity::N && thermal && drain == -0.5 {
+                if polarity == Polarity::N && thermal && drain.to_bits() == (-0.5_f64).to_bits() {
                     close(
                         series_point.current[22 * width],
                         -3.870_974_049_562_93e-35,
@@ -488,13 +494,13 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         (
                             &*series_point.conductance,
                             &*scalar_point.conductance,
-                            width * width,
+                            compiled.descriptor().residual.conductance().slots(),
                             1e-11,
                         ),
                         (
                             &*series_point.capacitance,
                             &*scalar_point.capacitance,
-                            width * width,
+                            compiled.descriptor().residual.capacitance().slots(),
                             1e-21,
                         ),
                     ] {
@@ -503,7 +509,7 @@ fn physical_taylor_reconstructs_electrothermal_laws()
                         }
                     }
                 }
-                verify_taylor_chain_rule(width, ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
+                verify_taylor_chain_rule(compiled.descriptor(), ORDER, &coefficients, &series_point).map_err(|error| format!("polarity={polarity:?} thermal={thermal} drain={drain} grading_one={grading_one}: {error}"))?;
             }
         }
     }
@@ -511,15 +517,27 @@ fn physical_taylor_reconstructs_electrothermal_laws()
 }
 
 fn verify_taylor_chain_rule(
-    width: usize,
+    descriptor: &model_kernel_api::Descriptor,
     order: usize,
     coefficients: &[f64],
     series_point: &model_kernel_api::taylor::TaylorPoint<'_>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    for (quantity, values, jac) in [
-        ("F", &*series_point.current, &*series_point.conductance),
-        ("Q", &*series_point.charge, &*series_point.capacitance),
+    let width = descriptor.equations.len();
+    for (quantity, values, jac, pattern) in [
+        (
+            "F",
+            &*series_point.current,
+            &*series_point.conductance,
+            descriptor.residual.conductance(),
+        ),
+        (
+            "Q",
+            &*series_point.charge,
+            &*series_point.capacitance,
+            descriptor.residual.capacitance(),
+        ),
     ] {
+        let slots = pattern.slots();
         for k in 0..order {
             let degree = f64::from(u32::try_from(k + 1)?);
             for row in 0..width {
@@ -528,7 +546,7 @@ fn verify_taylor_chain_rule(
                 for j in 0..=k {
                     let weight = f64::from(u32::try_from(k + 1 - j)?);
                     for col in 0..width {
-                        let term = jac[j * width * width + row * width + col]
+                        let term = pattern.value(&jac[j * slots..(j + 1) * slots], row, col)?
                             * coefficients[(k + 1 - j) * width + col]
                             * weight;
                         sum += term;
@@ -547,7 +565,7 @@ fn verify_taylor_chain_rule(
                 })?;
                 let rounding_floor = 256. * f64::EPSILON * row_scale;
                 if (actual - sum).abs()
-                    > rounding_floor + 1e-8 * (norm + actual.abs().max(sum.abs()))
+                    > 1e-8_f64.mul_add(norm + actual.abs().max(sum.abs()), rounding_floor)
                 {
                     return Err(format!("{quantity} degree={} row={row} actual={actual:e} chain={sum:e} norm={norm:e}", k+1).into());
                 }
@@ -571,7 +589,7 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
         // Both tanh and atan have the same first and third coefficients;
         // they diverge at degree five. Q is their physical antiderivative.
         let scale = (gate.cgdmax - gate.cgdmin) / (1. + std::f64::consts::FRAC_PI_2);
-        let mut out = TaylorBuffer::new(width, 6)?;
+        let mut out = TaylorBuffer::new(a.descriptor(), 6)?;
         let sign = polarity.sign();
         for direction in [-1., 1.] {
             let mut x = [0.; 21];
@@ -592,13 +610,20 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
                 .records()
                 .iter()
                 .find(|guard| guard.site == 4)
-                .unwrap();
+                .ok_or(Error::Shape("missing gate charge guard"))?;
             assert_eq!(guard.selected, direction < 0.);
             close(guard.surface.coefficient(1), gate.a * direction, 0., 1e-14);
             let expected =
                 scale * gate.a.powi(5) * if direction > 0. { 2. / 15. } else { -1. / 5. };
             // Gate-row, drain-column entry equals minus Cgd.
-            close(p.capacitance[5 * 9 + 3], -expected, 1e-22, 1e-12);
+            let pattern = a.descriptor().residual.capacitance();
+            let slots = pattern.slots();
+            close(
+                pattern.value(&p.capacitance[5 * slots..6 * slots], 1, 0)?,
+                -expected,
+                1e-22,
+                1e-12,
+            );
             close(
                 p.charge[6 * 3 + 1],
                 sign * expected * direction / 6.,
@@ -610,10 +635,49 @@ fn taylor_selects_vgd_join_from_right_germ() -> std::result::Result<(), Box<dyn 
     Ok(())
 }
 
+fn verify_executed_join(
+    out: &mut model_kernel_api::taylor::TaylorBuffer,
+    site: u16,
+    expected: f64,
+    direction: f64,
+) -> Result<()> {
+    use model_kernel_api::taylor::GuardPredicate;
+    let point = out.point();
+    let guards = point.guards.records();
+    let guard = guards
+        .iter()
+        .find(|guard| guard.site == site)
+        .ok_or(Error::Shape("missing executed guard"))?;
+    let predicate = if matches!(site, 1..=3) {
+        GuardPredicate::Greater
+    } else {
+        GuardPredicate::Less
+    };
+    assert_eq!(guard.predicate, predicate, "site {site}");
+    close(guard.surface.coefficient(0), 0., 1e-15, 0.);
+    close(guard.surface.coefficient(1), expected, 1e-14, 1e-12);
+    assert_eq!(
+        guard.selected,
+        if predicate == GuardPredicate::Less {
+            expected < 0.
+        } else {
+            expected > 0.
+        },
+        "site {site}, direction {direction}"
+    );
+    // Matching is irrelevant with IBV=0. Avalanche is lazy:
+    // it must not appear on the forward continuation side.
+    assert!(!guards.iter().any(|guard| guard.site == 9));
+    if site == 5 {
+        assert_eq!(guards.iter().any(|guard| guard.site == 6), guard.selected);
+    }
+    Ok(())
+}
+
 #[test]
 fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use model_kernel_api::taylor::{GuardPredicate, TaylorBuffer, TaylorInput};
+    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
     const VT: f64 = 8.617_333_262_145e-5 * 300.15;
     for polarity in [Polarity::N, Polarity::P] {
         let sign = polarity.sign();
@@ -634,7 +698,7 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
         let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(300.15))])?;
         let width = a.descriptor().equations.len();
         assert_eq!(width, 6);
-        let mut buffer = TaylorBuffer::new(width, 2)?;
+        let mut buffer = TaylorBuffer::new(a.descriptor(), 2)?;
         for direction in [-1., 1.] {
             // Normalized drain, gate, thermal slope; independent expected
             // signed surface slope. Each case lands on a distinct join.
@@ -696,38 +760,10 @@ fn executed_channel_and_junction_guards_follow_thermal_and_electrical_germs()
                     order: 2,
                     coefficients: &x,
                 };
-                let verify = |out: &mut TaylorBuffer| {
-                    let point = out.point();
-                    let guards = point.guards.records();
-                    let guard = guards.iter().find(|guard| guard.site == site).unwrap();
-                    let predicate = if matches!(site, 1..=3) {
-                        GuardPredicate::Greater
-                    } else {
-                        GuardPredicate::Less
-                    };
-                    assert_eq!(guard.predicate, predicate, "site {site}");
-                    close(guard.surface.coefficient(0), 0., 1e-15, 0.);
-                    close(guard.surface.coefficient(1), expected, 1e-14, 1e-12);
-                    assert_eq!(
-                        guard.selected,
-                        if predicate == GuardPredicate::Less {
-                            expected < 0.
-                        } else {
-                            expected > 0.
-                        },
-                        "site {site}, direction {direction}"
-                    );
-                    // Matching is irrelevant with IBV=0. Avalanche is lazy:
-                    // it must not appear on the forward continuation side.
-                    assert!(!guards.iter().any(|guard| guard.site == 9));
-                    if site == 5 {
-                        assert_eq!(guards.iter().any(|guard| guard.site == 6), guard.selected);
-                    }
-                };
                 a.evaluate_taylor(&p, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify_executed_join(&mut buffer, site, expected, direction)?;
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify_executed_join(&mut buffer, site, expected, direction)?;
             }
         }
     }
@@ -759,18 +795,19 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                 reverse * (m.diode.eg / (m.diode.n * KQ * T) + m.diode.xti / m.diode.n - 1.) / T;
             // Differentiate the temperature-adjusted depletion potential.
             let bandgap_slope = -7.02e-4 * T * (T + 2216.) / (T + 1108.).powi(2);
-            let expected_clamp = 0.5
-                * (5. / T - 3. * KQ
-                    + (bandgap_slope - (1.16 - 7.02e-4 * T * T / (T + 1108.)) / T)
-                        * KQ
-                        * 1.602_176_634e-19
-                        / 1.380_649e-23);
+            let expected_clamp = f64::midpoint(
+                3.0_f64.mul_add(-KQ, 5. / T),
+                (bandgap_slope - (1.16 - 7.02e-4 * T * T / (T + 1108.)) / T)
+                    * KQ
+                    * 1.602_176_634e-19
+                    / 1.380_649e-23,
+            );
             let a = artifact(Arc::new(m.prepare()?), true, [16; 16])?;
             let p = a.prepare(&[1.], Temp::uniform(T))?;
             let tile = PreparedTile::new(&a, &[(&[1.], Temp::uniform(T))])?;
             let width = a.descriptor().equations.len();
             assert_eq!(width, 6);
-            let mut buffer = TaylorBuffer::new(width, 2)?;
+            let mut buffer = TaylorBuffer::new(a.descriptor(), 2)?;
             for direction in [-1., 1.] {
                 let drain = if site == 7 { -0.5 } else { 6. };
                 let x = [
@@ -797,14 +834,14 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                     order: 2,
                     coefficients: &x,
                 };
-                let verify = |out: &mut TaylorBuffer| {
+                let verify = |out: &mut TaylorBuffer| -> Result<()> {
                     let point = out.point();
                     let guard = point
                         .guards
                         .records()
                         .iter()
                         .find(|guard| guard.site == site)
-                        .unwrap();
+                        .ok_or(Error::Shape("missing temperature guard"))?;
                     let (predicate, slope) = if site == 7 {
                         (GuardPredicate::Greater, expected_clamp * direction)
                     } else {
@@ -817,11 +854,12 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
                         guard.selected,
                         if site == 7 { slope > 0. } else { slope < 0. }
                     );
+                    Ok(())
                 };
                 a.evaluate_taylor(&p, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify(&mut buffer)?;
                 tile.evaluate_lane_taylor(0, input, &mut buffer.point())?;
-                verify(&mut buffer);
+                verify(&mut buffer)?;
             }
         }
     }
@@ -832,45 +870,153 @@ fn temperature_guards_select_depletion_and_avalanche_matching_germs()
 fn sub_ulp_thermal_coordinates_preserve_heat_and_storage()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use model_kernel_api::TemperatureContext;
-    let mut m = Model::defaults(Polarity::N);
-    m.thermal.rthjc = 2.;
-    m.thermal.rthca = 4.;
-    m.thermal.cthj = 8e-6;
-    let a = artifact(Arc::new(m.prepare()?), true, [31; 16])?;
-    let width = a.descriptor().equations.len();
+    let mut parameters = Model::defaults(Polarity::N);
+    parameters.thermal.rthjc = 2.;
+    parameters.thermal.rthca = 4.;
+    parameters.thermal.cthj = 8e-6;
+    let compiled = artifact(Arc::new(parameters.prepare()?), true, [31; 16])?;
+    let width = compiled.descriptor().equations.len();
     let row = |name| {
-        a.descriptor()
+        compiled
+            .descriptor()
             .equations
             .iter()
             .position(|eq| eq.name == name)
             .ok_or(Error::Shape("thermal row"))
     };
-    let j = row("junction")?;
-    let c = row("case")?;
-    let mut buffer = PointBuffer::new(a.descriptor())?;
+    let junction = row("junction")?;
+    let case = row("case")?;
+    let mut buffer = PointBuffer::new(compiled.descriptor())?;
     for origin in [250., 300.15, 500.] {
         let context = TemperatureContext {
             reference_kelvin: origin,
             ambient_rise: -1e-22,
         };
-        let p = a.prepare(&[2.], context)?;
-        let tile = PreparedTile::new(&a, &[(&[2.], context)])?;
-        let mut batch = BatchOutput::new(a.descriptor(), 1)?;
-        let mut x = vec![0.; width];
-        x[j] = 3e-22;
-        x[c] = 1e-22;
-        assert_eq!((origin + x[j]).to_bits(), (origin + x[c]).to_bits());
-        a.evaluate(&p, &x, &mut buffer.point())?;
-        tile.evaluate(&x, &mut batch)?;
+        let prepared = compiled.prepare(&[2.], context)?;
+        let tile = PreparedTile::new(&compiled, &[(&[2.], context)])?;
+        let mut batch = BatchOutput::new(compiled.descriptor(), 1)?;
+        let mut coordinates = vec![0.; width];
+        coordinates[junction] = 3e-22;
+        coordinates[case] = 1e-22;
+        assert_eq!(
+            (origin + coordinates[junction]).to_bits(),
+            (origin + coordinates[case]).to_bits()
+        );
+        compiled.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+        tile.evaluate(&coordinates, &mut batch)?;
         let scalar = buffer.point();
         let vector = batch.point(0)?;
-        let junction_flow = (x[j] - x[c]) * 2. / m.thermal.rthjc;
-        let case_flow = (x[c] - context.ambient_rise) * 2. / m.thermal.rthca;
-        close(scalar.current[j], junction_flow, 0., 1e-14);
-        close(scalar.current[c], case_flow - junction_flow, 0., 1e-14);
-        close(scalar.charge[j], x[j] * m.thermal.cthj * 2., 0., 1e-14);
+        let junction_flow =
+            (coordinates[junction] - coordinates[case]) * 2. / parameters.thermal.rthjc;
+        let case_flow = (coordinates[case] - context.ambient_rise) * 2. / parameters.thermal.rthca;
+        close(scalar.current[junction], junction_flow, 0., 1e-14);
+        close(scalar.current[case], case_flow - junction_flow, 0., 1e-14);
+        close(
+            scalar.charge[junction],
+            coordinates[junction] * parameters.thermal.cthj * 2.,
+            0.,
+            1e-14,
+        );
         assert_eq!(scalar.current, vector.current);
         assert_eq!(scalar.charge, vector.charge);
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_support_covers_every_series_alias_and_dynamic_topology()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use model_kernel_api::taylor::{TaylorBuffer, TaylorInput};
+    for polarity in [Polarity::N, Polarity::P] {
+        for thermal in [false, true] {
+            for recovery in [false, true] {
+                for series in 0_u8..16 {
+                    for quasi in [false, true] {
+                        if quasi && series & 1 == 0 {
+                            continue;
+                        }
+                        let mut parameters = model(polarity);
+                        if series & 1 == 0 {
+                            parameters.series.rd = 0.;
+                        }
+                        if series & 2 == 0 {
+                            parameters.series.rg = 0.;
+                        }
+                        if series & 4 == 0 {
+                            parameters.series.rs = 0.;
+                        }
+                        if series & 8 == 0 {
+                            parameters.series.rb = 0.;
+                        }
+                        if !quasi {
+                            parameters.series.quasi_saturation = None;
+                        }
+                        if !recovery {
+                            parameters.diode.vp = 0.;
+                        }
+                        parameters.series.trg1 = 0.001;
+                        parameters.series.trs1 = 0.002;
+                        parameters.diode.trb1 = 0.003;
+                        let compiled =
+                            artifact(Arc::new(parameters.prepare()?), thermal, [11; 16])?;
+                        let prepared = compiled.prepare(&[2.], Temp::uniform(310.))?;
+                        let descriptor = compiled.descriptor();
+                        let g = descriptor.residual.conductance();
+                        let c = descriptor.residual.capacitance();
+                        let width = descriptor.equations.len();
+                        assert!(g.slots() <= width * width);
+                        assert!(c.slots() <= width * width);
+                        let mut scalar = PointBuffer::new(descriptor)?;
+                        let mut taylor = TaylorBuffer::new(descriptor, 2)?;
+                        let sign = polarity.sign();
+                        for drain in [2., -0.5] {
+                            let mut germ = vec![0.; width * 3];
+                            for (i, eq) in descriptor.equations.iter().enumerate() {
+                                let (value, slope) = match eq.name.as_str() {
+                                    "drain" => (drain * sign, 0.025 * sign),
+                                    "gate" => (5.1 * sign, 0.03 * sign),
+                                    "source" => (0., -0.01),
+                                    "drain_prime" => ((drain - 0.1) * sign, 0.017 * sign),
+                                    "gate_prime" => (5. * sign, 0.025 * sign),
+                                    "source_prime" => (0.1 * sign, 0.003),
+                                    "body_prime" => (0.02 * sign, 0.007),
+                                    "junction" => (30., 0.7),
+                                    "case" => (10., 0.3),
+                                    "recovery" => (1e-8, 2e-10),
+                                    name => {
+                                        return Err(format!("unexpected coordinate {name}").into());
+                                    }
+                                };
+                                germ[i] = value;
+                                germ[width + i] = slope;
+                            }
+                            compiled.evaluate(&prepared, &germ[..width], &mut scalar.point())?;
+                            compiled.evaluate_taylor(
+                                &prepared,
+                                TaylorInput {
+                                    order: 2,
+                                    coefficients: &germ,
+                                },
+                                &mut taylor.point(),
+                            )?;
+                            let point = scalar.point();
+                            let coeff = taylor.point();
+                            for (actual, expected) in [
+                                (&coeff.current[..width], &*point.current),
+                                (&coeff.charge[..width], &*point.charge),
+                                (&coeff.conductance[..g.slots()], &*point.conductance),
+                                (&coeff.capacitance[..c.slots()], &*point.capacitance),
+                            ] {
+                                for (&lhs, &rhs) in actual.iter().zip(expected) {
+                                    close(lhs, rhs, 1e-24, 1e-12);
+                                }
+                            }
+                            verify_taylor_chain_rule(descriptor, 2, &germ, &coeff)?;
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

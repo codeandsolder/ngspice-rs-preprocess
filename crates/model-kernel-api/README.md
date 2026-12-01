@@ -5,7 +5,7 @@ An artifact holds immutable model-specific data and its validated descriptor;
 the circuit engine binds coordinates and owns Newton iteration, numerical
 integration, limiting, accepted/rejected trial state and matrix assembly.
 
-## ABI version 8
+## ABI version 9
 
 The producer supplies a stable content fingerprint and an ordered descriptor.
 Every coordinate declares its physical domain and terminal/hidden binding.
@@ -103,3 +103,24 @@ for the individual terms. Scalar and batch buffers are sized from the
 descriptor, and the same finite, completeness, conservation and domain
 checks apply to both. The numerical tolerance policy remains with the
 consumer. Taylor coefficients retain the separate series contract.
+
+ABI 9 binds independent static, storage and optional explicit AC derivative
+patterns to the immutable residual layout. Each pattern declares the union
+of physically possible nonzeros across the artifact's admitted candidates.
+A fully occupied pattern uses the dense encoding without storing coordinates.
+Sparse patterns store unique row-major coordinates, with direct ordinal
+access to values. Structural zeros are absent from the arrays; a numerical
+zero is not evidence that a coordinate is structurally absent.
+
+A consumer binds each declared derivative coordinate to its global stamp
+once, preserving the distinction between G and C, and between their union
+and an explicit frequency-dependent admittance. Scalar, lane-major batch,
+coefficient-major Taylor, and trial samples use the declared slot order.
+The Taylor buffer is constructed from the descriptor. Dense native
+producer workspaces explicitly declare their dimensions. No implicit
+expansion of sparse buffers is supplied by the prepared interface.
+
+The artifact still validates every stored derivative for completeness and
+finiteness, and checks column KCL/storage conservation and row reference
+invariance using groups bound at artifact construction. Scaled summation
+preserves the dense conservation criterion for extreme magnitudes.
