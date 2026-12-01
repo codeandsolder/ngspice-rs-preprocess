@@ -2,10 +2,11 @@
 //! are evaluated once, then shared by all downstream constitutive laws.
 
 use crate::{
-    Bsim4Bias, Bsim4ChargePoint, Bsim4CurrentPoint, Bsim4GateCurrentPoint, Bsim4GidlPoint,
-    Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel, Bsim4PhysicalOxide, ModelError,
-    PreparedBsim4Noise, PreparedBsim4Overlap, PreparedBsim4Saturation, bsim4_charge::ChargeLaw,
-    bsim4_current::CurrentLaw, bsim4_gate_current::GateLaw, bsim4_gidl::Edges,
+    Bsim4Bias, Bsim4ChargePoint, Bsim4CurrentPoint, Bsim4DependentLaw, Bsim4GateCurrentPoint,
+    Bsim4GidlPoint, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeChannel,
+    Bsim4PhysicalOxide, ModelError, PreparedBsim4Noise, PreparedBsim4Overlap,
+    PreparedBsim4Saturation, bsim4_charge::ChargeLaw, bsim4_current::CurrentLaw,
+    bsim4_gate_current::GateLaw, bsim4_gidl::Edges,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -107,10 +108,10 @@ impl PreparedBsim4Intrinsic {
     ) -> Result<Bsim4IntrinsicPoint<S>> {
         let saturation = self.saturation.evaluate(bias, guards)?;
         let channel = self.current.evaluate(saturation, guards)?;
-        let gate_tunneling = self.gate.evaluate(bias, saturation, guards)?;
+        let gate_tunneling = self.gate.evaluate_law(bias, saturation, guards)?;
         let edge_leakage = self
             .leakage
-            .evaluate(bias, saturation.transport.bias, guards)?;
+            .evaluate_law(bias, saturation.transport.bias, guards)?;
         let charges = self.charge.evaluate(bias, saturation.transport, guards)?;
         let currents =
             Bsim4TerminalCurrents::assemble(&channel, &gate_tunneling, &edge_leakage, true)?;

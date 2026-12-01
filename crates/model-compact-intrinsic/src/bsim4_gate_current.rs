@@ -96,19 +96,6 @@ impl Bsim4InstanceDefaults<'_> {
     }
 }
 
-impl Bsim4DependentLaw<PreparedBsim4Saturation> for GateLaw {
-    type Point<S: Scalar> = Bsim4GateCurrentPoint<S>;
-
-    fn evaluate_law<S: Scalar>(
-        &self,
-        voltages: Bsim4Bias<S>,
-        point: Bsim4SaturationPoint<S>,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self::Point<S>> {
-        self.evaluate(voltages, point, guards)
-    }
-}
-
 impl Barrier {
     fn new(
         native: &Bsim4NativeChannel,
@@ -209,9 +196,13 @@ impl GateLaw {
             fingers: size.transport.binned.size.fingers,
         })
     }
+}
 
-    pub(crate) fn evaluate<S: Scalar>(
-        self,
+impl Bsim4DependentLaw<PreparedBsim4Saturation> for GateLaw {
+    type Point<S: Scalar> = Bsim4GateCurrentPoint<S>;
+
+    fn evaluate_law<S: Scalar>(
+        &self,
         voltages: Bsim4Bias<S>,
         sat: Bsim4SaturationPoint<S>,
         guards: &mut GuardRecorder<'_>,

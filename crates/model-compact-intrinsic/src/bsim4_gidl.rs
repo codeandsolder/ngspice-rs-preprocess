@@ -60,19 +60,6 @@ impl Bsim4InstanceDefaults<'_> {
     }
 }
 
-impl Bsim4DependentLaw<PreparedBsim4Bias> for Edges {
-    type Point<S: Scalar> = Bsim4GidlPoint<S>;
-
-    fn evaluate_law<S: Scalar>(
-        &self,
-        voltages: Bsim4Bias<S>,
-        point: Bsim4BiasPoint<S>,
-        guards: &mut GuardRecorder<'_>,
-    ) -> Result<Self::Point<S>> {
-        self.evaluate(voltages, point, guards)
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Names {
     amplitude: &'static str,
@@ -115,9 +102,13 @@ impl Edges {
         };
         Ok(Self { drain, source })
     }
+}
 
-    pub(crate) fn evaluate<S: Scalar>(
-        self,
+impl Bsim4DependentLaw<PreparedBsim4Bias> for Edges {
+    type Point<S: Scalar> = Bsim4GidlPoint<S>;
+
+    fn evaluate_law<S: Scalar>(
+        &self,
         input: Bsim4Bias<S>,
         bias: Bsim4BiasPoint<S>,
         guards: &mut GuardRecorder<'_>,

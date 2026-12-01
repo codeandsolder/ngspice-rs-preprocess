@@ -168,7 +168,7 @@ pub trait Bsim4DependentLaw<P: Bsim4Prerequisite> {
 }
 
 /// A constitutive law with its already-prepared prerequisite stage.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparedBsim4Pair<P, L> {
     stage: P,
     law: L,
