@@ -1,9 +1,10 @@
 //! HiSIM-HV1 and HiSIM-HV2 model initialization, in original source order.
 //!
-//! This is setup-stage parameter preparation, not a physical model implementation.
+//! Source-backed setup, physical device equations, and prepared model artifacts.
 
 mod access_correction;
 mod accumulation;
+mod artifact;
 mod bias_conditioning;
 mod channel_charge;
 mod channel_correction;
@@ -53,6 +54,7 @@ pub use access_correction::{
 pub use accumulation::{
     HiSimHvAccumulationInputs, HiSimHvAccumulationPoint, evaluate_hisim_hv_accumulation,
 };
+pub use artifact::{HiSimHvGroup, HiSimHvInstanceInput, HiSimHvKernel, HiSimHvPrepared};
 pub use bias_conditioning::{
     HiSimHvBiasConditioningInputs, HiSimHvBiasConditioningPoint,
     evaluate_hisim_hv_bias_conditioning,

@@ -1247,8 +1247,35 @@ requires MPFR/GMP linkage (256-bit intermediate arithmetic).
 `hisim_hv_reverse_derivative_reference.py` takes the source root and
 corrects the derivative only. Generate native AC data using
 `hisim_hv_device_ac_reference.py --ngspice <binary>`; the unmodified
-and corrected fixtures are separately checked. Source-referred noise
-assembly and the artifact boundary remain work.
+and corrected fixtures are separately checked. For an isolated reference
+build, configure with `--without-x --without-readline --disable-xspice
+--disable-osdi --disable-cider --disable-klu --disable-openmp`, managed
+sccache C/C++ compilers, `CFLAGS=-O2` and `LIBS=-lmpfr -lgmp`. The
+XSPICE-disabled configuration at this revision requires removing the
+unreachable unguarded `OPT_ENH_RSHUNT` option case in `cktsopt.c`; this is
+a build-only change unrelated to the compact model.
+
+The complete device now evaluates source-referred noise from the same
+nonlinear channel solution as F/Q. All 10,752 native channel-noise
+reference cases (6,144 enhancement and 4,608 depletion) pass through the
+assembled evaluator. A separate 928-point invariant check proves noise
+requests leave residuals, charges, and Jacobians unchanged.
+
+`HiSimHvGroup` binds ordered source occurrences to the generalized
+equation ABI. Candidate preparation preserves original parameter
+presence and shared HV1 setup order; a topology change anywhere in the
+group requires rebinding. Artifact coordinates are physical volts,
+absolute kelvin and NQS charge in coulombs; ambient-only thermal and
+junction preparation is cached, with heated devices recomputing the
+temperature-dependent state. The artifact supplies conservative paired
+native resistor and channel noise injections and native family-specific
+junction gmin (HV1 with multiplicity; HV2 no explicit addition).
+All 928 native-qualified device points pass artifact equivalence,
+including noise injections, and homogeneous lane preparation,
+failed/discarded transaction rollback, committed replacement, earlier
+occurrence topology rejection and gmin tests pass. Integration and
+accepted history are solver-owned; transient circuit qualification and
+the broader campaign integration gate remain separate.
 
 ## Reference test coverage
 

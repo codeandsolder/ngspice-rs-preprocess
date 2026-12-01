@@ -6,14 +6,17 @@ use model_compact_intrinsic::{
 };
 use std::sync::Arc;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const REFERENCE: &str = include_str!("fixtures/hisim-hv-device-ngspice47.txt");
 
-fn prepare(
+fn recipe(
     family: i32,
     polarity: i32,
     card: usize,
-) -> Result<PreparedHiSimHvDevice, Box<dyn std::error::Error>> {
+) -> TestResult<(
+    Arc<model_compact_intrinsic::PreparedHiSimHvModel>,
+    model_compact_intrinsic::HiSimHvInstanceInput,
+)> {
     let variant = if family == 1 {
         ModelVariant::HiSimHv1
     } else {
@@ -69,7 +72,6 @@ fn prepare(
         ]
         .map(|(name, value)| (name, ParameterValue::Real(value))),
     )?;
-    let instance = prepare_hisim_hv_instance(&model, &raw)?;
     let fifth = if matches!(card, 2 | 3) {
         HiSimHvOptionalTerminal::Connected
     } else {
@@ -80,7 +82,25 @@ fn prepare(
     } else {
         HiSimHvOptionalTerminal::Absent
     };
-    Ok(prepare_hisim_hv_device(model, instance, fifth, sixth)?)
+    Ok((
+        model,
+        model_compact_intrinsic::HiSimHvInstanceInput {
+            parameters: raw,
+            fifth,
+            sixth,
+        },
+    ))
+}
+
+fn prepare(family: i32, polarity: i32, card: usize) -> TestResult<PreparedHiSimHvDevice> {
+    let (model, input) = recipe(family, polarity, card)?;
+    let instance = prepare_hisim_hv_instance(&model, &input.parameters)?;
+    Ok(prepare_hisim_hv_device(
+        model,
+        instance,
+        input.fifth,
+        input.sixth,
+    )?)
 }
 
 struct Sample {
@@ -316,3 +336,34 @@ fn independent_full_coordinate_derivatives() -> TestResult {
 
 #[path = "hisim_hv_device/ac.rs"]
 mod ac;
+
+#[test]
+fn assembled_noise_preserves_equations() -> TestResult {
+    for sample in samples()? {
+        let device = prepare(sample.family, sample.polarity, sample.card)?;
+        let plain = device.evaluate(&sample.values, sample.temperature)?;
+        assert!(plain.channel_noise.is_none());
+        let noisy = device.evaluate_with_noise(&sample.values, sample.temperature, 1e6)?;
+        assert_eq!(plain.rows(), noisy.rows());
+        assert_eq!(
+            plain.series_noise_a2_per_hz.map(f64::to_bits),
+            noisy.series_noise_a2_per_hz.map(f64::to_bits),
+        );
+        let channel = noisy.channel_noise.ok_or("missing requested noise")?;
+        assert!(
+            [channel.thermal, channel.flicker, channel.induced_gate]
+                .into_iter()
+                .chain(noisy.series_noise_a2_per_hz)
+                .all(|v| v.is_finite() && v >= 0.)
+        );
+        assert!(
+            device
+                .evaluate_with_noise(&sample.values, sample.temperature, 0.)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[path = "hisim_hv_device/artifact.rs"]
+mod artifact;

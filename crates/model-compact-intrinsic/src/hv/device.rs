@@ -1,12 +1,13 @@
 //! Physical HiSIM-HV residual and charge assembly, independent of solver history.
 use super::{
-    HiSimHvChannelTerminalCharges, HiSimHvChargeNetwork, HiSimHvDrainBias, HiSimHvDrainCurrent,
-    HiSimHvDrainOverlap, HiSimHvDriftBias, HiSimHvElectricalGradient, HiSimHvExplicitSeriesBias,
-    HiSimHvExternalBias, HiSimHvGateBodyConductances, HiSimHvImpactPoint, HiSimHvIntrinsicBias,
-    HiSimHvJunctionBias, HiSimHvJunctionCharge, HiSimHvJunctionCurrent, HiSimHvLeakagePoint,
-    HiSimHvNode as Node, HiSimHvNqsEquilibrium, HiSimHvNqsState, HiSimHvOptionalTerminal,
-    HiSimHvTopology, PreparedHiSimHvDepletionChannel, PreparedHiSimHvDrift,
-    PreparedHiSimHvExplicitSeries, PreparedHiSimHvInstance, PreparedHiSimHvModel,
+    HiSimHvChannelNoise, HiSimHvChannelTerminalCharges, HiSimHvChargeNetwork, HiSimHvDrainBias,
+    HiSimHvDrainCurrent, HiSimHvDrainOverlap, HiSimHvDriftBias, HiSimHvElectricalGradient,
+    HiSimHvExplicitSeriesBias, HiSimHvExternalBias, HiSimHvGateBodyConductances,
+    HiSimHvImpactPoint, HiSimHvIntrinsicBias, HiSimHvJunctionBias, HiSimHvJunctionCharge,
+    HiSimHvJunctionCurrent, HiSimHvLeakagePoint, HiSimHvNode as Node, HiSimHvNqsEquilibrium,
+    HiSimHvNqsState, HiSimHvOptionalTerminal, HiSimHvTopology, PreparedHiSimHvDepletionChannel,
+    PreparedHiSimHvDrift, PreparedHiSimHvExplicitSeries, PreparedHiSimHvInstance,
+    PreparedHiSimHvJunctionCharges, PreparedHiSimHvJunctionDiodes, PreparedHiSimHvModel,
     PreparedHiSimHvNormalChannel, PreparedHiSimHvTransport, evaluate_hisim_hv_generated_heat,
     prepare_hisim_hv_depletion_channel, prepare_hisim_hv_drift, prepare_hisim_hv_explicit_series,
     prepare_hisim_hv_gate_body, prepare_hisim_hv_junction_charges,
@@ -41,6 +42,8 @@ pub struct HiSimHvDevicePoint {
     count: usize,
     /// Native source-referred series-noise spectra in physical D/S order.
     pub series_noise_a2_per_hz: [f64; 2],
+    /// Channel spectra at the requested frequency, if noise was requested.
+    pub channel_noise: Option<HiSimHvChannelNoise>,
 }
 
 impl HiSimHvDevicePoint {
@@ -64,6 +67,7 @@ struct ChannelPoint {
     charges: HiSimHvChargeNetwork,
     overlap: HiSimHvDrainOverlap,
     nqs: Option<HiSimHvNqsEquilibrium>,
+    noise: Option<HiSimHvChannelNoise>,
 }
 
 impl Channel {
@@ -71,6 +75,7 @@ impl Channel {
         &self,
         c: &Coordinates,
         transport: &PreparedHiSimHvTransport,
+        frequency: Option<f64>,
     ) -> Result<ChannelPoint, ModelError> {
         let intrinsic = c.intrinsic_bias();
         let external = c.external_bias();
@@ -90,6 +95,9 @@ impl Channel {
                     },
                     overlap: p.physical_drain_overlap,
                     nqs: p.nqs,
+                    noise: frequency
+                        .map(|f| prepared.noise_at_state(intrinsic, &p, transport, f))
+                        .transpose()?,
                 })
             }
             Self::Depletion(prepared) => {
@@ -106,6 +114,9 @@ impl Channel {
                     },
                     overlap: p.physical_drain_overlap,
                     nqs: p.nqs,
+                    noise: frequency
+                        .map(|f| prepared.noise_at_state(&p.channel, transport, f))
+                        .transpose()?,
                 })
             }
         }
@@ -200,6 +211,32 @@ pub fn prepare_hisim_hv_device(
     })
 }
 
+#[derive(Debug)]
+pub(super) struct ThermalState {
+    transport: PreparedHiSimHvTransport,
+    diodes: PreparedHiSimHvJunctionDiodes,
+    junction_charges: PreparedHiSimHvJunctionCharges,
+}
+
+impl PreparedHiSimHvDevice {
+    fn thermal_state(&self, ambient: f64, rise: f64) -> Result<ThermalState, ModelError> {
+        let transport = prepare_hisim_hv_transport(&self.model, &self.instance, ambient, rise)?;
+        let diodes = prepare_hisim_hv_junction_diodes(&self.model, &self.instance, &transport)?;
+        let junction_charges =
+            prepare_hisim_hv_junction_charges(&self.model, &self.instance, &transport)?;
+        Ok(ThermalState {
+            transport,
+            diodes,
+            junction_charges,
+        })
+    }
+
+    pub(super) fn prepare_ambient(&self, ambient: f64) -> Result<Option<ThermalState>, ModelError> {
+        let state = self.thermal_state(ambient, 0.)?;
+        Ok(self.topology.temperature.is_none().then_some(state))
+    }
+}
+
 struct Stamp<'a> {
     layout: &'a Layout,
     point: HiSimHvDevicePoint,
@@ -216,6 +253,7 @@ impl<'a> Stamp<'a> {
                 }; HISIM_HV_MAX_COORDINATES],
                 count: layout.count,
                 series_noise_a2_per_hz: [0.; 2],
+                channel_noise: None,
             },
         }
     }
@@ -488,16 +526,14 @@ impl PreparedHiSimHvDevice {
         &self,
         stamp: &mut Stamp<'_>,
         c: &Coordinates,
-        transport: &PreparedHiSimHvTransport,
+        thermal: &ThermalState,
     ) -> Result<(), ModelError> {
         let bias = HiSimHvJunctionBias {
             bulk_source_v: c.junction[1].value,
             bulk_drain_v: c.junction[0].value,
         };
-        let currents = prepare_hisim_hv_junction_diodes(&self.model, &self.instance, transport)?
-            .evaluate(bias)?;
-        let charges = prepare_hisim_hv_junction_charges(&self.model, &self.instance, transport)?
-            .evaluate(bias)?;
+        let currents = thermal.diodes.evaluate(bias)?;
+        let charges = thermal.junction_charges.evaluate(bias)?;
         for (i, (body, terminal, current, charge)) in [
             (
                 self.topology.drain_body,
@@ -593,21 +629,60 @@ impl PreparedHiSimHvDevice {
         coordinates: &[f64],
         circuit_temperature_kelvin: f64,
     ) -> Result<HiSimHvDevicePoint, ModelError> {
-        let c = Coordinates::new(&self.layout, self.topology, self.polarity, coordinates)?;
-        let transport = prepare_hisim_hv_transport(
-            &self.model,
-            &self.instance,
+        self.evaluate_trial(coordinates, circuit_temperature_kelvin, None, None)
+    }
+
+    /// Evaluate the physical equations and source-referred noise at one solved trial.
+    ///
+    /// Noise is evaluated from the same channel state as the equations. Native
+    /// drain/source resistor spectra use the external-to-prime pairs; thermal,
+    /// flicker, and induced-gate channel spectra use the drain/source prime pair.
+    /// # Errors
+    /// Invalid coordinate shape, frequency, or nonphysical trial.
+    pub fn evaluate_with_noise(
+        &self,
+        coordinates: &[f64],
+        circuit_temperature_kelvin: f64,
+        frequency: f64,
+    ) -> Result<HiSimHvDevicePoint, ModelError> {
+        if !frequency.is_finite() || frequency <= 0. {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "HiSIM-HV noise frequency",
+            ));
+        }
+        self.evaluate_trial(
+            coordinates,
             circuit_temperature_kelvin,
-            c.temperature.value,
-        )?;
-        let channel = self.channel.evaluate(&c, &transport)?;
+            Some(frequency),
+            None,
+        )
+    }
+
+    pub(super) fn evaluate_trial(
+        &self,
+        coordinates: &[f64],
+        circuit_temperature_kelvin: f64,
+        frequency: Option<f64>,
+        cached: Option<&ThermalState>,
+    ) -> Result<HiSimHvDevicePoint, ModelError> {
+        let c = Coordinates::new(&self.layout, self.topology, self.polarity, coordinates)?;
+        let computed;
+        let thermal = if let Some(state) = cached {
+            state
+        } else {
+            computed = self.thermal_state(circuit_temperature_kelvin, c.temperature.value)?;
+            &computed
+        };
+        let transport = &thermal.transport;
+        let channel = self.channel.evaluate(&c, transport, frequency)?;
         let mut stamp = Stamp::new(&self.layout);
+        stamp.point.channel_noise = channel.noise;
         let current = self.stamp_channel(&mut stamp, &c, &channel);
         self.stamp_charges(&mut stamp, &c, &channel)?;
-        self.stamp_series(&mut stamp, &c, &channel, &transport)?;
-        self.stamp_junctions(&mut stamp, &c, &transport)?;
+        self.stamp_series(&mut stamp, &c, &channel, transport)?;
+        self.stamp_junctions(&mut stamp, &c, thermal)?;
         self.stamp_gate_body(&mut stamp, &c);
-        self.stamp_heat(&mut stamp, &c, current, &transport)?;
+        self.stamp_heat(&mut stamp, &c, current, transport)?;
         stamp.finish()
     }
 }

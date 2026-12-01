@@ -367,8 +367,17 @@ impl PreparedHiSimHvDepletionChannel {
         frequency: f64,
     ) -> Result<super::HiSimHvChannelNoise, ModelError> {
         let state = self.evaluate_with_access(bias, external, transport)?;
+        self.noise_at_state(&state, transport, frequency)
+    }
+
+    pub(super) fn noise_at_state(
+        &self,
+        state: &HiSimHvDepletionChannelWithAccessPoint,
+        transport: &PreparedHiSimHvTransport,
+        frequency: f64,
+    ) -> Result<super::HiSimHvChannelNoise, ModelError> {
         self.noise
-            .evaluate_depletion(&state, &transport.temperature, frequency)
+            .evaluate_depletion(state, &transport.temperature, frequency)
     }
 
     /// Evaluate the depletion channel's five native gate and junction leakage branches.

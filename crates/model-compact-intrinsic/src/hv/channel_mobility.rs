@@ -264,8 +264,18 @@ impl PreparedHiSimHvNormalChannel {
     ) -> Result<super::HiSimHvChannelNoise, ModelError> {
         let state =
             self.evaluate_with_parasitics(bias, external, drift_voltage, reversed, transport)?;
+        self.noise_at_state(bias, &state, transport, frequency)
+    }
+
+    pub(super) fn noise_at_state(
+        &self,
+        bias: HiSimHvIntrinsicBias,
+        state: &HiSimHvNormalChannelWithParasiticsPoint,
+        transport: &PreparedHiSimHvTransport,
+        frequency: f64,
+    ) -> Result<super::HiSimHvChannelNoise, ModelError> {
         self.noise
-            .evaluate(bias, &state, &transport.temperature, frequency)
+            .evaluate(bias, state, &transport.temperature, frequency)
     }
 
     /// Evaluate normal channel, access, impact and leakage with an independent
