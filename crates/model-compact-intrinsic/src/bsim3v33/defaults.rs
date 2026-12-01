@@ -47,13 +47,20 @@ impl<S: Scalar> ModelField<S> {
 macro_rules! define_model_values {
     (real { $(($real_name:literal, $real:ident),)* } integer { $(($integer_name:literal, $integer:ident),)* }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Default)]
-        pub(super) struct ModelValues<S = f64> {
+        pub struct ModelValues<S = f64> {
             $(pub(super) $real: ModelField<S>,)*
             $(pub(super) $integer: ModelField<i32>,)*
         }
 
         impl ModelValues {
-            fn given(&self, canonical: &str) -> bool {
+            pub(crate) fn integer(&self, canonical: &str) -> Option<i32> {
+                match canonical {
+                    $($integer_name => Some(self.$integer.value),)*
+                    _ => None,
+                }
+            }
+
+            pub(crate) fn given(&self, canonical: &str) -> bool {
                 match canonical {
                     $($real_name => self.$real.given,)*
                     $($integer_name => self.$integer.given,)*
@@ -63,7 +70,7 @@ macro_rules! define_model_values {
 
             // Aliases share a catalog slot. Canonical field names are generated
             // from the existing typed native model, not an independent map.
-            fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
+            pub(crate) fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
                 let slot = variant.parameter(ParameterScope::Model, name)?.slot;
                 [ $($real_name,)* $($integer_name,)* "version", "nmos", "pmos" ]
                     .into_iter()
@@ -74,7 +81,7 @@ macro_rules! define_model_values {
         }
 
         impl<S: Scalar> ModelValues<S> {
-            fn get(&self, canonical: &str) -> Option<S> {
+            pub(crate) fn get(&self, canonical: &str) -> Option<S> {
                 match canonical {
                     $($real_name => Some(self.$real.value),)*
                     $($integer_name => Some(S::constant(f64::from(self.$integer.value))),)*
@@ -82,7 +89,7 @@ macro_rules! define_model_values {
                 }
             }
 
-            fn from_bound(source: &BoundParameters, seed: &mut impl FnMut(&'static str, f64) -> S) -> Result<Self> {
+            pub(crate) fn from_bound(source: &BoundParameters, seed: &mut impl FnMut(&'static str, f64) -> S) -> Result<Self> {
                 let mut values = Self::default();
                 $(
                     if let Some(value) = bound(source, $real_name)? {
@@ -437,7 +444,10 @@ impl<S: Scalar> ModelDefaults<S> {
         overlap_defaults: OverlapDefaults,
         mut seed: impl FnMut(&'static str, f64) -> S,
     ) -> Result<Self> {
-        if source.variant() != revision.variant() || source.scope() != ParameterScope::Model {
+        if revision == Bsim3Revision::V31
+            || source.variant() != revision.variant()
+            || source.scope() != ParameterScope::Model
+        {
             return Err(ModelError::WrongModelScope.into());
         }
         if !nominal_temperature_k.is_finite() || nominal_temperature_k.value() <= 0. {
@@ -474,6 +484,7 @@ impl<S: Scalar> ModelDefaults<S> {
             version: match version {
                 Some(ParameterValue::Text(value)) => value.clone(),
                 None => match revision {
+                    Bsim3Revision::V31 => return Err(ModelError::WrongModelScope.into()),
                     Bsim3Revision::V32(_) => "3.2.4",
                     Bsim3Revision::V33 => "3.3.0",
                 }
@@ -484,7 +495,7 @@ impl<S: Scalar> ModelDefaults<S> {
             warnings: Vec::new(),
         };
         let values = &mut result.values;
-        defaults_data::apply_literal_defaults!(values);
+        apply_revision_literals(values, 3);
         for (name, field) in [
             ("nqsmod", &mut result.values.nqsmod),
             ("acnqsmod", &mut result.values.acnqsmod),
@@ -502,85 +513,101 @@ impl<S: Scalar> ModelDefaults<S> {
         }
         let nmos = result.polarity > 0;
         let values = &mut result.values;
-        values.vth0.apply_literal(if nmos { 0.7 } else { -0.7 });
-        values.u0.apply_literal(if nmos { 0.067 } else { 0.025 });
-        values.noia.apply_literal(if nmos { 1e20 } else { 9.9e18 });
-        values.noib.apply_literal(if nmos { 5e4 } else { 2.4e3 });
-        values
-            .noic
-            .apply_literal(if nmos { -1.4e-12 } else { 1.4e-12 });
-        let mobility_three = values.mobmod.value == 3;
-        values
-            .uc
-            .apply_literal(if mobility_three { -0.0465 } else { -0.0465e-9 });
-        values
-            .uc1
-            .apply_literal(if mobility_three { -0.056 } else { -0.056e-9 });
-        values.tnom.apply_default(nominal_temperature_k);
-
+        apply_common_defaults(values, nmos, nominal_temperature_k);
         values.toxm.apply_default(values.tox.value);
-        values.dsub.apply_default(values.drout.value);
         values.llc.apply_default(values.ll.value);
         values.lwc.apply_default(values.lw.value);
         values.lwlc.apply_default(values.lwl.value);
         values.wlc.apply_default(values.wl.value);
         values.wwc.apply_default(values.ww.value);
         values.wwlc.apply_default(values.wwl.value);
-        values.dwc.apply_default(values.wint.value);
-        values.dlc.apply_default(values.lint.value);
-        values.cjswg.apply_default(values.cjsw.value);
-        values.pbswg.apply_default(values.pbsw.value);
-        values.mjswg.apply_default(values.mjsw.value);
         result.derive_capacitances(overlap_defaults);
         Ok(result)
     }
 
-    // Retain the C rounding order in fringe and overlap calculations.
     fn derive_capacitances(&mut self, policy: OverlapDefaults) {
-        // A nonpositive TOX/TOXM or negative IJTH is reported by
-        // `b3check.c` in the instance phase, with C's own message.
-        let tox = self.values.tox.value;
-        self.oxide_capacitance = S::constant(EPS_OXIDE) / tox;
-        if !self.values.cf.given {
-            let fringe_ratio = S::constant(0.4e-6) / tox;
-            let fringe_argument = fringe_ratio.offset(1.);
-            let fringe = fringe_argument.ln().scale(2. * EPS_OXIDE / SETUP_PI);
-            self.values.cf.value = fringe;
-        }
-        let overlap_length = self.values.dlc.value;
-        let cox = self.oxide_capacitance;
-        for (overlap, fringe) in [
-            (&mut self.values.cgdo, self.values.cgdl.value),
-            (&mut self.values.cgso, self.values.cgsl.value),
-        ] {
-            if !overlap.given {
-                let value = if self.values.dlc.given
-                    && overlap_length.compare(0.) == Some(Ordering::Greater)
-                {
-                    let overlap_capacitance = overlap_length * cox;
-                    overlap_capacitance - fringe
-                } else {
-                    self.values.xj.value.scale(0.6) * cox
-                };
-                overlap.value = match policy {
-                    OverlapDefaults::Berkeley => value,
-                    OverlapDefaults::ZeroBulkNonnegative => {
-                        if value.compare(0.) == Some(Ordering::Less) {
-                            S::constant(0.)
-                        } else {
-                            value
-                        }
+        self.oxide_capacitance = derive_capacitances(&mut self.values, policy);
+    }
+}
+
+/// Common model-only defaulting rules; the caller selects the physical revision.
+pub fn apply_common_defaults<S: Scalar>(
+    values: &mut ModelValues<S>,
+    nmos: bool,
+    nominal_temperature_k: S,
+) {
+    values.vth0.apply_literal(if nmos { 0.7 } else { -0.7 });
+    values.u0.apply_literal(if nmos { 0.067 } else { 0.025 });
+    values.noia.apply_literal(if nmos { 1e20 } else { 9.9e18 });
+    values.noib.apply_literal(if nmos { 5e4 } else { 2.4e3 });
+    values
+        .noic
+        .apply_literal(if nmos { -1.4e-12 } else { 1.4e-12 });
+    let mobility_three = values.mobmod.value == 3;
+    values
+        .uc
+        .apply_literal(if mobility_three { -0.0465 } else { -0.0465e-9 });
+    values
+        .uc1
+        .apply_literal(if mobility_three { -0.056 } else { -0.056e-9 });
+    values.tnom.apply_default(nominal_temperature_k);
+
+    values.dsub.apply_default(values.drout.value);
+    values.dwc.apply_default(values.wint.value);
+    values.dlc.apply_default(values.lint.value);
+    values.cjswg.apply_default(values.cjsw.value);
+    values.pbswg.apply_default(values.pbsw.value);
+    values.mjswg.apply_default(values.mjsw.value);
+}
+
+/// Retain the native rounding order in fringe and overlap calculations.
+pub fn derive_capacitances<S: Scalar>(values: &mut ModelValues<S>, policy: OverlapDefaults) -> S {
+    // A nonpositive TOX/TOXM or negative IJTH is reported by
+    // `b3check.c` in the instance phase, with C's own message.
+    let tox = values.tox.value;
+    let cox = S::constant(EPS_OXIDE) / tox;
+    if !values.cf.given {
+        let fringe_ratio = S::constant(0.4e-6) / tox;
+        let fringe_argument = fringe_ratio.offset(1.);
+        let fringe = fringe_argument.ln().scale(2. * EPS_OXIDE / SETUP_PI);
+        values.cf.value = fringe;
+    }
+    let overlap_length = values.dlc.value;
+    for (overlap, fringe) in [
+        (&mut values.cgdo, values.cgdl.value),
+        (&mut values.cgso, values.cgsl.value),
+    ] {
+        if !overlap.given {
+            let value = if values.dlc.given && overlap_length.compare(0.) == Some(Ordering::Greater)
+            {
+                let overlap_capacitance = overlap_length * cox;
+                overlap_capacitance - fringe
+            } else {
+                values.xj.value.scale(0.6) * cox
+            };
+            overlap.value = match policy {
+                OverlapDefaults::Berkeley => value,
+                OverlapDefaults::ZeroBulkNonnegative => {
+                    if value.compare(0.) == Some(Ordering::Less) {
+                        S::constant(0.)
+                    } else {
+                        value
                     }
-                };
-            }
-        }
-        if !self.values.cgbo.given {
-            self.values.cgbo.value = match policy {
-                OverlapDefaults::Berkeley => self.values.dwc.value.scale(2.) * cox,
-                OverlapDefaults::ZeroBulkNonnegative => S::constant(0.),
+                }
             };
         }
     }
+    if !values.cgbo.given {
+        values.cgbo.value = match policy {
+            OverlapDefaults::Berkeley => values.dwc.value.scale(2.) * cox,
+            OverlapDefaults::ZeroBulkNonnegative => S::constant(0.),
+        };
+    }
+    cox
+}
+
+pub fn apply_revision_literals<S: Scalar>(values: &mut ModelValues<S>, capmod: i32) {
+    defaults_data::apply_literal_defaults!(values, capmod);
 }
 
 #[cfg(test)]

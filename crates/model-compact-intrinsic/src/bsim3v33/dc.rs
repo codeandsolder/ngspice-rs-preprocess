@@ -41,6 +41,27 @@ const MAX_EXP: f64 = 5.834_617_425e14;
 const EPS_SI: f64 = 1.035_94e-10;
 const CHARGE_Q: f64 = 1.602_19e-19;
 
+/// Scale times softplus(voltage/scale), with its local voltage and scale
+/// partials. The positive-side identity retains the small nonlinear tail
+/// without cancellation between the large exponential and logarithm series.
+pub(super) fn scaled_softplus<S: Scalar>(voltage: S, scale: S) -> (S, S, S) {
+    let normalized = voltage / scale;
+    let magnitude = normalized.abs();
+    let tail = (-magnitude).exp();
+    let log_tail = tail.ln_1p();
+    let denominator = tail.offset(1.);
+    let (value, voltage_slope) = if normalized.compare(0.) == Some(Ordering::Less) {
+        (scale * log_tail, tail / denominator)
+    } else {
+        (scale.mul_add(log_tail, voltage), denominator.recip())
+    };
+    (
+        value,
+        voltage_slope,
+        magnitude * tail / denominator + log_tail,
+    )
+}
+
 /// Terminal bias applied to the intrinsic device (the `dNodePrime`/
 /// `sNodePrime` reference C uses), already multiplied by the model polarity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +190,8 @@ pub struct DcEvaluation<S = f64> {
     pub ueff: S,
     /// Series resistance used.
     pub rds: S,
+    /// DC inversion charge, before charge-mode-specific corrections.
+    pub dc_inversion_charge: S,
     /// C `here->BSIM3thetavth`.
     pub thetavth: S,
     /// C `here->BSIM3AbovVgst2Vtm`.
@@ -177,15 +200,147 @@ pub struct DcEvaluation<S = f64> {
     pub cv: CvIntermediates<S>,
 }
 
-/// The BSIM3 DC core for one defaulted model and one set-up instance.
+/// Channel revision policy, separate from the model-card schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelRevision {
+    V31,
+    Later(crate::Bsim3Revision),
+}
+
+impl ChannelRevision {
+    const fn historical_newton(self) -> bool {
+        matches!(
+            self,
+            Self::V31 | Self::Later(crate::Bsim3Revision::V32(crate::bsim3v32::Revision::V320))
+        )
+    }
+}
+
+/// Only the electrostatic quantities required by the shared transport law.
+#[derive(Clone, Copy, Debug)]
+struct ChannelElectrostatics<P> {
+    phi: P,
+    phis3: P,
+    sqrtphi: P,
+    xdep0: P,
+    vbi: P,
+    litl: P,
+    cdep0: P,
+    vbsc: P,
+    theta0vb0: P,
+    thetarout: P,
+    k1ox: P,
+    k2ox: P,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ChannelSize<'a, P> {
+    binned: &'a super::setup::BinnedParameters<P>,
+    thermal: &'a super::setup::ThermalParameters<P>,
+    derived: ChannelElectrostatics<P>,
+    leff: P,
+    weff: P,
+    polarity: i8,
+    vth0: P,
+    vfb: P,
+    u0temp: P,
+}
+
+/// Common BSIM3 transport evaluator. Each revision supplies its own
+/// checked model/size state, never another revision's prepared instance.
 #[derive(Debug, Clone, Copy)]
-pub struct DcModel<'a, P = f64, J = crate::PreparedMosJunction> {
-    /// The defaulted model (`b3set.c`).
-    pub model: &'a ModelDefaults<P>,
-    /// The model-level temperature pass (`b3temp.c`).
-    pub temperature: &'a TemperatureModel<P>,
-    /// This instance's effective parameters (`b3temp.c`).
-    pub setup: &'a InstanceSetup<P, J>,
+pub struct DcModel<'a, P = f64> {
+    setup: ChannelSize<'a, P>,
+    temperature: &'a TemperatureModel<P>,
+    oxide_capacitance: P,
+    tox: P,
+    mobmod: i32,
+    revision: ChannelRevision,
+}
+
+impl<'a, P: Scalar> DcModel<'a, P> {
+    pub(super) const fn new<J>(
+        model: &ModelDefaults<P>,
+        temperature: &'a TemperatureModel<P>,
+        setup: &'a InstanceSetup<P, J>,
+    ) -> Self {
+        Self {
+            setup: ChannelSize {
+                binned: &setup.binned,
+                thermal: &setup.thermal,
+                derived: ChannelElectrostatics {
+                    phi: setup.derived.phi,
+                    phis3: setup.derived.phis3,
+                    sqrtphi: setup.derived.sqrtphi,
+                    xdep0: setup.derived.xdep0,
+                    vbi: setup.derived.vbi,
+                    litl: setup.derived.litl,
+                    cdep0: setup.derived.cdep0,
+                    vbsc: setup.derived.vbsc,
+                    theta0vb0: setup.derived.theta0vb0,
+                    thetarout: setup.derived.thetarout,
+                    k1ox: setup.derived.k1ox,
+                    k2ox: setup.derived.k2ox,
+                },
+                leff: setup.leff,
+                weff: setup.weff,
+                polarity: setup.polarity,
+                vth0: setup.vth0,
+                vfb: setup.vfb,
+                u0temp: setup.u0temp,
+            },
+            temperature,
+            oxide_capacitance: model.oxide_capacitance,
+            tox: model.values.tox.value,
+            mobmod: model.values.mobmod.value,
+            revision: ChannelRevision::Later(model.revision()),
+        }
+    }
+}
+
+impl<'a> DcModel<'a> {
+    pub(crate) const fn v31(
+        model: &crate::bsim3v31::ModelDefaults,
+        temperature: &'a TemperatureModel,
+        adjusted: &'a super::setup::AdjustedSize,
+        electrostatics: &super::setup::Electrostatics,
+    ) -> Self {
+        let binned = &adjusted.binned;
+        Self {
+            setup: ChannelSize {
+                binned,
+                thermal: &adjusted.thermal,
+                derived: ChannelElectrostatics {
+                    phi: electrostatics.phi,
+                    phis3: electrostatics.phis3,
+                    sqrtphi: electrostatics.sqrt_phi,
+                    xdep0: electrostatics.xdep0,
+                    vbi: electrostatics.vbi,
+                    litl: electrostatics.litl,
+                    cdep0: electrostatics.cdep0,
+                    vbsc: electrostatics.vbsc,
+                    theta0vb0: electrostatics.theta0vb0,
+                    thetarout: electrostatics.thetarout,
+                    k1ox: binned.k1,
+                    k2ox: binned.k2,
+                },
+                leff: adjusted.geometry.leff,
+                weff: adjusted.geometry.weff,
+                polarity: match model.polarity {
+                    crate::MosPolarity::Nmos => 1,
+                    crate::MosPolarity::Pmos => -1,
+                },
+                vth0: binned.vth0,
+                vfb: binned.vfb,
+                u0temp: adjusted.thermal.u0temp,
+            },
+            temperature,
+            oxide_capacitance: model.oxide_capacitance,
+            tox: model.values.tox.value,
+            mobmod: model.values.mobmod.value,
+            revision: ChannelRevision::V31,
+        }
+    }
 }
 
 /// Bias-dependent body electrostatics. Slopes with respect to the effective
@@ -250,11 +405,11 @@ fn body_surface<S: Scalar + Lift<P>, P: Scalar>(
     }
 }
 
-impl<P: Scalar, J> DcModel<'_, P, J> {
+impl<P: Scalar> DcModel<'_, P> {
     /// Shared point and exact differential-series law. PHYSICAL selects
     /// the physical one-sided derivative at joins where the native C load
     /// uses a special Newton convention. The constitutive values are shared.
-    pub(super) fn evaluate_law<S: Scalar + Lift<P>, const PHYSICAL: bool>(
+    pub(crate) fn evaluate_law<S: Scalar + Lift<P>, const PHYSICAL: bool>(
         &self,
         bias: Bias<S>,
         gmin: f64,
@@ -263,10 +418,9 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
     ) -> Result<DcEvaluation<S>> {
         let c = S::constant;
         let p = self.setup;
-        let m = self.model;
         let t = self.temperature;
-        let cox = m.oxide_capacitance;
-        let tox = m.values.tox.value;
+        let cox = self.oxide_capacitance;
+        let tox = self.tox;
         let vtm = t.vtm;
 
         let gbs = source.conductance_s + c(gmin);
@@ -297,7 +451,7 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
                 "BSIM3 NGATE sensitivity enters a discontinuous poly-depletion law".into(),
             ));
         }
-        let electrostatics = self.electrostatics(Bias { vbs, vgs, vds }, guards);
+        let electrostatics = self.electrostatics::<S, PHYSICAL>(Bias { vbs, vgs, vds }, guards);
         let TransportGeometry {
             weff,
             dweff_dvg,
@@ -455,76 +609,74 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
         }
 
         // Effective drain voltage.
-        let (mut vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, physical_diff) = if PHYSICAL
-            && p.binned.delta.is_zero()
-        {
-            if guards.select(19, GuardPredicate::Less, vds, vdsat, true) {
-                (vds, c(0.), c(1.), c(0.), c(0.))
-            } else {
-                (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, vds - vdsat)
-            }
-        } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta.value() > 0. {
-            // The two positive roots describe complementary voltage drops.
-            // Rationalize the smaller drop, and differentiate the quadratic
-            // implicitly instead of subtracting nearly equal partials.
-            let delta = S::lift(p.binned.delta);
-            let offset = vdsat - vds + delta;
-            let root = (c(4.) * delta).mul_add(vds, offset * offset).sqrt();
-            let diff = if offset.value() >= 0. {
-                c(2.) * delta * vds / (root + offset)
-            } else {
-                (root - offset) * c(0.5)
-            };
-            let effective = c(2.) * vdsat * vds / (vdsat + vds + delta + root);
-            let sat_offset = vdsat - vds - delta;
-            let sat_diff = if sat_offset.value() < 0. {
-                c(2.) * delta * vdsat / (root - sat_offset)
-            } else {
-                (root + sat_offset) * c(0.5)
-            };
-            (
-                effective,
-                diff * dvdsat_dvg / root,
-                diff.mul_add(dvdsat_dvd, sat_diff) / root,
-                diff * dvdsat_dvb / root,
-                diff,
-            )
-        } else {
-            let delta = S::lift(p.binned.delta);
-            let t1d = vdsat - vds - delta;
-            let dt1_dvg = dvdsat_dvg;
-            let dt1_dvd = dvdsat_dvd - c(1.0);
-            let dt1_dvb = dvdsat_dvb;
-            let t2d = (c(4.0) * delta).mul_add(vdsat, t1d * t1d).sqrt();
-            let t0d = t1d / t2d;
-            let t3d = c(2.0) * delta / t2d;
-            let dt2_dvg = t3d.mul_add(dvdsat_dvg, t0d * dt1_dvg);
-            let dt2_dvd = t3d.mul_add(dvdsat_dvd, t0d * dt1_dvd);
-            let dt2_dvb = t3d.mul_add(dvdsat_dvb, t0d * dt1_dvb);
-            let (vdseff, dvdseff_dvg, dvdseff_dvb) = if vds.is_zero()
-                && (PHYSICAL
-                    || m.revision() != crate::Bsim3Revision::V32(crate::bsim3v32::Revision::V320))
-            {
-                (c(0.0), c(0.0), c(0.0))
-            } else {
+        let (mut vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, physical_diff) =
+            if PHYSICAL && p.binned.delta.is_zero() {
+                if guards.select(19, GuardPredicate::Less, vds, vdsat, true) {
+                    (vds, c(0.), c(1.), c(0.), c(0.))
+                } else {
+                    (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, vds - vdsat)
+                }
+            } else if PHYSICAL && vdsat.value() > 0. && p.binned.delta.value() > 0. {
+                // The two positive roots describe complementary voltage drops.
+                // Rationalize the smaller drop, and differentiate the quadratic
+                // implicitly instead of subtracting nearly equal partials.
+                let delta = S::lift(p.binned.delta);
+                let offset = vdsat - vds + delta;
+                let root = (c(4.) * delta).mul_add(vds, offset * offset).sqrt();
+                let diff = if offset.value() >= 0. {
+                    c(2.) * delta * vds / (root + offset)
+                } else {
+                    (root - offset) * c(0.5)
+                };
+                let effective = c(2.) * vdsat * vds / (vdsat + vds + delta + root);
+                let sat_offset = vdsat - vds - delta;
+                let sat_diff = if sat_offset.value() < 0. {
+                    c(2.) * delta * vdsat / (root - sat_offset)
+                } else {
+                    (root + sat_offset) * c(0.5)
+                };
                 (
-                    // Conjugate of vdsat - (t1d + t2d)/2. This retains
-                    // first-order dependence on vds even far below an ulp
-                    // of vdsat, in the physical positive-root region.
-                    if vdsat.compare(0.) == Some(Ordering::Greater) && p.binned.delta.value() >= 0.
-                    {
-                        vds * (c(2.0) * (vdsat / (vdsat + vds + delta + t2d)))
-                    } else {
-                        vdsat - t1d.midpoint(t2d)
-                    },
-                    dvdsat_dvg - dt1_dvg.midpoint(dt2_dvg),
-                    dvdsat_dvb - dt1_dvb.midpoint(dt2_dvb),
+                    effective,
+                    diff * dvdsat_dvg / root,
+                    diff.mul_add(dvdsat_dvd, sat_diff) / root,
+                    diff * dvdsat_dvb / root,
+                    diff,
                 )
-            };
-            let dvdseff_dvd = dvdsat_dvd - dt1_dvd.midpoint(dt2_dvd);
+            } else {
+                let delta = S::lift(p.binned.delta);
+                let t1d = vdsat - vds - delta;
+                let dt1_dvg = dvdsat_dvg;
+                let dt1_dvd = dvdsat_dvd - c(1.0);
+                let dt1_dvb = dvdsat_dvb;
+                let t2d = (c(4.0) * delta).mul_add(vdsat, t1d * t1d).sqrt();
+                let t0d = t1d / t2d;
+                let t3d = c(2.0) * delta / t2d;
+                let dt2_dvg = t3d.mul_add(dvdsat_dvg, t0d * dt1_dvg);
+                let dt2_dvd = t3d.mul_add(dvdsat_dvd, t0d * dt1_dvd);
+                let dt2_dvb = t3d.mul_add(dvdsat_dvb, t0d * dt1_dvb);
+                let (vdseff, dvdseff_dvg, dvdseff_dvb) =
+                    if vds.is_zero() && (PHYSICAL || !self.revision.historical_newton()) {
+                        (c(0.0), c(0.0), c(0.0))
+                    } else {
+                        (
+                            // Conjugate of vdsat - (t1d + t2d)/2. This retains
+                            // first-order dependence on vds even far below an ulp
+                            // of vdsat, in the physical positive-root region.
+                            if vdsat.compare(0.) == Some(Ordering::Greater)
+                                && p.binned.delta.value() >= 0.
+                            {
+                                vds * (c(2.0) * (vdsat / (vdsat + vds + delta + t2d)))
+                            } else {
+                                vdsat - t1d.midpoint(t2d)
+                            },
+                            dvdsat_dvg - dt1_dvg.midpoint(dt2_dvg),
+                            dvdsat_dvb - dt1_dvb.midpoint(dt2_dvb),
+                        )
+                    };
+                let dvdseff_dvd = dvdsat_dvd - dt1_dvd.midpoint(dt2_dvd);
 
-            (vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, vds - vdseff)
-        };
+                (vdseff, dvdseff_dvg, dvdseff_dvd, dvdseff_dvb, vds - vdseff)
+            };
 
         // Early voltage: saturation, CLM and DIBL components.
         let tmp4v = c(1.0) - c(0.5) * abulk * vdsat / vgst2vtm;
@@ -912,6 +1064,10 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
             noise_abulk,
             ueff,
             rds,
+            dc_inversion_charge: -S::lift(cox * leff)
+                * weff
+                * vgsteff
+                * (c(1.) - c(0.5) * abulk * vdseff / vgst2vtm),
             thetavth,
             abulk_over_vgst2vtm,
             cv: CvIntermediates {

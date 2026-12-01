@@ -8,16 +8,16 @@
 //! Copyright 2004 Regents of the University of California. BSIM3v3.3.0:
 //! Min-Chie Jeng, Mansun Chan, Weidong Liu, Xuemei Xi. See package LICENSE.
 
-mod charges;
-mod dc;
-mod defaults;
+pub(crate) mod charges;
+pub(crate) mod dc;
+pub(crate) mod defaults;
 mod defaults_data;
 mod noise;
 mod nqs;
-mod setup;
+pub(crate) mod setup;
 mod size_data;
 mod temperature;
-mod terminal;
+pub(crate) mod terminal;
 pub use terminal::{TerminalPoint, TerminalStorage};
 
 pub use charges::{ChargeEvaluation, OverlapCharges};
@@ -360,12 +360,8 @@ impl<P: Scalar, J> PreparedInstance<P, J> {
             drain.evaluate(bias.vbs - bias.vds, 160, guards)?,
             source.evaluate(bias.vbs, 164, guards)?,
         ];
-        let dc = dc::DcModel {
-            model: &self.model,
-            temperature: &self.temperature,
-            setup: &self.setup,
-        }
-        .evaluate_law::<S, PHYSICAL>(bias, gmin, junctions, guards)?;
+        let dc = dc::DcModel::new(&self.model, &self.temperature, &self.setup)
+            .evaluate_law::<S, PHYSICAL>(bias, gmin, junctions, guards)?;
         Ok((dc, junctions))
     }
 }

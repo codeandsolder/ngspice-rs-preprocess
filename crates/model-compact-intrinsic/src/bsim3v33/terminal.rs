@@ -12,7 +12,7 @@ use crate::bsim3_common::terminal::branch;
 pub(super) use crate::bsim3_common::terminal::oriented_gradient;
 pub use crate::bsim3_common::terminal::{TerminalPoint, TerminalStorage};
 
-pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
+pub fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) -> Bias<S> {
     Bias {
         vds: (drain - source).scale(sign),
         vgs: (gate - source).scale(sign),
@@ -22,7 +22,7 @@ pub(super) fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-pub(super) fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
+pub fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
     d: &DcEvaluation<S>,
     sign: f64,
     m: P,
@@ -197,7 +197,7 @@ impl PreparedInstance {
     }
 }
 
-fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
+pub fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     if result
         .current
         .iter()
@@ -218,7 +218,7 @@ fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     Ok(())
 }
 
-fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
+pub fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,
@@ -229,10 +229,11 @@ fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
     for (row, charge) in [(high, c.qdrn), (low, c.qsrc), (3, c.qbulk)] {
         result.charge[row] = charge.mul_add(S::lift(m.scale(sign)), result.charge[row]);
     }
-    // The gate is the dependent charge. Keep the two small mobile charges
-    // and the independent bulk charge, without subtracting large gate/bulk
-    // values to obtain mobile storage.
-    result.charge[1] = -(result.charge[0] + result.charge[2] + result.charge[3]);
+    // Complete the intrinsic gate charge separately. Otherwise cancellation
+    // of unrelated junction series leaks roundoff into gate coefficients
+    // whose exact value and local derivative are both zero.
+    let intrinsic_gate = -(c.qdrn + c.qsrc + c.qbulk);
+    result.charge[1] = intrinsic_gate.mul_add(S::lift(m.scale(sign)), result.charge[1]);
     let intrinsic = intrinsic_capacitance(c, m, [high, low]);
     for (row, intrinsic_row) in result.capacitance.iter_mut().zip(intrinsic) {
         for (value, derivative) in row.iter_mut().zip(intrinsic_row) {
@@ -243,7 +244,7 @@ fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
 }
 
 /// Mode-oriented intrinsic derivatives, retaining independent mobile partials.
-pub(super) fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
+pub fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     m: P,
     [high, low]: [usize; 2],
@@ -275,7 +276,7 @@ pub(super) fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
 }
 
 /// Storage of the instantaneous overlap and junction branches alone.
-pub(super) fn extrinsic_storage<S: Scalar + Lift<P>, P: Scalar>(
+pub fn extrinsic_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,

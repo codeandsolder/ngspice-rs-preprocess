@@ -175,8 +175,8 @@ pub struct InstanceSetup<S = f64, J = PreparedMosJunction> {
 macro_rules! define_binned_parameters {
     ($(($base:ident, $l:ident, $w:ident, $area:ident),)*) => {
         #[derive(Debug, Clone, PartialEq, Eq)]
-        pub(super) struct BinnedParameters<S = f64> {
-            $(pub(super) $base: S,)*
+        pub struct BinnedParameters<S = f64> {
+            $(pub(crate) $base: S,)*
         }
 
         impl<S: Scalar> BinnedParameters<S> {
@@ -186,7 +186,11 @@ macro_rules! define_binned_parameters {
                 }
             }
 
-            fn get(&self, name: &str) -> Option<S> {
+            pub(crate) fn is_finite(&self) -> bool {
+                $(self.$base.is_finite() &&)* true
+            }
+
+            pub(crate) fn get(&self, name: &str) -> Option<S> {
                 match name {
                     $(stringify!($base) => Some(self.$base),)*
                     _ => None,
@@ -200,50 +204,79 @@ macro_rules! define_binned_parameters {
 
 super::size_data::binned_fields!(define_binned_parameters);
 
+/// Revision-specific geometry and size-temperature laws, sharing coefficient
+/// storage and the native binning polynomial.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SizeRevision {
+    V31,
+    V33,
+}
+
 /// Validated geometry before any binning or parameter check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Geometry<S = f64> {
+pub struct Geometry<S = f64> {
     dl: S,
     dw: S,
     dlc: S,
     dwc: S,
-    leff: S,
-    weff: S,
-    leff_cv: S,
-    weff_cv: S,
+    pub(crate) leff: S,
+    pub(crate) weff: S,
+    pub(crate) leff_cv: S,
+    pub(crate) weff_cv: S,
 }
 
 impl<S: Scalar> Geometry<S> {
-    fn new(model: &ModelDefaults<S>, length: S, width: S) -> Result<Self> {
-        // Size-dependent geometry (`b3temp.c`).
-        let m_lln = model.values.lln.value;
-        let m_lwn = model.values.lwn.value;
-        let m_wln = model.values.wln.value;
-        let m_wwn = model.values.wwn.value;
-        let t0 = length.pow(m_lln);
-        let t1 = width.pow(m_lwn);
-        let dl = model.values.lint.value
-            + model.values.ll.value / t0
-            + model.values.lw.value / t1
-            + model.values.lwl.value / (t0 * t1);
-        let dlc = model.values.dlc.value
-            + model.values.llc.value / t0
-            + model.values.lwc.value / t1
-            + model.values.lwlc.value / (t0 * t1);
-        let t2 = length.pow(m_wln);
-        let t3 = width.pow(m_wwn);
-        let dw = model.values.wint.value
-            + model.values.wl.value / t2
-            + model.values.ww.value / t3
-            + model.values.wwl.value / (t2 * t3);
-        let dwc = model.values.dwc.value
-            + model.values.wlc.value / t2
-            + model.values.wwc.value / t3
-            + model.values.wwlc.value / (t2 * t3);
-        let leff = S::constant(2.).mul_add(-dl, length + model.values.xl.value);
-        let weff = S::constant(2.).mul_add(-dw, width + model.values.xw.value);
-        let leff_cv = S::constant(2.).mul_add(-dlc, length + model.values.xl.value);
-        let weff_cv = S::constant(2.).mul_add(-dwc, width + model.values.xw.value);
+    pub(crate) fn new(
+        values: &ModelValues<S>,
+        length: S,
+        width: S,
+        revision: SizeRevision,
+    ) -> Result<Self> {
+        // Size-dependent geometry (b3v1temp.c / b3temp.c).
+        let t0 = length.pow(values.lln.value);
+        let t1 = width.pow(values.lwn.value);
+        let t2 = length.pow(values.wln.value);
+        let t3 = width.pow(values.wwn.value);
+        let terms = |a: S, b: S, c: S, t_left: S, t_right: S| {
+            [a / t_left, b / t_right, c / (t_left * t_right)]
+        };
+        let add_terms = |offset: S, [a, b, c]: [S; 3]| match revision {
+            SizeRevision::V31 => offset + (a + b + c),
+            SizeRevision::V33 => offset + a + b + c,
+        };
+        let length_terms = terms(values.ll.value, values.lw.value, values.lwl.value, t0, t1);
+        let width_terms = terms(values.wl.value, values.ww.value, values.wwl.value, t2, t3);
+        let (cv_length_terms, cv_width_terms) = match revision {
+            SizeRevision::V31 => (length_terms, width_terms),
+            SizeRevision::V33 => (
+                terms(
+                    values.llc.value,
+                    values.lwc.value,
+                    values.lwlc.value,
+                    t0,
+                    t1,
+                ),
+                terms(
+                    values.wlc.value,
+                    values.wwc.value,
+                    values.wwlc.value,
+                    t2,
+                    t3,
+                ),
+            ),
+        };
+        let dl = add_terms(values.lint.value, length_terms);
+        let dw = add_terms(values.wint.value, width_terms);
+        let dlc = add_terms(values.dlc.value, cv_length_terms);
+        let dwc = add_terms(values.dwc.value, cv_width_terms);
+        let (drawn_l, drawn_w) = match revision {
+            SizeRevision::V31 => (length, width),
+            SizeRevision::V33 => (length + values.xl.value, width + values.xw.value),
+        };
+        let leff = S::constant(2.).mul_add(-dl, drawn_l);
+        let weff = S::constant(2.).mul_add(-dw, drawn_w);
+        let leff_cv = S::constant(2.).mul_add(-dlc, drawn_l);
+        let weff_cv = S::constant(2.).mul_add(-dwc, drawn_w);
         for (name, value, message) in [
             ("Leff", leff, "Effective channel length <= 0"),
             ("Weff", weff, "Effective channel width <= 0"),
@@ -276,11 +309,11 @@ impl<S: Scalar> Geometry<S> {
 
 /// Additional quantities calculated by the temperature pass before checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ThermalParameters<S = f64> {
-    pub(super) abulkcvfactor: S,
-    pub(super) u0temp: S,
-    pub(super) vsattemp: S,
-    pub(super) rds0: S,
+pub struct ThermalParameters<S = f64> {
+    pub(crate) abulkcvfactor: S,
+    pub(crate) u0temp: S,
+    pub(crate) vsattemp: S,
+    pub(crate) rds0: S,
 }
 
 /// Model-bound threshold, charge and depletion values derived only after
@@ -308,29 +341,38 @@ pub(super) struct DerivedParameters<S = f64> {
 
 /// Binning and temperature scaling produce exactly these quantities before
 /// the model-check pass is allowed to change any of them.
-struct AdjustedSize<S = f64> {
-    geometry: Geometry<S>,
-    binned: BinnedParameters<S>,
-    thermal: ThermalParameters<S>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdjustedSize<S = f64> {
+    pub(crate) geometry: Geometry<S>,
+    pub(crate) binned: BinnedParameters<S>,
+    pub(crate) thermal: ThermalParameters<S>,
     ratio: S,
 }
 
 impl<S: Scalar> AdjustedSize<S> {
-    fn new(
-        model: &ModelDefaults<S>,
-        temperature: &TemperatureModel<S>,
+    pub(crate) fn new(
+        values: &ModelValues<S>,
+        temp: S,
+        tnom: S,
         geometry: Geometry<S>,
+        revision: SizeRevision,
     ) -> Result<Self> {
-        let factors = geometry.binning_factors(model.values.binunit.value);
-        let mut binned = BinnedParameters::new(&model.values, factors);
-        let abulkcvfactor = (binned.clc / geometry.leff_cv).pow(binned.cle).offset(1.);
-        let ratio = temperature.temp / temperature.tnom;
+        let factors = geometry.binning_factors(values.binunit.value);
+        let mut binned = BinnedParameters::new(values, factors);
+        let charge_length = match revision {
+            SizeRevision::V31 => geometry.leff,
+            SizeRevision::V33 => geometry.leff_cv,
+        };
+        let abulkcvfactor = (binned.clc / charge_length).pow(binned.cle).offset(1.);
+        let ratio = temp / tnom;
         let t0 = ratio.offset(-1.);
-        // C takes the temperature coefficients from the model, not the
-        // binned coefficient values.
-        binned.ua = model.values.ua1.value.mul_add(t0, binned.ua);
-        binned.ub = model.values.ub1.value.mul_add(t0, binned.ub);
-        binned.uc = model.values.uc1.value.mul_add(t0, binned.uc);
+        let (ua1, ub1, uc1) = match revision {
+            SizeRevision::V31 => (binned.ua1, binned.ub1, binned.uc1),
+            SizeRevision::V33 => (values.ua1.value, values.ub1.value, values.uc1.value),
+        };
+        binned.ua = ua1.mul_add(t0, binned.ua);
+        binned.ub = ub1.mul_add(t0, binned.ub);
+        binned.uc = uc1.mul_add(t0, binned.uc);
         if binned.u0.value() == 1. && binned.u0.compare(1.) == Some(Ordering::Greater) {
             return Err(Error::Domain(
                 "BSIM3 U0 sensitivity crosses a discontinuous input-unit conversion".into(),
@@ -547,8 +589,14 @@ impl<S: Scalar> InstanceInputs<S> {
         native_junctions: bool,
         warnings: &mut Vec<Diagnostic>,
     ) -> Result<DerivedSize<S>> {
-        let geometry = Geometry::new(model, self.length, self.width)?;
-        let mut adjusted = AdjustedSize::new(model, temperature, geometry)?;
+        let geometry = Geometry::new(&model.values, self.length, self.width, SizeRevision::V33)?;
+        let mut adjusted = AdjustedSize::new(
+            &model.values,
+            temperature.temp,
+            temperature.tnom,
+            geometry,
+            SizeRevision::V33,
+        )?;
         adjusted.binned.ua = adjusted.binned.ua.scale(modifiers.ua_multiplier);
         adjusted.binned.ub = adjusted.binned.ub.scale(modifiers.ub_multiplier);
         adjusted
@@ -591,15 +639,44 @@ impl<S: Scalar> InstanceInputs<S> {
 
 /// Only this stage may enter threshold derivation. The checks can mutate
 /// binned fields, temperature-adjusted resistance, and shared model resets.
-struct CheckedSize<S = f64>(AdjustedSize<S>);
+pub struct CheckedSize<S = f64>(pub(crate) AdjustedSize<S>);
+
+#[derive(Clone, Copy)]
+pub struct CheckContext<S = f64> {
+    pub(crate) version_warning: bool,
+    pub(crate) revision: SizeRevision,
+    pub(crate) native_junctions: bool,
+    pub(crate) perimeters: [S; 2],
+}
 
 impl<S: Scalar> AdjustedSize<S> {
     fn check(
-        mut self,
+        self,
         model: &ModelDefaults<S>,
         checks: &mut ModelChecks<S>,
         perimeters: [S; 2],
         native_junctions: bool,
+        warnings: &mut Vec<Diagnostic>,
+    ) -> Result<CheckedSize<S>> {
+        self.check_common(
+            &model.values,
+            checks,
+            CheckContext {
+                version_warning: model.revision() == Bsim3Revision::V33
+                    && !model.version.starts_with("3.3"),
+                revision: SizeRevision::V33,
+                native_junctions,
+                perimeters,
+            },
+            warnings,
+        )
+    }
+
+    pub(crate) fn check_common(
+        mut self,
+        values: &ModelValues<S>,
+        checks: &mut ModelChecks<S>,
+        context: CheckContext<S>,
         warnings: &mut Vec<Diagnostic>,
     ) -> Result<CheckedSize<S>> {
         let Self {
@@ -621,17 +698,21 @@ impl<S: Scalar> AdjustedSize<S> {
             cgbo: model_cgbo,
             ..
         } = checks;
-        let [drain_perimeter, source_perimeter] = perimeters;
+        let [drain_perimeter, source_perimeter] = context.perimeters;
+        let native_junctions = context.native_junctions;
+        let early = context.revision == SizeRevision::V31;
+        let reference = if early {
+            "src/spicelib/devices/bsim3v1/b3v1check.c"
+        } else {
+            "src/spicelib/devices/bsim3/b3check.c"
+        };
         // `b3check.c`, in C order. Fatal checks accumulate before failing.
         let mut diagnostics = Vec::new();
         let mut fatal = false;
         {
             let fail = |diagnostics: &mut Vec<Diagnostic>, message: String, fatal: &mut bool| {
                 *fatal = true;
-                diagnostics.push(Diagnostic::fatal(
-                    message,
-                    "src/spicelib/devices/bsim3/b3check.c",
-                ));
+                diagnostics.push(Diagnostic::fatal(message, reference));
             };
             let check_scalar = |diagnostics: &mut Vec<Diagnostic>,
                                 fatal: &mut bool,
@@ -646,11 +727,10 @@ impl<S: Scalar> AdjustedSize<S> {
                     }
                 }
             };
-            let version = model.version.as_str();
-            if model.revision() == Bsim3Revision::V33 && !version.starts_with("3.3") {
+            if context.version_warning {
                 diagnostics.push(Diagnostic::warning(
                     "Warning: This model is BSIM3v3.3.0; you specified a wrong version number.",
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
             if binned.nlx.value() < -leff.value() {
@@ -660,32 +740,26 @@ impl<S: Scalar> AdjustedSize<S> {
                     &mut fatal,
                 );
             }
-            if model.values.tox.value.value() <= 0.0 {
+            if values.tox.value.value() <= 0.0 {
                 fail(
                     &mut diagnostics,
-                    format!(
-                        "Fatal: Tox = {} is not positive.",
-                        c_g(model.values.tox.value)
-                    ),
+                    format!("Fatal: Tox = {} is not positive.", c_g(values.tox.value)),
                     &mut fatal,
                 );
             }
-            if model.values.toxm.value.value() <= 0.0 {
+            if !early && values.toxm.value.value() <= 0.0 {
                 fail(
                     &mut diagnostics,
-                    format!(
-                        "Fatal: Toxm = {} is not positive.",
-                        c_g(model.values.toxm.value)
-                    ),
+                    format!("Fatal: Toxm = {} is not positive.", c_g(values.toxm.value)),
                     &mut fatal,
                 );
             }
-            if model.values.lintnoi.value.value() > leff.value() / 2.0 {
+            if !early && values.lintnoi.value.value() > leff.value() / 2.0 {
                 fail(
                     &mut diagnostics,
                     format!(
                         "Fatal: Lintnoi = {} is too large - Leff for noise is negative.",
-                        c_g(model.values.lintnoi.value)
+                        c_g(values.lintnoi.value)
                     ),
                     &mut fatal,
                 );
@@ -785,59 +859,59 @@ impl<S: Scalar> AdjustedSize<S> {
                     ),
                 ],
             );
-            if binned.pscbe2.value() <= 0.0 {
+            if !early && binned.pscbe2.value() <= 0.0 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Pscbe2 = {} is not positive.", c_g(binned.pscbe2)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
             if native_junctions
-                && model.values.acm.value == 0
-                && (model.values.cjsw.value.value() > 0.0 || model.values.cjswg.value.value() > 0.0)
+                && values.acm.value == 0
+                && (values.cjsw.value.value() > 0.0 || values.cjswg.value.value() > 0.0)
             {
                 if drain_perimeter.value() < weff.value() {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Pd = {} is less than W.", c_g(drain_perimeter)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if source_perimeter.value() < weff.value() {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Ps = {} is less than W.", c_g(source_perimeter)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
             }
-            if binned.noff.value() < 0.1 {
+            if !early && binned.noff.value() < 0.1 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Noff = {} is too small.", c_g(binned.noff)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if binned.noff.value() > 4.0 {
+            if !early && binned.noff.value() > 4.0 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Noff = {} is too large.", c_g(binned.noff)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if binned.voffcv.value() < -0.5 {
+            if !early && binned.voffcv.value() < -0.5 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Voffcv = {} is too small.", c_g(binned.voffcv)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if binned.voffcv.value() > 0.5 {
+            if !early && binned.voffcv.value() > 0.5 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Voffcv = {} is too large.", c_g(binned.voffcv)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if native_junctions && model.values.ijth.value.value() < 0.0 {
+            if !early && native_junctions && values.ijth.value.value() < 0.0 {
                 fail(
                     &mut diagnostics,
                     format!(
                         "Fatal: Ijth = {} cannot be negative.",
-                        c_g(model.values.ijth.value)
+                        c_g(values.ijth.value)
                     ),
                     &mut fatal,
                 );
@@ -849,150 +923,147 @@ impl<S: Scalar> AdjustedSize<S> {
                     &mut fatal,
                 );
             }
-            if binned.moin.value() < 5.0 {
+            if !early && binned.moin.value() < 5.0 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Moin = {} is too small.", c_g(binned.moin)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if binned.moin.value() > 25.0 {
+            if !early && binned.moin.value() > 25.0 {
                 diagnostics.push(Diagnostic::warning(
                     format!("Warning: Moin = {} is too large.", c_g(binned.moin)),
-                    "src/spicelib/devices/bsim3/b3check.c",
+                    reference,
                 ));
             }
-            if model.values.capmod.value == 3 {
+            if !early && values.capmod.value == 3 {
                 if binned.acde.value() < 0.4 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning:  Acde = {} is too small.", c_g(binned.acde)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.acde.value() > 1.6 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning:  Acde = {} is too large.", c_g(binned.acde)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
             }
-            if model.values.paramchk.value == 1 {
+            if values.paramchk.value == 1 {
                 if leff.value() <= 5.0e-8 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Leff = {} may be too small.", c_g(leff)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if leff_cv.value() <= 5.0e-8 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Leff for CV = {} may be too small.", c_g(leff_cv)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if weff.value() <= 1.0e-7 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Weff = {} may be too small.", c_g(weff)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if weff_cv.value() <= 1.0e-7 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Weff for CV = {} may be too small.", c_g(weff_cv)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.nlx.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nlx = {} is negative.", c_g(binned.nlx)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
-                if model.values.tox.value.value() < 1.0e-9 {
+                if values.tox.value.value() < 1.0e-9 {
                     diagnostics.push(Diagnostic::warning(
-                        format!(
-                            "Warning: Tox = {} is less than 10A.",
-                            c_g(model.values.tox.value)
-                        ),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        format!("Warning: Tox = {} is less than 10A.", c_g(values.tox.value)),
+                        reference,
                     ));
                 }
                 let npeak = binned.nch;
                 if npeak.value() <= 1.0e15 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nch = {} may be too small.", c_g(npeak)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 } else if npeak.value() >= 1.0e21 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nch = {} may be too large.", c_g(npeak)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 let nsub = binned.nsub;
                 if nsub.value() <= 1.0e14 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nsub = {} may be too small.", c_g(nsub)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 } else if nsub.value() >= 1.0e21 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nsub = {} may be too large.", c_g(nsub)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 let ngate = binned.ngate;
                 if ngate.value() > 0.0 && ngate.value() <= 1.0e18 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Ngate = {} is less than 1.E18cm^-3.", c_g(ngate)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.dvt0.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Dvt0 = {} is negative.", c_g(binned.dvt0)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if (1.0e-6 / (binned.w0 + weff).value()).abs() > 10.0 {
                     diagnostics.push(Diagnostic::warning(
                         "Warning: (W0 + Weff) may be too small.",
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.nfactor.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Nfactor = {} is negative.", c_g(binned.nfactor)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.cdsc.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Cdsc = {} is negative.", c_g(binned.cdsc)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.cdscd.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Cdscd = {} is negative.", c_g(binned.cdscd)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.eta0.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Eta0 = {} is negative.", c_g(binned.eta0)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if (1.0e-6 / (binned.b1 + weff).value()).abs() > 10.0 {
                     diagnostics.push(Diagnostic::warning(
                         "Warning: (B1 + Weff) may be too small.",
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 let a2 = binned.a2;
                 if a2.compare(0.01) == Some(Ordering::Less) {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: A2 = {} is too small. Set to 0.01.", c_g(a2)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                     binned.a2 = S::constant(0.01);
                 } else if a2.compare(1.) == Some(Ordering::Greater) {
@@ -1006,7 +1077,7 @@ impl<S: Scalar> AdjustedSize<S> {
                             "Warning: A2 = {} is larger than 1. A2 is set to 1 and A1 is set to 0.",
                             c_g(a2)
                         ),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                     binned.a2 = S::constant(1.0);
                     binned.a1 = S::constant(0.0);
@@ -1020,7 +1091,7 @@ impl<S: Scalar> AdjustedSize<S> {
                     }
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Rdsw = {} is negative. Set to zero.", c_g(rdsw)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                     binned.rdsw = S::constant(0.0);
                     thermal.rds0 = S::constant(0.0);
@@ -1032,7 +1103,7 @@ impl<S: Scalar> AdjustedSize<S> {
                             "BSIM3 sensitivity crosses the RDS0 cutoff".into(),
                         ));
                     }
-                    diagnostics.push(Diagnostic::warning(format!("Warning: Rds at current temperature = {} is less than 0.001 ohm. Set to zero.", c_g(thermal.rds0)), "src/spicelib/devices/bsim3/b3check.c"));
+                    diagnostics.push(Diagnostic::warning(format!("Warning: Rds at current temperature = {} is less than 0.001 ohm. Set to zero.", c_g(thermal.rds0)), reference));
                     thermal.rds0 = S::constant(0.0);
                 }
                 if thermal.vsattemp.value() < 1.0e3 {
@@ -1041,26 +1112,26 @@ impl<S: Scalar> AdjustedSize<S> {
                             "Warning: Vsat at current temperature = {} may be too small.",
                             c_g(thermal.vsattemp)
                         ),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.pdiblc1.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Pdibl1 = {} is negative.", c_g(binned.pdiblc1)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
                 if binned.pdiblc2.value() < 0.0 {
                     diagnostics.push(Diagnostic::warning(
                         format!("Warning: Pdibl2 = {} is negative.", c_g(binned.pdiblc2)),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                 }
             }
         }
         // The CGDO/CGSO/CGBO resets belong to the `paramchk` block in C and
         // persist in the shared model.
-        if model.values.paramchk.value == 1 {
+        if values.paramchk.value == 1 {
             let reset = |value: &mut S, name: &str, diagnostics: &mut Vec<Diagnostic>| {
                 if value.compare(0.) == Some(Ordering::Less) {
                     diagnostics.push(Diagnostic::warning(
@@ -1068,7 +1139,7 @@ impl<S: Scalar> AdjustedSize<S> {
                             "Warning: {name} = {} is negative. Set to zero.",
                             c_g(*value)
                         ),
-                        "src/spicelib/devices/bsim3/b3check.c",
+                        reference,
                     ));
                     *value = S::constant(0.);
                 }
@@ -1128,135 +1199,45 @@ impl<S: Scalar> CheckedSize<S> {
         let elm = binned.elm;
         let tconst_quirk = thermal.u0temp * elm / (cox * weff_cv * leff_cv * (leff_cv * leff_cv));
 
-        // Potential and threshold derivations.
+        let Electrostatics {
+            npeak,
+            phi,
+            sqrt_phi,
+            phis3,
+            xdep0,
+            sqrtxdep0,
+            litl,
+            vbi,
+            cdep0,
+            vbsc,
+            theta0vb0,
+            thetarout,
+        } = derive_electrostatics(
+            ElectrostaticModel {
+                values: &model.values,
+                polarity: f64::from(model.polarity),
+                cox,
+                revision: SizeRevision::V33,
+            },
+            &mut binned,
+            geometry,
+            temperature,
+            warnings,
+        );
         let vtm0 = temperature.vtm0;
-        let ni = temperature.ni;
-        let npeak = if !model.values.nch.given && model.values.gamma1.given {
-            let gamma1 = binned.gamma1;
-            let t0 = gamma1 * cox;
-            t0.scale(3.021e22) * t0
-        } else {
-            binned.nch
-        };
-        let phi = vtm0.scale(2.) * (npeak / ni).ln();
-        let sqrt_phi = phi.sqrt();
-        let phis3 = sqrt_phi * phi;
         let eps_si = 1.035_94e-10;
         let charge_q = 1.602_19e-19;
-        let xdep0 = (S::constant(2. * eps_si) / npeak.scale(charge_q).scale(1e6)).sqrt() * sqrt_phi;
-        let sqrtxdep0 = xdep0.sqrt();
-        let litl = (binned.xj.scale(3.) * model.values.tox.value).sqrt();
-        let vbi = vtm0 * (npeak.scale(1e20) / (ni * ni)).ln();
-        let cdep0 = (npeak.scale(charge_q * eps_si).scale(1e6) / S::constant(2.) / phi).sqrt();
         let ldeb = (vtm0.scale(eps_si) / npeak.scale(charge_q).scale(1e6)).sqrt() / S::constant(3.);
         let acde = binned.acde * (npeak / S::constant(2e16)).powf(-0.25);
         binned.acde = acde;
 
-        // K1/K2: explicit pair, or derived from doping and flat-band data.
-        let warn = |message: String, warnings: &mut Vec<Diagnostic>| {
-            warnings.push(Diagnostic::warning(
-                message,
-                "src/spicelib/devices/bsim3/b3temp.c",
-            ));
-        };
-        if model.values.k1.given || model.values.k2.given {
-            if !model.values.k1.given {
-                warn("Warning: k1 should be specified with k2.".into(), warnings);
-                binned.k1 = S::constant(0.53);
-            }
-            if !model.values.k2.given {
-                warn("Warning: k2 should be specified with k1.".into(), warnings);
-                binned.k2 = S::constant(-0.0186);
-            }
-            for (name, given) in [
-                ("nsub", model.values.nsub.given),
-                ("xt", model.values.xt.given),
-                ("vbx", model.values.vbx.given),
-                ("gamma1", model.values.gamma1.given),
-                ("gamma2", model.values.gamma2.given),
-            ] {
-                if given {
-                    warn(
-                        format!("Warning: {name} is ignored because k1 or k2 is given."),
-                        warnings,
-                    );
-                }
-            }
-        } else {
-            if !model.values.vbx.given {
-                let vbx = npeak
-                    .scale(7.7348e-4)
-                    .mul_add(-(binned.xt * binned.xt), phi);
-                binned.vbx = vbx;
-            }
-            if binned.vbx.compare(0.) == Some(Ordering::Greater) {
-                let value = -binned.vbx;
-                binned.vbx = value;
-            }
-            if binned.vbm.compare(0.) == Some(Ordering::Greater) {
-                let value = -binned.vbm;
-                binned.vbm = value;
-            }
-            if !model.values.gamma1.given {
-                binned.gamma1 = npeak.sqrt().scale(5.753e-12) / cox;
-            }
-            if !model.values.gamma2.given {
-                binned.gamma2 = binned.nsub.sqrt().scale(5.753e-12) / cox;
-            }
-            let gamma1 = binned.gamma1;
-            let gamma2 = binned.gamma2;
-            let vbx = binned.vbx;
-            let vbm = binned.vbm;
-            let t0 = gamma1 - gamma2;
-            let t1 = (phi - vbx).sqrt() - sqrt_phi;
-            let t2 = (phi * (phi - vbm)).sqrt() - phi;
-            let k2 = t0 * t1 / S::constant(2.).mul_add(t2, vbm);
-            let k1 = k2.scale(2.).mul_add(-(phi - vbm).sqrt(), gamma2);
-            binned.k2 = k2;
-            binned.k1 = k1;
-        }
-
         let k1 = binned.k1;
         let k2 = binned.k2;
-        let vbm = binned.vbm;
-        let vbsc = if k2.value() < 0. {
-            let t0 = k1.scale(0.5) / k2;
-            // `b3temp.c` clamps to [-30, -3]; endpoint values are unchanged.
-            clamp_germ(t0.mul_add(-t0, phi).scale(0.9), -30., -3.)
-        } else {
-            S::constant(-30.)
-        };
-        let vbsc = if vbsc.compare_to(vbm) == Some(Ordering::Greater) {
-            vbm
-        } else {
-            vbsc
-        };
-
         let polarity = f64::from(model.polarity);
-        if !model.values.vfb.given {
-            let vfb = if model.values.vth0.given {
-                k1.mul_add(-sqrt_phi, S::constant(polarity).mul_add(binned.vth0, -phi))
-            } else {
-                S::constant(-1.)
-            };
-            binned.vfb = vfb;
-        }
-        if !model.values.vth0.given {
-            let vfb = binned.vfb;
-            binned.vth0 = k1.mul_add(sqrt_phi, vfb + phi).scale(polarity);
-        }
         let k1ox = k1 * model.values.tox.value / model.values.toxm.value;
         let k2ox = k2 * model.values.tox.value / model.values.toxm.value;
 
         let factor1 = temperature.factor1;
-        let dsub = binned.dsub;
-        let t1 = (model.values.tox.value.scale(eps_si / 3.453_133e-11) * xdep0).sqrt();
-        let t0 = (dsub.scale(-0.5) * leff / t1).exp();
-        let theta0vb0 = t0.scale(2.).mul_add(t0, t0);
-        let t0 = (binned.drout.scale(-0.5) * leff / t1).exp();
-        let t2 = t0.scale(2.).mul_add(t0, t0);
-        let thetarout = binned.pdiblc1.mul_add(t2, binned.pdiblc2);
-
         let tmp = xdep0.sqrt();
         let tmp1 = vbi - phi;
         let tmp2 = factor1 * tmp;
@@ -1357,6 +1338,185 @@ impl<S: Scalar> CheckedSize<S> {
     }
 }
 
+/// Common electrostatic setup, excluding later-only centroid corrections.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Electrostatics<S = f64> {
+    pub(crate) npeak: S,
+    pub(crate) phi: S,
+    pub(crate) sqrt_phi: S,
+    pub(crate) phis3: S,
+    pub(crate) xdep0: S,
+    pub(crate) sqrtxdep0: S,
+    pub(crate) litl: S,
+    pub(crate) vbi: S,
+    pub(crate) cdep0: S,
+    pub(crate) vbsc: S,
+    pub(crate) theta0vb0: S,
+    pub(crate) thetarout: S,
+}
+
+#[derive(Clone, Copy)]
+pub struct ElectrostaticModel<'a, S = f64> {
+    pub(crate) values: &'a ModelValues<S>,
+    pub(crate) polarity: f64,
+    pub(crate) cox: S,
+    pub(crate) revision: SizeRevision,
+}
+
+pub fn derive_electrostatics<S: Scalar>(
+    model: ElectrostaticModel<'_, S>,
+    binned: &mut BinnedParameters<S>,
+    geometry: Geometry<S>,
+    temperature: &TemperatureModel<S>,
+    warnings: &mut Vec<Diagnostic>,
+) -> Electrostatics<S> {
+    let ElectrostaticModel {
+        values,
+        polarity,
+        cox,
+        revision,
+    } = model;
+    let leff = geometry.leff;
+    let early = revision == SizeRevision::V31;
+    let reference = if early {
+        "src/spicelib/devices/bsim3v1/b3v1temp.c"
+    } else {
+        "src/spicelib/devices/bsim3/b3temp.c"
+    };
+    // Potential and threshold derivations.
+    let vtm0 = temperature.vtm0;
+    let ni = temperature.ni;
+    let npeak = if !values.nch.given && values.gamma1.given {
+        let gamma1 = binned.gamma1;
+        let t0 = gamma1 * cox;
+        t0.scale(3.021e22) * t0
+    } else {
+        binned.nch
+    };
+    let phi = vtm0.scale(2.) * (npeak / ni).ln();
+    let sqrt_phi = phi.sqrt();
+    let phis3 = sqrt_phi * phi;
+    let eps_si = 1.035_94e-10;
+    let charge_q = 1.602_19e-19;
+    let xdep0 = (S::constant(2. * eps_si) / npeak.scale(charge_q).scale(1e6)).sqrt() * sqrt_phi;
+    let sqrtxdep0 = xdep0.sqrt();
+    let litl = (binned.xj.scale(3.) * values.tox.value).sqrt();
+    let vbi = vtm0 * (npeak.scale(1e20) / (ni * ni)).ln();
+    let cdep0 = (npeak.scale(charge_q * eps_si).scale(1e6) / S::constant(2.) / phi).sqrt();
+    // K1/K2: explicit pair, or derived from doping and flat-band data.
+    let warn = |message: String, warnings: &mut Vec<Diagnostic>| {
+        warnings.push(Diagnostic::warning(message, reference));
+    };
+    if values.k1.given || values.k2.given {
+        if !values.k1.given {
+            warn("Warning: k1 should be specified with k2.".into(), warnings);
+            binned.k1 = S::constant(0.53);
+        }
+        if !values.k2.given {
+            warn("Warning: k2 should be specified with k1.".into(), warnings);
+            binned.k2 = S::constant(-0.0186);
+        }
+        for (name, given) in [
+            ("nsub", values.nsub.given),
+            ("xt", values.xt.given),
+            ("vbx", values.vbx.given),
+            ("vbm", early && values.vbm.given),
+            ("gamma1", values.gamma1.given),
+            ("gamma2", values.gamma2.given),
+        ] {
+            if given {
+                warn(
+                    format!("Warning: {name} is ignored because k1 or k2 is given."),
+                    warnings,
+                );
+            }
+        }
+    } else {
+        if !values.vbx.given {
+            let vbx = npeak
+                .scale(7.7348e-4)
+                .mul_add(-(binned.xt * binned.xt), phi);
+            binned.vbx = vbx;
+        }
+        if binned.vbx.compare(0.) == Some(Ordering::Greater) {
+            let value = -binned.vbx;
+            binned.vbx = value;
+        }
+        if binned.vbm.compare(0.) == Some(Ordering::Greater) {
+            let value = -binned.vbm;
+            binned.vbm = value;
+        }
+        if !values.gamma1.given {
+            binned.gamma1 = npeak.sqrt().scale(5.753e-12) / cox;
+        }
+        if !values.gamma2.given {
+            binned.gamma2 = binned.nsub.sqrt().scale(5.753e-12) / cox;
+        }
+        let gamma1 = binned.gamma1;
+        let gamma2 = binned.gamma2;
+        let vbx = binned.vbx;
+        let vbm = binned.vbm;
+        let t0 = gamma1 - gamma2;
+        let t1 = (phi - vbx).sqrt() - sqrt_phi;
+        let t2 = (phi * (phi - vbm)).sqrt() - phi;
+        let k2 = t0 * t1 / S::constant(2.).mul_add(t2, vbm);
+        let k1 = k2.scale(2.).mul_add(-(phi - vbm).sqrt(), gamma2);
+        binned.k2 = k2;
+        binned.k1 = k1;
+    }
+
+    let k1 = binned.k1;
+    let k2 = binned.k2;
+    let vbm = binned.vbm;
+    let vbsc = if k2.value() < 0. {
+        let t0 = k1.scale(0.5) / k2;
+        // `b3temp.c` clamps to [-30, -3]; endpoint values are unchanged.
+        clamp_germ(t0.mul_add(-t0, phi).scale(0.9), -30., -3.)
+    } else {
+        S::constant(-30.)
+    };
+    let vbsc = if vbsc.compare_to(vbm) == Some(Ordering::Greater) {
+        vbm
+    } else {
+        vbsc
+    };
+
+    if !values.vfb.given {
+        let vfb = if values.vth0.given {
+            k1.mul_add(-sqrt_phi, S::constant(polarity).mul_add(binned.vth0, -phi))
+        } else {
+            S::constant(-1.)
+        };
+        binned.vfb = vfb;
+    }
+    if !values.vth0.given {
+        let vfb = binned.vfb;
+        binned.vth0 = k1.mul_add(sqrt_phi, vfb + phi).scale(polarity);
+    }
+    let dsub = binned.dsub;
+    let t1 = (values.tox.value.scale(eps_si / 3.453_133e-11) * xdep0).sqrt();
+    let t0 = (dsub.scale(-0.5) * leff / t1).exp();
+    let theta0vb0 = t0.scale(2.).mul_add(t0, t0);
+    let t0 = (binned.drout.scale(-0.5) * leff / t1).exp();
+    let t2 = t0.scale(2.).mul_add(t0, t0);
+    let thetarout = binned.pdiblc1.mul_add(t2, binned.pdiblc2);
+
+    Electrostatics {
+        npeak,
+        phi,
+        sqrt_phi,
+        phis3,
+        xdep0,
+        sqrtxdep0,
+        litl,
+        vbi,
+        cdep0,
+        vbsc,
+        theta0vb0,
+        thetarout,
+    }
+}
+
 fn clamp_germ<S: Scalar>(value: S, minimum: f64, maximum: f64) -> S {
     if value.compare(minimum) == Some(Ordering::Less) {
         S::constant(minimum)
@@ -1382,20 +1542,24 @@ pub struct ModelSetup {
 /// A standalone instance needs its own copy of these scalars, not a clone
 /// of the immutable defaulted model and temperature tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ModelChecks<S = f64> {
-    cgdo: S,
-    cgso: S,
-    cgbo: S,
+pub struct ModelChecks<S = f64> {
+    pub(crate) cgdo: S,
+    pub(crate) cgso: S,
+    pub(crate) cgbo: S,
     calcacm: i32,
 }
 
 impl<S: Scalar> ModelChecks<S> {
     const fn new(defaults: &ModelDefaults<S>) -> Self {
+        Self::from_values(&defaults.values)
+    }
+
+    pub(crate) const fn from_values(values: &ModelValues<S>) -> Self {
         Self {
-            cgdo: defaults.values.cgdo.value,
-            cgso: defaults.values.cgso.value,
-            cgbo: defaults.values.cgbo.value,
-            calcacm: defaults.values.calcacm.value,
+            cgdo: values.cgdo.value,
+            cgso: values.cgso.value,
+            cgbo: values.cgbo.value,
+            calcacm: values.calcacm.value,
         }
     }
 
