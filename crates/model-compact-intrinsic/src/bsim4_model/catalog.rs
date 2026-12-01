@@ -1,5 +1,5 @@
 //! Generated setup facts from ngspice 059066b532f7073fccf4173ef269309eafdc7f0c.
-//! Regenerate with `tools/generate_bsim4_model.py`.
+//! Regenerate with `.github/scripts/generate_bsim4_model.py`.
 use super::{Conversion, Field, Input, InputKind, Predicate, Rule, ValueRule};
 pub(super) const TYPE: usize = 643;
 pub(super) const VERSION: usize = 665;

@@ -1,5 +1,5 @@
 //! Input facts from ngspice 059066b532f7073fccf4173ef269309eafdc7f0c.
-//! Regenerate with `tools/generate_bsim4_instance.py`.
+//! Regenerate with `.github/scripts/generate_bsim4_instance.py`.
 use super::{Input, ParameterType};
 pub(super) static INPUTS: &[Input] = &[
     Input("acnqsmod", "acnqsmod", ParameterType::Integer, 0, true, 7),

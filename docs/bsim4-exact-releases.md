@@ -23,7 +23,7 @@ The fixture generator compiles the original pinned C arithmetic for these
 stages into a temporary standalone witness. Regenerate with:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_size.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_size.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 All 1,724 coefficient values and 96 geometry/coordinate values are compared.
@@ -45,7 +45,7 @@ The generator uses a restricted parser for the upstream setup grammar,
 rejecting unsupported statements rather than approximating their effects:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_model.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_model.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 The catalog contains 887 canonical fields and 892 source keywords in the
@@ -73,7 +73,7 @@ Regenerate the 21 independent C instance witnesses (805 numeric fields
 and given bits) with:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_instance.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_instance.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 ## Thermal transport
@@ -94,7 +94,7 @@ temperature selection happens outside this stage.
 Regenerate the 72 independent C witnesses (1,636 field comparisons) with:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_transport.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_transport.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 ## Material and oxide preparation
@@ -111,7 +111,7 @@ The independent C material-stage witness covers 108 model/temperature
 combinations and 1,704 outputs:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_material.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_material.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 ## Size-dependent electrostatics
@@ -128,7 +128,7 @@ custom material.
 Regenerate the 86 independent C witnesses (3,196 outputs) with:
 
 ```sh
-uv run --no-project python crates/model-compact-intrinsic/tools/generate_bsim4_electrostatics.py /path/to/ngspice
+uv run --no-project python -B .github/scripts/generate_bsim4_electrostatics.py /path/to/ngspice /path/to/sccache-client gcc
 ```
 
 ### Native occurrence-local corrections

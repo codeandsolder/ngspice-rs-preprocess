@@ -165,11 +165,11 @@ impl Voltages {
         // The PN reference switches with the newly limited drain voltage.
         let critical =
             REFERENCE_THERMAL * (REFERENCE_THERMAL / (std::f64::consts::SQRT_2 * 1e-14)).ln();
-        let limit_body = |raw: f64, previous: f64| {
+        let limit_body = |raw: f64, previous: f64, drain_reference: f64| {
             if drain >= 0. {
                 pnjlim(raw, previous, REFERENCE_THERMAL, critical)
             } else {
-                let difference = raw - raw_drain;
+                let difference = raw - drain_reference;
                 let limited = pnjlim(
                     difference,
                     previous - old_drain,
@@ -177,7 +177,7 @@ impl Voltages {
                     critical,
                 );
                 if limited.to_bits() == difference.to_bits()
-                    && drain.to_bits() == raw_drain.to_bits()
+                    && drain.to_bits() == drain_reference.to_bits()
                 {
                     raw
                 } else {
@@ -185,9 +185,12 @@ impl Voltages {
                 }
             }
         };
-        limited.intrinsic.bulk = limit_body(self.intrinsic.bulk, old.intrinsic.bulk);
-        limited.junction_bulk =
-            std::array::from_fn(|i| limit_body(self.junction_bulk[i], old.junction_bulk[i]));
+        limited.intrinsic.bulk = limit_body(self.intrinsic.bulk, old.intrinsic.bulk, raw_drain);
+        limited.junction_bulk = std::array::from_fn(|i| {
+            // The native source-side junction subtracts the already limited VDS.
+            let reference = if i == 1 { drain } else { raw_drain };
+            limit_body(self.junction_bulk[i], old.junction_bulk[i], reference)
+        });
         limited
     }
 }
@@ -247,4 +250,66 @@ pub(super) fn limit(
         .limit(old, threshold, nonlinear_series)
         .write(original, layout, coordinates, sign);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_fields(values: &[f64]) -> Voltages {
+        Voltages {
+            intrinsic: Bsim4Bias {
+                drain: values[0],
+                gate: values[1],
+                bulk: values[2],
+            },
+            external_gate: values[3],
+            overlap_gate: values[4],
+            junction_bulk: [values[5], values[6]],
+            external_drain: values[7],
+            external_source: values[8],
+        }
+    }
+
+    fn fields(v: Voltages) -> [f64; 9] {
+        [
+            v.intrinsic.drain,
+            v.intrinsic.gate,
+            v.intrinsic.bulk,
+            v.external_gate,
+            v.overlap_gate,
+            v.junction_bulk[0],
+            v.junction_bulk[1],
+            v.external_drain,
+            v.external_source,
+        ]
+    }
+
+    #[test]
+    fn native_limiter_matches_all_three_c_releases() {
+        let mut count = 0;
+        for line in include_str!("../../tests/fixtures/bsim4/trial.tsv").lines() {
+            let row = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(row.len(), 30);
+            let actual = fields(from_fields(&row[12..21]).limit(
+                from_fields(&row[3..12]),
+                row[2],
+                row[1] != 0.,
+            ));
+            for (index, (&a, &b)) in actual.iter().zip(&row[21..]).enumerate() {
+                let tolerance = 32. * f64::EPSILON * a.abs().max(b.abs()).max(1.);
+                assert!(
+                    (a - b).abs() <= tolerance,
+                    "release {}, case {count}, voltage {index}: {a} versus {b}",
+                    row[0],
+                );
+            }
+            count += 1;
+        }
+        assert_eq!(count, 1536);
+    }
 }

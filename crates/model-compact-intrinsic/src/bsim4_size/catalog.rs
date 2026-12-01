@@ -1,5 +1,5 @@
 //! Generated field facts from ngspice 059066b532f7073fccf4173ef269309eafdc7f0c, b4v5/v6/v7temp.c.
-//! Regenerate with `tools/generate_bsim4_size.py`.
+//! Regenerate with `.github/scripts/generate_bsim4_size.py`.
 pub(super) const BINNED: &[(&str, u8)] = &[
     ("a0", 7),
     ("a1", 7),
