@@ -37,15 +37,25 @@ pub struct HiSim2DepletionDrainInput {
 pub struct HiSim2DepletionDrainDifferential {
     /// Effective voltage in volts.
     pub value_v: f64,
-    /// Partials in original drain, corrected gate, confined body, oxide capacitance order.
-    pub partials: [f64; 4],
+    /// Derivative with respect to the original drain bias (V/V).
+    pub d_drain: f64,
+    /// Derivative with respect to the corrected gate bias (V/V).
+    pub d_gate: f64,
+    /// Derivative with respect to the confined body bias (V/V).
+    pub d_body: f64,
+    /// Derivative with respect to oxide capacitance per area (V m²/F).
+    pub d_oxide_capacitance: f64,
 }
 
-impl From<D> for HiSim2DepletionDrainDifferential {
-    fn from(value: D) -> Self {
+impl HiSim2DepletionDrainDifferential {
+    const fn from_jet(value: D) -> Self {
+        let [d_drain, d_gate, d_body, d_oxide_capacitance] = value.gradient;
         Self {
             value_v: value.value,
-            partials: value.gradient,
+            d_drain,
+            d_gate,
+            d_body,
+            d_oxide_capacitance,
         }
     }
 }
@@ -215,9 +225,9 @@ impl HiSim2DepletionDrain {
             ));
         }
         Ok(HiSim2DepletionDrainPoint {
-            electrostatic: electrostatic.into(),
-            endpoint: endpoint.into(),
-            resistive: resistive.into(),
+            electrostatic: HiSim2DepletionDrainDifferential::from_jet(electrostatic),
+            endpoint: HiSim2DepletionDrainDifferential::from_jet(endpoint),
+            resistive: HiSim2DepletionDrainDifferential::from_jet(resistive),
         })
     }
 }

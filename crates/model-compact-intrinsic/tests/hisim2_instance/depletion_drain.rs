@@ -69,6 +69,15 @@ const fn fields(point: HiSim2DepletionDrainPoint) -> [HiSim2DepletionDrainDiffer
     [point.electrostatic, point.endpoint, point.resistive]
 }
 
+const fn partials(field: &HiSim2DepletionDrainDifferential) -> [f64; 4] {
+    [
+        field.d_drain,
+        field.d_gate,
+        field.d_body,
+        field.d_oxide_capacitance,
+    ]
+}
+
 #[test]
 fn native_depletion_drain_maps() -> TestResult {
     let mut count = 0;
@@ -109,7 +118,7 @@ fn check_partials(
     let actual = fields(law.evaluate(input(coordinates))?);
     if coordinates[0] <= 0.001 {
         for field in actual {
-            assert_eq!(field.partials, [1., 0., 0., 0.]);
+            assert_eq!(partials(&field), [1., 0., 0., 0.]);
             assert_eq!(field.value_v, coordinates[0]);
         }
         return Ok((12, 0.));
@@ -134,15 +143,15 @@ fn check_partials(
             let numeric = (hi.value_v - lo.value_v) / (high[axis] - low[axis]);
             let scale = numeric
                 .abs()
-                .max(field.partials[axis].abs())
+                .max(partials(&field)[axis].abs())
                 .max(field.value_v.abs() / scale)
                 .max(1e-15);
-            let error = (numeric - field.partials[axis]).abs() / scale;
+            let error = (numeric - partials(&field)[axis]).abs() / scale;
             worst = worst.max(error);
             assert!(
                 error <= 5e-6,
                 "coords {coordinates:?}, map {index} axis {axis}: analytic {:e}, numeric {numeric:e}, scaled {error:e}",
-                field.partials[axis]
+                partials(&field)[axis]
             );
         }
     }
@@ -179,12 +188,12 @@ fn depletion_drain_branch_and_domain() -> TestResult {
     for drain in [0., 0.001_f64.next_down(), 0.001] {
         for field in fields(law.evaluate(input([drain, -2., -0.8, 0.011]))?) {
             assert_eq!(field.value_v, drain);
-            assert_eq!(field.partials, [1., 0., 0., 0.]);
+            assert_eq!(partials(&field), [1., 0., 0., 0.]);
         }
     }
     let above = law.evaluate(input([0.001_f64.next_up(), -2., -0.8, 0.011]))?;
     assert!(above.endpoint.value_v < 0.001);
-    assert!(above.endpoint.partials[1] > 0.);
+    assert!(above.endpoint.d_gate > 0.);
     for invalid in [
         [-0.1, 0., 0., 0.01],
         [f64::NAN, 0., 0., 0.01],
