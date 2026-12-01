@@ -7,12 +7,12 @@ use super::{
 };
 use crate::ModelError;
 
-/// Body-prime conductances to the external body and the two junction bodies.
+/// Body-prime conductances to the external body and the two junction bodies, in siemens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HiSimHvBodyConductances {
-    pub contact_siemens: f64,
-    pub drain_siemens: f64,
-    pub source_siemens: f64,
+    pub contact: f64,
+    pub drain: f64,
+    pub source: f64,
 }
 
 /// Conductances for allocated gate and body-network branches.
@@ -97,9 +97,9 @@ pub fn prepare_hisim_hv_gate_body(
         let floor = model_real(model, "gbmin")?;
         let conductance = |name| body_conductance(local(name)?, floor, multiplicity, enabled);
         Some(HiSimHvBodyConductances {
-            contact_siemens: conductance("rbpb")?,
-            drain_siemens: conductance("rbpd")?,
-            source_siemens: conductance("rbps")?,
+            contact: conductance("rbpb")?,
+            drain: conductance("rbpd")?,
+            source: conductance("rbps")?,
         })
     } else {
         None

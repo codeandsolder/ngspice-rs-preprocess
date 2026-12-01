@@ -123,9 +123,9 @@ fn native_gate_body_network() -> TestResult {
         let body = network.body.ok_or("native body branches missing")?;
         for (conductance, first, second, current) in [
             (gate, vg, gp, ig),
-            (body.contact_siemens, vb, bp, ib),
-            (body.drain_siemens, bp, db, ibd),
-            (body.source_siemens, bp, sb, ibs),
+            (body.contact, vb, bp, ib),
+            (body.drain, bp, db, ibd),
+            (body.source, bp, sb, ibs),
         ] {
             close_branch(conductance, first, second, current, line);
         }
@@ -168,9 +168,9 @@ fn allocated_branches_and_load_gates_are_distinct() -> TestResult {
             assert_eq!(
                 network.body,
                 Some(HiSimHvBodyConductances {
-                    contact_siemens: 0.,
-                    drain_siemens: 1000. * f64::from(model_enable),
-                    source_siemens: 0.,
+                    contact: 0.,
+                    drain: 1000. * f64::from(model_enable),
+                    source: 0.,
                 })
             );
             let disabled = prepare_hisim_hv_instance(
