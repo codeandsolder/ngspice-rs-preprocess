@@ -46,6 +46,9 @@ cp "$root/runtime/logic-xspice/build.sh" "$recipe"
 touch "$scratch/source/runtime/logic-xspice/unqualified-input"
 reject 'Supplemental logic source or build recipe changed'
 rm "$scratch/source/runtime/logic-xspice/unqualified-input"
+ln -s "$scratch/module" "$scratch/source/runtime/logic-xspice/unqualified-input"
+reject 'Unexpected supplemental source file type'
+rm "$scratch/source/runtime/logic-xspice/unqualified-input"
 manifest="$scratch/source/.sccache-runtime-packages"
 sed -i '/^codeandsolder-ngspice47 /s/sha256:[0-9a-f]*/sha256:0000000000000000000000000000000000000000000000000000000000000000/' "$manifest"
 reject 'Supplemental logic base simulator identity mismatch'

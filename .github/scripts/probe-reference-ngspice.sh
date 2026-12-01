@@ -38,11 +38,15 @@ quit
 .endc
 .end
 DECK
-export HOME="$probe"
+mkdir "$probe/home"
+export HOME="$probe/home"
 export SPICE_LIB_DIR="$destination/share/ngspice"
 export SPICE_SCRIPTS="$SPICE_LIB_DIR/scripts"
 export SPICE_HELP_DIR="$SPICE_LIB_DIR/helpdir"
-result=$(cd "$probe" && "$destination/bin/ngspice" -b test.cir 2>&1)
+if ! result=$(cd "$probe" && "$destination/bin/ngspice" -b test.cir 2>&1); then
+    printf '%s\n' "$result" >&2
+    exit 1
+fi
 printf '%s\n' "$result"
 [[ "$result" == *"v(out) = 2.000000e+00"* &&
    "$result" == *"v(loghi) = 5.000000e+00"* &&

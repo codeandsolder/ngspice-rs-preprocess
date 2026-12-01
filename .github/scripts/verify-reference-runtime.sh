@@ -19,6 +19,10 @@ cmp -- "$root/.github/scripts/reference-runtime.sha256" "$scratch/installed.sha2
     exit 65
 }
 provenance="$prefix/share/ngspice-preprocess-logic"
+[[ -z "$(find "$root/runtime/logic-xspice" -mindepth 1 ! -type f ! -type d -print -quit)" ]] || {
+    echo 'Unexpected supplemental source file type' >&2
+    exit 65
+}
 bash "$root/.github/scripts/reference-logic-inputs.sh" "$root" > "$scratch/inputs.sha256"
 cmp -- "$provenance/inputs.sha256" "$scratch/inputs.sha256" || {
     echo 'Supplemental logic source or build recipe changed; qualify a new pinned package' >&2
