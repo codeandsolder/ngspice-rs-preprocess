@@ -40,7 +40,25 @@ pub mod bsim3_noise;
 pub mod bsim3v0;
 pub mod bsim3v32;
 pub mod bsim3v33;
+mod bsim4_bias;
+mod bsim4_channel_transport;
+mod bsim4_charge;
+mod bsim4_current;
+mod bsim4_electrostatics;
+mod bsim4_eot;
+mod bsim4_gate_current;
+mod bsim4_gidl;
+mod bsim4_instance;
+mod bsim4_intrinsic;
+mod bsim4_material;
+mod bsim4_model;
+mod bsim4_native_channel;
+mod bsim4_noise;
 mod bsim4_occurrence;
+mod bsim4_overlap;
+mod bsim4_saturation;
+mod bsim4_size;
+mod bsim4_transport;
 mod catalog;
 mod defaults;
 mod differential;
@@ -49,10 +67,41 @@ mod legacy_bsim;
 mod mos_junction;
 mod soi3;
 
+pub use bsim4_bias::{Bsim4Bias, Bsim4BiasPoint, PreparedBsim4Bias};
+pub use bsim4_channel_transport::{Bsim4ChannelTransportPoint, PreparedBsim4ChannelTransport};
+pub use bsim4_charge::{Bsim4ChargePoint, PreparedBsim4Charge};
+pub use bsim4_current::{Bsim4CurrentPoint, PreparedBsim4Current};
+pub use bsim4_electrostatics::{
+    Bsim4BiasCoefficients, Bsim4BodyCoefficients, Bsim4Depletion, Bsim4Electrostatics,
+    Bsim4GateTunneling,
+};
+pub use bsim4_eot::{Bsim4EotExtraction, PreparedBsim4NativeModel};
+pub use bsim4_gate_current::{Bsim4GateCurrentPoint, PreparedBsim4GateCurrent};
+pub use bsim4_gidl::{Bsim4GidlPoint, PreparedBsim4Gidl};
+pub use bsim4_instance::Bsim4InstanceDefaults;
+pub use bsim4_intrinsic::{Bsim4IntrinsicPoint, Bsim4TerminalCurrents, PreparedBsim4Intrinsic};
+pub use bsim4_material::{Bsim4Material, Bsim4Oxide, Bsim4PhysicalOxide, Bsim4Semiconductor};
+pub use bsim4_model::{Bsim4BinnedModel, Bsim4ModelDefaults, Bsim4SelectorReset};
+pub use bsim4_native_channel::{
+    Bsim4LayoutEffects, Bsim4NativeChannel, Bsim4NativeChannelCoefficients,
+};
+pub use bsim4_noise::{
+    Bsim4NoisePartials, Bsim4NoiseSpectrum, Bsim4NoiseState, PreparedBsim4Noise,
+};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
     Bsim4SeriesModifiers, PreparedBsim4PhysicalOccurrence,
+};
+pub use bsim4_overlap::{Bsim4OverlapBranch, Bsim4OverlapPoint, PreparedBsim4Overlap};
+pub use bsim4_saturation::{Bsim4SaturationPoint, PreparedBsim4Saturation};
+pub use bsim4_size::{
+    Bsim4AxisCorrections, Bsim4BinCoordinates, Bsim4BinUnit, Bsim4EffectiveSize,
+    Bsim4SizeCoefficient, Bsim4SizeModel, Bsim4SizeTerms,
+};
+pub use bsim4_transport::{
+    Bsim4ThermalMobility, Bsim4ThermalOffsets, Bsim4ThermalResistance, Bsim4ThermalTransport,
+    Bsim4VelocityLimit,
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use legacy_bsim::{
@@ -76,8 +125,8 @@ pub use soi3::{
 pub use mos_junction::{
     Bsim3BerkeleyJunction, Bsim3JunctionModel, Bsim3JunctionRules, Bsim3JunctionTemperature,
     Bsim3KneeReference, Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent,
-    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision,
-    Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Tunneling, ForwardKnee,
+    Bsim4JunctionGeometry, Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeDiffusion,
+    Bsim4NativeLayout, Bsim4PerimeterMode, Bsim4Revision, Bsim4Tunneling, ForwardKnee,
     MosBottomDensity, MosBottomMeasure, MosDepletionComponent, MosDepletionPoint,
     MosDepletionShape, MosDepletionTemperatureCoefficients, MosDepletionThermalLaw,
     MosDiffusionDimensions, MosDiffusionGeometry, MosDiffusionRule, MosDiffusionTerminal,
@@ -172,6 +221,8 @@ pub enum ModelError {
     UnknownHiSimHvVersion(String),
     /// The literal BSIM3 version has no matching upstream implementation.
     UnknownBsim3Version(String),
+    /// No exact BSIM4 physical release matches the selector.
+    UnknownBsim4Version(String),
     /// The input parameter name does not appear in the upstream table.
     UnknownParameter(String),
     /// The provided typed parameter value differs from the upstream declaration.
@@ -218,6 +269,9 @@ impl std::fmt::Display for ModelError {
             Self::UnknownLevel(level) => write!(f, "unsupported intrinsic MOS level {level}"),
             Self::UnknownHiSimHvVersion(version) => {
                 write!(f, "unsupported HiSIM-HV version '{version}'")
+            }
+            Self::UnknownBsim4Version(version) => {
+                write!(f, "unsupported exact BSIM4 version '{version}'")
             }
             Self::UnknownBsim3Version(version) => {
                 write!(f, "unsupported BSIM3 version '{version}'")

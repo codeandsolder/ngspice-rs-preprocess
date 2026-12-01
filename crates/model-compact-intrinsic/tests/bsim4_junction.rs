@@ -1,16 +1,16 @@
 use model_compact_intrinsic::{
     Bsim4DiffusionOverrides, Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry,
-    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4NativeLayout,
-    Bsim4PerimeterMode, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
+    Bsim4JunctionModel, Bsim4JunctionPerimeter, Bsim4NativeLayout, Bsim4PerimeterMode,
+    Bsim4Revision, Bsim4Tunneling, MosDepletionShape, MosDepletionTemperatureCoefficients,
     MosJunctionBandgap,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const REVISIONS: [Bsim4JunctionRevision; 3] = [
-    Bsim4JunctionRevision::V450,
-    Bsim4JunctionRevision::V464,
-    Bsim4JunctionRevision::V470,
+const REVISIONS: [Bsim4Revision; 3] = [
+    Bsim4Revision::V450,
+    Bsim4Revision::V464,
+    Bsim4Revision::V470,
 ];
 
 fn close(label: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
@@ -23,7 +23,7 @@ fn close(label: &str, actual: f64, expected: f64, rel: f64, abs: f64) {
 }
 
 fn coefficients(
-    revision: Bsim4JunctionRevision,
+    revision: Bsim4Revision,
     mode: usize,
     drain: bool,
     tunneling: bool,
@@ -75,7 +75,7 @@ fn coefficients(
     } else {
         [1e-3, 2e-10, 3e-10]
     };
-    let shared_emission = !drain || revision == Bsim4JunctionRevision::V450;
+    let shared_emission = !drain || revision == Bsim4Revision::V450;
     let trap_emission = if shared_emission {
         [10., 14., 18.]
     } else {
@@ -103,7 +103,7 @@ fn coefficients(
         bandgap: MosJunctionBandgap::SILICON,
         emission_coefficient: emission,
         saturation_temperature_exponent: xti,
-        tunneling_width_m: if revision == Bsim4JunctionRevision::V450 {
+        tunneling_width_m: if revision == Bsim4Revision::V450 {
             0.
         } else {
             1e-6
@@ -195,7 +195,7 @@ fn release_specific_zero_geometry_fallback() -> TestResult {
             coefficients(revision, 1, false, false).prepare(geometry(false, 4., true), 300.15)?;
         let point = junction.evaluate(-0.2)?;
         let thermal = 1.1f64 * 8.617_087e-5 * 300.15;
-        let expected = if revision == Bsim4JunctionRevision::V450 {
+        let expected = if revision == Bsim4Revision::V450 {
             1e-14 * (-0.2 / thermal).exp_m1()
         } else {
             0.
@@ -216,16 +216,11 @@ mod native {
     use super::*;
     use std::{collections::BTreeMap, fmt::Write as _, process::Command};
 
-    fn model_card(
-        revision: Bsim4JunctionRevision,
-        mode: usize,
-        polarity: &str,
-        tunneling: bool,
-    ) -> String {
+    fn model_card(revision: Bsim4Revision, mode: usize, polarity: &str, tunneling: bool) -> String {
         let version = match revision {
-            Bsim4JunctionRevision::V450 => "4.5.0",
-            Bsim4JunctionRevision::V464 => "4.6.4",
-            Bsim4JunctionRevision::V470 => "4.7.0",
+            Bsim4Revision::V450 => "4.5.0",
+            Bsim4Revision::V464 => "4.6.4",
+            Bsim4Revision::V470 => "4.7.0",
         };
         let mut card = format!(
             ".model n {polarity} level=54 version={version} diomod={mode} permod=0 dwj=0 wint=0 dwc=0 tnom=27\n"
@@ -283,7 +278,7 @@ mod native {
                     part.tunneling.saturation_temperature_exponent,
                     part.tunneling.threshold_v
                 );
-                if revision != Bsim4JunctionRevision::V450 && drain {
+                if revision != Bsim4Revision::V450 && drain {
                     let _ = write!(
                         card,
                         "{njts}={} {tnjts}={}",
@@ -294,7 +289,7 @@ mod native {
                 card.push('\n');
             }
         }
-        if revision == Bsim4JunctionRevision::V450 {
+        if revision == Bsim4Revision::V450 {
             card.push_str("+ njts=10 njtssw=14 njtsswg=18 tnjts=0.1 tnjtssw=0.2 tnjtsswg=0.3\n");
         } else {
             // The common source coefficients use the unsuffixed names.
@@ -335,7 +330,7 @@ mod native {
     }
 
     fn compare(
-        revision: Bsim4JunctionRevision,
+        revision: Bsim4Revision,
         mode: usize,
         sign: f64,
         temp: f64,
@@ -586,7 +581,7 @@ mod native {
 }
 
 const fn layout(
-    revision: Bsim4JunctionRevision,
+    revision: Bsim4Revision,
     mode: u8,
     fingers: f64,
     minimize_source: bool,
@@ -630,7 +625,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             squares: Some(0.),
         };
         let result = input.prepare([explicit, Bsim4DiffusionOverrides::default()]);
-        if revision == Bsim4JunctionRevision::V450 {
+        if revision == Bsim4Revision::V450 {
             assert!(result.is_err()); // 4.5 subtracts gate edge, producing negative physical perimeter.
         } else {
             let result = result?;
@@ -646,7 +641,7 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             squares: None,
         };
         let result = input.prepare([negative, Bsim4DiffusionOverrides::default()]);
-        if revision == Bsim4JunctionRevision::V470 {
+        if revision == Bsim4Revision::V470 {
             let result = result?;
             assert!(result.reset_negative_area[0]);
             assert!(result.reset_negative_perimeter[0]);
@@ -656,11 +651,88 @@ fn explicit_zero_and_revision_resets_are_not_automatic_geometry() -> TestResult 
             assert!(result.is_err());
         }
     }
-    let input = layout(Bsim4JunctionRevision::V470, 9, 3., false);
+    let input = layout(Bsim4Revision::V470, 9, 3., false);
     assert!(
         input
             .prepare([Bsim4DiffusionOverrides::default(); 2])
             .is_err()
     );
+    Ok(())
+}
+#[test]
+fn junction_taylor_chain_rule_and_distinct_guard_sites() -> TestResult {
+    use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
+    for revision in REVISIONS {
+        for mode in 0..3 {
+            for temperature in [273.15, 300.15, 358.15] {
+                for empty in [false, true] {
+                    let source = coefficients(revision, mode, false, true)
+                        .prepare(geometry(false, 4., empty), temperature)?;
+                    let drain = coefficients(revision, mode, true, true)
+                        .prepare(geometry(true, 4., empty), temperature)?;
+                    for voltage in [-3., -2.2, -1.7, -0.3, -1e-3, 0., 1e-3, 0.2, 0.6, 0.9] {
+                        for rate in [-0.031, 0.027] {
+                            let v = Series::from_coefficients([voltage, rate, -0.006, 0.001])?;
+                            let mut trace = GuardTrace::default();
+                            let mut recorder = GuardRecorder::new(&mut trace);
+                            for (law, site) in [(source, 100), (drain, 114)] {
+                                let scalar = law.evaluate(voltage)?;
+                                let germ = law.evaluate_law(v, site, &mut recorder)?;
+                                for (value, slope, reference, reference_slope, abs) in [
+                                    (
+                                        germ.current_a,
+                                        germ.conductance_s,
+                                        scalar.current_a,
+                                        scalar.conductance_s,
+                                        1e-27,
+                                    ),
+                                    (
+                                        germ.charge_c,
+                                        germ.capacitance_f,
+                                        scalar.charge_c,
+                                        scalar.capacitance_f,
+                                        1e-30,
+                                    ),
+                                ] {
+                                    close(
+                                        "Taylor value",
+                                        value.coefficient(0),
+                                        reference,
+                                        2e-12,
+                                        abs,
+                                    );
+                                    close(
+                                        "Taylor slope",
+                                        slope.coefficient(0),
+                                        reference_slope,
+                                        2e-12,
+                                        abs,
+                                    );
+                                    for degree in 0_u32..3 {
+                                        let expected = (0..=degree)
+                                            .map(|k| {
+                                                slope.coefficient(k as usize)
+                                                    * v.coefficient((degree + 1 - k) as usize)
+                                                    * f64::from(degree + 1 - k)
+                                            })
+                                            .sum::<f64>();
+                                        let actual = value.coefficient((degree + 1) as usize)
+                                            * f64::from(degree + 1);
+                                        close("Taylor chain rule", actual, expected, 2e-11, abs);
+                                    }
+                                }
+                            }
+                            assert!(!trace.records().is_empty());
+                            let mut seen = std::collections::BTreeSet::new();
+                            for guard in trace.records() {
+                                assert!((100..128).contains(&guard.site));
+                                assert!(seen.insert(guard.site));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
