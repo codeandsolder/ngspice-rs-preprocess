@@ -309,18 +309,32 @@ struct ModelFrame<'a> {
 
 impl<'a> ModelFrame<'a> {
     fn insert(&mut self, name: String, alias: mos::ModelAlias<'a>) -> Result<()> {
-        ensure!(
-            !self.exact.contains_key(&name),
-            "duplicate HSPICE model {name}"
-        );
-        if alias.selection.context.language == SourceDialect::Hspice
+        let ltspice = alias.selection.mapping.device == Device::LtspiceBsim3;
+        let hspice = alias.selection.context.language == SourceDialect::Hspice
             && (alias.selection.mapping.device == Device::Bsim4
-                || mos::source_bsim3(alias.selection))
-            && let Some((base, extension)) = name.split_once('.')
-        {
+                || mos::source_bsim3(alias.selection));
+        if let Some(previous) = self.exact.get(&name) {
+            ensure!(
+                ltspice && previous.selection.mapping.device == Device::LtspiceBsim3,
+                "duplicate source model {name}"
+            );
+            if let Some((base, _)) = name.rsplit_once('.')
+                && let Some(bins) = self.bins.get_mut(base)
+            {
+                bins.retain(|candidate| candidate.alias != previous.alias);
+            }
+        }
+        let bin = if ltspice {
+            name.rsplit_once('.')
+        } else if hspice {
+            name.split_once('.')
+        } else {
+            None
+        };
+        if let Some((base, extension)) = bin {
             ensure!(
                 !base.is_empty() && !extension.is_empty(),
-                "invalid HSPICE bin name {name}"
+                "invalid MOS bin name {name}"
             );
             self.bins
                 .entry(base.to_owned())
@@ -560,6 +574,7 @@ impl<'a> Binder<'a> {
                     alias: alias.clone(),
                     selection,
                     instance_temperature,
+                    declaration_order: line,
                 },
             )?;
             let text = models::render(&card, &alias, self.budget, |value| names.expression(value))?;
@@ -585,35 +600,46 @@ impl<'a> Binder<'a> {
                 .iter()
                 .rev()
                 .find(|(id, _)| *id == scope)
-                .context("inactive lexical HSPICE model scope")?;
-            if let Some(alias) = aliases.exact.get(model) {
-                self.budget.charge(Resource::GeneratedNodes, 1)?;
-                self.budget.charge(
-                    Resource::EmittedBytes,
-                    alias
-                        .alias
-                        .len()
-                        .saturating_add(alias.instance_temperature.as_ref().map_or(0, String::len)),
-                )?;
-                candidates.push(mos::Candidate {
-                    model: alias.clone(),
-                    exact: true,
-                });
+                .context("inactive lexical model scope")?;
+            let exact = aliases.exact.get(model);
+            let bins = if mos {
+                aliases.bins.get(model).map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            };
+            let ltspice = |alias: &mos::ModelAlias<'_>| {
+                alias.selection.mapping.device == Device::LtspiceBsim3
+            };
+            let source_bins = mos && (exact.is_some_and(ltspice) || bins.iter().any(ltspice));
+            if source_bins {
+                // In LTspice the latest *matching* declaration wins. An exact
+                // declaration participates in same-scope binning but is also
+                // the unconditional fallback when none of those bins match.
+                // Outer exact names are shadowed by a local binned family.
+                let local = candidates.is_empty();
+                let mut ranked = bins.iter().collect::<Vec<_>>();
+                if !ranked.is_empty()
+                    && local
+                    && let Some(alias) = exact
+                {
+                    ranked.push(alias);
+                }
+                ranked.sort_unstable_by_key(|alias| std::cmp::Reverse(alias.declaration_order));
+                for alias in ranked {
+                    self.append_candidate(&mut candidates, alias, false)?;
+                }
+                if let Some(alias) = exact {
+                    if local {
+                        self.append_candidate(&mut candidates, alias, true)?;
+                    }
+                    break;
+                }
+            } else if let Some(alias) = exact {
+                self.append_candidate(&mut candidates, alias, true)?;
                 break;
-            }
-            if mos && let Some(bins) = aliases.bins.get(model) {
+            } else {
                 for alias in bins {
-                    self.budget.charge(Resource::GeneratedNodes, 1)?;
-                    self.budget.charge(
-                        Resource::EmittedBytes,
-                        alias.alias.len().saturating_add(
-                            alias.instance_temperature.as_ref().map_or(0, String::len),
-                        ),
-                    )?;
-                    candidates.push(mos::Candidate {
-                        model: alias.clone(),
-                        exact: false,
-                    });
+                    self.append_candidate(&mut candidates, alias, false)?;
                 }
             }
             let Some(parent) = self.source.scopes[scope].parent else {
@@ -622,6 +648,27 @@ impl<'a> Binder<'a> {
             scope = parent;
         }
         Ok(candidates)
+    }
+
+    fn append_candidate(
+        &self,
+        candidates: &mut Vec<mos::Candidate<'a>>,
+        alias: &mos::ModelAlias<'a>,
+        exact: bool,
+    ) -> Result<()> {
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(
+            Resource::EmittedBytes,
+            alias
+                .alias
+                .len()
+                .saturating_add(alias.instance_temperature.as_ref().map_or(0, String::len)),
+        )?;
+        candidates.push(mos::Candidate {
+            model: alias.clone(),
+            exact,
+        });
+        Ok(())
     }
 
     // A modeled passive has a positional value and a model declaration.
@@ -684,6 +731,27 @@ impl<'a> Binder<'a> {
         selected.context("missing or unknown BJT model reference")
     }
 
+    fn ltspice_mos_reference(
+        &self,
+        scope: usize,
+        text: &str,
+        spans: &[std::ops::Range<usize>],
+    ) -> Result<std::ops::Range<usize>> {
+        // A visible three-terminal VDMOS declaration takes precedence over
+        // interpreting its name as the bulk node of a four-terminal MOS.
+        if let Some(range) = spans.get(4)
+            && self
+                .candidates(scope, &text[range.clone()].to_ascii_uppercase(), false)?
+                .first()
+                .is_some_and(|candidate| {
+                    candidate.model.selection.mapping.device == Device::NativeVdmos
+                })
+        {
+            return Ok(range.clone());
+        }
+        spans.get(5).cloned().context("missing device model")
+    }
+
     fn model_reference(
         &mut self,
         scope: usize,
@@ -713,6 +781,9 @@ impl<'a> Binder<'a> {
                 spans.last().context("missing switch model")?.clone()
             }
             b'Q' => self.bjt_reference(scope, text)?,
+            b'M' if language == SourceDialect::Ltspice => {
+                self.ltspice_mos_reference(scope, text, &spans)?
+            }
             b'A' => anyhow::bail!("unqualified code model occurrence {text}"),
             _ => spans
                 .get(match kind {
@@ -765,7 +836,11 @@ impl<'a> Binder<'a> {
             model.alias.clone()
         };
         let mut output = text.to_owned();
-        let value_start = (kind == b'Q').then_some(range.start + replacement.len());
+        let value_start = (kind == b'Q'
+            || (kind == b'M'
+                && language == SourceDialect::Ltspice
+                && spans.get(4) == Some(&range)))
+        .then_some(range.start + replacement.len());
         output.replace_range(range, &replacement);
         if let Some(temperature) = instance_temperature
             && model_translate_simplis::syntax::simple_assignment_value(text, "TEMP")?.is_none()
@@ -1095,7 +1170,7 @@ fn mos_binding(
         selected == language,
         "MOS instance dialect {language:?} cannot yet use {selected:?} geometry semantics for {source_name}"
     );
-    if selected == SourceDialect::Hspice {
+    if selected == SourceDialect::Hspice || mos::source_bsim3(first.model.selection) {
         Ok(mos::Pending::Hspice(mos::BinBinding {
             source_name,
             candidates,
