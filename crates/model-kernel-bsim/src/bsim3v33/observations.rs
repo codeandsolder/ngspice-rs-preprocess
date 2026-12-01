@@ -22,7 +22,7 @@ pub struct DeficitObservation<S = f64> {
 
 /// One evaluation of the prepared kernel. Native equilibrium observations
 /// are distinct from the actual physical intrinsic F/Q and external residual.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bsim3Observations<S = f64> {
     pub native: NativePoint<S>,
     pub intrinsic: IntrinsicTerminals<S>,

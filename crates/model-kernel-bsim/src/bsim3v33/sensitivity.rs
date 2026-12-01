@@ -86,32 +86,12 @@ impl SensitivityKernel for Bsim3V33Kernel {
             );
             (point.current, point.storage.map(|s| s.charge), None, native)
         };
-        let mut external_current = std::array::from_fn(|row| {
-            rows.iter()
-                .position(|&i| i == row)
-                .map_or_else(|| Tangent::constant(0.), |i| current[i])
-        });
         let conductances = [
             setup.multiplier * setup.drain_conductance,
             setup.multiplier * setup.source_conductance,
         ];
-        for (external, inner, conductance) in [
-            (0, self.layout.drain, conductances[0]),
-            (2, self.layout.source, conductances[1]),
-        ] {
-            if external != inner {
-                let value = conductance.scale(coordinates[external] - coordinates[inner]);
-                branch(
-                    out.current,
-                    out.conductance,
-                    external,
-                    inner,
-                    value.coefficient(1),
-                    conductance.coefficient(1),
-                );
-                external_current[external] = external_current[external] + value;
-            }
-        }
+        let external_current =
+            self.scatter_external_parameter(out, rows, current, conductances, coordinates);
         Ok(Bsim3Sensitivity {
             observations: Bsim3Observations {
                 native,
@@ -132,7 +112,42 @@ impl SensitivityKernel for Bsim3V33Kernel {
     }
 }
 
-fn geometry(
+impl Bsim3V33Kernel {
+    fn scatter_external_parameter(
+        &self,
+        out: &mut Point<'_>,
+        rows: [usize; 4],
+        current: [Tangent; 4],
+        conductances: [Tangent; 2],
+        coordinates: &[f64],
+    ) -> [Tangent; 4] {
+        let mut external_current = std::array::from_fn(|row| {
+            rows.iter()
+                .position(|&i| i == row)
+                .map_or_else(|| Tangent::constant(0.), |i| current[i])
+        });
+        for (external, inner, conductance) in [
+            (0, self.layout.drain, conductances[0]),
+            (2, self.layout.source, conductances[1]),
+        ] {
+            if external != inner {
+                let value = conductance.scale(coordinates[external] - coordinates[inner]);
+                branch(
+                    out.current,
+                    out.conductance,
+                    external,
+                    inner,
+                    value.coefficient(1),
+                    conductance.coefficient(1),
+                );
+                external_current[external] = external_current[external] + value;
+            }
+        }
+        external_current
+    }
+}
+
+const fn geometry(
     physical: &ParameterInstance,
     conductances: [Tangent; 2],
 ) -> OccurrenceGeometry<Tangent> {

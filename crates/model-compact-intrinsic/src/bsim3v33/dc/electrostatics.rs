@@ -225,8 +225,9 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
         let dn_dvd = theta0.scale_by(p.binned.cdscd) / S::lift(cox) * multiplier;
 
         let t0 = p.vfb + phi;
-        let (vgs_eff, dvgseff_dvg) = if p.binned.ngate.value() > 1e18
-            && p.binned.ngate.value() < 1e25
+        let (vgs_eff, dvgseff_dvg) = if p.binned.ngate.compare(1e18)
+            == Some(std::cmp::Ordering::Greater)
+            && p.binned.ngate.compare(1e25) == Some(std::cmp::Ordering::Less)
             && guards.select(9, GuardPredicate::Greater, vgs, S::lift(t0), true)
         {
             let t1 = P::constant(1e6 * CHARGE_Q * EPS_SI) * p.binned.ngate / (cox * cox);

@@ -284,6 +284,19 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
 
         let phi = p.derived.phi;
         let leff = p.leff;
+        // A doping-range switch is not a continuous poly-depletion law
+        // at an already inverted gate. Reject a germ entering that law
+        // rather than return the zero derivative of the disabled branch.
+        let ngate = p.binned.ngate;
+        if ngate.degree() != 0
+            && ((ngate.value() == 1e18 && ngate.compare(1e18) == Some(Ordering::Greater))
+                || (ngate.value() == 1e25 && ngate.compare(1e25) == Some(Ordering::Less)))
+            && vgs.value() > (p.vfb + phi).value()
+        {
+            return Err(Error::Domain(
+                "BSIM3 NGATE sensitivity enters a discontinuous poly-depletion law".into(),
+            ));
+        }
         let electrostatics = self.electrostatics(Bias { vbs, vgs, vds }, guards);
         let TransportGeometry {
             weff,
@@ -342,7 +355,7 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
         let a2v = S::lift(p.binned.a2);
         let (lambda, dlambda_dvg) = if a1v.is_zero() {
             (a2v, c(0.0))
-        } else if a1v.value() > 0. {
+        } else if a1v.compare(0.) == Some(Ordering::Greater) {
             let t0 = c(1.0) - a2v;
             let t1 = a1v.mul_add(-vgsteff, t0) - c(0.0001);
             let t2 = c(0.0004).mul_add(t0, t1 * t1).sqrt();
@@ -358,13 +371,16 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
 
         let vgst2vtm = c(2.0).mul_add(S::lift(vtm), vgsteff);
         let abulk_over_vgst2vtm = abulk / vgst2vtm;
-        let (tmp2v, tmp3v) = if rds.value() > 0. {
+        // Differentiate the product W*VSAT*COX*RDS directly. The
+        // logarithmic derivative dRDS/RDS is singular at zero resistance,
+        // although every place that uses it multiplies by this product.
+        let (dwvcoxrds_dvg, dwvcoxrds_dvb) = if rds.compare(0.) == Some(Ordering::Greater) {
             (
-                drds_dvg / rds + dweff_dvg / weff,
-                drds_dvb / rds + dweff_dvb / weff,
+                wvcox.mul_add(drds_dvg, wvcoxrds * (dweff_dvg / weff)),
+                wvcox.mul_add(drds_dvb, wvcoxrds * (dweff_dvb / weff)),
             )
         } else {
-            (dweff_dvg / weff, dweff_dvb / weff)
+            (wvcoxrds * (dweff_dvg / weff), wvcoxrds * (dweff_dvb / weff))
         };
 
         let (vdsat, dvdsat_dvg, dvdsat_dvd, dvdsat_dvb, tmp1v);
@@ -389,25 +405,26 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
         } else {
             tmp1v = dlambda_dvg / (lambda * lambda);
             let t9 = abulk * wvcoxrds;
-            let t8 = abulk * t9;
             let t7 = vgst2vtm * t9;
             let t6 = vgst2vtm * wvcoxrds;
             let t0 = c(2.0) * abulk * (t9 - c(1.0) + c(1.0) / lambda);
             let dt0_dvg = c(2.0)
-                * (c(2.0).mul_add(t9, c(1.0) / lambda) - c(1.0))
-                    .mul_add(dabulk_dvg, abulk.mul_add(-tmp1v, t8 * tmp2v));
+                * (c(2.0).mul_add(t9, c(1.0) / lambda) - c(1.0)).mul_add(
+                    dabulk_dvg,
+                    abulk.mul_add(-tmp1v, abulk * abulk * dwvcoxrds_dvg),
+                );
             let dt0_dvb = c(2.0)
                 * Scalar::mul_add(
                     c(1.0) / lambda - c(1.0),
                     dabulk_dvb,
-                    t8 * (c(2.0) / abulk).mul_add(dabulk_dvb, tmp3v),
+                    (c(2.0) * t9).mul_add(dabulk_dvb, abulk * abulk * dwvcoxrds_dvb),
                 );
             let t1v = c(3.0).mul_add(
                 t7,
                 abulk.mul_add(esatl, vgst2vtm * (c(2.0) / lambda - c(1.0))),
             );
             let dt1_dvg = c(3.0).mul_add(
-                t6.mul_add(dabulk_dvg, t7.mul_add(tmp2v, t9)),
+                t6.mul_add(dabulk_dvg, (vgst2vtm * abulk).mul_add(dwvcoxrds_dvg, t9)),
                 esatl.mul_add(
                     dabulk_dvg,
                     abulk.mul_add(
@@ -417,16 +434,16 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
                 ),
             );
             let dt1_dvb = c(3.0).mul_add(
-                t7.mul_add(tmp3v, t6 * dabulk_dvb),
+                (vgst2vtm * abulk).mul_add(dwvcoxrds_dvb, t6 * dabulk_dvb),
                 esatl.mul_add(dabulk_dvb, abulk * desatl_dvb),
             );
             let dt1_dvd = abulk * desatl_dvd;
             let t2v = vgst2vtm * c(2.0).mul_add(t6, esatl);
-            let dt2_dvg = t6.mul_add(
-                (c(2.0) * vgst2vtm).mul_add(tmp2v, c(4.0)),
-                vgst2vtm.mul_add(desatl_dvg, esatl),
+            let dt2_dvg = (c(2.0) * vgst2vtm * vgst2vtm).mul_add(
+                dwvcoxrds_dvg,
+                c(4.0).mul_add(t6, vgst2vtm.mul_add(desatl_dvg, esatl)),
             );
-            let dt2_dvb = vgst2vtm * (c(2.0) * t6).mul_add(tmp3v, desatl_dvb);
+            let dt2_dvb = vgst2vtm * (c(2.0) * vgst2vtm).mul_add(dwvcoxrds_dvb, desatl_dvb);
             let dt2_dvd = vgst2vtm * desatl_dvd;
             // The common stable saturation root also covers the linear limit.
             let (root, t3) = crate::bsim3_common::saturation_root(t0, t1v, t2v);
@@ -521,20 +538,17 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
                 dabulk_dvg,
                 abulk.mul_add(dvdsat_dvg, -(abulk * vdsat / vgst2vtm)),
             ),
-            t7v.mul_add(
-                Scalar::mul_add(tmp2v, vgsteff, c(1.0)),
-                desatl_dvg + dvdsat_dvg,
-            ),
+            (c(2.0) * tmp4v * vgsteff).mul_add(dwvcoxrds_dvg, t7v + desatl_dvg + dvdsat_dvg),
         );
         let dt0_dvb = t8v.mul_add(
             -abulk.mul_add(dvdsat_dvb, dabulk_dvb * vdsat),
-            (t7v * tmp3v).mul_add(vgsteff, desatl_dvb + dvdsat_dvb),
+            (c(2.0) * tmp4v * vgsteff).mul_add(dwvcoxrds_dvb, desatl_dvb + dvdsat_dvb),
         );
         let dt0_dvd = (t8v * abulk).mul_add(-dvdsat_dvd, desatl_dvd + dvdsat_dvd);
         let t9e = wvcoxrds * abulk;
         let t1e = c(2.0) / lambda - c(1.0) + t9e;
-        let dt1_dvg = wvcoxrds.mul_add(abulk.mul_add(tmp2v, dabulk_dvg), -c(2.0) * tmp1v);
-        let dt1_dvb = t9e.mul_add(tmp3v, dabulk_dvb * wvcoxrds);
+        let dt1_dvg = abulk.mul_add(dwvcoxrds_dvg, wvcoxrds.mul_add(dabulk_dvg, -c(2.0) * tmp1v));
+        let dt1_dvb = abulk.mul_add(dwvcoxrds_dvb, dabulk_dvb * wvcoxrds);
         let vasat = t0v / t1e;
         let dvasat_dvg = vasat.mul_add(-dt1_dvg, dt0_dvg) / t1e;
         let dvasat_dvb = vasat.mul_add(-dt1_dvb, dt0_dvb) / t1e;
@@ -555,6 +569,19 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
         } else {
             vds - vdseff
         };
+
+        // The native disabled early-voltage terms use a finite MAX_EXP
+        // sentinel, not the infinite positive-side limit of the enabled
+        // law. A nonzero channel drop makes that switch discontinuous.
+        if diff_vds.value() > 0.
+            && [p.binned.pclm, p.derived.thetarout, p.binned.pscbe2]
+                .iter()
+                .any(|v| v.value() == 0. && v.compare(0.) == Some(Ordering::Greater))
+        {
+            return Err(Error::Domain(
+                "BSIM3 sensitivity activates a discontinuous early-voltage term".into(),
+            ));
+        }
 
         let (vaclm, dvaclm_dvg, dvaclm_dvd, dvaclm_dvb) = if p.binned.pclm.value() > 0.
             && guards.select(20, GuardPredicate::Greater, diff_vds, c(1e-10), true)
@@ -806,7 +833,20 @@ impl<P: Scalar, J> DcModel<'_, P, J> {
 
         // Substrate current.
         let tmp = S::lift(p.binned.alpha1.mul_add(leff, p.binned.alpha0));
-        let (isub, gbgs, gbds, gbbs) = if tmp.value() <= 0. || p.binned.beta0.value() <= 0. {
+        let beta0 = p.binned.beta0;
+        if beta0.value() == 0.
+            && beta0.compare(0.) == Some(Ordering::Greater)
+            && tmp.value() > 0.
+            && diff_vds.value() > 0.
+            && idsa.value() != 0.
+        {
+            return Err(Error::Domain(
+                "BSIM3 BETA0 sensitivity enters a discontinuous substrate-current law".into(),
+            ));
+        }
+        let (isub, gbgs, gbds, gbbs) = if tmp.compare(0.) != Some(Ordering::Greater)
+            || beta0.compare(0.) != Some(Ordering::Greater)
+        {
             (c(0.0), c(0.0), c(0.0), c(0.0))
         } else {
             let t2 = tmp / S::lift(leff);

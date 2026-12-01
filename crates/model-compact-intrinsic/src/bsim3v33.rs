@@ -258,7 +258,7 @@ impl ChargeMode {
 }
 
 /// One consistent DC and, when available, charge evaluation of the same intrinsic bias.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point<S = f64> {
     pub dc: DcEvaluation<S>,
     pub charge: Option<ChargeEvaluation<S>>,

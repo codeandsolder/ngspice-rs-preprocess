@@ -245,3 +245,30 @@ Independent operating witnesses:
 The matrix covers 384 native operating points with 27 asks and four terminal
 currents each, plus isolated intrinsic-charge differences for the three
 source-column derivatives.
+
+## Exact source-parameter sensitivity
+
+The prepared native v3.3 artifact implements `SensitivityKernel`.
+`Artifact::evaluate_parameter` takes the exact prepared occurrence, a
+`ParameterDirection` (canonical model slot, canonical instance slot, or
+operating temperature in kelvin), and the unchanged physical coordinate
+vector. Its output buffer contains the parameter derivative of the complete
+F/Q/J/C evaluation. The returned `Bsim3Sensitivity` carries value and
+first derivative of native asks, physical terminal observations, occurrence
+geometry and temperatures; the NQS deficit remains a separate coordinate.
+
+The derivative follows the source parameter's units, not a normalized
+internal coefficient. Explicitly given real-valued slots are differentiated
+through defaults, unit conversion, binning, temperature and geometry before
+the shared physical evaluation. Omitted slots and discrete selectors are
+not silently turned into independent real variables. A change of series
+node topology is not a derivative of the same prepared artifact.
+The source-parameter contract is native v3.3; external occurrence policies
+and other revisions require their own qualification.
+
+The compact two-coefficient germ and the time-series germ share the scalar
+law; no perturbed preparation or numerical differencing is used in
+production. Verification uses independent prepared points and native
+ngspice-47 operating-point perturbations. The latter fixture is generated
+with `uv run --no-project python -B .github/scripts/generate_bsim3v33_sensitivity_oracle.py`
+(see the script for its output argument).
