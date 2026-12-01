@@ -42,8 +42,10 @@ L-w the current follows the command. Above it the amplitude is
 L-w+w*(x-(L-w))/(w+x-(L-w)), with zero w selecting a hard limit and zero L
 disabling the active branch. Within crossover (-c,c) the active amplitude
 is (e+c)*limited(e+c)/(4*c); outside it the corresponding positive
-branch is evaluated directly. A zero crossover has an explicit active-side
-tangent at equality, not an artificial smoothing width.
+branch is evaluated directly. A zero crossover has both branches inactive
+at zero command; the hard current limit uses its unsaturated-side tangent
+at its boundary. No
+artificial smoothing width is introduced.
 
 `evaluate(command, source_drop, sink_drop, powered)` returns each rail
 branch current and exact local derivatives. Source drop is positive rail
@@ -74,11 +76,21 @@ The thermal conductance is independently selected for each rail; multiply
 Each noise source returns to its own rail. Active gain, noiseless leakage
 and signed deterministic material do not imply equilibrium resistor noise.
 
+## Input shaping
+
+`InputShaper` composes optional upper and lower rail-relative limits in
+that order. Each boundary is its rail voltage plus a signed offset, and
+the knee width is nonnegative. Beyond the boundary the excursion x is
+reduced to w*x/(w+x); zero width is a hard clamp. The response includes
+exact partial derivatives with respect to the input and both rails.
+
 ## Qualification
 
 Independent authored terminal-forcing observations (see `tests/fixtures`) cover
 288 driven-code cases, 26 disconnected cases, 532 driver DC cases and 40
-small-signal cases. The tests also compare reduced currents, total power and
+small-signal cases. Amplifier fixtures add 7,426 ordinary DC rows, 734
+affine-command DC rows, 310 small-signal bases and 1,604 input-shaping
+observations. The tests also compare reduced currents, total power and
 thermal covariance against independently assembled resistor networks, check
 analytic derivative and endpoint behavior, and exercise signed pivots and
 extreme representable conductance/voltage ratios. Source-specific selection of

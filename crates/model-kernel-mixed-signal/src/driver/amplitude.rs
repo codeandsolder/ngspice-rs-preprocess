@@ -28,25 +28,57 @@ impl CurrentLimit {
             return Amplitude::ZERO;
         }
         let onset = self.maximum - self.knee;
-        if command.value() <= onset {
+        // For a tiny knee, L-w may round back to L. Compare in
+        // difference coordinates so the slope at L is still 1/4.
+        let excess = if self.knee >= 0.5 * self.maximum {
+            command.sum(Wide::new(-onset))
+        } else {
+            command
+                .sum(Wide::new(-self.maximum))
+                .sum(Wide::new(self.knee))
+        };
+        if !excess.is_positive() {
             return Amplitude::linear(command, 1.);
         }
-        if self.knee == 0. {
-            return Amplitude {
-                current: Wide::new(self.maximum),
-                ..Amplitude::ZERO
-            };
-        }
-        let excess = command.sum(Wide::new(-onset));
-        let width = Wide::new(self.knee);
-        let denominator = width.sum(excess);
-        let ratio = width.quotient(denominator);
-        let gain = ratio.product(ratio);
+        let knee = rational_knee(excess, self.knee);
         Amplitude {
-            current: Wide::new(onset).sum(width.product(excess.quotient(denominator))),
-            gain,
-            curvature: gain.times(-2.).quotient(denominator),
+            current: Wide::new(onset).sum(knee.increment),
+            gain: knee.gain,
+            curvature: knee.curvature,
         }
+    }
+}
+
+/// Rational transition above an explicit boundary, reused by current and
+/// voltage limiting. All fields retain intermediate exponent range.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Knee {
+    pub(super) increment: Wide,
+    pub(super) gain: Wide,
+    pub(super) boundary_gain: Wide,
+    pub(super) curvature: Wide,
+}
+
+pub(super) fn rational_knee(excess: Wide, width: f64) -> Knee {
+    if width == 0. {
+        return Knee {
+            increment: Wide::ZERO,
+            gain: Wide::ZERO,
+            boundary_gain: Wide::new(1.),
+            curvature: Wide::ZERO,
+        };
+    }
+    let width = Wide::new(width);
+    let denominator = width.sum(excess);
+    let ratio = width.quotient(denominator);
+    let fraction = excess.quotient(denominator);
+    let gain = ratio.product(ratio);
+    Knee {
+        increment: width.product(fraction),
+        gain,
+        // 1-ratio^2 without losing a tiny rail-relative derivative.
+        boundary_gain: fraction.product(Wide::new(1.).sum(ratio)),
+        curvature: gain.times(-2.).quotient(denominator),
     }
 }
 
@@ -107,16 +139,17 @@ fn complementary(
     conductance: f64,
     limit: Option<CurrentLimit>,
 ) -> Amplitude {
-    // At a hard transition choose the active-side tangent at equality.
+    // At zero crossover and zero command both active branches are off.
+    // The hard current limit itself uses its unsaturated-side tangent.
+    if command <= -crossover {
+        return Amplitude::ZERO;
+    }
     if command >= crossover {
         let x = Wide::new(command);
         return limit.map_or_else(
             || Amplitude::linear(x.times(conductance), conductance),
             |material| material.evaluate(x),
         );
-    }
-    if command <= -crossover {
-        return Amplitude::ZERO;
     }
     // Preserve the one-ULP distance from the negative endpoint and avoid
     // forming 2*c in binary64, which may overflow.
@@ -152,7 +185,7 @@ fn pole_limited(command: f64, pole: f64, cutoff: f64) -> Result<Amplitude> {
     if command <= cutoff || command > pole {
         return Ok(Amplitude::ZERO);
     }
-    require(command != pole, "singular branch command pole")?;
+    require(command < pole, "singular branch command pole")?;
     let inverse = Wide::new(pole).quotient(Wide::new(pole - command));
     let gain = inverse.product(inverse);
     Ok(Amplitude {

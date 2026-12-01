@@ -50,15 +50,15 @@ fn power_of_two(exponent: i32) -> f64 {
 /// Ordinary representable products use binary64 directly; only intermediate
 /// overflow or underflow needs an exponent offset. No final value is widened.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Wide {
+pub struct Wide {
     value: f64,
     exponent: i32,
 }
 
 impl Wide {
-    pub(super) const ZERO: Self = Self::new(0.);
+    pub const ZERO: Self = Self::new(0.);
 
-    pub(super) const fn new(value: f64) -> Self {
+    pub const fn new(value: f64) -> Self {
         Self { value, exponent: 0 }
     }
 
@@ -84,7 +84,11 @@ impl Wide {
         }
     }
 
-    pub(super) fn value(self) -> f64 {
+    pub const fn is_positive(self) -> bool {
+        self.value > 0.
+    }
+
+    pub fn value(self) -> f64 {
         if self.exponent == 0 {
             self.value
         } else {
@@ -93,7 +97,7 @@ impl Wide {
         }
     }
 
-    pub(super) fn product(self, other: Self) -> Self {
+    pub fn product(self, other: Self) -> Self {
         if self.value == 0. || other.value == 0. {
             return Self::new(self.value * other.value);
         }
@@ -106,7 +110,7 @@ impl Wide {
         Self::normalized(a * b, ea + eb)
     }
 
-    pub(super) fn quotient(self, other: Self) -> Self {
+    pub fn quotient(self, other: Self) -> Self {
         if self.value == 0. {
             return Self::new(self.value / other.value);
         }
@@ -119,11 +123,11 @@ impl Wide {
         Self::normalized(a / b, ea - eb)
     }
 
-    pub(super) fn times(self, value: f64) -> Self {
+    pub fn times(self, value: f64) -> Self {
         self.product(Self::new(value))
     }
 
-    pub(super) fn sum(self, other: Self) -> Self {
+    pub fn sum(self, other: Self) -> Self {
         if self.value == 0. {
             return other;
         }
@@ -143,7 +147,7 @@ impl Wide {
         )
     }
 
-    pub(super) fn multiply_add(self, other: Self, addend: f64) -> f64 {
+    pub fn multiply_add(self, other: Self, addend: f64) -> f64 {
         if self.exponent == 0 && other.exponent == 0 {
             self.value.mul_add(other.value, addend)
         } else {

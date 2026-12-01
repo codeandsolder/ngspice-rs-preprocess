@@ -1,6 +1,7 @@
 //! Complementary driver current and explicit local derivatives.
 use super::{require, scaled::Wide};
 mod amplitude;
+pub mod input;
 pub use amplitude::CurrentLimit;
 use amplitude::{Amplitude, CommandLaw};
 use model_kernel_api::Result;
@@ -361,7 +362,7 @@ impl ComplementaryDriver {
 
     /// Explicit passive noise coefficients; active tangents and deterministic
     /// leakage never implicitly generate equilibrium thermal noise.
-    #[must_use]
+    #[must_use = "noise coefficients must be stamped by the consumer"]
     pub const fn thermal_noise(self) -> DriverNoise {
         DriverNoise {
             source: self.source.material.thermal_conductance,

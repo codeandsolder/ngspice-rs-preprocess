@@ -97,10 +97,9 @@ fn independent_amplifier_dc() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn independent_amplifier_static_ac() -> TestResult {
+fn static_ac(fixture: &str, count_expected: usize, double_crossover_slope: bool) -> TestResult {
     let mut count = 0;
-    for row in include_str!("fixtures/amplifier_ac.tsv").lines().skip(1) {
+    for row in fixture.lines().skip(1) {
         let fields = row.split('\t').collect::<Vec<_>>();
         let [
             case,
@@ -126,7 +125,11 @@ fn independent_amplifier_static_ac() -> TestResult {
             true,
             Linearization {
                 clamp_negative_gain: true,
-                compliance_slope_scale: if command.abs() < cross { 2. } else { 1. },
+                compliance_slope_scale: if double_crossover_slope && command.abs() < cross {
+                    2.
+                } else {
+                    1.
+                },
             },
         )?;
         let delta_command = delta_command.parse::<f64>()?;
@@ -151,8 +154,62 @@ fn independent_amplifier_static_ac() -> TestResult {
         }
         count += 1;
     }
-    assert_eq!(count, 160);
+    assert_eq!(count, count_expected);
     Ok(())
+}
+
+#[test]
+fn independent_amplifier_static_ac() -> TestResult {
+    static_ac(include_str!("fixtures/amplifier_ac.tsv"), 160, true)
+}
+
+#[test]
+fn independent_boundary_ac() -> TestResult {
+    static_ac(include_str!("fixtures/amplifier_boundary_ac.tsv"), 78, true)
+}
+
+#[test]
+fn independent_affine_dc_and_ac() -> TestResult {
+    let mut count = 0;
+    for row in include_str!("fixtures/amplifier_affine.tsv")
+        .lines()
+        .skip(1)
+    {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        let [
+            case,
+            parameters @ ..,
+            selector,
+            affine,
+            source_drop,
+            sink_drop,
+            source,
+            sink,
+        ] = fields.as_slice()
+        else {
+            return Err("invalid affine DC fixture row".into());
+        };
+        let (driver, _) = material(parameters)?;
+        let response = driver.evaluate_affine(
+            selector.parse()?,
+            affine.parse()?,
+            source_drop.parse()?,
+            sink_drop.parse()?,
+            true,
+        )?;
+        for (actual, expected) in [response.source.current, response.sink.current]
+            .into_iter()
+            .zip([source.parse::<f64>()?, sink.parse()?])
+        {
+            assert!(
+                (actual - expected).abs() <= 1e-12,
+                "{case}: actual={actual:.17e} expected={expected:.17e}; {row}"
+            );
+        }
+        count += 1;
+    }
+    assert_eq!(count, 734);
+    static_ac(include_str!("fixtures/amplifier_affine_ac.tsv"), 72, false)
 }
 
 #[test]
@@ -163,7 +220,7 @@ fn hard_limits_disabled_branches_and_explicit_noise() -> TestResult {
     let driver = ComplementaryDriver::from_current_command(0., source, sink)?;
     for (command, amplitude, derivative) in [
         (-0.2, 0., 0.),
-        (0., 0., 1.),
+        (0., 0., 0.),
         (0.25, 0.25, 1.),
         (0.5, 0.5, 1.),
         (0.75, 0.5, 0.),
@@ -276,7 +333,7 @@ fn pole_limited_stage_has_asymmetric_selection_and_singular_boundary() -> TestRe
         let response = driver.evaluate(e, 1., 1., true)?;
         assert_eq!(response.source.current, source);
         assert_eq!(response.sink.current, sink);
-        if e.abs() == 1. {
+        if e.abs().to_bits() == 1_f64.to_bits() {
             assert_eq!(
                 response.source.command_derivative + response.sink.command_derivative,
                 4.
@@ -305,5 +362,16 @@ fn limited_driver_retains_extreme_intermediate_products() -> TestResult {
     let response = driver.evaluate(5e307, 1., 1., true)?.source;
     close(response.current, 0.09375, 8. * f64::EPSILON);
     assert!(response.command_derivative > 0.);
+    Ok(())
+}
+
+#[test]
+fn current_limit_retains_knee_smaller_than_one_ulp_of_maximum() -> TestResult {
+    let source = rail(1., 0., Some(CurrentLimit::new(1e100, 1e-100)?));
+    let sink = rail(1., 0., None);
+    let driver = ComplementaryDriver::from_current_command(0., source, sink)?;
+    let result = driver.evaluate(1e100, 1., 1., true)?;
+    assert_eq!(result.source.current, 1e100);
+    assert_eq!(result.source.command_derivative, 0.25);
     Ok(())
 }

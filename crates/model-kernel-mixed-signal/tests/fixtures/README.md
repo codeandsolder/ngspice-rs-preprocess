@@ -26,3 +26,14 @@ drops, crossover, leakage and branch limits are independently resolved
 physical coordinates, not fitted current values. Missing limit fields
 are marked with a dash. Dynamic input/output networks are outside this
 static material fixture.
+
+The affine fixtures contain 734 DC rows and 72 AC bases with independent
+selection and affine command coordinates. Their AC bases perturb the
+selector tangent, not the affine-corrected nonlinear response.
+The boundary fixture contains 78 AC bases immediately around or exactly
+at zero crossover, zero command, and hard-limit equality. Two additional
+source probes with subnormal command tokens were omitted because the
+source parser did not preserve those binary64 commands. The input fixture
+contains 1,604 DC observations spanning upper and lower rail-relative
+rational limiting and hard-clamp material. All retained observations were
+checked against the numerical reference outputs.
