@@ -45,6 +45,7 @@ jobs:
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@5b72e3865937d6e85e9ea485af9d04ec83343c5f # main
     with:
       command: bash .github/scripts/verify-source.sh
+      uv-version: "0.13.9"
 
   package-qualification:
     name: Standalone registry packages and install
