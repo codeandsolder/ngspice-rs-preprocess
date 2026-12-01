@@ -1005,7 +1005,8 @@ fn malformed_or_unqualified_physical_passive_fields_are_diagnostic() -> Result<(
         "C1 a 0 1u Rpar=3 RPAR=4",
         "C1 a 0 1u TC= Rpar=2",
         "L1 a 0 1m Rpar=0 TC=1m noisy",
-        "L1 a 0 1m Rpar=0 IC=1",
+        "L1 a 0 1m Rpar=0 IC=",
+        "C1 a 0 1u IC=0 ic=1",
         "C1 a 0 1u Rpar=2 W=1u",
         "L1 a 0 1m Rpar=0 Q=10",
     ] {
@@ -1236,5 +1237,73 @@ fn winding_quality_loss_resolves_at_each_occurrence() -> Result<()> {
             Feature::PassiveParasitics
         );
     }
+    Ok(())
+}
+
+#[test]
+fn initial_storage_bias_preserves_aggregate_target_and_report_identity() -> Result<()> {
+    use model_normalize_ngspice::{parameter_scope::ModelLibrary, statement_token_spans};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("source.cir");
+    fs::write(
+        &root,
+        "Title\n.param initial=.1 series=17 copies=2\nC1 a 0 1u Rser=series Rpar=113 M=copies IC=initial\nC2 b 0 1u IC=0\nL1 c 0 1m IC=initial M=copies Rpar=0\nL2 d 0 1m Rpar=0\n.end\n",
+    )?;
+    let bundle = prepare_file(&root, InputFormat::QspiceDeck, Vec::new())?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(
+        &bundle.primary.bytes,
+        model_normalize_ngspice::linked_source::RootKind::Deck,
+    )?;
+    for (name, initial, series, copies, expected) in [
+        ("C1 ", -0.1, 0., 4., 2.),
+        ("C1 ", 0.2, 17., 0.5, 1.),
+        ("C2 ", 0.1, 17., 2., 2.),
+        ("L1 ", -0.1, 17., 4., 1.),
+    ] {
+        let card = text
+            .lines()
+            .find(|line| line.starts_with(name))
+            .context("missing storage card")?;
+        let fields = statement_token_spans(card)?;
+        let overrides = [
+            (0, "initial", initial),
+            (0, "series", series),
+            (0, "copies", copies),
+        ];
+        let value = |key: &str| -> Result<f64> {
+            let index = fields
+                .iter()
+                .position(|span| &card[span.clone()] == key)
+                .with_context(|| format!("missing {key}: {card}"))?;
+            library.evaluate_scalar(0, &card[fields[index + 2].clone()], &overrides)
+        };
+        assert_eq!(value("ic")?, if name == "C2 " { 0. } else { initial });
+        assert_eq!(value("pn_storage_bias_aggregate")?, 1.);
+        for phase in ["op", "dc", "ac", "noise", "tran"] {
+            assert_eq!(
+                value(&format!("pn_bias_{phase}"))?,
+                if name.starts_with('C') { 1000. } else { 1e-7 }
+            );
+        }
+        if name.starts_with('C') {
+            assert_eq!(value("pn_report_dc")?, 2.);
+            assert_eq!(value("pn_report_dc_rstorage_factor")?, 1.);
+            assert_eq!(value("pn_report_init")?, expected);
+            assert_eq!(value("pn_report_init_rstorage_factor")?, expected - 1.);
+            assert_eq!(value("pn_storage_bias_exclude_shunt")?, 1.);
+        } else {
+            assert_eq!(value("pn_report_dc")?, 1.);
+            assert_eq!(value("pn_control")?, 0.);
+        }
+    }
+    let omitted = text
+        .lines()
+        .find(|line| line.starts_with("L2 "))
+        .context("missing omitted initial condition")?;
+    ensure!(
+        !omitted.contains("pn_bias_") && !omitted.contains("ic="),
+        "{omitted}"
+    );
     Ok(())
 }
