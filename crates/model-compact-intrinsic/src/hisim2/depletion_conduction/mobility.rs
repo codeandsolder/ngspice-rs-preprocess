@@ -105,7 +105,8 @@ impl HiSim2DepletionConduction {
             2.,
         );
         let balance = if drop.value > 0. {
-            drift * drop * (self.material.beta * 0.5) + (drain.front - source.front)
+            drift * drop * (self.material.beta * 0.5)
+                + self.front_diffusion(bias.source, bias.drain_endpoint)
         } else {
             D::constant(0.)
         };

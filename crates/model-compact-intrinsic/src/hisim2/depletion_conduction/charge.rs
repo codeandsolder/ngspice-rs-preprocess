@@ -2,7 +2,9 @@
 
 use super::{
     D, Endpoint, HiSim2DepletionConduction,
-    math::{ceiling, ceiling_gap, floor, positive_root_remainder, remainder},
+    math::{
+        ceiling, ceiling_gap, floor, front_remainder_difference, positive_root_remainder, remainder,
+    },
 };
 use crate::ModelError;
 
@@ -13,7 +15,7 @@ const DRAIN_WIDTH_SMOOTHING_M: f64 = 1e-8;
 const RESIDUAL_WIDTH_FLOOR_M: f64 = 1e-20;
 const RESIDUAL_WIDTH_SMOOTHING_M: f64 = 1e-14;
 const BACK_POTENTIAL_SMOOTHING_V: f64 = 0.8;
-const FRONT_POTENTIAL_SMOOTHING_V: f64 = 0.06;
+pub(super) const FRONT_POTENTIAL_SMOOTHING_V: f64 = 0.06;
 const SURFACE_RADICAND_GUARD: f64 = 1e-15;
 
 #[derive(Clone, Copy)]
@@ -174,5 +176,22 @@ impl HiSim2DepletionConduction {
         body: D<N>,
     ) -> Result<Sheets<N>, ModelError> {
         self.sheets(drain, body, DRAIN_WIDTH_SMOOTHING_M)
+    }
+}
+
+impl HiSim2DepletionConduction {
+    pub(super) fn front_diffusion<const N: usize>(
+        &self,
+        source: Endpoint<N>,
+        drain: Endpoint<N>,
+    ) -> D<N> {
+        let difference = source.surface - drain.surface + drain.quasi_fermi;
+        front_remainder_difference(
+            source.surface,
+            drain.surface - drain.quasi_fermi,
+            difference,
+            FRONT_POTENTIAL_SMOOTHING_V,
+            self.material.beta,
+        ) * self.material.bulk_charge
     }
 }
