@@ -377,3 +377,41 @@ fn unrepresentable_frequency_export_is_rejected() -> TouchstoneResult<()> {
     assert!(model.write(Version::V1_0, Encoding::Ri).is_err());
     Ok(())
 }
+
+#[test]
+fn parser_reports_first_grammar_or_record_error_at_original_line() {
+    let header = "[Version] 2.1\n# Hz S RI\n[Number of Ports] 2\n[Two-Port Data Order] 12_21\n[Number of Frequencies] 1\n";
+    for (tail, line, message) in [
+        (
+            "[Reference] 50\n[Network Data]\n",
+            7,
+            "incomplete reference or mixed-mode list",
+        ),
+        (
+            "[Reference] 50\n75 100\n[Network Data]\n",
+            7,
+            "too many reference/mixed-mode arguments",
+        ),
+        (
+            "[Network Data]\n1 1 0 2 0 3 0 4 0 9\n[End]\n",
+            7,
+            "frequency must start on a new line",
+        ),
+        (
+            "[Network Data]\n1 1 0\n[End]\n",
+            8,
+            "misplaced or unsupported [end]",
+        ),
+        (
+            "[Network Data]\n1 1 0 2 0 3 0 4 0\n[End]\n1 0 0\n",
+            9,
+            "data appears after [End]",
+        ),
+    ] {
+        let source = format!("{header}{tail}");
+        let error = Touchstone::parse(&source, "input.ts", LIMITS).expect_err("malformed record");
+        assert_eq!(error.path, "input.ts");
+        assert_eq!(error.line, line);
+        assert_eq!(error.message, message);
+    }
+}
