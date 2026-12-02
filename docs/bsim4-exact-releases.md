@@ -588,3 +588,32 @@ The three release families remain distinct.
 - Source binding accepts only exact qualified release identities and their
   explicit native aliases on LEVEL=14 or LEVEL=54. Conflicting ordered
   VERSION assignments and unqualified revisions are rejected.
+
+## Composed physical occurrence preparation
+
+The primary electrostatic stage exposes the resolved size and signed
+threshold, operating low-field mobility, K1 and NFACTOR before deriving
+dependent electrostatic coefficients. The independently selected occurrence
+policy returns those modified primaries together with prepared diffusion
+geometry, junction constitutive laws, and contact/series resistance. The
+composed path verifies that the modification was bound to this exact
+primary state. Native DELVTO/MULU0 must be neutral on this path, since the
+source policy already owns those modifiers.
+
+Both preparation paths use the same local channel, group oxide extraction,
+intrinsic, gate, body, and NQS equations. Group preparation takes occurrence
+temperatures in the same order as the corresponding instances; the final
+oxide extraction remains shared. The junction type selects the physical law
+rather than the source language. A zero composed physical series resistance
+aliases the terminal unless an independent bias-dependent external
+resistance is present; the historical native setup reset is not imported
+into the composed policy.
+
+The composed kernel entry point consumes an already prepared physical
+occurrence, including its resolved topology and model-group oxide. Its
+candidate descriptor contains only GMIN: source expression changes and
+ambient-temperature changes require rebinding the entire source candidate.
+This is the same execution kernel used for native occurrences, with no
+separate residual, storage, or derivative implementation. Numerical
+qualification of a source dialect's model projection remains separate from
+the native-release qualification and documented source physical policies.
