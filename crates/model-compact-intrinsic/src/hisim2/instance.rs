@@ -3,9 +3,13 @@
 
 use super::{
     PreparedHiSim2Model,
+    bias::{HiSim2BiasPreparation, prepare_bias},
     channel::{HiSim2ChannelPreparation, prepare_channel},
+    electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
     integer,
     junction::{HiSim2Junction, prepare_junctions},
+    poisson::{HiSim2ChannelPoisson, prepare_poisson},
+    post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
     real, rules, slot,
     temperature::{HiSim2Temperature, prepare_temperature},
 };
@@ -60,6 +64,11 @@ pub struct PreparedHiSim2Instance {
     temperature: HiSim2Temperature,
     junctions: [HiSim2Junction; 2],
     channel: HiSim2ChannelPreparation,
+    bias: HiSim2BiasPreparation,
+    gate: HiSim2GateElectrostatics,
+    poisson: Option<HiSim2ChannelPoisson>,
+    poly: HiSim2PolyDepletion,
+    drain: Option<HiSim2EffectiveDrain>,
     initial_conditions: [Option<f64>; 3],
 }
 
@@ -116,6 +125,36 @@ impl PreparedHiSim2Instance {
     #[must_use = "these coefficients define the surface-potential and transport equations"]
     pub const fn channel(&self) -> &HiSim2ChannelPreparation {
         &self.channel
+    }
+
+    /// Frozen native bias-confinement and symmetry coefficients.
+    #[must_use = "the coefficients determine bias-dependent surface-potential evaluation"]
+    pub const fn bias(&self) -> HiSim2BiasPreparation {
+        self.bias
+    }
+
+    /// Frozen gate oxide and symmetry electrostatics.
+    #[must_use = "the coefficients determine the bias-dependent gate electrostatics"]
+    pub const fn gate(&self) -> HiSim2GateElectrostatics {
+        self.gate
+    }
+
+    /// Channel-end Poisson coefficients for enhancement-mode devices.
+    #[must_use = "depletion-mode devices use a distinct electrostatic equation"]
+    pub const fn poisson(&self) -> Option<HiSim2ChannelPoisson> {
+        self.poisson
+    }
+
+    /// Frozen polysilicon depletion law.
+    #[must_use = "the voltage drop contributes to the effective gate bias"]
+    pub const fn poly_depletion(&self) -> HiSim2PolyDepletion {
+        self.poly
+    }
+
+    /// Enhancement-mode effective drain-voltage law.
+    #[must_use = "the drain-end Poisson equation uses the effective drain bias"]
+    pub const fn effective_drain(&self) -> Option<HiSim2EffectiveDrain> {
+        self.drain
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -472,6 +511,20 @@ pub fn prepare_hisim2_instance(
         &temperature,
         model.polarity(),
     )?;
+    let bias = prepare_bias(model.parameters(), &channel.electrostatics)?;
+    let gate = prepare_gate_electrostatics(
+        model.parameters(),
+        &binned,
+        &channel.electrostatics,
+        &temperature,
+        model.polarity(),
+    )?;
+    let poisson = if channel.depletion_mode.is_none() {
+        Some(prepare_poisson(&channel.electrostatics, &temperature)?)
+    } else {
+        None
+    };
+    let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
@@ -481,6 +534,11 @@ pub fn prepare_hisim2_instance(
         temperature,
         junctions,
         channel,
+        bias,
+        gate,
+        poisson,
+        poly,
+        drain,
         initial_conditions,
     })
 }

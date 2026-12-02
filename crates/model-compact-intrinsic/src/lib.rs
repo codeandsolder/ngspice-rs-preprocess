@@ -57,11 +57,14 @@ pub use bsim4_occurrence::{
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use hisim2::{
-    HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
-    HiSim2Geometry, HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint,
-    HiSim2JunctionTemperature, HiSim2Mobility, HiSim2Resistance, HiSim2Temperature,
-    HiSim2TransportPreparation, PreparedHiSim2Instance, PreparedHiSim2Model,
-    prepare_hisim2_instance, prepare_hisim2_model,
+    HiSim2BiasDifferential, HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ChannelPoisson,
+    HiSim2ChannelPreparation, HiSim2ConfinedBodyBias, HiSim2DepletionMode, HiSim2Doping,
+    HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2Electrostatics,
+    HiSim2GateElectrostatics, HiSim2GatePoint, HiSim2Geometry, HiSim2Junction,
+    HiSim2JunctionDifferential, HiSim2JunctionPoint, HiSim2JunctionTemperature, HiSim2Mobility,
+    HiSim2PoissonInput, HiSim2PolyDepletion, HiSim2Resistance, HiSim2SurfacePoint,
+    HiSim2SurfaceZone, HiSim2SymmetryAddition, HiSim2Temperature, HiSim2TransportPreparation,
+    PreparedHiSim2Instance, PreparedHiSim2Model, prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use hisim2::{
     HiSim2DepletionDifferential, HiSim2DepletionEndpoint, HiSim2DepletionInput,
