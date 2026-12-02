@@ -4,7 +4,7 @@
 //! partials taken at the effective body voltage. The caller applies the
 //! physical body smoothing derivative once, after transport differentiation.
 
-use super::{Bias, CHARGE_Q, DcModel, EPS_SI, EXP_THRESHOLD, MIN_EXP, body_surface};
+use super::{Bias, DcModel, EPS_SI, EXP_THRESHOLD, MIN_EXP, body_surface};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 #[derive(Clone, Copy)]
@@ -218,28 +218,9 @@ impl DcModel<'_> {
             * multiplier;
         let dn_dvd = theta0.scale(p.binned.cdscd) / S::constant(cox) * multiplier;
 
-        let t0 = p.vfb + phi;
-        let (vgs_eff, dvgseff_dvg) = if p.binned.ngate > 1e18
-            && p.binned.ngate < 1e25
-            && guards.select(9, GuardPredicate::Greater, vgs, S::constant(t0), true)
-        {
-            let t1 = 1e6 * CHARGE_Q * EPS_SI * p.binned.ngate / (cox * cox);
-            let t4 = ((vgs - S::constant(t0)).scale(2.) / S::constant(t1))
-                .offset(1.)
-                .sqrt();
-            let t2 = (vgs - S::constant(t0)).scale(2.) / t4.offset(1.);
-            let t3 = S::constant(0.5) * t2 * t2 / S::constant(t1);
-            let t7 = S::constant(1.07) - t3;
-            let t6 = t7.mul_add(t7, S::constant(0.224)).sqrt();
-            let t5 = t3.scale(2.24) / (S::constant(2.24) - t7 + t6);
-            (
-                vgs - t5,
-                (t2.scale(0.5) / (S::constant(t1) * t4))
-                    .mul_add(-(t7 / t6).offset(1.), S::constant(1.)),
-            )
-        } else {
-            (vgs, S::constant(1.))
-        };
+        let (vgs_eff, dvgseff_dvg) =
+            crate::bsim3_common::gate::PolyGate::new(p.vfb, phi, p.binned.ngate, cox)
+                .evaluate(vgs, 9, guards);
         let vgst = vgs_eff - vth;
         let t10 = S::constant(2.) * n * S::constant(vtm);
         let vgst_nvt = vgst / t10;

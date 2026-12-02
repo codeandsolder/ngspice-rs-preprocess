@@ -236,3 +236,5 @@ fn native_overlap_charge_and_taylor_germs() -> TestResult {
     }
     Ok(())
 }
+
+mod bsim3_soi_gate;

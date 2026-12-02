@@ -36,7 +36,6 @@ const EXP_THRESHOLD: f64 = 34.0;
 const MIN_EXP: f64 = 1.713_908_431e-15;
 const MAX_EXP: f64 = 5.834_617_425e14;
 const EPS_SI: f64 = 1.035_94e-10;
-const CHARGE_Q: f64 = 1.602_19e-19;
 
 /// Terminal bias applied to the intrinsic device (the `dNodePrime`/
 /// `sNodePrime` reference C uses), already multiplied by the model polarity.

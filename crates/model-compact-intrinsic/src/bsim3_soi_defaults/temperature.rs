@@ -2,6 +2,7 @@
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
 mod body_charge;
 mod electrostatics;
+mod gate;
 mod junction;
 mod transport;
 
@@ -13,6 +14,7 @@ use super::{
 use crate::{BoundParameters, ModelError, MosPolarity, ParameterScope, ParameterValue};
 
 pub use electrostatics::{Bsim3SoiElectrostatics, Bsim3SoiPdCoefficients};
+pub use gate::{Bsim3SoiGatePoint, Bsim3SoiLeakagePoint};
 pub use junction::{Bsim3SoiDiffusionCharge, Bsim3SoiJunction};
 pub use transport::Bsim3SoiTransport;
 
@@ -88,6 +90,7 @@ pub struct Bsim3SoiPreparedOccurrence {
     pub pd: Option<Bsim3SoiPdCoefficients>,
     topology: Bsim3SoiTopology,
     body_charge: body_charge::BodyChargeLaw,
+    gate: gate::GateLaw,
     model: BoundParameters,
     instance: BoundParameters,
     size: BoundParameters,
@@ -396,10 +399,12 @@ pub fn prepare_bsim3_soi_occurrence(
         temperature_kelvin,
         topology.thermal.is_some(),
     )?;
+    let gate = gate::GateLaw::prepare(&ctx, &material, &electrostatics)?;
     Ok(Bsim3SoiPreparedOccurrence {
         geometry: ctx.geometry,
         topology,
         body_charge,
+        gate,
         material,
         transport,
         electrostatics,

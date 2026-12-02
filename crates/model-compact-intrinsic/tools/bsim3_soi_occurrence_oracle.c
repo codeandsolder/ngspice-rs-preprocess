@@ -207,6 +207,35 @@ int main(int argc, char **argv) {
         printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",polarity*Vbd,polarity*Vbs,polarity*qjd,gcjdbs,polarity*qjs,gcjsbs);
     }
 #endif
+#ifdef BSIM3_SOI_GATE
+    SYM(model) *native_model=&model;
+    __typeof__(device.pParam) pParam=device.pParam;
+    int polarity=model.SYM(type);
+    double threshold=pParam->SYM(vfb)+pParam->SYM(phi);
+    double points[]={-10,-3,-1,-0.1,0,threshold-1e-8,threshold,threshold+1e-8,0.5,1,3,10};
+    for(size_t i=0;i<sizeof(points)/sizeof(points[0]);++i) {
+      for(int inverse=0;inverse<2;++inverse) {
+        double Vgs=points[i],Vds=0.25+(double)(i%4);
+        double phi=pParam->SYM(phi),Vgs_eff,dVgs_eff_dVg,T0,T1,T2,T3,T4,T5,T6,T7;
+        double Idgidl=0,Isgidl=0,Gdgidld=0,Gdgidlg=0,Gsgidlg=0,dT1_dVd,dT1_dVg;
+        SYM(model) *model=native_model;
+        SYM(instance) *here=&device;
+#if SOI_LEVEL == 57
+        double wdiod=inverse?pParam->SYM(wdios):pParam->SYM(wdiod);
+        double wdios=inverse?pParam->SYM(wdiod):pParam->SYM(wdios);
+#endif
+#include "gate-constants.inc"
+#include "gate-poly.inc"
+#include "gate-gidl.inc"
+        double physical_vgs=polarity*(inverse?Vgs-Vds:Vgs);
+        double physical_vds=polarity*(inverse?-Vds:Vds);
+        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",
+            physical_vgs,physical_vds,polarity*Vgs_eff,dVgs_eff_dVg,
+            polarity*(inverse?Isgidl:Idgidl),polarity*(inverse?Idgidl:Isgidl),
+            inverse?Gsgidlg:Gdgidlg,inverse?Gdgidlg:Gsgidlg,Gdgidld);
+      }
+    }
+#endif
 #ifdef BSIM3_SOI_TEMPERATURE
 #define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
 #define SIZE(label, name) printf(label "\t%.17g\n", device.pParam->SYM(name))

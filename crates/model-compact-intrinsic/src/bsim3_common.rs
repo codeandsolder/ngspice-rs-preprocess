@@ -1,5 +1,6 @@
 //! Shared Berkeley bulk BSIM3 arithmetic.
 pub mod charge;
+pub mod gate;
 pub mod nqs;
 pub mod terminal;
 

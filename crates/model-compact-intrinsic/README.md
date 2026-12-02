@@ -964,3 +964,11 @@ junction parameters and high-level-injection diffusion storage. The existing
 MOS depletion integral is shared with the bulk junction laws. Scalar and
 Taylor evaluation use the same physical constitutive law, including
 electrothermal derivatives. See `tests/fixtures/bsim3-soi-body-charge/README.md`.
+
+The prepared SOI gate evaluator shares the rationalized BSIM3 poly-depletion
+law with the bulk BSIM3 evaluator, and evaluates native family-specific
+gate-induced drain/source leakage in physical source-order coordinates.
+It preserves FD's disabled leakage, the DD/PD distinct exponential tails,
+and PD's asymmetric effective diode widths. Mode reversal maps currents
+and voltage partials to the original terminals; scalar and Taylor evaluation
+use one law. See `tests/fixtures/bsim3-soi-gate/README.md`.
