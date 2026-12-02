@@ -838,6 +838,90 @@ U1 BUF p g a y t io IO_LEVEL=1 IO_LEVEL=2
     }
 
     #[test]
+    fn negative_propagation_adjusts_before_corner_completion() -> Result<()> {
+        use super::super::digital_corners::TimingScales;
+        use crate::model_card::parse_spice_constant;
+        for (family, primitive, field, path, maximum) in [
+            ("UGATE", "BUF p g a y", "TPLH", TimingPath::Rise, 6.4e-9),
+            (
+                "UTGATE",
+                "BUF3 p g a en y",
+                "TPHZ",
+                TimingPath::HighToZ,
+                6.4e-9,
+            ),
+            (
+                "UEFF",
+                "DFF(1) p g pre clr clk d q qb",
+                "TPCLKQLH",
+                TimingPath::ClockRise,
+                6.4e-9,
+            ),
+            (
+                "UGFF",
+                "DLTCH(1) p g pre clr en d q qb",
+                "TPGQLH",
+                TimingPath::GateRise,
+                6.4e-9,
+            ),
+            (
+                "UDLY",
+                "DLYLINE p g a y",
+                "DLY",
+                TimingPath::Transport,
+                4e-9,
+            ),
+        ] {
+            let input = format!(
+                ".model t {family}({field}MN=-2n {field}TY=4n)\n.model io UIO()\nU1 {primitive} t io\n"
+            );
+            let budget = WorkBudget::default();
+            let statements =
+                lexical::statements_with_syntax(input.as_bytes(), lexical::CommentSyntax::Pspice)?;
+            let origins = (1..=3).collect::<Vec<_>>();
+            let dialects = SourceDialects::Uniform(SourceDialect::Pspice);
+            let scopes = Scopes::collect(&statements, &origins, dialects, &budget)?;
+            let declarations = capture(&statements, &scopes, &origins, dialects)?;
+            let timing = declarations.digital[0].bind_timing(
+                TimingScales::default(),
+                |_, field| {
+                    parse_spice_constant(field.expression.as_deref().context("missing expression")?)
+                },
+                &budget,
+            )?;
+            let [adjustment] = timing.adjustments.as_slice() else {
+                anyhow::bail!("expected one timing diagnostic for {family}");
+            };
+            assert_eq!(
+                adjustment.field.name.to_ascii_uppercase(),
+                format!("{field}MN")
+            );
+            assert_eq!(
+                adjustment.requested.to_bits(),
+                parse_spice_constant("-2n")?.to_bits()
+            );
+            assert_eq!(adjustment.effective.to_bits(), 0_f64.to_bits());
+            assert_eq!(*adjustment.location.input_lines.start(), 1);
+            let corners = timing
+                .paths
+                .iter()
+                .find(|item| item.path == path)
+                .context("missing propagation path")?
+                .corners;
+            assert_eq!(corners.minimum.to_bits(), 0_f64.to_bits());
+            assert_eq!(
+                corners.typical.to_bits(),
+                parse_spice_constant("4n")?.to_bits()
+            );
+            assert!(
+                (corners.maximum - maximum).abs() < 1e-23,
+                "{family}: {corners:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn negative_edge_check_fields_adjust_before_corner_completion() -> Result<()> {
         use super::super::digital_corners::SelectedTiming;
         use crate::model_card::parse_spice_constant;

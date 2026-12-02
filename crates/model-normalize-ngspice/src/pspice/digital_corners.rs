@@ -225,7 +225,7 @@ pub struct BoundPath {
     pub corners: CornerValues,
 }
 
-/// A source model parameter outside the qualified timing-check domain.
+/// A source model parameter outside the qualified timing domain.
 /// Preserve its actual value and declaration identity for a binding diagnostic.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct TimingAdjustment<'a> {
@@ -298,22 +298,9 @@ impl DigitalDeclaration {
                 "nonfinite PSpice timing expression {}",
                 field.name
             );
-            ensure!(
-                !path.propagation() || value >= 0.,
-                "negative PSpice propagation expression {}",
-                field.name
-            );
-            // The independently measured UEFF/UGFF check and UDLY delay
-            // laws clamp negative fields before omitted-corner completion.
-            // Preserve the source diagnostic; do not extend the rule to
-            // gate propagation fields without independent qualification.
-            let value = if value < 0.
-                && matches!(
-                    family,
-                    super::digital_timing::TimingFamily::EdgeFlipFlop
-                        | super::digital_timing::TimingFamily::GatedLatch
-                        | super::digital_timing::TimingFamily::DelayLine
-                ) {
+            // All five supported timing families independently clamp negative
+            // fields before completing omitted corners, retaining a diagnostic.
+            let value = if value < 0. {
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 adjustments.push(TimingAdjustment {
                     location,

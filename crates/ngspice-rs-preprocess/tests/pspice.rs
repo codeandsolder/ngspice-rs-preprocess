@@ -1544,18 +1544,34 @@ Rpower g g 1G
         // Independently measured with PSpice 9.1: on the same analog driver,
         // low->Z and Z->high transitions shift by TSWLH; high->Z and Z->low
         // shift by TSWHL. DLYLINE uses both despite one nominal DLY value.
-        for (gate, pins, timing, expected) in [
+        for (gate, pins, timing, compensation, expected) in [
             (
                 "BUF3",
                 "a en y",
                 "UTGATE(TPLHTY=4n TPHLTY=4n TPLZTY=4n TPHZTY=4n TPZHTY=4n TPZLTY=4n)",
+                "TSWLH1=1n TSWHL1=2n",
                 "[ 0.000000003 0.000000002 0.000000003 0.000000002 0.000000002 0.000000003 ]",
             ),
             (
                 "DLYLINE",
                 "a y",
                 "UDLY(DLYTY=4n)",
+                "TSWLH1=1n TSWHL1=2n",
                 "[ 0.000000003 0.000000002 ]",
+            ),
+            (
+                "BUF",
+                "a y",
+                "UGATE(TPLHTY=3.5n TPHLTY=3.5n)",
+                "TSWLH1=0.5n TSWHL1=0.5n",
+                "[ 0.000000004 0.000000004 ]",
+            ),
+            (
+                "BUF",
+                "a y",
+                "UGATE(TPLHTY=4n TPHLTY=4n)",
+                "TSWLH1=5n TSWHL1=6n",
+                "[ 0 0 ]",
             ),
         ] {
             let bundle = compile(&format!(
@@ -1565,7 +1581,7 @@ V2 vcc 0 5
 V3 en 0 5
 R1 y 0 1k
 .model t {timing}
-.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow TSWLH1=1n TSWHL1=2n)
+.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow {compensation})
 U1 {gate} vcc 0 {pins} t io
 {WRAPPERS}
 .subckt pow g
