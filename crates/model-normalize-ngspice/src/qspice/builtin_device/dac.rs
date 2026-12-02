@@ -214,7 +214,7 @@ const MSB: u16 = WORD_MODULUS >> 1;
 
 fn initial_word(value: f64) -> DacWord {
     let rounded = value.round();
-    if rounded == -1. {
+    if matches!(rounded, -1.) {
         return DacWord::Disconnected;
     }
     // Independent boundary measurements establish the signed 32-bit

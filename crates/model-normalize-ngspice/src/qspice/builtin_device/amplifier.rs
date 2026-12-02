@@ -63,7 +63,7 @@ impl<'a> AmplifierLayout<'a> {
     /// Each pair selects its lower connected input. The RROPAMP source
     /// crosses the secondary terminals relative to MULTGMAMP.
     #[must_use = "the ordered candidates determine the oriented receiver inputs"]
-    pub fn differential_candidates(&self) -> [[&'a BuiltinPort; 2]; 2] {
+    pub const fn differential_candidates(&self) -> [[&'a BuiltinPort; 2]; 2] {
         let (positive_secondary, negative_secondary) = match self.kind {
             AmplifierKind::MultiplyingTransconductance => {
                 (self.noninverting_secondary, self.inverting_secondary)
