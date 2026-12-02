@@ -208,7 +208,9 @@ impl Bsim4Group {
 }
 
 /// Compile an occurrence already prepared with its source-selected physical
-/// policy and shared model-group oxide. Source parameter/temperature edits
+/// policy and shared model-group oxide.
+///
+/// Source parameter/temperature edits
 /// must rebind the source candidate and the group, not mutate this snapshot.
 ///
 /// # Errors
