@@ -905,3 +905,53 @@ Likewise the v1/v2 HiSIM-HV **instance** tables are identical and shared, while
 their **model** tables remain version-specific. Physical equations, defaults and
 state structures are **not** assumed interchangeable just because the registration
 metadata matches; future kernels must preserve their exact source-family behavior.
+
+### BSIM3SOI model-card preparation (levels 55, 56, 57)
+
+`prepare_bsim3_soi_model` preserves the distinct FD 2.1, DD 2.1 and PD 2.2.3
+family selectors and original given bits. Native setup constants, polarity
+and mobility dependent defaults, nominal-temperature and doping setter
+normalization, geometric copy defaults and source-dependent overlap/fringe
+capacitances are prepared before size binning. The numeric model-card
+`version` field is retained as source metadata (default 2); it is not an
+independent physical-release selector. FD/DD share only identical setup
+coefficients, not their physical laws. Their model-card `xdif` aliases
+`xbjt`, but internal diffusion temperature exponent is separate; PD has
+independent `xdif` defaulting to `xbjt`. Missing later-stage fields remain
+absent. See `tests/fixtures/bsim3-soi-defaults/README.md` for the independent
+full-precision native setup oracle. This API supplies preparation, not
+terminal current, charge, noise, or electrothermal evaluation.
+
+`prepare_bsim3_soi_geometry` adds the original instance-card defaults, five
+explicit IC components and every raw length/width/cross-term bin (79 FD/DD,
+89 PD). Its electrical and CV dimensions retain the distinct PD correction
+coefficients, body-contact edge reduction, diode segment widths and body /
+backgate charge lengths. It shares the verified source-order BSIM3 binning
+arithmetic, not the physical FD/DD/PD constitutive equations. The result is a
+pre-temperature, pre-model-check stage; subsequent temperature preparation
+must consume the raw bins and original given bits before evaluating laws.
+See `tests/fixtures/bsim3-soi-geometry/README.md` for the native oracle.
+
+`prepare_bsim3_soi_occurrence` consumes the prepared model, original
+instance card, ambient temperature and original source terminal count (4–7).
+It selects the exact FD/DD/PD source-position topology before computing ambient-temperature material, electrostatic,
+transport, junction, overlap and thermal coefficients. FD/DD share the
+verified ambient laws while PD retains its distinct junction scaling,
+segmented thermal dimensions, bipolar and CV3 coefficients. The typed
+occurrence includes model-check-corrected parameters and geometry; original
+model/instance given bits remain available. Native topology includes prime
+series nodes, body mode, active body contact, thermal coordinate and diagnostic
+outputs. The PD seven-terminal body-resistance override is occurrence-local.
+No bias-dependent constitutive
+laws are evaluated at this stage. Native oracle reproduction is documented
+in `tests/fixtures/bsim3-soi-temperature/README.md`.
+
+The prepared junction evaluates physical drain/source-to-backgate extrinsic
+charge and capacitance, including native BOX interpolation, sidewall charge,
+and the PD zero-minimum-capacitance linear law. The occurrence evaluates
+physical gate-to-drain/source/backgate overlap charge and capacitance with the
+shared smooth BSIM3 law and family-specific effective CV widths. Both APIs
+accept scalar values or Taylor germs; bottom-charge region guards have stable
+separate drain/source sites. These are extrinsic branch laws, not complete
+intrinsic channel current or charge kernels. Native oracle reproduction is
+documented in the bottom-charge and overlap fixture directories.
