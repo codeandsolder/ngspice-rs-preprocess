@@ -2002,27 +2002,13 @@ Rf2 f2 ref 1k
 }
 
 #[test]
-#[expect(
-    clippy::literal_string_with_formatting_args,
-    reason = "SPICE model expressions use literal braced parameter names, not Rust interpolation"
-)]
 fn pspice_passive_models_bind_declared_values_and_initialization_per_occurrence() -> Result<()> {
     use model_preprocess_simplis::source_dialect::model_mapping::Device;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("root.sp");
     fs::write(
         dir.path().join("passives.lib"),
-        r"*#PSPICE
-.subckt cell r c l n params: factor=1
-.param RM=99
-.model RM RES(R={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-.model CM CAP(C={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-.model LM IND(L={factor} TC1=0.001 T_MEASURED=0 T_ABS=25)
-R1 r n RM 1k
-C1 c n CM 1n IC={factor*0.1}
-L1 l n LM 1m IC={factor*0.2}
-.ends cell
-",
+        include_str!("fixtures/passive-ic/pspice-occurrence.lib"),
     )?;
     fs::write(
         &root,
