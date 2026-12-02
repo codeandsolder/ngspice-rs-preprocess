@@ -277,15 +277,19 @@ int main(int argc, char **argv) {
       }
       for(size_t b=0;b<sizeof(trial_rises)/sizeof(trial_rises[0]);++b) {
         double trial=trial_rises[b];
-        double vals[3][7];
+        double vals[3][13];
         for(int k=0;k<3;++k) {
           double Temp=ckt.CKTtemp+(selfheat?trial+(k==0?0.0:k==1?0.01:-0.01):0.0);
           double Vtm,Eg,ni,dni_dT,T0,T1,T2,T3,T4,T5,vbi,dvbi_dT,vfbb,dvfbb_dT,phi,sqrtPhi,Xdep0;
-          double TempRatio=Temp/native_model->SYM(tnom);
+          double T8=1.0/native_model->SYM(tnom);
+          double TempRatio=SOI_LEVEL==57?Temp*T8:Temp/native_model->SYM(tnom);
+          double u0temp,vsattemp,rds0,ua,ub,uc,du0temp_dT,dvsattemp_dT,drds0_dT,dua_dT,dub_dT,duc_dT;
           SYM(model) *model=native_model;
           here->SYM(phi)=frozen_phi;
           if(selfheat) {
 #include "thermal-local.inc"
+            T3=TempRatio-1.0;
+#include "thermal-transport.inc"
           } else {
             Vtm=model->SYM(vtm);
 #include "thermal-ambient.inc"
@@ -294,6 +298,7 @@ int main(int argc, char **argv) {
             phi=pParam->SYM(phi);
             sqrtPhi=pParam->SYM(sqrtPhi);
             Xdep0=pParam->SYM(Xdep0);
+#include "thermal-transport-ambient.inc"
           }
           vals[k][0]=Temp;
           vals[k][1]=Vtm;
@@ -302,10 +307,16 @@ int main(int argc, char **argv) {
           vals[k][4]=vbi;
           vals[k][5]=vfbb;
           vals[k][6]=Xdep0;
+          vals[k][7]=u0temp;
+          vals[k][8]=vsattemp;
+          vals[k][9]=rds0;
+          vals[k][10]=ua;
+          vals[k][11]=ub;
+          vals[k][12]=uc;
         }
         printf("%.17g\t%.17g\t%.17g",accepted_rises[a],trial,frozen_phi);
-        for(int i=0;i<7;++i) printf("\t%.17g",vals[0][i]);
-        for(int i=0;i<7;++i) printf("\t%.17g",(vals[1][i]-vals[2][i])/0.02);
+        for(int i=0;i<13;++i) printf("\t%.17g",vals[0][i]);
+        for(int i=0;i<13;++i) printf("\t%.17g",(vals[1][i]-vals[2][i])/0.02);
         puts("");
       }
     }

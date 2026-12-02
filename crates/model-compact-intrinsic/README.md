@@ -979,7 +979,7 @@ The local electrothermal evaluator shares temperature coordinates with body
 junction storage and the native predictor carrier-density law. It evaluates
 trial temperature, thermal voltage, temperature ratio, carrier density,
 built-in and signed backgate flat-band voltages, and the zero-bias depletion
-depth at a supplied frozen surface state. The inactive thermal coordinate is
+depth at a supplied frozen surface state. A single typed transport law also evaluates temperature-adjusted mobility, saturation velocity, resistance and UA/UB/UC, shared with ambient preparation. Inactive heating preserves ambient model-check corrections, while active heating recomputes from post-check RDSW. The inactive thermal coordinate is
 ignored. Trial thermal derivatives follow the actual physical value equations,
 including the negative-substrate FD/DD flat-band derivative, rather than the
 inconsistent native hand-coded sign. See

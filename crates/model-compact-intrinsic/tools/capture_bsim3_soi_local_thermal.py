@@ -22,6 +22,13 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
 
     end=native.index(';',native.index(f'here->B3SOI{family.upper()}ni = ni;',end))+1
     (build/'thermal-local.inc').write_text(native[start:end])
+    transport_start=native.index('u0temp = pParam->',end)
+    transport_end=native.index(';',native.index('duc_dT =',transport_start))+1
+    (build/'thermal-transport.inc').write_text(native[transport_start:transport_end])
+    ambient_start=native.index(f'u0temp = pParam->B3SOI{family.upper()}u0temp;',transport_end)
+    ambient_end=native.index(';',native.index('uc = pParam->',ambient_start))+1
+    (build/'thermal-transport-ambient.inc').write_text(native[ambient_start:ambient_end])
+
     start=native.index(f'here->B3SOI{family.upper()}phi = 2.0 * here->')
     end=native.index(';',start)+1
     (build/'thermal-predictor.inc').write_text(native[start:end])
@@ -35,6 +42,6 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
         header,*inputs=card.splitlines()
         result=subprocess.run([str(executable),header.split()[-1]],input='\n'.join(inputs)+'\n',text=True,capture_output=True,cwd=build,check=True)
         rows=[line for line in result.stdout.splitlines() if '\t' in line]
-        assert len(rows)==18 and all(len(row.split('\t'))==17 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
+        assert len(rows)==18 and all(len(row.split('\t'))==29 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
         fixture.write_text(card+'---\n'+'\n'.join(rows)+'\n')
         print(level,fixture.name,len(rows),flush=True)

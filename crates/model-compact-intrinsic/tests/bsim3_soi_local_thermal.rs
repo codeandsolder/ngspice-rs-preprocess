@@ -7,7 +7,7 @@ mod bsim3_soi_law_common;
 use bsim3_soi_law_common::{close, fixture};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const fn fields<S: Scalar>(point: Bsim3SoiThermalPoint<S>) -> [S; 7] {
+const fn fields<S: Scalar>(point: Bsim3SoiThermalPoint<S>) -> [S; 13] {
     [
         point.temperature_kelvin,
         point.thermal_voltage,
@@ -16,6 +16,12 @@ const fn fields<S: Scalar>(point: Bsim3SoiThermalPoint<S>) -> [S; 7] {
         point.built_in_voltage,
         point.back_flat_band,
         point.depletion_depth,
+        point.transport.mobility,
+        point.transport.saturation_velocity,
+        point.transport.intrinsic_resistance,
+        point.transport.mobility_coefficients[0],
+        point.transport.mobility_coefficients[1],
+        point.transport.mobility_coefficients[2],
     ]
 }
 
@@ -24,7 +30,7 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
     assert_eq!(records.lines().count(), 18);
     for line in records.lines() {
         let values: Vec<f64> = line.split('\t').map(str::parse).collect::<Result<_, _>>()?;
-        let [accepted_rise, trial_rise, native_phi, expected @ ..]: [f64; 17] =
+        let [accepted_rise, trial_rise, native_phi, expected @ ..]: [f64; 29] =
             values.try_into().map_err(|_| "thermal witness columns")?;
         let surface = prepared
             .surface_state_at_temperature(prepared.material.ambient_kelvin + accepted_rise)?;
@@ -34,11 +40,13 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
             Series::from_coefficients([trial_rise, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])?,
             surface,
         )?);
-        for index in 0..7 {
+        for index in 0..13 {
+            // Include the neighbouring values in the derivative roundoff scale
+            // when a linear transport coefficient crosses zero.
             let value_scale = if index == 5 {
                 1.0
             } else {
-                expected[index].abs()
+                expected[index].abs().max(0.01 * expected[13 + index].abs())
             };
             close(actual[index], expected[index], value_scale, line);
             close(
@@ -48,7 +56,7 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
                 "thermal Taylor value",
             );
             let slope = germ[index].coefficient(1);
-            let native = expected[7 + index];
+            let native = expected[13 + index];
             // Independent finite difference of native values at fixed frozen
             // phi. The native FD/DD hand derivative is wrong for nsub<0.
             let roundoff = 64.0 * f64::EPSILON * value_scale / 0.01;
@@ -61,6 +69,9 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
         }
         // Native frozen phi/depletion depth never acquire thermal derivatives.
         assert!((1..=6).all(|degree| germ[6].coefficient(degree) == 0.0));
+        for index in [0, 1, 2, 8, 9, 10, 11, 12] {
+            assert!((2..=6).all(|degree| germ[index].coefficient(degree) == 0.0));
+        }
     }
     Ok(())
 }
@@ -81,7 +92,10 @@ fn native_local_temperature_and_frozen_surface() -> TestResult {
         "n-positive",
         "n-negative",
         "p-positive",
-        "p-negative"
+        "p-negative",
+        "transport-binned",
+        "transport-clamp",
+        "transport-heated-clamp"
     );
     Ok(())
 }

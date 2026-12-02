@@ -18,7 +18,7 @@ pub use electrostatics::{Bsim3SoiElectrostatics, Bsim3SoiPdCoefficients};
 pub use gate::{Bsim3SoiGatePoint, Bsim3SoiLeakagePoint};
 pub use junction::{Bsim3SoiDiffusionCharge, Bsim3SoiJunction};
 pub use thermal::Bsim3SoiThermalPoint;
-pub use transport::Bsim3SoiTransport;
+pub use transport::{Bsim3SoiLocalTransport, Bsim3SoiTransport};
 
 // Local constants in b3soi{fd,dd,pd}temp.c and set.c, not the modern SI values.
 const SILICON_PERMITTIVITY: f64 = 1.035_94e-10;

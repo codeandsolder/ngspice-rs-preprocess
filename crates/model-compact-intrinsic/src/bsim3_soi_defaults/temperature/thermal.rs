@@ -3,8 +3,8 @@
 use model_kernel_api::taylor::arithmetic::Scalar;
 
 use super::{
-    Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, CHARGE, Context, KB_OVER_Q,
-    SILICON_PERMITTIVITY,
+    Bsim3SoiLocalTransport, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, CHARGE, Context,
+    KB_OVER_Q, SILICON_PERMITTIVITY,
 };
 use crate::{ModelError, MosPolarity};
 
@@ -53,6 +53,8 @@ pub struct Bsim3SoiThermalPoint<S = f64> {
     pub back_flat_band: S,
     /// Zero-bias depletion depth in metres, from the frozen surface.
     pub depletion_depth: S,
+    /// Local mobility, velocity and intrinsic resistance.
+    pub transport: Bsim3SoiLocalTransport<S>,
 }
 
 /// Cheap local coordinates shared with junction storage without evaluating
@@ -185,6 +187,7 @@ impl Bsim3SoiPreparedOccurrence {
             built_in_voltage,
             back_flat_band,
             depletion_depth,
+            transport: self.transport.local(coordinates.ratio, coordinates.active),
         };
         if ![
             point.temperature_kelvin,
@@ -197,6 +200,7 @@ impl Bsim3SoiPreparedOccurrence {
         ]
         .into_iter()
         .all(Scalar::is_finite)
+            || !point.transport.is_finite()
         {
             return Err(ModelError::InvalidPhysicalParameter(
                 "SOI local thermal electrostatics",
