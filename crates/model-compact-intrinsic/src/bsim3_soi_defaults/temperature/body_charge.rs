@@ -4,7 +4,7 @@ use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar
 
 use super::{
     Bsim3SoiJunction, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Context, EXP_LIMIT,
-    KB_OVER_Q, MAX_EXP, MIN_EXP,
+    MAX_EXP, MIN_EXP,
 };
 use crate::{
     ModelError, ModelVariant, MosPolarity,
@@ -16,10 +16,8 @@ use crate::{
 pub(super) struct BodyChargeLaw {
     depletion: Depletion,
     diffusion: Diffusion,
-    nominal_kelvin: f64,
     diode_factor: f64,
     transit_time: f64,
-    self_heating: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,7 +61,6 @@ impl BodyChargeLaw {
         ctx: &Context<'_>,
         junction: &Bsim3SoiJunction,
         pd: Option<Bsim3SoiPdCoefficients>,
-        self_heating: bool,
     ) -> Result<Self, ModelError> {
         let geometry = ctx.geometry.geometry();
         let film = ctx.m("tsi")?;
@@ -126,10 +123,8 @@ impl BodyChargeLaw {
         Ok(Self {
             depletion,
             diffusion,
-            nominal_kelvin: ctx.m("tnom")?,
             diode_factor,
             transit_time,
-            self_heating,
         })
     }
 }
@@ -415,34 +410,22 @@ impl Bsim3SoiPreparedOccurrence {
         if matches!(law.depletion, Depletion::Disabled) {
             return Ok([zero(); 2]);
         }
-        let temperature = if law.self_heating {
-            temperature_rise.offset(self.material.ambient_kelvin)
-        } else {
-            S::constant(self.material.ambient_kelvin)
-        };
-        if !temperature.is_finite() || temperature.value() <= 0.0 {
-            return Err(ModelError::InvalidPhysicalParameter(
-                "SOI junction temperature",
-            ));
-        }
-        let ratio = temperature / S::constant(law.nominal_kelvin);
-        let vt = if law.self_heating {
-            temperature.scale(KB_OVER_Q)
-        } else {
-            S::constant(self.material.thermal_voltage)
-        };
+        let coordinates = self.temperature_coordinates(temperature_rise)?;
+        let temperature = coordinates.temperature;
+        let ratio = coordinates.ratio;
+        let vt = coordinates.voltage;
         let nvt = vt.scale(law.diode_factor);
         let diffusion = if law.transit_time == 0.0 {
             PreparedDiffusion::Disabled
         } else {
             law.diffusion
-                .at_temperature(ratio, vt, law.diode_factor, law.self_heating, guards)
+                .at_temperature(ratio, vt, law.diode_factor, coordinates.active, guards)
         };
         let polarity = match self.polarity() {
             MosPolarity::Nmos => 1.0,
             MosPolarity::Pmos => -1.0,
         };
-        let delta_kelvin = temperature.offset(-law.nominal_kelvin);
+        let delta_kelvin = temperature.offset(-self.material.nominal_kelvin);
         let mut result = [zero(); 2];
         // Family-local guards: 6/7 depletion; 12/13 thermal exponential;
         // 8–10 drain diffusion; 14–16 source diffusion.

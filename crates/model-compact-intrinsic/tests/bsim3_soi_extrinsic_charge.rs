@@ -4,7 +4,9 @@ use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
 
 mod bsim3_soi_charge_common;
 mod bsim3_soi_common;
-use bsim3_soi_charge_common::{check_chain_rule, close, fixture};
+mod bsim3_soi_law_common;
+use bsim3_soi_charge_common::check_chain_rule;
+use bsim3_soi_law_common::{close, fixture};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn check_germ(

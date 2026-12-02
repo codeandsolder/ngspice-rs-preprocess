@@ -56,8 +56,8 @@ pub use bsim3_soi_defaults::{
     Bsim3SoiElectrostatics, Bsim3SoiFdFilm, Bsim3SoiGatePoint, Bsim3SoiGeometry,
     Bsim3SoiInternalNode, Bsim3SoiJunction, Bsim3SoiLeakagePoint, Bsim3SoiMaterial, Bsim3SoiNode,
     Bsim3SoiOccurrenceGeometry, Bsim3SoiPdCoefficients, Bsim3SoiPdDimensions,
-    Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, Bsim3SoiTopology, Bsim3SoiTransport,
-    PreparedBsim3SoiModel, prepare_bsim3_soi_geometry, prepare_bsim3_soi_model,
+    Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, Bsim3SoiThermalPoint, Bsim3SoiTopology,
+    Bsim3SoiTransport, PreparedBsim3SoiModel, prepare_bsim3_soi_geometry, prepare_bsim3_soi_model,
     prepare_bsim3_soi_occurrence,
 };
 pub use bsim4_occurrence::{

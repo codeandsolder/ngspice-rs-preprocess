@@ -974,3 +974,14 @@ surface state, initialized at ambient and refreshable from the preceding
 accepted device temperature using the native predictor update. Mode reversal maps currents
 and voltage partials to the original terminals; scalar and Taylor evaluation
 use one law. See `tests/fixtures/bsim3-soi-gate/README.md`.
+
+The local electrothermal evaluator shares temperature coordinates with body
+junction storage and the native predictor carrier-density law. It evaluates
+trial temperature, thermal voltage, temperature ratio, carrier density,
+built-in and signed backgate flat-band voltages, and the zero-bias depletion
+depth at a supplied frozen surface state. The inactive thermal coordinate is
+ignored. Trial thermal derivatives follow the actual physical value equations,
+including the negative-substrate FD/DD flat-band derivative, rather than the
+inconsistent native hand-coded sign. See
+`tests/fixtures/bsim3-soi-local-thermal/README.md` for the value and independent
+finite-difference witnesses.

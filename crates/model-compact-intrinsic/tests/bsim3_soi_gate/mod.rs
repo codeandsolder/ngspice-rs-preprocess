@@ -1,5 +1,5 @@
 //! Native physical gate-depletion and GIDL witnesses.
-use super::bsim3_soi_charge_common::{close, fixture};
+use super::bsim3_soi_law_common::{close, fixture};
 use model_compact_intrinsic::{
     Bsim3SoiGatePoint, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, ModelError, ModelVariant,
     MosPolarity,

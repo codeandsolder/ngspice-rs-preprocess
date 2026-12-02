@@ -256,6 +256,60 @@ int main(int argc, char **argv) {
       }
     }
 #endif
+#ifdef BSIM3_SOI_LOCAL_THERMAL
+    SYM(model) *native_model=&model;
+    __typeof__(device.pParam) pParam=device.pParam;
+    SYM(instance) *here=&device;
+    int selfheat=(native_model->SYM(shMod)==1 && here->SYM(rth0)!=0.0);
+    double accepted_rises[]={0,35,90};
+    double trial_rises[]={-60,-20,0,20,75,150};
+    for(size_t a=0;a<sizeof(accepted_rises)/sizeof(accepted_rises[0]);++a) {
+      double frozen_phi=pParam->SYM(phi);
+      if(selfheat) {
+        double Temp=ckt.CKTtemp+accepted_rises[a];
+        double Vtm,Eg,ni,dni_dT,T0,T1,T2,T3,T4,T5;
+#include "thermal-constants.inc"
+#include "thermal-carriers.inc"
+        here->SYM(vtm)=Vtm;
+        here->SYM(ni)=ni;
+#include "thermal-predictor.inc"
+        frozen_phi=here->SYM(phi);
+      }
+      for(size_t b=0;b<sizeof(trial_rises)/sizeof(trial_rises[0]);++b) {
+        double trial=trial_rises[b];
+        double vals[3][7];
+        for(int k=0;k<3;++k) {
+          double Temp=ckt.CKTtemp+(selfheat?trial+(k==0?0.0:k==1?0.01:-0.01):0.0);
+          double Vtm,Eg,ni,dni_dT,T0,T1,T2,T3,T4,T5,vbi,dvbi_dT,vfbb,dvfbb_dT,phi,sqrtPhi,Xdep0;
+          double TempRatio=Temp/native_model->SYM(tnom);
+          SYM(model) *model=native_model;
+          here->SYM(phi)=frozen_phi;
+          if(selfheat) {
+#include "thermal-local.inc"
+          } else {
+            Vtm=model->SYM(vtm);
+#include "thermal-ambient.inc"
+            vbi=pParam->SYM(vbi);
+            vfbb=pParam->SYM(vfbb);
+            phi=pParam->SYM(phi);
+            sqrtPhi=pParam->SYM(sqrtPhi);
+            Xdep0=pParam->SYM(Xdep0);
+          }
+          vals[k][0]=Temp;
+          vals[k][1]=Vtm;
+          vals[k][2]=TempRatio;
+          vals[k][3]=ni;
+          vals[k][4]=vbi;
+          vals[k][5]=vfbb;
+          vals[k][6]=Xdep0;
+        }
+        printf("%.17g\t%.17g\t%.17g",accepted_rises[a],trial,frozen_phi);
+        for(int i=0;i<7;++i) printf("\t%.17g",vals[0][i]);
+        for(int i=0;i<7;++i) printf("\t%.17g",(vals[1][i]-vals[2][i])/0.02);
+        puts("");
+      }
+    }
+#endif
 #ifdef BSIM3_SOI_TEMPERATURE
 #define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
 #define SIZE(label, name) printf(label "\t%.17g\n", device.pParam->SYM(name))

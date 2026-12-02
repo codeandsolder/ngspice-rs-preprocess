@@ -1,0 +1,28 @@
+# BSIM3SOI local electrothermal witnesses
+
+Reference: ngspice 47 revision `fa6c2a236507fd440c671de237cad4f49a4e6b68`.
+The oracle runs native model setup and temperature preparation, then extracts
+unchanged native load material and predictor update statements. Five cards
+per family exercise inactive and active self-heating, both polarities and
+both substrate signs. Three accepted temperatures and six trial temperatures
+per card give 270 independent material-state cases.
+
+Columns are accepted temperature rise, trial temperature rise, frozen surface
+potential, followed by seven values and their seven trial-temperature partials:
+local temperature (K), thermal voltage (V), local/nominal temperature ratio,
+intrinsic carrier density (cm^-3), built-in voltage (V), signed backgate
+flat-band voltage (V), and depletion depth (m). Derivatives are central
+differences of the native value equations with a 0.01 K step and fixed
+predictor surface potential. FD/DD's hand-coded negative-substrate flat-band
+thermal derivative has the wrong carrier-density sign; the independent
+value differences instead qualify the physical derivative. The inactive
+thermal coordinate is ignored. The frozen depletion depth has no trial
+thermal derivatives through sixth Taylor order.
+
+Reproduce from the crate directory:
+
+```sh
+uv run --no-project python tools/capture_bsim3_soi_local_thermal.py \
+    /path/to/ngspice /path/to/configured/src/include \
+    /path/to/build/bsim3-soi-local-thermal tests/fixtures/bsim3-soi-local-thermal
+```

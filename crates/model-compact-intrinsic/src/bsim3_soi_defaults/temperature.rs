@@ -4,6 +4,7 @@ mod body_charge;
 mod electrostatics;
 mod gate;
 mod junction;
+mod thermal;
 mod transport;
 
 use super::{
@@ -16,6 +17,7 @@ use crate::{BoundParameters, ModelError, MosPolarity, ParameterScope, ParameterV
 pub use electrostatics::{Bsim3SoiElectrostatics, Bsim3SoiPdCoefficients};
 pub use gate::{Bsim3SoiGatePoint, Bsim3SoiLeakagePoint};
 pub use junction::{Bsim3SoiDiffusionCharge, Bsim3SoiJunction};
+pub use thermal::Bsim3SoiThermalPoint;
 pub use transport::Bsim3SoiTransport;
 
 // Local constants in b3soi{fd,dd,pd}temp.c and set.c, not the modern SI values.
@@ -61,6 +63,8 @@ pub struct Bsim3SoiMaterial {
     pub nominal_bandgap: f64,
     /// Ambient temperature, in kelvin.
     pub ambient_kelvin: f64,
+    /// Nominal model temperature, in kelvin.
+    pub nominal_kelvin: f64,
     /// Ambient thermal voltage, in V.
     pub thermal_voltage: f64,
     /// Nominal thermal voltage, in V.
@@ -93,6 +97,7 @@ pub struct Bsim3SoiPreparedOccurrence {
     topology: Bsim3SoiTopology,
     body_charge: body_charge::BodyChargeLaw,
     gate: gate::GateLaw,
+    thermal: thermal::ThermalLaw,
     model: BoundParameters,
     instance: BoundParameters,
     size: BoundParameters,
@@ -121,37 +126,6 @@ impl Bsim3SoiPreparedOccurrence {
         Bsim3SoiSurfaceState {
             phi: self.electrostatics.phi,
         }
-    }
-
-    /// Refresh the frozen predictor surface potential from the preceding
-    /// accepted device temperature, in kelvin.
-    ///
-    /// The native self-heated load uses a rounded carrier-density coefficient
-    /// distinct from ambient temperature preparation. Without active heating
-    /// the surface remains at its ambient value. The caller chooses when to
-    /// commit this state; evaluating a trial does not mutate it.
-    ///
-    /// # Errors
-    /// Nonpositive or nonfinite active temperature or surface potential.
-    pub fn surface_state_at_temperature(
-        &self,
-        accepted_kelvin: f64,
-    ) -> Result<Bsim3SoiSurfaceState, ModelError> {
-        if self.topology.thermal.is_none() {
-            return Ok(self.initial_surface_state());
-        }
-        let temperature = positive(accepted_kelvin, "SOI predictor temperature")?;
-        let vt = KB_OVER_Q * temperature;
-        let ni = 1.45e10
-            * temperature
-            * temperature.sqrt()
-            * 1.923_058_4e-4
-            * (21.556_598_1 - bandgap(temperature) / (2.0 * vt)).exp();
-        let nch = real(&self.size, "nch")?;
-        let phi = 2.0 * vt * (nch / positive(ni, "SOI predictor intrinsic density")?).ln();
-        Ok(Bsim3SoiSurfaceState {
-            phi: positive(phi, "SOI predictor surface potential")?,
-        })
     }
 
     /// Resolved source-order physical and diagnostic topology.
@@ -382,6 +356,7 @@ fn material(ctx: &Context<'_>, temperature: f64) -> Result<Bsim3SoiMaterial, Mod
         fd_film,
         nominal_bandgap,
         ambient_kelvin: temperature,
+        nominal_kelvin: nominal,
         thermal_voltage,
         nominal_thermal_voltage,
         intrinsic_density,
@@ -448,14 +423,15 @@ pub fn prepare_bsim3_soi_occurrence(
     } else {
         None
     };
-    let body_charge =
-        body_charge::BodyChargeLaw::prepare(&ctx, &junction, pd, topology.thermal.is_some())?;
+    let body_charge = body_charge::BodyChargeLaw::prepare(&ctx, &junction, pd)?;
     let gate = gate::GateLaw::prepare(&ctx, &material, &electrostatics)?;
+    let thermal = thermal::ThermalLaw::prepare(&ctx, topology.thermal.is_some())?;
     Ok(Bsim3SoiPreparedOccurrence {
         geometry: ctx.geometry,
         topology,
         body_charge,
         gate,
+        thermal,
         material,
         transport,
         electrostatics,
