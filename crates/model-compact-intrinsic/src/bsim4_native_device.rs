@@ -184,7 +184,7 @@ impl Bsim4ModelDefaults {
                     instance,
                     native,
                     group.physical_oxide,
-                    Extrinsics {
+                    &Extrinsics {
                         geometry: Bsim4PreparedGeometry::Native(junctions.diffusion),
                         junctions: junctions
                             .junctions
@@ -247,7 +247,7 @@ impl Bsim4ModelDefaults {
                     instance,
                     native,
                     group.physical_oxide,
-                    Extrinsics {
+                    &Extrinsics {
                         geometry: physical.geometry,
                         junctions: physical.junctions,
                         series,
@@ -365,7 +365,7 @@ impl PreparedBsim4NativeOccurrence {
         instance: &Bsim4InstanceDefaults<'_>,
         native: &Bsim4NativeChannel,
         physical_oxide: Bsim4PhysicalOxide,
-        extrinsics: Extrinsics,
+        extrinsics: &Extrinsics,
     ) -> Result<Self> {
         let model = instance.model();
         let metadata = Bsim4NativeOccurrenceMetadata {
