@@ -1873,7 +1873,7 @@ fn normalize_definition(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-pub(crate) fn definition_scope_id(bytes: &[u8]) -> String {
+pub fn definition_scope_id(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"simplis-lexical-scope-v1\0");
     hasher.update(normalize_definition(bytes));
@@ -3850,6 +3850,66 @@ fn make_protected_pwm_unit(
     })
 }
 
+fn bind_specialized_identities(
+    bytes: Vec<u8>,
+    definition: &Definition,
+    retention: Option<&RetentionNames<'_>>,
+    executed_declarations: &[ExecutedDeclaration],
+    budget: &WorkBudget,
+) -> Result<(Vec<u8>, Vec<DeviceIdentity>)> {
+    let (bytes, identities) = if let Some(retention) = retention {
+        let lines = std::str::from_utf8(&bytes)?
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut statements = logical_statements(&lines);
+        let source = definition
+            .source_id
+            .as_deref()
+            .context("missing retention source program")?;
+        let identities = retention.resolve_scope(
+            (
+                source,
+                Some(&definition.scope_id),
+                definition.owner_scope_id.as_deref(),
+            ),
+            &mut statements,
+            executed_declarations,
+            budget,
+        )?;
+        let mut resolved = statements.join("\n").into_bytes();
+        resolved.push(b'\n');
+        (resolved, identities)
+    } else {
+        (bytes, Vec::new())
+    };
+    Ok((bytes, identities))
+}
+
+fn bind_specialized_runtime(
+    bytes: Vec<u8>,
+    definition: &Definition,
+    parent: Option<&RuntimeScope>,
+    actuals: &str,
+    external: &SubcircuitCatalog,
+) -> Result<(Vec<u8>, Option<RuntimeScope>)> {
+    let (bytes, runtime) = if let Some(parent) = parent {
+        let (prepared, mut runtime) =
+            RuntimeScope::prepare(&bytes, &definition.scope_id, actuals, &external.budget)
+                .with_context(|| format!("binding SIMetrix parameters for {}", definition.name))?;
+        let support = definition
+            .source_id
+            .as_deref()
+            .and_then(|source| external.source_metadata(source))
+            .map_or(&[][..], |metadata| metadata.support_lines.as_slice());
+        runtime.set_source_scope(parent, support)?;
+        (prepared, Some(runtime))
+    } else {
+        (bytes, None)
+    };
+    Ok((bytes, runtime))
+}
+
 fn make_linked_unit(
     definition: Definition,
     explicit_vars: bool,
@@ -3909,51 +3969,20 @@ fn make_linked_unit(
             source_ids: BTreeSet::new(),
         }
     };
-    let (bytes, identities) = if let Some(retention) = retention {
-        let lines = std::str::from_utf8(&bytes)?
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let mut statements = logical_statements(&lines);
-        let source = definition
-            .source_id
-            .as_deref()
-            .context("missing retention source program")?;
-        let identities = retention.resolve_scope(
-            (
-                source,
-                Some(&definition.scope_id),
-                definition.owner_scope_id.as_deref(),
-            ),
-            &mut statements,
-            &executed_declarations,
-            &external.budget,
-        )?;
-        let mut resolved = statements.join("\n").into_bytes();
-        resolved.push(b'\n');
-        (resolved, identities)
-    } else {
-        (bytes, Vec::new())
-    };
+    let (bytes, identities) = bind_specialized_identities(
+        bytes,
+        &definition,
+        retention,
+        &executed_declarations,
+        &external.budget,
+    )?;
     external
         .budget
         .charge(Resource::EmittedBytes, bytes.len())?;
     let (bytes, init) = merge_local_init(&bytes, init, &external.budget)?;
-    let (bytes, runtime) = if let Some(parent) = parent_runtime {
-        let actuals = if explicit_vars { "" } else { override_text };
-        let (prepared, mut runtime) =
-            RuntimeScope::prepare(&bytes, &definition.scope_id, actuals, &external.budget)
-                .with_context(|| format!("binding SIMetrix parameters for {}", definition.name))?;
-        let support = definition
-            .source_id
-            .as_deref()
-            .and_then(|source| external.source_metadata(source))
-            .map_or(&[][..], |metadata| metadata.support_lines.as_slice());
-        runtime.set_source_scope(parent, support)?;
-        (prepared, Some(runtime))
-    } else {
-        (bytes, None)
-    };
+    let actuals = if explicit_vars { "" } else { override_text };
+    let (bytes, runtime) =
+        bind_specialized_runtime(bytes, &definition, parent_runtime, actuals, external)?;
     let specialized = needs_preprocessing
         || scoped
         || imports.is_some()
@@ -4160,6 +4189,42 @@ fn rewrite_linked_body(
     })
 }
 
+fn record_linked_identities(
+    builder: &mut LinkedLibraryBuilder,
+    unit: &LinkedUnit,
+    source_id: &str,
+    external: &SubcircuitCatalog,
+) -> Result<()> {
+    if external.simulator == Some(LibrarySimulator::Simetrix) {
+        let definition = &unit.definition;
+        external.budget.charge(Resource::GeneratedNodes, 1)?;
+        for text in [source_id, &definition.scope_id, &unit.emitted_name] {
+            external.budget.charge(Resource::EmittedBytes, text.len())?;
+        }
+        if let Some(owner) = &definition.owner_scope_id {
+            external
+                .budget
+                .charge(Resource::EmittedBytes, owner.len())?;
+        }
+        builder.scope_bindings.push(LinkedScopeBinding {
+            program_id: source_id.to_owned(),
+            definition_id: definition.scope_id.clone(),
+            owner_id: definition.owner_scope_id.clone(),
+            emitted: unit.emitted_name.clone(),
+        });
+    }
+    for identity in &unit.identities {
+        external
+            .budget
+            .charge(Resource::EmittedBytes, unit.emitted_name.len())?;
+        builder.device_identities.push(LinkedDeviceIdentity {
+            scope: Some(unit.emitted_name.clone()),
+            identity: identity.clone_with_budget(&external.budget)?,
+        });
+    }
+    Ok(())
+}
+
 fn emit_linked_unit(
     unit: &LinkedUnit,
     sources: LinkSources<'_>,
@@ -4223,33 +4288,7 @@ fn emit_linked_unit(
     } = rewrite_linked_body(unit, bytes, &source_id, sources)?;
     let builder = builders.entry(source_id.clone()).or_default();
     initialize_linked_builder(builder, &source_id, &source_name, local, external, captured)?;
-    if external.simulator == Some(LibrarySimulator::Simetrix) {
-        let definition = &unit.definition;
-        external.budget.charge(Resource::GeneratedNodes, 1)?;
-        for text in [&source_id, &definition.scope_id, &unit.emitted_name] {
-            external.budget.charge(Resource::EmittedBytes, text.len())?;
-        }
-        if let Some(owner) = &definition.owner_scope_id {
-            external
-                .budget
-                .charge(Resource::EmittedBytes, owner.len())?;
-        }
-        builder.scope_bindings.push(LinkedScopeBinding {
-            program_id: source_id.clone(),
-            definition_id: definition.scope_id.clone(),
-            owner_id: definition.owner_scope_id.clone(),
-            emitted: unit.emitted_name.clone(),
-        });
-    }
-    for identity in &unit.identities {
-        external
-            .budget
-            .charge(Resource::EmittedBytes, unit.emitted_name.len())?;
-        builder.device_identities.push(LinkedDeviceIdentity {
-            scope: Some(unit.emitted_name.clone()),
-            identity: identity.clone_with_budget(&external.budget)?,
-        });
-    }
+    record_linked_identities(builder, unit, &source_id, external)?;
     builder.dependencies.extend(dependencies);
     builder
         .included_sources
@@ -4600,6 +4639,7 @@ pub fn preprocess_netlist_linked_at(
 }
 
 /// Expand a resolved source program with its original declaration identities.
+///
 /// Active names are bound at each actual source specialization, after control
 /// flow and before runtime/child-call rewriting consumes source metadata.
 ///
@@ -4616,6 +4656,75 @@ pub fn preprocess_netlist_linked_with_identities_at(
         "retention identities require a SIMetrix source program"
     );
     preprocess_netlist_linked_impl(input, external, origin, Some(identities))
+}
+
+fn resolve_root_identities(
+    retention: Option<&RetentionNames<'_>>,
+    program: &str,
+    statements: &mut [String],
+    executed: &[ExecutedDeclaration],
+    budget: &WorkBudget,
+) -> Result<Vec<LinkedDeviceIdentity>> {
+    let Some(retention) = retention else {
+        return Ok(Vec::new());
+    };
+    Ok(retention
+        .resolve_scope((program, None, None), statements, executed, budget)?
+        .into_iter()
+        .map(|identity| LinkedDeviceIdentity {
+            scope: None,
+            identity,
+        })
+        .collect())
+}
+
+struct MaterializedLibraries {
+    libraries: Vec<LinkedGeneratedLibrary>,
+    scope_bindings: Vec<LinkedScopeBinding>,
+}
+
+fn materialize_linked_libraries(
+    builders: BTreeMap<String, LinkedLibraryBuilder>,
+    retention: Option<&RetentionNames<'_>>,
+    device_identities: &mut Vec<LinkedDeviceIdentity>,
+    budget: &WorkBudget,
+) -> Result<MaterializedLibraries> {
+    let mut libraries = Vec::new();
+    let mut scope_bindings = Vec::new();
+    for (source_id, mut builder) in builders {
+        scope_bindings.append(&mut builder.scope_bindings);
+        device_identities.append(&mut builder.device_identities);
+        if builder.support_materialized {
+            device_identities.extend(resolve_root_identities(
+                retention,
+                &source_id,
+                &mut builder.support_lines,
+                &[],
+                budget,
+            )?);
+        }
+        let mut output = String::new();
+        for statement in &builder.support_lines {
+            budget.charge(Resource::EmittedBytes, statement.len().saturating_add(1))?;
+            output.push_str(statement);
+            output.push('\n');
+        }
+        budget.charge(Resource::EmittedBytes, builder.output.len())?;
+        output.push_str(&builder.output);
+        libraries.push(LinkedGeneratedLibrary {
+            filename: linked_library_filename(&source_id),
+            source_id,
+            source_name: builder.source_name,
+            dependencies: builder.dependencies.into_iter().collect(),
+            included_sources: builder.included_sources,
+            bytes: output.into_bytes(),
+        });
+    }
+
+    Ok(MaterializedLibraries {
+        libraries,
+        scope_bindings,
+    })
 }
 
 fn preprocess_netlist_linked_impl(
@@ -4643,23 +4752,13 @@ fn preprocess_netlist_linked_impl(
     let retention = identities
         .map(|identities| RetentionNames::new(identities, &root_source_id, &external.budget))
         .transpose()?;
-    let mut device_identities = if let Some(retention) = &retention {
-        retention
-            .resolve_scope(
-                (&root_source_id, None, None),
-                &mut root_statements,
-                &executed_declarations,
-                &external.budget,
-            )?
-            .into_iter()
-            .map(|identity| LinkedDeviceIdentity {
-                scope: None,
-                identity,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut device_identities = resolve_root_identities(
+        retention.as_ref(),
+        &root_source_id,
+        &mut root_statements,
+        &executed_declarations,
+        &external.budget,
+    )?;
     let sources = LinkSources {
         local: &local,
         external,
@@ -4708,51 +4807,15 @@ fn preprocess_netlist_linked_impl(
         root_output.push('\n');
     }
 
-    let mut libraries = Vec::new();
-    let mut scope_bindings = Vec::new();
-    for (source_id, mut builder) in builders {
-        scope_bindings.append(&mut builder.scope_bindings);
-        device_identities.append(&mut builder.device_identities);
-        if let Some(retention) = &retention
-            && builder.support_materialized
-        {
-            device_identities.extend(
-                retention
-                    .resolve_scope(
-                        (&source_id, None, None),
-                        &mut builder.support_lines,
-                        &[],
-                        &external.budget,
-                    )?
-                    .into_iter()
-                    .map(|identity| LinkedDeviceIdentity {
-                        scope: None,
-                        identity,
-                    }),
-            );
-        }
-        let mut output = String::new();
-        for statement in &builder.support_lines {
-            external
-                .budget
-                .charge(Resource::EmittedBytes, statement.len().saturating_add(1))?;
-            output.push_str(statement);
-            output.push('\n');
-        }
-        external
-            .budget
-            .charge(Resource::EmittedBytes, builder.output.len())?;
-        output.push_str(&builder.output);
-        libraries.push(LinkedGeneratedLibrary {
-            filename: linked_library_filename(&source_id),
-            source_id,
-            source_name: builder.source_name,
-            dependencies: builder.dependencies.into_iter().collect(),
-            included_sources: builder.included_sources,
-            bytes: output.into_bytes(),
-        });
-    }
-
+    let MaterializedLibraries {
+        libraries,
+        scope_bindings,
+    } = materialize_linked_libraries(
+        builders,
+        retention.as_ref(),
+        &mut device_identities,
+        &external.budget,
+    )?;
     let local_parameterized_definitions_removed = extracted
         .definitions
         .iter()

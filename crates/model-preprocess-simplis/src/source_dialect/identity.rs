@@ -98,7 +98,7 @@ impl DeviceIdentity {
                 self.declared
             );
             ensure!(
-                metadata.definition_id.is_some() == !self.scope.is_empty()
+                metadata.definition_id.is_some() != self.scope.is_empty()
                     && metadata.owner_id.is_some() == (self.scope.len() > 1),
                 "invalid lexical definition identity for {}",
                 self.declared
@@ -249,7 +249,7 @@ fn first_token(text: &str) -> Option<&str> {
 
 /// The first electrical token may itself contain a balanced compile-time
 /// expression, including whitespace. Do not truncate a source name template.
-pub(crate) fn device_token(text: &str) -> Result<Option<&str>> {
+pub fn device_token(text: &str) -> Result<Option<&str>> {
     let text = text.trim_start();
     let raw = text.strip_prefix('!').unwrap_or(text);
     if !raw
@@ -284,7 +284,7 @@ fn name_template(token: &str) -> bool {
 /// A declaration emitted by the interpreter, identified by its lexical ordinal.
 /// Repeated loop iterations retain the same source ordinal.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ExecutedDeclaration {
+pub struct ExecutedDeclaration {
     ordinal: usize,
     rendered: String,
 }
@@ -311,10 +311,7 @@ impl ExecutedDeclaration {
 
 /// Index original device rows once, outside recursive control execution.
 /// Continuations and opaque blocks never contribute device ordinals.
-pub(crate) fn declaration_ordinals(
-    lines: &[&str],
-    budget: &WorkBudget,
-) -> Result<Vec<Option<usize>>> {
+pub fn declaration_ordinals(lines: &[&str], budget: &WorkBudget) -> Result<Vec<Option<usize>>> {
     budget.charge(Resource::GeneratedNodes, lines.len())?;
     budget.charge(Resource::Statements, lines.len())?;
     let mut opaque = OpaqueSource::default();
@@ -382,7 +379,7 @@ pub(super) fn charge_scope_copy(path: &[String], budget: &WorkBudget) -> Result<
     Ok(())
 }
 
-pub(crate) fn pin_name_range(tokens: &[&str]) -> Option<std::ops::Range<usize>> {
+pub fn pin_name_range(tokens: &[&str]) -> Option<std::ops::Range<usize>> {
     let start = tokens
         .iter()
         .position(|token| token.eq_ignore_ascii_case("pinnames:"))?
@@ -449,6 +446,59 @@ fn subcircuit_pins(text: &str, budget: &WorkBudget) -> Result<Option<SubcircuitP
     }))
 }
 
+fn collect_declaration(
+    line: &ScopedStatement,
+    scope: &mut Scope,
+    budget: &WorkBudget,
+) -> Result<Option<DeviceIdentity>> {
+    let Some(first) = device_token(&line.text)? else {
+        return Ok(None);
+    };
+    budget.charge(Resource::GeneratedNodes, 1)?;
+    charge_scope_copy(&scope.path, budget)?;
+    budget.charge(
+        Resource::EmittedBytes,
+        line.source
+            .len()
+            .saturating_add(first.len().saturating_mul(3)),
+    )?;
+    let (displayed, linked) = device_name(first, line.context)?;
+    let ordinal = scope.declarations;
+    scope.declarations += 1;
+    scope.deferred_references |= name_template(first);
+    budget.charge(
+        Resource::EmittedBytes,
+        displayed
+            .len()
+            .saturating_add(linked.len().saturating_mul(4)),
+    )?;
+    let mapping = DeviceIdentity {
+        source: line.source.clone(),
+        scope: scope.path.clone(),
+        declared: first.to_owned(),
+        displayed,
+        linked,
+        // Even compatibility-language includes execute in the
+        // SIMetrix output namespace, with their own separator.
+        simetrix: Some(SimetrixIdentity {
+            separator: line.context.separator,
+            definition_id: None,
+            owner_id: None,
+            program_id: None,
+            schematic_scopes: Vec::new(),
+            subcircuit_pins: if name_template(first) {
+                // Source pin expressions are evaluated before binding.
+                None
+            } else {
+                subcircuit_pins(&line.text, budget)?
+            },
+            source_template: None,
+            declaration_ordinal: ordinal,
+        }),
+    };
+    Ok(Some(mapping))
+}
+
 fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> {
     budget.charge(Resource::Statements, statements.len())?;
     let mut scopes = vec![Scope::default()];
@@ -499,54 +549,10 @@ fn collect(statements: &[ScopedStatement], budget: &WorkBudget) -> Result<Scan> 
                 stack.pop();
             }
             _ => {
-                let Some(first) = device_token(&line.text)? else {
-                    assignments.push((scope, None));
-                    continue;
-                };
-                budget.charge(Resource::GeneratedNodes, 1)?;
-                charge_scope_copy(&scopes[scope].path, budget)?;
-                budget.charge(
-                    Resource::EmittedBytes,
-                    line.source
-                        .len()
-                        .saturating_add(first.len().saturating_mul(3)),
-                )?;
-                let (displayed, linked) = device_name(first, line.context)?;
-                let ordinal = scopes[scope].declarations;
-                scopes[scope].declarations += 1;
-                scopes[scope].deferred_references |= name_template(first);
-                budget.charge(
-                    Resource::EmittedBytes,
-                    displayed
-                        .len()
-                        .saturating_add(linked.len().saturating_mul(4)),
-                )?;
-                let mapping = DeviceIdentity {
-                    source: line.source.clone(),
-                    scope: scopes[scope].path.clone(),
-                    declared: first.to_owned(),
-                    displayed,
-                    linked,
-                    // Even compatibility-language includes execute in the
-                    // SIMetrix output namespace, with their own separator.
-                    simetrix: Some(SimetrixIdentity {
-                        separator: line.context.separator,
-                        definition_id: None,
-                        owner_id: None,
-                        program_id: None,
-                        schematic_scopes: Vec::new(),
-                        subcircuit_pins: if name_template(first) {
-                            // Source pin expressions are evaluated before binding.
-                            None
-                        } else {
-                            subcircuit_pins(&line.text, budget)?
-                        },
-                        source_template: None,
-                        declaration_ordinal: ordinal,
-                    }),
-                };
-                identity = Some(identities.len());
-                identities.push(mapping);
+                if let Some(mapping) = collect_declaration(line, &mut scopes[scope], budget)? {
+                    identity = Some(identities.len());
+                    identities.push(mapping);
+                }
             }
         }
         assignments.push((scope, identity));
@@ -739,7 +745,7 @@ pub fn resolve_device_identities(
             {
                 budget.charge(Resource::EmittedBytes, id.len())?;
             }
-            metadata.definition_id = definition_ids[scope].clone();
+            metadata.definition_id.clone_from(&definition_ids[scope]);
             metadata.owner_id = scan.scopes[scope]
                 .parent
                 .and_then(|parent| definition_ids[parent].clone());
@@ -757,8 +763,52 @@ type ScopeTemplates<'a> = BTreeMap<usize, &'a DeviceIdentity>;
 /// Exact lexical declaration lookup, constructed once per source program.
 /// The interpreter supplies the original declaration ordinal for each emission.
 /// No prefix, pattern, or flattened-name inference enters this join.
-pub(crate) struct RetentionNames<'a> {
+pub struct RetentionNames<'a> {
     scopes: BTreeMap<SourceScope<'a>, ScopeTemplates<'a>>,
+}
+
+fn bind_executed_identity(
+    template: &DeviceIdentity,
+    token: &str,
+    statement: &str,
+    program_id: &str,
+    budget: &WorkBudget,
+) -> Result<DeviceIdentity> {
+    let mut identity = template.clone_with_budget(budget)?;
+    let metadata = identity
+        .simetrix
+        .as_mut()
+        .context("missing retention source scope")?;
+    budget.charge(Resource::EmittedBytes, program_id.len())?;
+    metadata.program_id = Some(program_id.to_owned());
+    if name_template(&template.declared) {
+        let (displayed, linked) = concrete_device_name(
+            token,
+            DialectContext {
+                language: SourceDialect::Simetrix,
+                separator: metadata.separator,
+            },
+        )?;
+        budget.charge(
+            Resource::EmittedBytes,
+            token
+                .len()
+                .saturating_add(displayed.len())
+                .saturating_add(linked.len()),
+        )?;
+        metadata.source_template =
+            Some(std::mem::replace(&mut identity.declared, token.to_owned()));
+        identity.displayed = displayed;
+        identity.linked = linked;
+    } else {
+        ensure!(
+            token.eq_ignore_ascii_case(&template.linked),
+            "executed device token differs from its source declaration: {token}"
+        );
+    }
+    metadata.subcircuit_pins = subcircuit_pins(statement, budget)?;
+    identity.validate()?;
+    Ok(identity)
 }
 
 impl<'a> RetentionNames<'a> {
@@ -842,40 +892,7 @@ impl<'a> RetentionNames<'a> {
             let template = templates.get(&source_ordinal).with_context(|| {
                 format!("missing executed source declaration {source_ordinal} for {token}")
             })?;
-            let mut identity = template.clone_with_budget(budget)?;
-            let metadata = identity
-                .simetrix
-                .as_mut()
-                .context("missing retention source scope")?;
-            budget.charge(Resource::EmittedBytes, key.0.len())?;
-            metadata.program_id = Some(key.0.to_owned());
-            if name_template(&template.declared) {
-                let (displayed, linked) = concrete_device_name(
-                    token,
-                    DialectContext {
-                        language: SourceDialect::Simetrix,
-                        separator: metadata.separator,
-                    },
-                )?;
-                budget.charge(
-                    Resource::EmittedBytes,
-                    token
-                        .len()
-                        .saturating_add(displayed.len())
-                        .saturating_add(linked.len()),
-                )?;
-                metadata.source_template =
-                    Some(std::mem::replace(&mut identity.declared, token.to_owned()));
-                identity.displayed = displayed;
-                identity.linked = linked;
-            } else {
-                ensure!(
-                    token.eq_ignore_ascii_case(&template.linked),
-                    "executed device token differs from its source declaration: {token}"
-                );
-            }
-            metadata.subcircuit_pins = subcircuit_pins(statement, budget)?;
-            identity.validate()?;
+            let identity = bind_executed_identity(template, token, statement, key.0, budget)?;
             scope.insert(&identity)?;
             assignments.push(Some(identities.len()));
             identities.push(identity);
