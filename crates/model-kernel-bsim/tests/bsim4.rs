@@ -1,5 +1,9 @@
+#[path = "support/derivatives.rs"]
+mod derivatives;
 #[path = "bsim4/noise.rs"]
 mod noise;
+#[path = "bsim4/structure.rs"]
+mod structure;
 #[path = "bsim4/transient.rs"]
 mod transient;
 
@@ -155,8 +159,14 @@ fn sample(
     Ok(Sample {
         f: out.current.to_vec(),
         q: out.charge.to_vec(),
-        g: out.conductance.to_vec(),
-        c: out.capacitance.to_vec(),
+        g: derivatives::dense(
+            artifact.descriptor().residual.conductance(),
+            out.conductance,
+        ),
+        c: derivatives::dense(
+            artifact.descriptor().residual.capacitance(),
+            out.capacitance,
+        ),
     })
 }
 
@@ -202,7 +212,7 @@ fn check(case: Case) -> TestResult {
     let mut coefficients = x.clone();
     coefficients.extend(&direction);
     coefficients.resize(3 * n, 0.);
-    let mut buffer = TaylorBuffer::new(n, 2)?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), 2)?;
     let out = &mut buffer.point();
     artifact
         .evaluate_taylor(
@@ -230,10 +240,13 @@ fn check(case: Case) -> TestResult {
         close("F chain", out.current[n + row], df, 1e-9, 1e-20);
         close("Q chain", out.charge[n + row], dq, 1e-9, 1e-25);
     }
-    for (a, b) in out.conductance[..n * n].iter().zip(&point.g) {
+    let residual = &artifact.descriptor().residual;
+    let g = derivatives::coefficients(residual.conductance(), out.conductance, 2);
+    let c = derivatives::coefficients(residual.capacitance(), out.capacitance, 2);
+    for (a, b) in g[..n * n].iter().zip(&point.g) {
         close("G0", *a, *b, 1e-10, 1e-18);
     }
-    for (a, b) in out.capacitance[..n * n].iter().zip(&point.c) {
+    for (a, b) in c[..n * n].iter().zip(&point.c) {
         close("C0", *a, *b, 1e-10, 1e-28);
     }
     let values = artifact
@@ -284,9 +297,13 @@ fn complex_point(
     x: &[f64],
     omega: f64,
 ) -> TestResult<[Vec<f64>; 2]> {
-    let n = x.len();
-    let mut real = vec![0.; n * n];
-    let mut imaginary = vec![0.; n * n];
+    let pattern = artifact
+        .descriptor()
+        .residual
+        .admittance()
+        .ok_or("missing AC pattern")?;
+    let mut real = vec![0.; pattern.slots()];
+    let mut imaginary = vec![0.; pattern.slots()];
     artifact.evaluate_ac(
         prepared,
         x,
@@ -296,7 +313,10 @@ fn complex_point(
             imaginary: &mut imaginary,
         },
     )?;
-    Ok([real, imaginary])
+    Ok([
+        derivatives::dense(pattern, &real),
+        derivatives::dense(pattern, &imaginary),
+    ])
 }
 
 #[test]
@@ -790,7 +810,7 @@ fn full_order_taylor_local_coordinate_tiles() -> TestResult {
             let mut coefficients = x.clone();
             coefficients.extend(&direction);
             coefficients.resize(width * (order + 1), 0.);
-            let mut buffer = TaylorBuffer::new(width, order)?;
+            let mut buffer = TaylorBuffer::new(artifact.descriptor(), order)?;
             let out = &mut buffer.point();
             artifact
                 .evaluate_taylor(

@@ -8,6 +8,7 @@ mod layout;
 mod noise;
 mod physical;
 mod stamp;
+mod structure;
 mod trial;
 
 pub use layout::Bsim4Layout;
@@ -250,6 +251,12 @@ fn compile_physical(
         default: gmin,
         changes_topology: false,
     });
+    let residual = ResidualLayout::new(
+        &equations,
+        layout.terms(),
+        structure::patterns(layout, physical.metadata())?,
+    )?;
+    let derivatives = structure::DerivativeSlots::bind(&residual)?;
     let descriptor = Descriptor {
         family: format!(
             "bsim4_v{}",
@@ -257,7 +264,7 @@ fn compile_physical(
         ),
         fingerprint,
         abi: ABI_VERSION,
-        residual: ResidualLayout::new(&equations, layout.terms())?,
+        residual,
         equations,
         parameters,
         taylor: TaylorCapability::Computed {
@@ -273,7 +280,11 @@ fn compile_physical(
     };
     Artifact::new_seeded(
         descriptor,
-        Bsim4Kernel { binding, layout },
+        Bsim4Kernel {
+            binding,
+            layout,
+            derivatives,
+        },
         Bsim4Prepared { physical, gmin },
         TemperatureContext::uniform(temperature),
     )
@@ -299,6 +310,7 @@ enum Bsim4Binding {
 pub struct Bsim4Kernel {
     binding: Bsim4Binding,
     layout: Bsim4Layout,
+    derivatives: structure::DerivativeSlots,
 }
 
 #[derive(Debug)]
@@ -406,6 +418,7 @@ impl Kernel for Bsim4Kernel {
         let stamp = stamp::Stamp::scalar(
             out,
             self.layout.width,
+            &self.derivatives,
             sign,
             prepared.physical.metadata().multiplier,
         );
@@ -485,6 +498,7 @@ impl Bsim4Kernel {
         let stamp = stamp::Stamp::taylor(
             &mut numeric,
             width,
+            &self.derivatives,
             input.order,
             physical::polarity(prepared),
             prepared.physical.metadata().multiplier,
@@ -545,6 +559,7 @@ impl AcKernel for Bsim4Kernel {
         let stamp = stamp::Stamp::ac(
             out,
             self.layout.width,
+            &self.derivatives,
             omega,
             prepared.physical.metadata().multiplier,
         );

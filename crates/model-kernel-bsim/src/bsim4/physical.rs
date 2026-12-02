@@ -165,7 +165,7 @@ fn transient<T: DifferentiableScalar, const N: usize>(
     ] {
         stamp.jet(kind, incidence, axes, value)?;
         if first {
-            stamp.partial(kind, incidence, (row, None), derivative);
+            stamp.partial(kind, incidence, (row, None), derivative)?;
         }
     }
     Ok(())
@@ -235,7 +235,7 @@ fn intrinsic<T: DifferentiableScalar, const N: usize>(
         // The native AC load isolates the transient-only deficit coordinate,
         // even when ACNQS is disabled; it is not the transient DAE's AC stamp.
         if let Some(row) = layout.deficit {
-            stamp.tie_ac_deficit(row);
+            stamp.tie_ac_deficit(row)?;
         }
     } else if let Some(row) = layout.deficit {
         let (law, point) = nqs
@@ -265,7 +265,7 @@ fn intrinsic<T: DifferentiableScalar, const N: usize>(
                     incidence,
                     (a, Some(b)),
                     branch.conductance_s.value,
-                );
+                )?;
             }
         }
     }
@@ -298,7 +298,7 @@ fn series<T: DifferentiableScalar, const N: usize>(
                     incidence,
                     (a, Some(z)),
                     branch.conductance_s.value,
-                );
+                )?;
             }
         }
     }
