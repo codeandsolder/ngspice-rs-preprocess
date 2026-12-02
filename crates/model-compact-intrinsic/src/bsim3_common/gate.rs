@@ -10,7 +10,7 @@ pub struct PolyGate {
 impl PolyGate {
     pub fn new(flat_band: f64, doping: f64, cox: f64) -> Self {
         let depletion = (doping > 1e18 && doping < 1e25)
-            .then(|| 1e6 * 1.602_19e-19 * 1.035_94e-10 * doping / (cox * cox));
+            .then_some(1e6 * 1.602_19e-19 * 1.035_94e-10 * doping / (cox * cox));
         Self {
             flat_band,
             depletion,

@@ -172,12 +172,12 @@ impl Bsim3SoiPreparedOccurrence {
         let gs = vgs.scale(polarity);
         let ds = vds.scale(polarity);
         let inverse = guards.select(17, GuardPredicate::Less, ds, S::constant(0.0), true);
-        let (mode_gs, mode_ds) = if inverse { (gs - ds, -ds) } else { (gs, ds) };
-        let (effective, slope) = self.gate.poly.evaluate(mode_gs, surface.phi, 18, guards);
+        let (local_gate, local_drain) = if inverse { (gs - ds, -ds) } else { (gs, ds) };
+        let (effective, slope) = self.gate.poly.evaluate(local_gate, surface.phi, 18, guards);
         let mut leakage = [Bsim3SoiLeakagePoint::zero(); 2];
         if let Some(law) = self.gate.leakage {
             let fields = [
-                mode_ds - effective - S::constant(law.field_offset),
+                local_drain - effective - S::constant(law.field_offset),
                 -effective - S::constant(law.field_offset),
             ];
             for (mode_index, field) in fields.into_iter().enumerate() {
