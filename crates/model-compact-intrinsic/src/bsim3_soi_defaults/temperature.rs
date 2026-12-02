@@ -1,7 +1,9 @@
 //! Native BSIM3SOI setup and temperature preparation, prior to terminal laws.
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
 mod body_charge;
+mod density;
 mod electrostatics;
+mod exponential;
 mod gate;
 mod junction;
 mod thermal;
@@ -14,6 +16,7 @@ use super::{
 };
 use crate::{BoundParameters, ModelError, MosPolarity, ParameterScope, ParameterValue};
 
+pub use density::Bsim3SoiLocalDensities;
 pub use electrostatics::{Bsim3SoiElectrostatics, Bsim3SoiPdCoefficients};
 pub use gate::{Bsim3SoiGatePoint, Bsim3SoiLeakagePoint};
 pub use junction::{Bsim3SoiDiffusionCharge, Bsim3SoiJunction};
@@ -236,13 +239,13 @@ fn all_finite<const N: usize>(values: [f64; N], stage: &'static str) -> Result<(
 
 // PD uses the source's linear positive tail and constant negative tail.
 fn limited_exp(x: f64) -> f64 {
-    if x > EXP_LIMIT {
-        MAX_EXP * (1.0 + x - EXP_LIMIT)
-    } else if x < -EXP_LIMIT {
-        MIN_EXP
-    } else {
-        x.exp()
-    }
+    exponential::pd_exp(
+        x,
+        0,
+        &mut model_kernel_api::taylor::GuardRecorder::disabled(),
+        false,
+    )
+    .0
 }
 
 fn bandgap(t: f64) -> f64 {
@@ -423,7 +426,7 @@ pub fn prepare_bsim3_soi_occurrence(
     } else {
         None
     };
-    let body_charge = body_charge::BodyChargeLaw::prepare(&ctx, &junction, pd)?;
+    let body_charge = body_charge::BodyChargeLaw::prepare(&ctx, pd)?;
     let gate = gate::GateLaw::prepare(&ctx, &material, &electrostatics)?;
     let thermal = thermal::ThermalLaw::prepare(&ctx, topology.thermal.is_some())?;
     Ok(Bsim3SoiPreparedOccurrence {

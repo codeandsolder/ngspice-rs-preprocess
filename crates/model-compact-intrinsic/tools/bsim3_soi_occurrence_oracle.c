@@ -277,17 +277,23 @@ int main(int argc, char **argv) {
       }
       for(size_t b=0;b<sizeof(trial_rises)/sizeof(trial_rises[0]);++b) {
         double trial=trial_rises[b];
-        double vals[3][13];
-        for(int k=0;k<3;++k) {
-          double Temp=ckt.CKTtemp+(selfheat?trial+(k==0?0.0:k==1?0.01:-0.01):0.0);
+        double vals[5][18];
+        for(int k=0;k<5;++k) {
+          double Temp=ckt.CKTtemp+(selfheat?trial+(k==0?0.0:k==1?0.01:k==2?-0.01:k==3?0.02:-0.02):0.0);
           double Vtm,Eg,ni,dni_dT,T0,T1,T2,T3,T4,T5,vbi,dvbi_dT,vfbb,dvfbb_dT,phi,sqrtPhi,Xdep0;
           double T8=1.0/native_model->SYM(tnom);
           double TempRatio=SOI_LEVEL==57?Temp*T8:Temp/native_model->SYM(tnom);
           double u0temp,vsattemp,rds0,ua,ub,uc,du0temp_dT,dvsattemp_dT,drds0_dT,dua_dT,dub_dT,duc_dT;
+          double Eg300=1.115;
+          double T7,dT0_dVe,dT1_dVe,dT2_dVe,dT4_dVe,dT5_dVe,dT6_dVe,T6;
+          double dT4_dT,dT7_dT,dT0_dT7,dT1_dT7,dT2_dT7,dT0_dT,dT1_dT,dT2_dT;
+          double jbjt,jdif,jrec,jtun,Ahli=0,djbjt_dT,djdif_dT,djrec_dT,djtun_dT,dAhli_dT;
           SYM(model) *model=native_model;
           here->SYM(phi)=frozen_phi;
           if(selfheat) {
 #include "thermal-local.inc"
+#include "thermal-density-constants.inc"
+#include "thermal-density.inc"
             T3=TempRatio-1.0;
 #include "thermal-transport.inc"
           } else {
@@ -298,6 +304,7 @@ int main(int argc, char **argv) {
             phi=pParam->SYM(phi);
             sqrtPhi=pParam->SYM(sqrtPhi);
             Xdep0=pParam->SYM(Xdep0);
+#include "thermal-density-ambient.inc"
 #include "thermal-transport-ambient.inc"
           }
           vals[k][0]=Temp;
@@ -313,10 +320,15 @@ int main(int argc, char **argv) {
           vals[k][10]=ua;
           vals[k][11]=ub;
           vals[k][12]=uc;
+          vals[k][13]=jbjt;
+          vals[k][14]=jdif;
+          vals[k][15]=jrec;
+          vals[k][16]=jtun;
+          vals[k][17]=Ahli;
         }
         printf("%.17g\t%.17g\t%.17g",accepted_rises[a],trial,frozen_phi);
-        for(int i=0;i<13;++i) printf("\t%.17g",vals[0][i]);
-        for(int i=0;i<13;++i) printf("\t%.17g",(vals[1][i]-vals[2][i])/0.02);
+        for(int i=0;i<18;++i) printf("\t%.17g",vals[0][i]);
+        for(int i=0;i<18;++i) printf("\t%.17g",(8.0*(vals[1][i]-vals[2][i])-(vals[3][i]-vals[4][i]))/0.12);
         puts("");
       }
     }

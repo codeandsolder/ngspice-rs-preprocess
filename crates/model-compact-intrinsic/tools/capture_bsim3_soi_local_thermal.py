@@ -25,9 +25,22 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
     transport_start=native.index('u0temp = pParam->',end)
     transport_end=native.index(';',native.index('duc_dT =',transport_start))+1
     (build/'thermal-transport.inc').write_text(native[transport_start:transport_end])
+    density_start=native.index('T8 = 1 / model->',end) if level!=57 else native.index('T3 = TempRatio - 1.0;',end)
+    (build/'thermal-density.inc').write_text(native[density_start:transport_start])
+    if level==57:
+        macro_start=native.index('#define DEXP(')
+        macro_end=native.index('\n\n',macro_start)
+        constants=''.join(line for line in native.splitlines(keepends=True) if line.startswith(('#define MAX_EXPL ', '#define MIN_EXPL ', '#define EXPL_THRESHOLD ')))
+        (build/'thermal-density-constants.inc').write_text(constants+native[macro_start:macro_end]+'\n')
+    else:
+        (build/'thermal-density-constants.inc').write_text('')
+
     ambient_start=native.index(f'u0temp = pParam->B3SOI{family.upper()}u0temp;',transport_end)
     ambient_end=native.index(';',native.index('uc = pParam->',ambient_start))+1
     (build/'thermal-transport-ambient.inc').write_text(native[ambient_start:ambient_end])
+    density_ambient_start=native.index(f'jbjt = pParam->B3SOI{family.upper()}jbjt;',transport_end)
+    (build/'thermal-density-ambient.inc').write_text(native[density_ambient_start:ambient_start])
+
 
     start=native.index(f'here->B3SOI{family.upper()}phi = 2.0 * here->')
     end=native.index(';',start)+1
@@ -42,6 +55,6 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
         header,*inputs=card.splitlines()
         result=subprocess.run([str(executable),header.split()[-1]],input='\n'.join(inputs)+'\n',text=True,capture_output=True,cwd=build,check=True)
         rows=[line for line in result.stdout.splitlines() if '\t' in line]
-        assert len(rows)==18 and all(len(row.split('\t'))==29 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
+        assert len(rows)==18 and all(len(row.split('\t'))==39 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
         fixture.write_text(card+'---\n'+'\n'.join(rows)+'\n')
         print(level,fixture.name,len(rows),flush=True)

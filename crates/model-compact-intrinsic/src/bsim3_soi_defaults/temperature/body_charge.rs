@@ -3,8 +3,8 @@
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
 use super::{
-    Bsim3SoiJunction, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Context, EXP_LIMIT,
-    MAX_EXP, MIN_EXP,
+    Bsim3SoiJunction, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Context,
+    exponential::pd_exp, thermal::TemperatureCoordinates,
 };
 use crate::{
     ModelError, ModelVariant, MosPolarity,
@@ -40,26 +40,13 @@ enum Depletion {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Diffusion {
     Disabled,
-    Dd {
-        area: f64,
-        nominal_density: f64,
-        ambient_density: f64,
-        exponent: f64,
-    },
-    Pd {
-        area_ratio: f64,
-        nominal_density: f64,
-        ambient_density: f64,
-        nominal_injection: f64,
-        ambient_injection: f64,
-        exponent: f64,
-    },
+    Dd { area: f64 },
+    Pd { area_ratio: f64 },
 }
 
 impl BodyChargeLaw {
     pub(super) fn prepare(
         ctx: &Context<'_>,
-        junction: &Bsim3SoiJunction,
         pd: Option<Bsim3SoiPdCoefficients>,
     ) -> Result<Self, ModelError> {
         let geometry = ctx.geometry.geometry();
@@ -80,9 +67,6 @@ impl BodyChargeLaw {
                 },
                 Diffusion::Dd {
                     area: geometry.dc.width_m * film,
-                    nominal_density: ctx.s("isdif")?,
-                    ambient_density: junction.diffusion_density,
-                    exponent: ctx.source.diffusion_temperature_exponent() / diode_factor,
                 },
             ),
             ModelVariant::Bsim3SoiPd => {
@@ -106,11 +90,6 @@ impl BodyChargeLaw {
                         area_ratio: geometry.dc.width_m / ctx.i("nseg")?
                             * film
                             * coefficients.diffusion_length_ratio,
-                        nominal_density: ctx.s("isbjt")?,
-                        ambient_density: junction.bipolar_density,
-                        nominal_injection: ctx.s("ahli")?,
-                        ambient_injection: junction.high_injection.unwrap_or(0.0),
-                        exponent: ctx.m("xbjt")? / diode_factor,
                     },
                 )
             }
@@ -133,41 +112,6 @@ fn zero<S: Scalar>() -> Bsim3SoiChargePoint<S> {
     Bsim3SoiChargePoint {
         charge: S::constant(0.0),
         capacitance: S::constant(0.0),
-    }
-}
-
-fn pd_exp<S: Scalar>(
-    argument: S,
-    site: u16,
-    guards: &mut GuardRecorder<'_>,
-    minus_one: bool,
-) -> (S, S) {
-    let shift = if minus_one { -1.0 } else { 0.0 };
-    if guards.select(
-        site,
-        GuardPredicate::Greater,
-        argument,
-        S::constant(EXP_LIMIT),
-        true,
-    ) {
-        (
-            argument
-                .offset(1.0 - EXP_LIMIT)
-                .scale(MAX_EXP)
-                .offset(shift),
-            S::constant(MAX_EXP),
-        )
-    } else if guards.select(
-        site + 1,
-        GuardPredicate::Less,
-        argument,
-        S::constant(-EXP_LIMIT),
-        true,
-    ) {
-        (S::constant(MIN_EXP + shift), S::constant(0.0))
-    } else {
-        let value = argument.exp();
-        (if minus_one { argument.exp_m1() } else { value }, value)
     }
 }
 
@@ -200,49 +144,21 @@ enum PreparedDiffusion<S> {
 impl Diffusion {
     fn at_temperature<S: Scalar>(
         self,
-        ratio: S,
-        thermal_voltage: S,
-        diode_factor: f64,
-        self_heating: bool,
+        coordinates: &TemperatureCoordinates<S>,
+        junction: &Bsim3SoiJunction,
         guards: &mut GuardRecorder<'_>,
     ) -> PreparedDiffusion<S> {
         match self {
             Self::Disabled => PreparedDiffusion::Disabled,
-            Self::Dd {
-                area,
-                nominal_density,
-                ambient_density,
-                exponent,
-            } => {
-                let density = if self_heating {
-                    // The native load path uses Eg300=1.115, unlike ambient temp.
-                    let energy = ratio.offset(-1.0).scale(1.115 / diode_factor) / thermal_voltage;
-                    ratio.powf(exponent) * energy.exp().scale(nominal_density)
-                } else {
-                    S::constant(ambient_density)
-                };
+            Self::Dd { area } => {
+                let (density, _) = junction.density_law.storage(coordinates, junction, guards);
                 PreparedDiffusion::Dd {
                     saturation: density.scale(area),
                 }
             }
-            Self::Pd {
-                area_ratio,
-                nominal_density,
-                ambient_density,
-                nominal_injection,
-                ambient_injection,
-                exponent,
-            } => {
-                let (density, injection) = if self_heating && nominal_density != 0.0 {
-                    let argument = ratio.offset(-1.0).scale(1.115 * exponent) / thermal_voltage;
-                    let (factor, _) = pd_exp(argument, 12, guards, false);
-                    (
-                        factor.scale(nominal_density),
-                        factor.scale(nominal_injection),
-                    )
-                } else {
-                    (S::constant(ambient_density), S::constant(ambient_injection))
-                };
+            Self::Pd { area_ratio } => {
+                let (density, injection) =
+                    junction.density_law.storage(coordinates, junction, guards);
                 PreparedDiffusion::Pd {
                     saturation: density.scale(area_ratio),
                     injection,
@@ -412,14 +328,13 @@ impl Bsim3SoiPreparedOccurrence {
         }
         let coordinates = self.temperature_coordinates(temperature_rise)?;
         let temperature = coordinates.temperature;
-        let ratio = coordinates.ratio;
         let vt = coordinates.voltage;
         let nvt = vt.scale(law.diode_factor);
         let diffusion = if law.transit_time == 0.0 {
             PreparedDiffusion::Disabled
         } else {
             law.diffusion
-                .at_temperature(ratio, vt, law.diode_factor, coordinates.active, guards)
+                .at_temperature(&coordinates, &self.junction, guards)
         };
         let polarity = match self.polarity() {
             MosPolarity::Nmos => 1.0,

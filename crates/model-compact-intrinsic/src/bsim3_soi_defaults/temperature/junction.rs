@@ -1,6 +1,8 @@
 //! Native ambient junction-current and bottom-diffusion charge coefficients.
 use super::super::extrinsic_charge::BottomChargeLaw;
-use super::{Bsim3SoiMaterial, CHARGE, Context, SILICON_PERMITTIVITY, all_finite, limited_exp};
+use super::{
+    Bsim3SoiMaterial, CHARGE, Context, SILICON_PERMITTIVITY, all_finite, density::DensityLaw,
+};
 use crate::ModelError;
 
 /// Bottom-diffusion charge interpolation for one terminal, in native units.
@@ -23,6 +25,7 @@ pub struct Bsim3SoiDiffusionCharge {
 /// Ambient junction and diffusion charge parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bsim3SoiJunction {
+    pub(super) density_law: DensityLaw,
     /// Bipolar injection current density.
     pub bipolar_density: f64,
     /// Diffusion current density.
@@ -40,57 +43,6 @@ pub struct Bsim3SoiJunction {
     /// Drain and source bottom-diffusion charge data.
     pub diffusion_charge: [Bsim3SoiDiffusionCharge; 2],
     pub(in super::super) bottom_charge_law: BottomChargeLaw,
-}
-
-struct Densities {
-    bipolar: f64,
-    diffusion: f64,
-    recombination: f64,
-    tunnelling: f64,
-    high_injection: Option<f64>,
-}
-
-fn densities(ctx: &Context<'_>, material: &Bsim3SoiMaterial) -> Result<Densities, ModelError> {
-    let ratio = material.temperature_ratio;
-    let diode = ctx.s("ndiode")?;
-    let xbjt = ctx.m("xbjt")?;
-    let xdif = ctx.source.diffusion_temperature_exponent();
-    let xrec = ctx.m("xrec")?;
-    let xtun = ctx.m("xtun")?;
-    let values = if ctx.pd() {
-        let t = 1.115 / material.thermal_voltage * (ratio - 1.0);
-        let b = limited_exp(xbjt * t / diode);
-        let d = limited_exp(xdif * t / diode);
-        let rec = limited_exp(xrec * t / ctx.s("nrecf0")?);
-        Densities {
-            bipolar: ctx.s("isbjt")? * b,
-            diffusion: ctx.s("isdif")? * d,
-            recombination: ctx.s("isrec")? * rec,
-            tunnelling: ctx.s("istun")? * limited_exp(xtun * (ratio - 1.0)),
-            high_injection: Some(ctx.s("ahli")? * b),
-        }
-    } else {
-        let e =
-            (-material.nominal_bandgap / diode / material.thermal_voltage * (1.0 - ratio)).exp();
-        Densities {
-            bipolar: ctx.s("isbjt")? * ratio.powf(xbjt / diode) * e,
-            diffusion: ctx.s("isdif")? * ratio.powf(xdif / diode) * e,
-            recombination: ctx.s("isrec")? * ratio.powf(xrec / diode / 2.0) * e.sqrt(),
-            tunnelling: ctx.s("istun")? * ratio.powf(xtun / ctx.s("ntun")?),
-            high_injection: None,
-        }
-    };
-    all_finite(
-        [
-            values.bipolar,
-            values.diffusion,
-            values.recombination,
-            values.tunnelling,
-            values.high_injection.unwrap_or(0.0),
-        ],
-        "SOI junction densities",
-    )?;
-    Ok(values)
 }
 
 struct Bottom {
@@ -232,7 +184,19 @@ pub(super) fn prepare(
     ctx: &mut Context<'_>,
     material: &Bsim3SoiMaterial,
 ) -> Result<Bsim3SoiJunction, ModelError> {
-    let d = densities(ctx, material)?;
+    let density_law = DensityLaw::prepare(ctx)?;
+    let d = density_law.evaluate(
+        material.temperature_ratio,
+        material.thermal_voltage,
+        material.nominal_bandgap,
+        false,
+        &mut model_kernel_api::taylor::GuardRecorder::disabled(),
+    );
+    if !d.is_finite() {
+        return Err(ModelError::InvalidPhysicalParameter(
+            "SOI junction densities",
+        ));
+    }
     let b = bottom(ctx, material)?;
     let (charge_transition, diffusion_charge) = diffusion_charge(ctx, material, &b)?;
     let minimum_substrate_current = if ctx.pd() {
@@ -249,6 +213,7 @@ pub(super) fn prepare(
         "SOI minimum substrate current",
     )?;
     Ok(Bsim3SoiJunction {
+        density_law,
         bipolar_density: d.bipolar,
         diffusion_density: d.diffusion,
         recombination_density: d.recombination,

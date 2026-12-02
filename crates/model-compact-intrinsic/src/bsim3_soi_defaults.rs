@@ -13,9 +13,9 @@ pub use geometry::{
 };
 pub use temperature::{
     Bsim3SoiDiffusionCharge, Bsim3SoiElectrostatics, Bsim3SoiFdFilm, Bsim3SoiGatePoint,
-    Bsim3SoiJunction, Bsim3SoiLeakagePoint, Bsim3SoiLocalTransport, Bsim3SoiMaterial,
-    Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, Bsim3SoiThermalPoint,
-    Bsim3SoiTransport, prepare_bsim3_soi_occurrence,
+    Bsim3SoiJunction, Bsim3SoiLeakagePoint, Bsim3SoiLocalDensities, Bsim3SoiLocalTransport,
+    Bsim3SoiMaterial, Bsim3SoiPdCoefficients, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState,
+    Bsim3SoiThermalPoint, Bsim3SoiTransport, prepare_bsim3_soi_occurrence,
 };
 pub use topology::{Bsim3SoiBodyMode, Bsim3SoiInternalNode, Bsim3SoiNode, Bsim3SoiTopology};
 

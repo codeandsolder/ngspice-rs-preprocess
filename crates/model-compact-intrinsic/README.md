@@ -985,3 +985,9 @@ including the negative-substrate FD/DD flat-band derivative, rather than the
 inconsistent native hand-coded sign. See
 `tests/fixtures/bsim3-soi-local-thermal/README.md` for the value and independent
 finite-difference witnesses.
+
+The local junction-density evaluator shares the ambient and self-heated native
+FD/DD power laws and PD limited exponential laws with body diffusion storage.
+It exposes bipolar, diffusion, recombination and tunnelling densities plus PD
+high-level injection, and preserves DD's native unbinned self-heated tunnelling
+density. Guarded PD exponential tails use the same implementation throughout.
