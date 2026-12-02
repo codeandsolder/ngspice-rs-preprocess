@@ -159,16 +159,17 @@ fn bsim4_candidate_rebinds_bins_and_preserves_geometry() -> Result<()> {
     Ok(())
 }
 
+use model_compact_intrinsic::{
+    Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeSeriesConnection,
+    Bsim4Revision,
+    ParameterValue::{Flag, Real},
+    PreparedBsim4NativeOccurrence,
+};
+use model_kernel_api::{PointBuffer, TemperatureContext};
+use model_kernel_bsim::bsim4::compile_composed;
+
 #[test]
 fn exact_channel_composes_bound_source_policy_and_stamps_it() -> Result<()> {
-    use model_compact_intrinsic::{
-        Bsim4Bias, Bsim4InstanceDefaults, Bsim4ModelDefaults, Bsim4NativeSeriesConnection,
-        Bsim4Revision,
-        ParameterValue::{Flag, Real},
-    };
-    use model_kernel_api::{PointBuffer, TemperatureContext};
-    use model_kernel_bsim::bsim4::compile_composed;
-
     for (revision, release) in [
         (Bsim4Revision::V450, "4.5"),
         (Bsim4Revision::V464, "4.64"),
@@ -176,122 +177,142 @@ fn exact_channel_composes_bound_source_policy_and_stamps_it() -> Result<()> {
     ] {
         for (polarity, sign) in [("nmos", 1.), ("pmos", -1.)] {
             for acm in [0, 10] {
-                let deck: HspiceMosDeck = serde_json::from_value(serde_json::json!({
-                    "options": {},
-                    "models": {"channel": {
-                        "kind": {"family":"bsim4","release":release}, "polarity":polarity,
-                        "parameters":[{"name":"ACM","expression":acm.to_string()},
-                                      {"name":"RSH","expression":"10"}]
-                    }},
-                    "occurrences":{"anchor":{"anchor":"anchor","instance_name":"m1",
-                        "candidates":[{"model":"channel","exact":true}],"fields":[
-                            {"name":"L","expression":"1u"},{"name":"W","expression":"4u"},
-                            {"name":"NF","expression":"2"},{"name":"M","expression":"3"},
-                            {"name":"AD","expression":"0"},{"name":"AS","expression":"3p"},
-                            {"name":"NRD","expression":"0"},{"name":"NRS","expression":"0"},
-                            {"name":"DTEMP","expression":"10"},{"name":"RDC","expression":"4"},
-                            {"name":"DELVTO","expression":"0.1"}]}},
-                    "occurrence_order":["anchor"]
-                }))?;
-                let context = HspiceMosCandidateContext {
-                    temperature_k: 300.15,
-                    nominal_temperature_k: 300.15,
-                    gmin: 1e-12,
-                    fingerprint: [7; 16],
-                };
-                let bound = deck.bind_bsim4_candidate(context, parse_spice_constant)?;
-                let (_, occurrence) = bound.get("anchor").context("missing occurrence")?;
-                let model = Bsim4ModelDefaults::prepare(
-                    revision,
-                    [(polarity, Flag(true)), ("rsh", Real(10.))],
-                    300.15,
-                )?;
-                let instance = Bsim4InstanceDefaults::prepare(
-                    &model,
-                    [
-                        ("l", Real(occurrence.channel_geometry_m[0])),
-                        ("w", Real(occurrence.channel_geometry_m[1])),
-                        ("nf", Real(occurrence.fingers)),
-                        ("m", Real(occurrence.multiplier)),
-                    ],
-                    1.,
-                )?;
-                let mut prepared = model.prepare_composed_occurrences(
-                    &[instance],
-                    &[occurrence.operating_temperature_k],
-                    |_, size, primary| {
-                        occurrence.prepare_physical(
-                            size.junction_width_per_finger_m,
-                            size.dc_width_per_finger_m * size.fingers,
-                            primary,
-                        )
-                    },
-                )?;
-                let physical = prepared.pop().context("missing physical occurrence")?;
-                let metadata = physical.metadata();
-                assert_eq!(metadata.revision, revision);
-                assert_eq!(metadata.temperature_k, occurrence.operating_temperature_k);
-                assert_eq!(metadata.multiplier, 3.);
-                assert!(metadata.modifier_resets.is_some());
-                assert_eq!(
-                    metadata.series,
-                    [
-                        Bsim4NativeSeriesConnection::Prime {
-                            resistance_ohm: 2.,
-                            reset: false
-                        },
-                        Bsim4NativeSeriesConnection::Aliased,
-                    ]
-                );
-                let bias = Bsim4Bias {
-                    gate: 1.1,
-                    drain: 0.8,
-                    bulk: -0.2,
-                };
-                let series = physical.series().evaluate(bias, [0.02, 0.])?;
-                let drain = series[0].context("missing drain contact")?;
-                assert!((drain.current_a - 0.01_f64).abs() < 1e-15);
-                assert!(series[1].is_none());
-                let (artifact, prepared) = compile_composed(
-                    physical,
-                    context.temperature_k,
-                    context.gmin,
-                    context.fingerprint,
-                )?;
-                assert_eq!(artifact.metadata(&prepared)?.physical, metadata);
-                let coordinates = artifact
-                    .descriptor()
-                    .equations
-                    .iter()
-                    .map(|row| {
-                        sign * match row.name.as_str() {
-                            "drain" => 0.82,
-                            "drain_prime" => 0.8,
-                            "gate" => 1.1,
-                            "source" => 0.,
-                            "bulk" => -0.2,
-                            _ => f64::NAN,
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let mut buffer = PointBuffer::new(artifact.descriptor())?;
-                let mut point = buffer.point();
-                artifact.evaluate(&prepared, &coordinates, &mut point)?;
-                // Physical contact current is multiplied exactly once.
-                assert!((point.current[0] - sign * 0.03).abs() < 1e-14);
-                assert!(point.current.iter().sum::<f64>().abs() < 1e-12);
-                assert!(point.charge.iter().sum::<f64>().abs() < 1e-24);
-                assert!(
-                    artifact
-                        .prepare(&[context.gmin], TemperatureContext::uniform(301.15))
-                        .is_err()
-                );
-                artifact.prepare(
-                    &[context.gmin],
-                    TemperatureContext::uniform(context.temperature_k),
-                )?;
+                check_composed_occurrence(revision, release, polarity, sign, acm)?;
             }
         }
     }
+    Ok(())
+}
+
+fn check_composed_occurrence(
+    revision: Bsim4Revision,
+    release: &str,
+    polarity: &str,
+    sign: f64,
+    acm: i32,
+) -> Result<()> {
+    let deck: HspiceMosDeck = serde_json::from_value(serde_json::json!({
+        "options": {},
+        "models": {"channel": {
+            "kind": {"family":"bsim4","release":release}, "polarity":polarity,
+            "parameters":[{"name":"ACM","expression":acm.to_string()},
+                          {"name":"RSH","expression":"10"}]
+        }},
+        "occurrences":{"anchor":{"anchor":"anchor","instance_name":"m1",
+            "candidates":[{"model":"channel","exact":true}],"fields":[
+                {"name":"L","expression":"1u"},{"name":"W","expression":"4u"},
+                {"name":"NF","expression":"2"},{"name":"M","expression":"3"},
+                {"name":"AD","expression":"0"},{"name":"AS","expression":"3p"},
+                {"name":"NRD","expression":"0"},{"name":"NRS","expression":"0"},
+                {"name":"DTEMP","expression":"10"},{"name":"RDC","expression":"4"},
+                {"name":"DELVTO","expression":"0.1"}]}},
+        "occurrence_order":["anchor"]
+    }))?;
+    let context = HspiceMosCandidateContext {
+        temperature_k: 300.15,
+        nominal_temperature_k: 300.15,
+        gmin: 1e-12,
+        fingerprint: [7; 16],
+    };
+    let bound = deck.bind_bsim4_candidate(context, parse_spice_constant)?;
+    let (_, occurrence) = bound.get("anchor").context("missing occurrence")?;
+    let model = Bsim4ModelDefaults::prepare(
+        revision,
+        [(polarity, Flag(true)), ("rsh", Real(10.))],
+        300.15,
+    )?;
+    let instance = Bsim4InstanceDefaults::prepare(
+        &model,
+        [
+            ("l", Real(occurrence.channel_geometry_m[0])),
+            ("w", Real(occurrence.channel_geometry_m[1])),
+            ("nf", Real(occurrence.fingers)),
+            ("m", Real(occurrence.multiplier)),
+        ],
+        1.,
+    )?;
+    let mut prepared = model.prepare_composed_occurrences(
+        &[instance],
+        &[occurrence.operating_temperature_k],
+        |_, size, primary| {
+            occurrence.prepare_physical(
+                size.junction_width_per_finger_m,
+                size.dc_width_per_finger_m * size.fingers,
+                primary,
+            )
+        },
+    )?;
+    let physical = prepared.pop().context("missing physical occurrence")?;
+    let metadata = physical.metadata();
+    assert_eq!(metadata.revision, revision);
+    assert_eq!(metadata.temperature_k, occurrence.operating_temperature_k);
+    assert_eq!(metadata.multiplier, 3.);
+    assert!(metadata.modifier_resets.is_some());
+    assert_eq!(
+        metadata.series,
+        [
+            Bsim4NativeSeriesConnection::Prime {
+                resistance_ohm: 2.,
+                reset: false
+            },
+            Bsim4NativeSeriesConnection::Aliased,
+        ]
+    );
+    assert_composed_stamp(physical, context, sign)
+}
+
+fn assert_composed_stamp(
+    physical: PreparedBsim4NativeOccurrence,
+    context: HspiceMosCandidateContext,
+    sign: f64,
+) -> Result<()> {
+    let metadata = physical.metadata();
+    let bias = Bsim4Bias {
+        gate: 1.1,
+        drain: 0.8,
+        bulk: -0.2,
+    };
+    let series = physical.series().evaluate(bias, [0.02, 0.])?;
+    let drain = series[0].context("missing drain contact")?;
+    assert!((drain.current_a - 0.01_f64).abs() < 1e-15);
+    assert!(series[1].is_none());
+    let (artifact, prepared) = compile_composed(
+        physical,
+        context.temperature_k,
+        context.gmin,
+        context.fingerprint,
+    )?;
+    assert_eq!(artifact.metadata(&prepared)?.physical, metadata);
+    let coordinates = artifact
+        .descriptor()
+        .equations
+        .iter()
+        .map(|row| {
+            sign * match row.name.as_str() {
+                "drain" => 0.82,
+                "drain_prime" => 0.8,
+                "gate" => 1.1,
+                "source" => 0.,
+                "bulk" => -0.2,
+                _ => f64::NAN,
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut buffer = PointBuffer::new(artifact.descriptor())?;
+    let mut point = buffer.point();
+    artifact.evaluate(&prepared, &coordinates, &mut point)?;
+    // Physical contact current is multiplied exactly once.
+    assert!((point.current[0] - sign * 0.03).abs() < 1e-14);
+    assert!(point.current.iter().sum::<f64>().abs() < 1e-12);
+    assert!(point.charge.iter().sum::<f64>().abs() < 1e-24);
+    assert!(
+        artifact
+            .prepare(&[context.gmin], TemperatureContext::uniform(301.15))
+            .is_err()
+    );
+    artifact.prepare(
+        &[context.gmin],
+        TemperatureContext::uniform(context.temperature_k),
+    )?;
     Ok(())
 }
