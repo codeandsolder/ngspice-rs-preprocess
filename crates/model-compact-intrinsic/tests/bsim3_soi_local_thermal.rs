@@ -7,7 +7,7 @@ mod bsim3_soi_law_common;
 use bsim3_soi_law_common::{close, fixture};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn fields<S: Scalar>(point: Bsim3SoiThermalPoint<S>) -> [S; 7] {
+const fn fields<S: Scalar>(point: Bsim3SoiThermalPoint<S>) -> [S; 7] {
     [
         point.temperature_kelvin,
         point.thermal_voltage,
