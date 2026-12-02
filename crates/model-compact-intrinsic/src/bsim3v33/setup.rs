@@ -213,7 +213,7 @@ pub enum SizeRevision {
 }
 
 /// Validated geometry before any binning or parameter check.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry<S = f64> {
     dl: S,
     dw: S,
@@ -341,7 +341,7 @@ pub(super) struct DerivedParameters<S = f64> {
 
 /// Binning and temperature scaling produce exactly these quantities before
 /// the model-check pass is allowed to change any of them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdjustedSize<S = f64> {
     pub(crate) geometry: Geometry<S>,
     pub(crate) binned: BinnedParameters<S>,
@@ -1352,7 +1352,7 @@ fn clamp_germ<S: Scalar>(value: S, minimum: f64, maximum: f64) -> S {
 }
 
 /// Common electrostatic setup, excluding later-only centroid corrections.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Electrostatics<S = f64> {
     pub(crate) npeak: S,
     pub(crate) phi: S,
@@ -1543,7 +1543,7 @@ pub struct ModelSetup {
 /// Only these four model fields are mutated by the instance check pass.
 /// A standalone instance needs its own copy of these scalars, not a clone
 /// of the immutable defaulted model and temperature tables.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelChecks<S = f64> {
     pub(crate) cgdo: S,
     pub(crate) cgso: S,

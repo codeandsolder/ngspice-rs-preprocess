@@ -253,7 +253,7 @@ impl ModelDefaults {
         })
     }
 
-    pub fn scale_length(&self, length: f64) -> f64 {
+    pub(crate) fn scale_length(&self, length: f64) -> f64 {
         self.length_multiplier
             .map_or(length, |field| length * field.value)
     }
