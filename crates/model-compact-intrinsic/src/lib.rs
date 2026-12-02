@@ -37,6 +37,7 @@ impl Bsim3Revision {
 
 mod bsim3_common;
 pub mod bsim3_noise;
+mod bsim3_soi_defaults;
 pub mod bsim3v0;
 pub mod bsim3v32;
 pub mod bsim3v33;
@@ -50,6 +51,7 @@ mod legacy_bsim;
 mod mos_junction;
 mod soi3;
 
+pub use bsim3_soi_defaults::{PreparedBsim3SoiModel, prepare_bsim3_soi_model};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
