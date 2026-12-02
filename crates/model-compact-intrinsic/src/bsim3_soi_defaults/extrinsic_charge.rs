@@ -8,7 +8,7 @@ use crate::ModelError;
 /// One capacitive branch charge and its voltage derivative, in C and F.
 ///
 /// Both values use true physical polarity, not internal MOS-normalized bias.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bsim3SoiChargePoint<S = f64> {
     /// Charge on the first terminal in the voltage difference (opposite charge on the other terminal).
     pub charge: S,
