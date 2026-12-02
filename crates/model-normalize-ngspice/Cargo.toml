@@ -16,6 +16,7 @@ workspace = true
 model-preprocess-command.workspace = true
 model-kernel-ekv.workspace = true
 model-kernel-mextram.workspace = true
+model-kernel-mixed-signal.workspace = true
 anyhow = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
