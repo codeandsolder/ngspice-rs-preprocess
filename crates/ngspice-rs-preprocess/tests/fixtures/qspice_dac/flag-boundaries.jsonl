@@ -1,0 +1,37 @@
+{"case": 0, "attrs": "RDAC=1000 TWOS=-1.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 1, "attrs": "RDAC=1000 TWOS=-0.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 2, "attrs": "RDAC=1000 TWOS=-0.4999", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 3, "attrs": "RDAC=1000 TWOS=0.4999", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 4, "attrs": "RDAC=1000 TWOS=0.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 5, "attrs": "RDAC=1000 TWOS=0.5001", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -0.001, "iref": 0.0, "iss": 0.001, "idd": 0.0}
+{"case": 6, "attrs": "RDAC=1000 TWOS=1.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -0.001, "iref": 0.0, "iss": 0.001, "idd": 0.0}
+{"case": 7, "attrs": "RDAC=1000 LSB=-1.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0010009765625, "iref": -0.0028330893516540527, "iss": 0.0018321127891540528, "idd": 0.0}
+{"case": 8, "attrs": "RDAC=1000 LSB=-0.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0010009765625, "iref": -0.0028330893516540527, "iss": 0.0018321127891540528, "idd": 0.0}
+{"case": 9, "attrs": "RDAC=1000 LSB=-0.4999", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 10, "attrs": "RDAC=1000 LSB=0.4999", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 11, "attrs": "RDAC=1000 LSB=0.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0010009765625, "iref": -0.0028330893516540527, "iss": 0.0018321127891540528, "idd": 0.0}
+{"case": 12, "attrs": "RDAC=1000 LSB=0.5001", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0010009765625, "iref": -0.0028330893516540527, "iss": 0.0018321127891540528, "idd": 0.0}
+{"case": 13, "attrs": "RDAC=1000 LSB=1.5", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0010009765625, "iref": -0.0028330893516540527, "iss": 0.0018321127891540528, "idd": 0.0}
+{"case": 14, "attrs": "RDAC=1000 UVLO=0", "dd": 0, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 15, "attrs": "RDAC=1000 UVLO=-1", "dd": 0, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 16, "attrs": "RDAC=1000 UVLO=1", "dd": 0, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -1.099206859828904e-05, "iref": 0.0, "iss": 1.0992068598289039e-05, "idd": 0.0}
+{"case": 17, "attrs": "RDAC=1000 UVLO=2", "dd": 0, "ss": -2, "omit": false, "msb": 5, "status": 0, "iout": 0.0, "iref": -0.0015, "iss": 0.0015000000000000046, "idd": 0.0}
+{"case": 18, "attrs": "RDAC=1000 UVLO=2.000001", "dd": 0, "ss": -2, "omit": false, "msb": 5, "status": 0, "iout": -3.297620579486712e-05, "iref": 0.0, "iss": 3.297620579486797e-05, "idd": 0.0}
+{"case": 19, "attrs": "RDAC=1000 UVLO=-2", "dd": 0, "ss": 2, "omit": false, "msb": 5, "status": 0, "iout": 0.00299951171875, "iref": -0.003665446043014533, "iss": 0.0006659343242645264, "idd": 0.0}
+{"case": 20, "attrs": "RDAC=1000 UVLO=-2.000001", "dd": 0, "ss": 2, "omit": false, "msb": 5, "status": 0, "iout": 0.00299951171875, "iref": -0.003665446043014533, "iss": 0.0006659343242645264, "idd": 0.0}
+{"case": 21, "attrs": "RDAC=1000 UVLO=0", "dd": 0, "ss": 0, "omit": true, "msb": 5, "status": 0, "iout": -1.099206859828904e-05, "iref": 0.0, "iss": 1.0992068598289039e-05, "idd": 0.0}
+{"case": 22, "attrs": "RDAC=1000 UVLO=-1", "dd": 0, "ss": 0, "omit": true, "msb": 5, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406, "iss": 0.0013326010704040527, "idd": 0.0}
+{"case": 23, "attrs": "RDAC=1000 UVLO=1", "dd": 0, "ss": 0, "omit": true, "msb": 5, "status": 0, "iout": -1.099206859828904e-05, "iref": 0.0, "iss": 1.0992068598289039e-05, "idd": 0.0}
+{"case": 24, "attrs": "RDAC=1000 UVLO=2", "dd": 0, "ss": -2, "omit": true, "msb": 5, "status": 0, "iout": 0.0, "iref": -0.0015, "iss": 0.0015000000000000046, "idd": 0.0}
+{"case": 25, "attrs": "RDAC=1000 UVLO=2.000001", "dd": 0, "ss": -2, "omit": true, "msb": 5, "status": 0, "iout": -3.297620579486712e-05, "iref": 0.0, "iss": 3.297620579486797e-05, "idd": 0.0}
+{"case": 26, "attrs": "RDAC=1000 UVLO=-2", "dd": 0, "ss": 2, "omit": true, "msb": 5, "status": 0, "iout": 0.00299951171875, "iref": -0.003665446043014533, "iss": 0.0006659343242645264, "idd": 0.0}
+{"case": 27, "attrs": "RDAC=1000 UVLO=-2.000001", "dd": 0, "ss": 2, "omit": true, "msb": 5, "status": 0, "iout": 0.00299951171875, "iref": -0.003665446043014533, "iss": 0.0006659343242645264, "idd": 0.0}
+{"case": 28, "attrs": "", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "error": ""}
+{"case": 29, "attrs": "RDAC", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "error": ""}
+{"case": 30, "attrs": "RDAC=1000 RDAC", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.001, "iref": -0.0015, "iss": 0.0005, "idd": 0.0}
+{"case": 31, "attrs": "RDAC=0", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "error": ""}
+{"case": 32, "attrs": "RDAC=1000 IC=-1", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -1.099206859828904e-05, "iref": 0.0, "iss": 1.0992068598289039e-05, "idd": 0.0}
+{"case": 33, "attrs": "RDAC=1000 IC=-4097", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406, "iss": 0.0013326010704040527, "idd": 0.0}
+{"case": 34, "attrs": "RDAC=1000 IC=2147483649", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -0.001, "iref": 0.0, "iss": 0.001, "idd": 0.0}
+{"case": 35, "attrs": "RDAC=1000 IC=4294967295", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -0.001, "iref": 0.0, "iss": 0.001, "idd": 0.0}
+{"case": 36, "attrs": "RDAC=1000 IC=1e40", "dd": 5, "ss": 0, "omit": false, "msb": 5, "status": 0, "iout": -0.001, "iref": 0.0, "iss": 0.001, "idd": 0.0}

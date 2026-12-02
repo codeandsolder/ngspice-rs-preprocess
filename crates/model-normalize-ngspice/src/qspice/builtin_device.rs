@@ -10,11 +10,12 @@ use crate::{
 };
 pub use amplifier::{
     AmplifierControl, AmplifierCurrentLimit, AmplifierDriveLaw, AmplifierInputLimit,
-    AmplifierInputNetwork, AmplifierKind, AmplifierLayout, AmplifierNoise, AmplifierParameter,
-    AmplifierRecipe, AmplifierStage, BoundAmplifier, MultGmSettings, RrOpAmpSettings,
+    AmplifierInputNetwork, AmplifierKind, AmplifierLayout, AmplifierMaterial, AmplifierNoise,
+    AmplifierParameter, AmplifierParameters, AmplifierRecipe, AmplifierStage, BoundAmplifier,
+    MultGmSettings, RrOpAmpSettings,
 };
 use anyhow::{Context, Result, ensure};
-pub use dac::{BoundDac, DacLayout, DacParameter, DacRecipe};
+pub use dac::{BoundDac, DacBuffer, DacLayout, DacMaterial, DacParameter, DacRecipe, DacWord};
 use model_preprocess_command::{Resource, WorkBudget};
 pub use transformer::{
     BoundTransformer, Magnetization, PREPARED_TRANSFORMER_MODEL, PhysicalTransformer, Saturation,

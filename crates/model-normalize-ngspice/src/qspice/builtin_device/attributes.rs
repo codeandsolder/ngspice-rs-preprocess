@@ -8,7 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
-use std::{collections::BTreeMap, fmt::Debug, ops::Range};
+use std::{
+    collections::BTreeMap,
+    fmt::{Debug, Write as _},
+    ops::Range,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct StaticValue {
@@ -143,4 +147,22 @@ pub(super) fn resolve_scalars<K: Copy + Ord + Debug>(
             Ok((key, value))
         })
         .collect()
+}
+
+// Preserve explicit canonical setters and lexical expression groups. The
+// solver occurrence binder evaluates these before selecting physical material.
+pub(super) fn native_parameters<K: Copy + Ord>(
+    parameters: &BTreeMap<K, StaticValue>,
+    name: impl Fn(K) -> &'static str,
+    budget: &WorkBudget,
+) -> Result<String> {
+    let mut output = String::new();
+    for (&key, value) in parameters {
+        if !output.is_empty() {
+            output.push(' ');
+        }
+        write!(output, "{}={{{}}}", name(key), value.native())?;
+    }
+    budget.charge(Resource::EmittedBytes, output.len())?;
+    Ok(output)
 }

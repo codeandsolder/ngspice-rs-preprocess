@@ -77,7 +77,7 @@ fn amplifier_material_binds_independent_occurrences_and_aliases() -> Result<()> 
                 .iter()
                 .all(|port| *port == BuiltinPort::Unassigned)
         );
-        let settings = bound.multgm_settings()?;
+        let settings = bound.parameters.multgm_settings()?;
         near(settings.drive.transconductance * settings.polarity, gm);
         let (limits, crossover) = complementary(settings.drive.law)?;
         near(crossover, cross);
@@ -102,13 +102,16 @@ fn amplifier_material_binds_independent_occurrences_and_aliases() -> Result<()> 
         near(settings.control.multiply_offset, -0.02);
         near(settings.drive.leakage(1e-8)?, -0.005 + 1e-11);
         assert!(settings.drive.leakage(-1.).is_err());
-        near(bound.parameters[&P::Bandwidth], 10_000.);
-        near(bound.parameters[&P::CapInputCommon], 2e-12);
-        near(bound.parameters[&P::CapInputDifferential], 3e-12);
-        near(bound.parameters[&P::VoltageNoise], 1e-9);
-        near(bound.parameters[&P::CurrentNoise], 5e-12);
-        assert_eq!(bound.parameters[&P::Multiplicity], 3.);
-        assert_eq!(bound.parameters[&P::Temperature], 85.);
+        near(bound.parameters.attributes()[&P::Bandwidth], 10_000.);
+        near(bound.parameters.attributes()[&P::CapInputCommon], 2e-12);
+        near(
+            bound.parameters.attributes()[&P::CapInputDifferential],
+            3e-12,
+        );
+        near(bound.parameters.attributes()[&P::VoltageNoise], 1e-9);
+        near(bound.parameters.attributes()[&P::CurrentNoise], 5e-12);
+        assert_eq!(bound.parameters.attributes()[&P::Multiplicity], 3.);
+        assert_eq!(bound.parameters.attributes()[&P::Temperature], 85.);
     }
     assert!(prepare_library(&root).is_err());
     Ok(())
@@ -152,7 +155,7 @@ fn amplifier_measured_defaults_keep_absent_and_explicit_zero_distinct() -> Resul
             &mut |name: &str| bail!("unexpected parameter {name}"),
             &budget,
         )?;
-        let settings = bound.multgm_settings()?;
+        let settings = bound.parameters.multgm_settings()?;
         assert_eq!(settings.drive.compliance, compliance);
         let (limits, crossover) = complementary(settings.drive.law)?;
         near(crossover, cross);
@@ -179,11 +182,11 @@ fn amplifier_measured_defaults_keep_absent_and_explicit_zero_distinct() -> Resul
         &budget,
     )?;
     assert_eq!(bound.layout.kind, AmplifierKind::RailToRailOpAmp);
-    assert_eq!(bound.parameters[&P::OpenLoopGain], 1000.);
-    assert_eq!(bound.parameters[&P::GainBandwidth], 100_000.);
-    assert_eq!(bound.parameters[&P::PhaseMargin], 60.);
-    near(bound.parameters[&P::CapMiller], 10e-12);
-    assert!(bound.multgm_settings().is_err());
+    assert_eq!(bound.parameters.attributes()[&P::OpenLoopGain], 1000.);
+    assert_eq!(bound.parameters.attributes()[&P::GainBandwidth], 100_000.);
+    assert_eq!(bound.parameters.attributes()[&P::PhaseMargin], 60.);
+    near(bound.parameters.attributes()[&P::CapMiller], 10e-12);
+    assert!(bound.parameters.multgm_settings().is_err());
     assert!(prepare_library(&root).is_err());
     Ok(())
 }
@@ -260,7 +263,7 @@ fn amplifier_explicit_zero_limits_distinguish_disabled_and_unlimited_branches() 
             &mut |name: &str| bail!("unexpected parameter {name}"),
             &budget,
         )?;
-        let settings = bound.multgm_settings()?;
+        let settings = bound.parameters.multgm_settings()?;
         let (limits, crossover) = complementary(settings.drive.law)?;
         assert_eq!(
             limits.map(|limit| limit.map(|limit| limit.maximum)),
@@ -326,7 +329,7 @@ fn amplifier_input_network_distinguishes_direct_and_buffered_capacitances() -> R
             &mut |name: &str| bail!("unexpected parameter {name}"),
             &budget,
         )?;
-        let settings = bound.multgm_settings()?;
+        let settings = bound.parameters.multgm_settings()?;
         near(settings.input_network.rail, rail);
         near(settings.input_network.differential, differential);
         assert_eq!(settings.input_network.ft_pole.is_some(), buffered);
@@ -477,7 +480,7 @@ fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()>
             &mut |name: &str| bail!("unexpected parameter {name}"),
             &budget,
         )?;
-        let settings = bound.rropamp_settings()?;
+        let settings = bound.parameters.rropamp_settings()?;
         near(settings.miller_capacitance, miller);
         near(settings.output_stage.passive_shunt, 0.5 / rout);
         let gl = 1. / load + 1. / rout;
@@ -520,7 +523,7 @@ fn rropamp_stage_material_and_phase_compensation_match_reference() -> Result<()>
         &mut |name: &str| bail!("unexpected parameter {name}"),
         &budget,
     )?;
-    let settings = bound.rropamp_settings()?;
+    let settings = bound.parameters.rropamp_settings()?;
     near(settings.input_network.rail, 0.5e-9);
     near(settings.input_network.differential, 2.5e-9);
     near(
@@ -563,7 +566,7 @@ fn amplifier_noise_amplitudes_and_signed_corners_bind_per_occurrence() -> Result
                 },
                 &budget,
             )?;
-            let noise = bound.noise();
+            let noise = bound.parameters.noise();
             near(noise.voltage, en.max(0.));
             near(noise.current, inoise.max(0.));
             assert_eq!(noise.voltage_corner, corner);
@@ -597,7 +600,7 @@ fn rropamp_slew_and_output_limits_share_the_complementary_driver_material() -> R
             },
             &budget,
         )?;
-        let settings = bound.rropamp_settings()?;
+        let settings = bound.parameters.rropamp_settings()?;
         let first = settings.input_stage;
         let second = settings.output_stage;
         near(first.compliance[0], 0.05);
@@ -673,7 +676,7 @@ fn rropamp_negative_derived_gain_preserves_pole_limited_stage_and_phase() -> Res
                 &mut |name: &str| bail!("unexpected parameter {name}"),
                 &budget,
             )?;
-            let settings = bound.rropamp_settings()?;
+            let settings = bound.parameters.rropamp_settings()?;
             assert_eq!(settings.polarity, -1.);
             let magnitude = 0.002 - 1. / zx;
             let gm1 = std::f64::consts::TAU * 1e-7 / (zx * magnitude);
@@ -720,7 +723,7 @@ fn rropamp_negative_derived_gain_preserves_pole_limited_stage_and_phase() -> Res
         &mut |name: &str| bail!("unexpected parameter {name}"),
         &budget,
     )?;
-    assert!(bound.rropamp_settings().is_err());
+    assert!(bound.parameters.rropamp_settings().is_err());
     Ok(())
 }
 
@@ -756,9 +759,9 @@ fn amplifier_event_tolerance_is_optional_and_bound_per_occurrence() -> Result<()
                 &budget,
             )?;
             let control = if selector == "MULTGMAMP" {
-                bound.multgm_settings()?.control
+                bound.parameters.multgm_settings()?.control
             } else {
-                bound.rropamp_settings()?.control
+                bound.parameters.rropamp_settings()?.control
             };
             assert_eq!(control.time_tolerance, expected);
             assert_eq!(control.threshold, Some(2.5));
@@ -807,9 +810,9 @@ fn amplifier_secondary_selection_and_upper_limit_are_family_specific() -> Result
             &BuiltinPort::Node(if crossed { "inp2" } else { "inn2" }.into())
         );
         let control = if crossed {
-            bound.rropamp_settings()?.control
+            bound.parameters.rropamp_settings()?.control
         } else {
-            bound.multgm_settings()?.control
+            bound.parameters.multgm_settings()?.control
         };
         assert_eq!(control.input_low.context("missing lower limit")?.offset, 0.);
         if crossed {
@@ -820,5 +823,59 @@ fn amplifier_secondary_selection_and_upper_limit_are_family_specific() -> Result
             near(high.knee, 0.02);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn numeric_amplifier_occurrence_preparation_does_not_require_a_declaration() -> Result<()> {
+    use model_normalize_ngspice::qspice::builtin_device::{
+        AmplifierKind as K, AmplifierMaterial, AmplifierParameter as P, AmplifierParameters,
+    };
+    use std::collections::BTreeMap;
+    let attributes = BTreeMap::from([
+        (P::Transconductance, -0.02),
+        (P::OutputResistance, -100.),
+        (P::SourceLimit, 0.001),
+        (P::SinkLimit, 0.),
+        (P::InputOffset, 0.05),
+        (P::VoltageNoise, 1e-9),
+    ]);
+    let numeric = AmplifierParameters::new(K::MultiplyingTransconductance, attributes.clone())?;
+    for &key in attributes.keys() {
+        assert_eq!(
+            P::from_name(key.name(), K::MultiplyingTransconductance)?,
+            key
+        );
+    }
+    assert_eq!(
+        P::from_name("IOUT", K::MultiplyingTransconductance)?,
+        P::SourceLimit
+    );
+    assert_eq!(
+        P::from_name("VDSAT1", K::MultiplyingTransconductance)?,
+        P::SourceCompliance
+    );
+    let AmplifierMaterial::Multiplying(material) = numeric.prepare()? else {
+        bail!("wrong amplifier topology");
+    };
+    assert_eq!(material.polarity, -1.);
+    assert_eq!(material.drive.transconductance, 0.02);
+    assert_eq!(numeric.noise().voltage, 1e-9);
+    assert!(
+        AmplifierParameters::new(
+            K::MultiplyingTransconductance,
+            BTreeMap::from([(P::PhaseMargin, 60.)])
+        )
+        .is_err()
+    );
+    assert!(
+        AmplifierParameters::new(
+            K::RailToRailOpAmp,
+            BTreeMap::from([(P::OpenLoopGain, f64::NAN)])
+        )
+        .is_err()
+    );
+    let miller = AmplifierParameters::new(K::RailToRailOpAmp, BTreeMap::new())?;
+    assert!(matches!(miller.prepare()?, AmplifierMaterial::Miller(_)));
     Ok(())
 }

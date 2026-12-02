@@ -1,0 +1,34 @@
+{"case": 0, "attrs": "UVLO=-1", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 1, "attrs": "UVLO=-1", "lo": -1.0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 2, "attrs": "UVLO=-0.10000000000000001", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 3, "attrs": "UVLO=-1", "lo": -0.1, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 4, "attrs": "UVLO=-0.001", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 5, "attrs": "UVLO=-1", "lo": -0.001, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 6, "attrs": "UVLO=-9.9999999999999995e-07", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 7, "attrs": "UVLO=-1", "lo": -1e-06, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 8, "attrs": "UVLO=-1.0000000000000001e-09", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 9, "attrs": "UVLO=-1", "lo": -1e-09, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 10, "attrs": "UVLO=-9.9999999999999998e-13", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 11, "attrs": "UVLO=-1", "lo": -1e-12, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 12, "attrs": "UVLO=-1.0000000000000001e-15", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 13, "attrs": "UVLO=-1", "lo": -1e-15, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 14, "attrs": "UVLO=-1.0000000000000001e-18", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 15, "attrs": "UVLO=-1", "lo": -1e-18, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 16, "attrs": "UVLO=-9.9999999999999992e-25", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 17, "attrs": "UVLO=-1", "lo": -1e-24, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 18, "attrs": "UVLO=-1.0000000000000001e-30", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 19, "attrs": "UVLO=-1", "lo": -1e-30, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 20, "attrs": "UVLO=-9.9999999999999997e-61", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 21, "attrs": "UVLO=-1", "lo": -1e-60, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 22, "attrs": "UVLO=-1e-100", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 23, "attrs": "UVLO=-1", "lo": -1e-100, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 24, "attrs": "UVLO=-9.9999999999999998e-201", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 25, "attrs": "UVLO=-1", "lo": -1e-200, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 26, "attrs": "UVLO=-1e-300", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 27, "attrs": "UVLO=-1", "lo": -1e-300, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 28, "attrs": "UVLO=-9.9999999999999991e-309", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 29, "attrs": "UVLO=-1", "lo": -1e-308, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 30, "attrs": "UVLO=-1 REF=0", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 31, "attrs": "UVLO=-1 REF=-1e-100", "lo": 0, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406}
+{"case": 32, "attrs": "UVLO=-1", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
+{"case": 33, "attrs": "UVLO=-1", "lo": 1e-300, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406}

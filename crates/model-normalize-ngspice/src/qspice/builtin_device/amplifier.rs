@@ -5,7 +5,10 @@
 //! material kernel and its native consumer, not this source adapter.
 use super::{
     BuiltinClass, BuiltinDeclaration, BuiltinLayout, BuiltinPort,
-    attributes::{StaticValue, compile_scalars, resolve_scalars, scalar_assignments, source_error},
+    attributes::{
+        StaticValue, compile_scalars, native_parameters, resolve_scalars, scalar_assignments,
+        source_error,
+    },
 };
 use crate::{
     param_expression::SpiceExpressionContext,
@@ -162,7 +165,57 @@ pub enum AmplifierParameter {
 }
 
 impl AmplifierParameter {
-    fn parse(name: &str, kind: AmplifierKind) -> Result<Self> {
+    /// Canonical attribute name for occurrence descriptors.
+    #[must_use = "the name preserves the typed source attribute identity"]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OpenLoopGain => "avol",
+            Self::CapInputCommon => "capincm",
+            Self::CapInputDifferential => "capinnm",
+            Self::CapPositive => "capvdd",
+            Self::CapNegative => "capvss",
+            Self::CapMiller => "cmiller",
+            Self::VoltageNoise => "en",
+            Self::VoltageNoiseCorner => "enk",
+            Self::Bandwidth => "ft",
+            Self::GainBandwidth => "gbw",
+            Self::Transconductance => "gm",
+            Self::Initial => "ic",
+            Self::CurrentNoise => "in",
+            Self::CommonCurrentNoise => "inf",
+            Self::CurrentNoiseCorner => "ink",
+            Self::SinkLimit => "isnk",
+            Self::SinkKnee => "isnkknee",
+            Self::SourceLimit => "isrc",
+            Self::SourceKnee => "isrcknee",
+            Self::Multiplicity => "m",
+            Self::PhaseMargin => "phi",
+            Self::Threshold => "ref",
+            Self::SpecifiedLoad => "rload",
+            Self::OutputResistance => "rout",
+            Self::SlewRate => "slew",
+            Self::Temperature => "temp",
+            Self::TimeTolerance => "ttol",
+            Self::Undervoltage => "uvlo",
+            Self::Crossover => "vcross",
+            Self::SourceCompliance => "vdsat",
+            Self::SinkCompliance => "vdsat2",
+            Self::InputHigh => "vinhigh",
+            Self::InputHighKnee => "vinhighknee",
+            Self::InputLow => "vinlow",
+            Self::InputLowKnee => "vinlowknee",
+            Self::InputOffset => "vos1",
+            Self::MultiplyOffset => "vos2",
+            Self::OutputHigh => "voutmax",
+            Self::OutputLow => "voutmin",
+            Self::ImpedanceAtBandwidth => "zx",
+        }
+    }
+
+    /// Resolve a source attribute or a documented alias.
+    /// # Errors
+    /// Unsupported attribute or attribute from the wrong amplifier family.
+    pub fn from_name(name: &str, kind: AmplifierKind) -> Result<Self> {
         let parameter = match name.to_ascii_lowercase().as_str() {
             "avol" => Self::OpenLoopGain,
             "capincm" => Self::CapInputCommon,
@@ -206,21 +259,24 @@ impl AmplifierParameter {
             "zx" => Self::ImpedanceAtBandwidth,
             _ => anyhow::bail!("unqualified amplifier attribute {name}"),
         };
-        let exclusive = match parameter {
-            Self::OpenLoopGain
-            | Self::CapMiller
-            | Self::GainBandwidth
-            | Self::PhaseMargin
-            | Self::SpecifiedLoad
-            | Self::SlewRate
-            | Self::ImpedanceAtBandwidth => Some(AmplifierKind::RailToRailOpAmp),
-            _ => None,
-        };
         ensure!(
-            exclusive.is_none_or(|required| required == kind),
+            parameter.valid_for(kind),
             "attribute {name} is not qualified for {kind:?}"
         );
         Ok(parameter)
+    }
+
+    const fn valid_for(self, kind: AmplifierKind) -> bool {
+        !matches!(
+            self,
+            Self::OpenLoopGain
+                | Self::CapMiller
+                | Self::GainBandwidth
+                | Self::PhaseMargin
+                | Self::SpecifiedLoad
+                | Self::SlewRate
+                | Self::ImpedanceAtBandwidth
+        ) || matches!(kind, AmplifierKind::RailToRailOpAmp)
     }
 }
 
@@ -420,8 +476,59 @@ pub struct RrOpAmpSettings {
 pub struct BoundAmplifier<'a> {
     /// Ordered terminal roles and selected family.
     pub layout: AmplifierLayout<'a>,
-    /// Explicit source attributes after lexical evaluation and alias selection.
-    pub parameters: BTreeMap<AmplifierParameter, f64>,
+    /// Numeric occurrence attributes, independent of source node identities.
+    pub parameters: AmplifierParameters,
+}
+
+/// Evaluated source parameters, independent of ports, expressions and parsing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmplifierParameters {
+    kind: AmplifierKind,
+    attributes: BTreeMap<AmplifierParameter, f64>,
+}
+
+/// Qualified physical settings selected by the numeric occurrence contract.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AmplifierMaterial {
+    /// Single-stage multiplying transconductance driver.
+    Multiplying(MultGmSettings),
+    /// Two-stage Miller amplifier with optional phase compensation.
+    Miller(RrOpAmpSettings),
+}
+
+impl AmplifierParameters {
+    /// Bind an already evaluated, typed attribute map without a source declaration.
+    /// # Errors
+    /// Nonfinite value or attribute not supported by the selected family.
+    pub fn new(kind: AmplifierKind, attributes: BTreeMap<AmplifierParameter, f64>) -> Result<Self> {
+        ensure!(
+            attributes
+                .iter()
+                .all(|(key, value)| key.valid_for(kind) && value.is_finite()),
+            "invalid {kind:?} occurrence attribute"
+        );
+        Ok(Self { kind, attributes })
+    }
+
+    /// Explicit attributes, preserving absence versus explicit zero.
+    #[must_use = "the original numeric attributes retain source material identity"]
+    pub const fn attributes(&self) -> &BTreeMap<AmplifierParameter, f64> {
+        &self.attributes
+    }
+
+    /// Prepare the selected physical topology and stage material.
+    /// # Errors
+    /// Invalid or unrepresentable physical settings.
+    pub fn prepare(&self) -> Result<AmplifierMaterial> {
+        match self.kind {
+            AmplifierKind::MultiplyingTransconductance => {
+                self.multgm_settings().map(AmplifierMaterial::Multiplying)
+            }
+            AmplifierKind::RailToRailOpAmp => {
+                self.rropamp_settings().map(AmplifierMaterial::Miller)
+            }
+        }
+    }
 }
 
 struct Values<'a>(&'a BTreeMap<AmplifierParameter, f64>);
@@ -578,14 +685,14 @@ fn phase_time(target: f64, bandwidth: f64) -> Result<Option<f64>> {
     Ok(Some(time))
 }
 
-impl BoundAmplifier<'_> {
+impl AmplifierParameters {
     /// Normalize measured noise settings without assigning solver noise stamps.
     /// Nonpositive amplitudes disable the corresponding noise source;
     /// signed corner parameters are preserved for frequency-domain diagnostics.
     #[must_use = "the coefficients describe the bound noise sources"]
     pub fn noise(&self) -> AmplifierNoise {
         use AmplifierParameter as P;
-        let values = Values(&self.parameters);
+        let values = Values(&self.attributes);
         AmplifierNoise {
             voltage: values.get(P::VoltageNoise, 0.).max(0.),
             voltage_corner: values.get(P::VoltageNoiseCorner, 0.),
@@ -605,10 +712,10 @@ impl BoundAmplifier<'_> {
     pub fn rropamp_settings(&self) -> Result<RrOpAmpSettings> {
         use AmplifierParameter as P;
         ensure!(
-            self.layout.kind == AmplifierKind::RailToRailOpAmp,
+            self.kind == AmplifierKind::RailToRailOpAmp,
             "not a rail-to-rail op-amp"
         );
-        let values = Values(&self.parameters);
+        let values = Values(&self.attributes);
         let avol = values.positive(P::OpenLoopGain, 1e6);
         let bandwidth = values.positive(P::GainBandwidth, 5e6);
         let load = values.positive(P::SpecifiedLoad, 2000.);
@@ -688,7 +795,7 @@ impl BoundAmplifier<'_> {
             input_stage,
             output_stage,
             polarity,
-            control: values.control(self.layout.kind)?,
+            control: values.control(self.kind)?,
             miller_capacitance,
             phase_time,
             input_network: values.input_network()?,
@@ -708,10 +815,10 @@ impl BoundAmplifier<'_> {
     pub fn multgm_settings(&self) -> Result<MultGmSettings> {
         use AmplifierParameter as P;
         ensure!(
-            self.layout.kind == AmplifierKind::MultiplyingTransconductance,
+            self.kind == AmplifierKind::MultiplyingTransconductance,
             "not a multiplying transconductance amplifier"
         );
-        let values = Values(&self.parameters);
+        let values = Values(&self.attributes);
         let gm = values.get(P::Transconductance, 0.);
         ensure!(
             gm != 0. && gm.is_finite(),
@@ -722,7 +829,7 @@ impl BoundAmplifier<'_> {
         Ok(MultGmSettings {
             drive: values.output_stage(gm.abs(), 0.5, passive_shunt)?,
             polarity: gm.signum(),
-            control: values.control(self.layout.kind)?,
+            control: values.control(self.kind)?,
             input_network: values.input_network()?,
             output_capacitance: [
                 values.get(P::CapPositive, 0.).max(0.),
@@ -807,6 +914,20 @@ impl AmplifierStage {
 }
 
 impl<'a> AmplifierRecipe<'a> {
+    /// Ordered source terminal roles, before occurrence binding.
+    #[must_use = "terminal roles determine the prepared descriptor port order"]
+    pub const fn layout(&self) -> AmplifierLayout<'a> {
+        self.layout
+    }
+
+    /// Emit explicit canonical lexical setters for a prepared occurrence.
+    /// No default or electrical topology is selected during serialization.
+    /// # Errors
+    /// Exhausted emission budget.
+    pub fn native_parameters(&self, budget: &WorkBudget) -> Result<String> {
+        native_parameters(&self.parameters, AmplifierParameter::name, budget)
+    }
+
     /// Resolve lexical scalars at one electrical occurrence.
     /// # Errors
     /// Missing, nonfinite or unrepresentable material or exhausted budget.
@@ -816,19 +937,19 @@ impl<'a> AmplifierRecipe<'a> {
         budget: &WorkBudget,
     ) -> Result<BoundAmplifier<'a>> {
         let mut bind = || -> Result<_> {
-            let parameters = resolve_scalars(&self.parameters, context, budget)?;
-            let bound = BoundAmplifier {
+            let parameters = AmplifierParameters::new(
+                self.layout.kind,
+                resolve_scalars(&self.parameters, context, budget)?,
+            )?;
+            if self.layout.kind == AmplifierKind::MultiplyingTransconductance {
+                parameters.prepare()?;
+            } else {
+                Values(parameters.attributes()).input_network()?;
+            }
+            Ok(BoundAmplifier {
                 layout: self.layout,
                 parameters,
-            };
-            if self.layout.kind == AmplifierKind::MultiplyingTransconductance {
-                bound.multgm_settings()?;
-            } else {
-                // Source inspection retains degenerate stage settings, but
-                // invalid input capacitance has a source-level diagnostic.
-                Values(&bound.parameters).input_network()?;
-            }
-            Ok(bound)
+            })
         };
         bind().map_err(|error| source_error(self.declaration, &error))
     }
@@ -923,7 +1044,7 @@ impl BuiltinDeclaration {
             reserved: reserved.try_into()?,
         };
         let selected = scalar_assignments(&self.parameter_text, budget, |name| {
-            AmplifierParameter::parse(name, kind)
+            AmplifierParameter::from_name(name, kind)
         })?;
         let parameters = compile_scalars(selected, &self.origin, budget)?;
         Ok(AmplifierRecipe {
