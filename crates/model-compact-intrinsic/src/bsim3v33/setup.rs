@@ -175,7 +175,7 @@ pub struct InstanceSetup<S = f64, J = PreparedMosJunction> {
 macro_rules! define_binned_parameters {
     ($(($base:ident, $l:ident, $w:ident, $area:ident),)*) => {
         #[derive(Debug, Clone, PartialEq, Eq)]
-        pub(crate) struct BinnedParameters<S = f64> {
+        pub struct BinnedParameters<S = f64> {
             $(pub(crate) $base: S,)*
         }
 
@@ -186,11 +186,11 @@ macro_rules! define_binned_parameters {
                 }
             }
 
-            pub(crate) fn is_finite(&self) -> bool {
+            pub fn is_finite(&self) -> bool {
                 $(self.$base.is_finite() &&)* true
             }
 
-            pub(crate) fn get(&self, name: &str) -> Option<S> {
+            pub fn get(&self, name: &str) -> Option<S> {
                 match name {
                     $(stringify!($base) => Some(self.$base),)*
                     _ => None,
@@ -214,7 +214,7 @@ pub enum SizeRevision {
 
 /// Validated geometry before any binning or parameter check.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Geometry<S = f64> {
+pub struct Geometry<S = f64> {
     dl: S,
     dw: S,
     dlc: S,
@@ -226,7 +226,7 @@ pub(crate) struct Geometry<S = f64> {
 }
 
 impl<S: Scalar> Geometry<S> {
-    pub(crate) fn new(
+    pub fn new(
         values: &ModelValues<S>,
         length: S,
         width: S,
@@ -309,7 +309,7 @@ impl<S: Scalar> Geometry<S> {
 
 /// Additional quantities calculated by the temperature pass before checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ThermalParameters<S = f64> {
+pub struct ThermalParameters<S = f64> {
     pub(crate) abulkcvfactor: S,
     pub(crate) u0temp: S,
     pub(crate) vsattemp: S,
@@ -342,7 +342,7 @@ pub(super) struct DerivedParameters<S = f64> {
 /// Binning and temperature scaling produce exactly these quantities before
 /// the model-check pass is allowed to change any of them.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct AdjustedSize<S = f64> {
+pub struct AdjustedSize<S = f64> {
     pub(crate) geometry: Geometry<S>,
     pub(crate) binned: BinnedParameters<S>,
     pub(crate) thermal: ThermalParameters<S>,
@@ -350,7 +350,7 @@ pub(crate) struct AdjustedSize<S = f64> {
 }
 
 impl<S: Scalar> AdjustedSize<S> {
-    pub(crate) fn new(
+    pub fn new(
         values: &ModelValues<S>,
         temp: S,
         tnom: S,
@@ -641,7 +641,7 @@ impl<S: Scalar> InstanceInputs<S> {
 
 /// Revision and occurrence data needed by the common parameter checks.
 #[derive(Clone, Copy)]
-pub(crate) struct CheckContext<S = f64> {
+pub struct CheckContext<S = f64> {
     pub(crate) version_warning: bool,
     pub(crate) revision: SizeRevision,
     pub(crate) native_junctions: bool,
@@ -649,7 +649,7 @@ pub(crate) struct CheckContext<S = f64> {
 }
 
 /// Only this stage may enter threshold derivation.
-pub(crate) struct CheckedSize<S = f64>(pub(crate) AdjustedSize<S>);
+pub struct CheckedSize<S = f64>(pub(crate) AdjustedSize<S>);
 
 impl<S: Scalar> AdjustedSize<S> {
     fn check(
@@ -674,7 +674,7 @@ impl<S: Scalar> AdjustedSize<S> {
         )
     }
 
-    pub(crate) fn check_common(
+    pub fn check_common(
         mut self,
         values: &ModelValues<S>,
         checks: &mut ModelChecks<S>,
@@ -1353,7 +1353,7 @@ fn clamp_germ<S: Scalar>(value: S, minimum: f64, maximum: f64) -> S {
 
 /// Common electrostatic setup, excluding later-only centroid corrections.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Electrostatics<S = f64> {
+pub struct Electrostatics<S = f64> {
     pub(crate) npeak: S,
     pub(crate) phi: S,
     pub(crate) sqrt_phi: S,
@@ -1369,14 +1369,14 @@ pub(crate) struct Electrostatics<S = f64> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ElectrostaticModel<'a, S = f64> {
+pub struct ElectrostaticModel<'a, S = f64> {
     pub(crate) values: &'a ModelValues<S>,
     pub(crate) polarity: f64,
     pub(crate) cox: S,
     pub(crate) revision: SizeRevision,
 }
 
-pub(crate) fn derive_electrostatics<S: Scalar>(
+pub fn derive_electrostatics<S: Scalar>(
     model: ElectrostaticModel<'_, S>,
     binned: &mut BinnedParameters<S>,
     geometry: Geometry<S>,
@@ -1544,7 +1544,7 @@ pub struct ModelSetup {
 /// A standalone instance needs its own copy of these scalars, not a clone
 /// of the immutable defaulted model and temperature tables.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ModelChecks<S = f64> {
+pub struct ModelChecks<S = f64> {
     pub(crate) cgdo: S,
     pub(crate) cgso: S,
     pub(crate) cgbo: S,

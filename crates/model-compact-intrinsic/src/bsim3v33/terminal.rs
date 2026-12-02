@@ -22,7 +22,7 @@ pub fn terminal_bias<S: Scalar>([drain, gate, source, bulk]: [S; 4], sign: f64) 
 
 /// Redistribute channel, substrate and junction currents conservatively in
 /// physical terminal order. Both scalar and Taylor evaluation use this map.
-pub(crate) fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
+pub fn assemble_current<S: Scalar + Lift<P>, P: Scalar>(
     d: &DcEvaluation<S>,
     sign: f64,
     m: P,
@@ -219,7 +219,7 @@ pub fn validate_terminal<S: Scalar>(result: &TerminalPoint<S>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
+pub fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,
@@ -245,7 +245,7 @@ pub(crate) fn terminal_storage<S: Scalar + Lift<P>, P: Scalar>(
 }
 
 /// Mode-oriented intrinsic derivatives, retaining independent mobile partials.
-pub(crate) fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
+pub fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     m: P,
     [high, low]: [usize; 2],
@@ -277,7 +277,7 @@ pub(crate) fn intrinsic_capacitance<S: Scalar + Lift<P>, P: Scalar>(
 }
 
 /// Storage of the instantaneous overlap and junction branches alone.
-pub(crate) fn extrinsic_storage<S: Scalar + Lift<P>, P: Scalar>(
+pub fn extrinsic_storage<S: Scalar + Lift<P>, P: Scalar>(
     c: &ChargeEvaluation<S>,
     vgb: S,
     sign: f64,

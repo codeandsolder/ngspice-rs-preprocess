@@ -22,7 +22,7 @@ const SETUP_PI: f64 = f64::from_bits(0x4009_21fb_5452_4550);
 /// One actual C model value and its given bit. Numeric zero initialization
 /// is the `GENmodel` allocation rule, not a fallback for a missing parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct ModelField<T> {
+pub struct ModelField<T> {
     pub(crate) value: T,
     pub(crate) given: bool,
 }
@@ -47,20 +47,20 @@ impl<S: Scalar> ModelField<S> {
 macro_rules! define_model_values {
     (real { $(($real_name:literal, $real:ident),)* } integer { $(($integer_name:literal, $integer:ident),)* }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Default)]
-        pub(crate) struct ModelValues<S = f64> {
+        pub struct ModelValues<S = f64> {
             $(pub(crate) $real: ModelField<S>,)*
             $(pub(crate) $integer: ModelField<i32>,)*
         }
 
         impl ModelValues {
-            pub(crate) fn integer(&self, canonical: &str) -> Option<i32> {
+            pub fn integer(&self, canonical: &str) -> Option<i32> {
                 match canonical {
                     $($integer_name => Some(self.$integer.value),)*
                     _ => None,
                 }
             }
 
-            pub(crate) fn given(&self, canonical: &str) -> bool {
+            pub fn given(&self, canonical: &str) -> bool {
                 match canonical {
                     $($real_name => self.$real.given,)*
                     $($integer_name => self.$integer.given,)*
@@ -70,7 +70,7 @@ macro_rules! define_model_values {
 
             // Aliases share a catalog slot. Canonical field names are generated
             // from the existing typed native model, not an independent map.
-            pub(crate) fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
+            pub fn canonical(variant: ModelVariant, name: &str) -> Option<&'static str> {
                 let slot = variant.parameter(ParameterScope::Model, name)?.slot;
                 [ $($real_name,)* $($integer_name,)* "version", "nmos", "pmos" ]
                     .into_iter()
@@ -81,7 +81,7 @@ macro_rules! define_model_values {
         }
 
         impl<S: Scalar> ModelValues<S> {
-            pub(crate) fn get(&self, canonical: &str) -> Option<S> {
+            pub fn get(&self, canonical: &str) -> Option<S> {
                 match canonical {
                     $($real_name => Some(self.$real.value),)*
                     $($integer_name => Some(S::constant(f64::from(self.$integer.value))),)*
@@ -89,7 +89,7 @@ macro_rules! define_model_values {
                 }
             }
 
-            pub(crate) fn from_bound(source: &BoundParameters, seed: &mut impl FnMut(&'static str, f64) -> S) -> Result<Self> {
+            pub fn from_bound(source: &BoundParameters, seed: &mut impl FnMut(&'static str, f64) -> S) -> Result<Self> {
                 let mut values = Self::default();
                 $(
                     if let Some(value) = bound(source, $real_name)? {
@@ -253,7 +253,7 @@ impl ModelDefaults {
         })
     }
 
-    pub(crate) fn scale_length(&self, length: f64) -> f64 {
+    pub fn scale_length(&self, length: f64) -> f64 {
         self.length_multiplier
             .map_or(length, |field| length * field.value)
     }
@@ -534,7 +534,7 @@ impl<S: Scalar> ModelDefaults<S> {
 
 /// Common model-only rules from the Berkeley v3.1 and v3.3 setup routines.
 /// The revision's caller applies distinct selectors and later-only rules.
-pub(crate) fn apply_common_defaults<S: Scalar>(
+pub fn apply_common_defaults<S: Scalar>(
     values: &mut ModelValues<S>,
     nmos: bool,
     nominal_temperature_k: S,
@@ -563,7 +563,7 @@ pub(crate) fn apply_common_defaults<S: Scalar>(
     values.mjswg.apply_default(values.mjsw.value);
 }
 
-pub(crate) fn derive_capacitances<S: Scalar>(
+pub fn derive_capacitances<S: Scalar>(
     values: &mut ModelValues<S>,
     policy: OverlapDefaults,
 ) -> S {
@@ -611,7 +611,7 @@ pub(crate) fn derive_capacitances<S: Scalar>(
     cox
 }
 
-pub(crate) fn apply_revision_literals<S: Scalar>(values: &mut ModelValues<S>, capmod: i32) {
+pub fn apply_revision_literals<S: Scalar>(values: &mut ModelValues<S>, capmod: i32) {
     defaults_data::apply_literal_defaults!(values, capmod);
 }
 
