@@ -577,14 +577,14 @@ fn lower_bound_instance(
     }
     let gate_drain = model.cgd.min != 0. || model.cgd.max != 0.;
     let port = |resistance: f64, suffix: &str, ordinal: usize, charge_ordinal: usize| {
-        if resistance != 0. {
-            PortCurrent::at(format!("R{stem}_{suffix}"), 0)
-        } else {
+        if resistance == 0. {
             let mut terms = vec![NativeTerminal::new(name.clone(), ordinal)];
             if gate_drain {
                 terms.push(NativeTerminal::new(format!("C{stem}_CGD"), charge_ordinal));
             }
             PortCurrent::Electrical { terms }
+        } else {
+            PortCurrent::at(format!("R{stem}_{suffix}"), 0)
         }
     };
     Ok(Translation {

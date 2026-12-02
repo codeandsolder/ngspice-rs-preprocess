@@ -181,7 +181,7 @@ impl TerminalCurrents {
 /// resistor's second terminal enters the stage, each input resistor's first
 /// terminal enters the input, and their complementary ends constitute return.
 /// Internal state circuits have no contribution to the source port currents.
-pub(crate) fn logic_ports(
+pub fn logic_ports(
     output_cards: impl IntoIterator<Item = String>,
     input_cards: impl IntoIterator<Item = String>,
     return_first: bool,
