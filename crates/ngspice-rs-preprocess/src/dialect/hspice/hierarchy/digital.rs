@@ -47,6 +47,8 @@ pub(in crate::dialect::hspice) struct BoundPin {
     pub local: String,
     /// Identity after actual-to-formal and implicit-global binding.
     pub connection: Connection,
+    /// Original physical connection when a terminal-local interface is inserted.
+    pub physical_interface: Option<Connection>,
 }
 
 #[derive(Default)]
@@ -126,7 +128,7 @@ impl Topology {
         self.named_at(source, frame, remaining)
     }
 
-    fn resolve(
+    pub(super) fn resolve(
         &mut self,
         source: &ModelLibrary,
         node: &NodeReference,
@@ -164,6 +166,32 @@ impl Topology {
         language: SourceDialect,
         budget: &WorkBudget,
     ) -> Result<()> {
+        let actuals = actuals
+            .iter()
+            .map(|actual| {
+                let node = if language == SourceDialect::Pspice {
+                    NodeReference::parse(actual)?
+                } else {
+                    NodeReference {
+                        name: actual.clone(),
+                        kind: NodeKind::Named,
+                    }
+                };
+                self.resolve(source, &node, budget)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.enter_bound(formals, actuals, instance, budget)
+    }
+
+    /// Enter a synthesized occurrence using actual identities rather than
+    /// reinterpreting a flattened hierarchical spelling as a root node.
+    pub(super) fn enter_bound(
+        &mut self,
+        formals: &[String],
+        actuals: Vec<Connection>,
+        instance: &str,
+        budget: &WorkBudget,
+    ) -> Result<()> {
         anyhow::ensure!(
             formals.len() == actuals.len(),
             "electrical port arity mismatch"
@@ -171,16 +199,7 @@ impl Topology {
         budget.charge(Resource::GeneratedNodes, 1)?;
         budget.charge(Resource::EmittedBytes, instance.len())?;
         let mut frame = Frame::default();
-        for (formal, actual) in formals.iter().zip(actuals) {
-            let node = if language == SourceDialect::Pspice {
-                NodeReference::parse(actual)?
-            } else {
-                NodeReference {
-                    name: actual.clone(),
-                    kind: NodeKind::Named,
-                }
-            };
-            let connection = self.resolve(source, &node, budget)?;
+        for (formal, connection) in formals.iter().zip(actuals) {
             budget.charge(Resource::EmittedBytes, formal.len())?;
             anyhow::ensure!(
                 frame
@@ -312,6 +331,7 @@ impl Topology {
                     ordinal: pin.ordinal,
                     local: pin.node.name.clone(),
                     connection,
+                    physical_interface: None,
                 })
             })
             .collect()
@@ -371,9 +391,10 @@ pub(in crate::dialect::hspice) struct Occurrence<'a> {
     pub line: usize,
     pub device: BoundDigital<'a>,
     pub pins: Vec<BoundPin>,
+    pub(super) scopes: Vec<ScopeFrame>,
 }
 
-fn matches_scope(source: &ModelLibrary, mut scope: usize, location: &Location) -> bool {
+pub(super) fn matches_scope(source: &ModelLibrary, mut scope: usize, location: &Location) -> bool {
     for component in location.scope.iter().rev() {
         let current = &source.scopes[scope];
         if !current
@@ -448,6 +469,7 @@ impl<'a> Pending<'a> {
             line: self.line,
             device,
             pins: self.pins,
+            scopes: self.scopes,
         })
     }
 }

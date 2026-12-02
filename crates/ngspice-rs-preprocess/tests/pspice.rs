@@ -1451,6 +1451,138 @@ R1 out 0 1k
     Ok(())
 }
 
+mod automatic_interfaces {
+    use super::{Cancellation, InputFormat, Options, Request, Result, SourceInput, fs, prepare};
+    use ngspice_rs_preprocess::{ModelTarget, PreparedBundle};
+
+    const WRAPPERS: &str = r#"
+.subckt rx ai do dp dg PARAMS: CAPACITANCE=0
+.model recv DOUTPUT(S0NAME="0" S0VLO=-1 S0VHI=1.5 S1NAME="1" S1VLO=2.5 S1VHI=6 SXNAME="X" RLOAD=30k CLOAD={CAPACITANCE})
+.model mio UIO()
+O1 ai dg recv DGTLNET=do mio
+.ends rx
+.subckt tx di ao dp dg PARAMS: DRVH=50 DRVL=50 CAPACITANCE=0
+.model drv DINPUT(S0NAME="0" S0RLO={DRVL} S0RHI=1Meg S0TSW=2ns S1NAME="1" S1RLO=1Meg S1RHI={DRVH} S1TSW=3ns S2NAME="X" S2RLO=100 S2RHI=100 S2TSW=1ns S3NAME="R" S3RLO=100 S3RHI={DRVH} S3TSW=1ns S4NAME="F" S4RLO={DRVL} S4RHI=100 S4TSW=1ns S5NAME="Z" S5RLO=1Meg S5RHI=1Meg S5TSW=1ns CLO={CAPACITANCE})
+.model mio UIO()
+N1 ao dg dp drv DGTLNET=di mio
+.ends tx
+"#;
+    fn compile(source: &str) -> Result<PreparedBundle> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("automatic.cir");
+        fs::write(&path, source)?;
+        let bundle = prepare(
+            &Request {
+                format: InputFormat::PspiceDeck,
+                input: SourceInput::File(path),
+                libraries: Vec::new(),
+                search_paths: Vec::new(),
+            },
+            &Options {
+                model_target: ModelTarget::PreparedSolverV1,
+                ..Options::default()
+            },
+            &Cancellation::default(),
+        )?;
+        ngspice_rs_preprocess::bundle::validate(&bundle)?;
+        Ok(bundle)
+    }
+
+    #[test]
+    fn selected_physical_wrappers_are_elaborated_per_terminal() -> Result<()> {
+        let bundle = compile(&format!(
+            r#"Automatic interfaces
+V1 a 0 1
+V2 vcc 0 5
+R1 y 0 1k
+R2 z 0 1k
+.model t UGATE(TPLHTY=4n TPHLTY=4n)
+.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow INLD=2p OUTLD=3p DRVH=20 DRVL=10 TSWLH1=1n TSWHL1=2n)
+U1 BUF vcc 0 a y t io
+U2 BUF vcc 0 a z t io
+{WRAPPERS}
+.subckt pow g
+Rpower g g 1G
+.ends pow
+.options DIGFREQ=1e9
+.end
+"#
+        ))?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        assert_eq!(text.matches("preprocess_logic_range(").count(), 2, "{text}");
+        assert_eq!(
+            text.matches("preprocess_logic_conductance(").count(),
+            4,
+            "{text}"
+        );
+        assert_eq!(text.matches("preprocess_logic_event(").count(), 2, "{text}");
+        assert_eq!(
+            text.to_ascii_lowercase().matches("rpower ").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(text.matches("output_capacitance=0e0").count(), 4, "{text}");
+        assert!(
+            text.contains("delay_paths=[ 0.000000003 0.000000002 ]"),
+            "{text}"
+        );
+        let receiver_nets = text
+            .lines()
+            .filter(|row| row.contains("%vd(a 0) %d "))
+            .map(|row| row.split_whitespace().nth(4))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(receiver_nets.len(), 2, "{text}");
+        for output in ["y", "z"] {
+            assert!(text.contains(&format!("%gd({output} vcc)")), "{text}");
+            assert!(text.contains(&format!("%gd({output} 0)")), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_interfaces_keep_actual_lexical_parameters_and_internal_nodes() -> Result<()> {
+        let bundle = compile(&format!(
+            r#"Local automatic interfaces
+V1 a 0 1
+V2 vcc 0 5
+.model t UGATE(TPLHTY=4n TPHLTY=4n)
+.subckt cell in out p g PARAMS: cap=2p sink=10
+.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow INLD={{cap}} DRVL={{sink}})
+{WRAPPERS}
+.subckt pow g
+Rpower g g 1G
+.ends pow
+Rin in local 100
+U1 BUF p g local out t io
+Rout out g 1k
+.ends cell
+X1 a y vcc 0 cell PARAMS: cap=2p sink=10
+X2 a z vcc 0 cell PARAMS: cap=5p sink=25
+.options DIGFREQ=1e9
+.end
+"#
+        ))?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        assert_eq!(text.matches("preprocess_logic_range(").count(), 2, "{text}");
+        assert_eq!(
+            text.matches("preprocess_logic_conductance(").count(),
+            4,
+            "{text}"
+        );
+        for node in ["x1.local", "x2.local"] {
+            assert!(text.contains(&format!("%vd({node} 0)")), "{text}");
+        }
+        assert!(text.contains("2e-12"), "{text}");
+        assert!(text.contains("5e-12"), "{text}");
+        assert_eq!(
+            text.to_ascii_lowercase().matches("rpower ").count(),
+            2,
+            "{text}"
+        );
+        Ok(())
+    }
+}
+
 mod measured_threshold_switch {
     use super::{
         Cancellation, Context, InputFormat, Options, Path, Request, Result, SourceInput, fs,

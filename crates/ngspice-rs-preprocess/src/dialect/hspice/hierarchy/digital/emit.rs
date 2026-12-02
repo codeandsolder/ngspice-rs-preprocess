@@ -117,13 +117,15 @@ fn vector<T: std::fmt::Display>(
 struct Timing {
     paths: BTreeMap<TimingPath, SelectedTiming>,
     frequency: f64,
+    compensation: Option<[f64; 2]>,
 }
 
 impl Timing {
-    fn new(device: &BoundDigital<'_>) -> Result<Self> {
+    fn new(device: &BoundDigital<'_>, automatic: bool) -> Result<Self> {
         Ok(Self {
             paths: device.selected_timing().collect::<Result<_>>()?,
             frequency: device.options.frequency,
+            compensation: automatic.then_some([device.io.switching_rise, device.io.switching_fall]),
         })
     }
 
@@ -153,10 +155,53 @@ impl Timing {
         })
     }
 
+    fn compensated(&self, path: TimingPath, index: usize) -> Result<SelectedTiming> {
+        use TimingPath as P;
+        let value = self.path(path)?;
+        let Some([rise, fall]) = self.compensation else {
+            return Ok(value);
+        };
+        let correction = match path {
+            P::Rise | P::ClockRise | P::PresetClearRise | P::DataRise | P::GateRise => rise,
+            P::Fall | P::ClockFall | P::PresetClearFall | P::DataFall | P::GateFall => fall,
+            // High-impedance transition compensation is not inferred from a
+            // binary voltage threshold. Preserve a clear admission boundary
+            // until the independent tri-state reference is qualified.
+            P::LowToZ | P::HighToZ | P::ZToLow | P::ZToHigh | P::Transport => {
+                ensure!(
+                    rise == 0. && fall == 0.,
+                    "unqualified automatic interface compensation for {path:?} at {index}"
+                );
+                0.
+            }
+            _ => 0.,
+        };
+        let correction = (correction * self.frequency).round_ties_even();
+        ensure!(
+            correction.is_finite(),
+            "PSpice switching compensation grid overflow"
+        );
+        let adjust = |duration: f64| -> Result<f64> {
+            let nominal = (duration * self.frequency).round_ties_even();
+            ensure!(nominal.is_finite(), "PSpice propagation grid overflow");
+            Ok((nominal - correction).max(0.) / self.frequency)
+        };
+        Ok(match value {
+            SelectedTiming::Point { value } => SelectedTiming::Point {
+                value: adjust(value)?,
+            },
+            SelectedTiming::Window { minimum, maximum } => SelectedTiming::Window {
+                minimum: adjust(minimum)?,
+                maximum: adjust(maximum)?,
+            },
+        })
+    }
+
     fn propagation(&self, out: &mut RowBuffer, name: &str, paths: &[TimingPath]) -> Result<()> {
         let values = paths
             .iter()
-            .map(|&path| self.path(path))
+            .enumerate()
+            .map(|(index, &path)| self.compensated(path, index))
             .collect::<Result<Vec<_>>>()?;
         let bounded = values
             .iter()
@@ -270,29 +315,34 @@ impl Timing {
     }
 }
 
-fn electrical(out: &mut RowBuffer, device: &BoundDigital<'_>) -> Result<()> {
+fn electrical(out: &mut RowBuffer, device: &BoundDigital<'_>, automatic: bool) -> Result<()> {
     vector(out, "strength_paths", device.strength.ranks)?;
     write!(
         out,
         " override_margin={} zero_rank_competes=1 output_capacitance={:e}",
-        device.strength.margin, device.io.output_load
+        device.strength.margin,
+        if automatic { 0. } else { device.io.output_load }
     )?;
     Ok(())
 }
 
-fn model(out: &mut RowBuffer, lane: &Lane, device: &BoundDigital<'_>, name: &str) -> Result<()> {
+fn model(out: &mut RowBuffer, lane: &Lane, occurrence: &Occurrence<'_>, name: &str) -> Result<()> {
     use TimingPath as P;
+    let device = &occurrence.device;
+    let automatic = occurrence.pins[lane.output.pin]
+        .physical_interface
+        .is_some();
     if let Operation::Constant(high) = lane.operation {
         write!(
             out,
             ".model {name} preprocess_logic_constant(ic={}",
             u8::from(high)
         )?;
-        electrical(out, device)?;
+        electrical(out, device, automatic)?;
         out.write_char(')')?;
         return Ok(());
     }
-    let timing = Timing::new(device)?;
+    let timing = Timing::new(device, automatic)?;
     write!(out, ".model {name} preprocess_logic_event(")?;
     let operation = match lane.operation {
         Operation::Gate { operation, .. } => gate(operation),
@@ -305,7 +355,7 @@ fn model(out: &mut RowBuffer, lane: &Lane, device: &BoundDigital<'_>, name: &str
         "operation={} delay_grid_frequency={:e}",
         operation as u8, timing.frequency
     )?;
-    electrical(out, device)?;
+    electrical(out, device, automatic)?;
     vector(
         out,
         "input_capacitance",
@@ -445,9 +495,7 @@ pub(in crate::dialect::hspice::hierarchy) fn rows(
             write!(row, " %d {} {name}", names[lane.net.0])?;
             Ok(())
         })?;
-        emission.row(occurrence.line, |row| {
-            model(row, lane, &occurrence.device, &name)
-        })?;
+        emission.row(occurrence.line, |row| model(row, lane, occurrence, &name))?;
     }
     for (index, &(terminal, net)) in graph.explicit.iter().enumerate() {
         let occurrence = &occurrences[terminal.occurrence];

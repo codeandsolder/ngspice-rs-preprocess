@@ -33,6 +33,7 @@ use std::{
     sync::Arc,
 };
 
+mod automatic;
 mod digital;
 mod functions;
 use functions::{BindContext, Functions, Scope};
@@ -55,6 +56,14 @@ struct Parameter {
 }
 
 type Parameters = BTreeMap<String, Parameter>;
+
+struct Call {
+    scope: usize,
+    instance: String,
+    actual_nodes: Vec<String>,
+    actuals: Parameters,
+    multiplier: Option<String>,
+}
 
 #[derive(Default)]
 struct Definition {
@@ -368,7 +377,8 @@ struct Binder<'a, 'd> {
     prefix: String,
     serial: usize,
     active: Vec<usize>,
-    model_frames: Vec<(usize, ModelFrame<'a>)>,
+    model_frames: Vec<(usize, Arc<ModelFrame<'a>>)>,
+    digital_model_frames: Vec<Vec<(usize, Arc<ModelFrame<'a>>)>>,
     pending_mos: BTreeMap<String, mos::Pending<'a>>,
     parameters: Rows,
     emitted_definitions: Rows,
@@ -579,7 +589,7 @@ impl<'a, 'd> Binder<'a, 'd> {
             let row = self.account(text, line)?;
             self.parameters.push(row);
         }
-        self.model_frames.push((scope, aliases));
+        self.model_frames.push((scope, Arc::new(aliases)));
         Ok(())
     }
 
@@ -980,16 +990,40 @@ impl<'a, 'd> Binder<'a, 'd> {
             .resolve(self.source, owner, target.0)
             .with_context(|| format!("unknown HSPICE subcircuit {}", target.0))?;
         let mut actual_nodes = self.call_nodes(scope, nodes)?;
-        ensure!(
-            !self.active.contains(&scope),
-            "recursive HSPICE subcircuit {}",
-            target.0
-        );
-        let _depth = self.budget.enter()?;
-        self.budget.charge(Resource::EvaluationSteps, 1)?;
         let mut actuals = self.call_actuals(fields, line, parent)?;
         let multiplier = self.bind_multiplier(line, parent, &mut actuals, inherited_multiplier)?;
         self.enter_digital_topology(scope, instance.0, line, &mut actual_nodes)?;
+        self.instantiate_call(
+            Call {
+                scope,
+                instance: instance.0.to_owned(),
+                actual_nodes,
+                actuals,
+                multiplier,
+            },
+            parent,
+            root,
+        )
+    }
+
+    fn instantiate_call(&mut self, call: Call, parent: &Scope, root: &Scope) -> Result<String> {
+        let Call {
+            scope,
+            instance,
+            mut actual_nodes,
+            actuals,
+            multiplier,
+        } = call;
+        ensure!(
+            !self.active.contains(&scope),
+            "recursive subcircuit {}",
+            self.source.scopes[scope]
+                .name
+                .as_deref()
+                .unwrap_or("<root>")
+        );
+        let _depth = self.budget.enter()?;
+        self.budget.charge(Resource::EvaluationSteps, 1)?;
         let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
         if !self.digital.is_empty() {
             self.digital_scopes.push((scope, Arc::clone(&visible)));
@@ -998,9 +1032,8 @@ impl<'a, 'd> Binder<'a, 'd> {
         self.active.push(scope);
         self.root_ports.push(BTreeMap::new());
         self.native_scopes.push(native_name.clone());
-        self.budget
-            .charge(Resource::EmittedBytes, instance.0.len())?;
-        self.instance_path.push(instance.0.to_owned());
+        self.budget.charge(Resource::EmittedBytes, instance.len())?;
+        self.instance_path.push(instance.clone());
         self.enter_models(scope, &visible)?;
         let mut header = format!(".subckt {native_name}");
         for port in &self.source.scopes[scope].ports {
@@ -1043,7 +1076,7 @@ impl<'a, 'd> Binder<'a, 'd> {
             self.digital_scopes.pop();
         }
         self.emitted_definitions.extend(body);
-        let mut call = instance.0.to_owned();
+        let mut call = instance;
         for node in actual_nodes {
             write!(call, " {node}")?;
         }
@@ -1130,6 +1163,9 @@ impl<'a, 'd> Binder<'a, 'd> {
                 self.budget
                     .charge(Resource::EmittedBytes, component.len())?;
             }
+            self.budget
+                .charge(Resource::GeneratedNodes, self.model_frames.len())?;
+            self.digital_model_frames.push(self.model_frames.clone());
             self.pending_digital.push(digital::Pending {
                 declaration,
                 line,
@@ -1248,8 +1284,16 @@ impl<'a, 'd> Binder<'a, 'd> {
         result.append(&mut self.emitted_definitions);
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
-        let library = bound_model_library(&result, self.budget)?;
-        let digital = self.bind_digital(plan, &names, &library, swept_root_parameters)?;
+        let mut library = bound_model_library(&result, self.budget)?;
+        let mut digital = self.bind_digital(plan, &names, &library, swept_root_parameters)?;
+        let event_graph = self.bind_automatic_interfaces(
+            &mut digital,
+            &names,
+            plan,
+            swept_root_parameters,
+            &mut result,
+            &mut library,
+        )?;
         let (bsim3, bsim4) = mos::finish(
             &mut result,
             &self.pending_mos,
@@ -1278,10 +1322,6 @@ impl<'a, 'd> Binder<'a, 'd> {
             ModelBindingKind::PreparedBsim4 => bsim4.models.contains_key(&binding.alias),
             _ => true,
         });
-        self.digital_topology
-            .resolve_probes(self.source, self.budget)?;
-        let event_graph =
-            digital::graph::Graph::build(&digital, self.digital_topology.analog(), self.budget)?;
         if self.target == ModelTarget::PreparedSolverV1 {
             let (generated, generated_bytes) = digital::emit::rows(
                 &event_graph,
@@ -1482,6 +1522,7 @@ pub(super) fn bind<'a>(
         serial: 0,
         active: Vec::new(),
         model_frames: Vec::new(),
+        digital_model_frames: Vec::new(),
         pending_mos: BTreeMap::new(),
         parameters: Vec::new(),
         emitted_definitions: Vec::new(),
