@@ -630,3 +630,85 @@ fn profile_soi3(temp: TemperatureContext) -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "on-demand BSIM4 release-mode profiling"]
+fn prepared_bsim4_derivative_occupancy() -> TestResult {
+    use model_compact_intrinsic::{
+        Bsim4ModelDefaults, Bsim4Revision,
+        ParameterValue::{Flag, Integer, Real},
+    };
+    use model_kernel_bsim::bsim4::Bsim4Group;
+
+    let temp = TemperatureContext::uniform(330.15);
+    for (rsh, series, gate, body, nqs) in [(0., 0, 0, 0, 0), (25., 0, 1, 0, 0), (25., 1, 3, 2, 1)] {
+        let model = Bsim4ModelDefaults::prepare(
+            Bsim4Revision::V470,
+            [
+                ("nmos", Flag(true)),
+                ("rsh", Real(rsh)),
+                ("rdsmod", Integer(series)),
+                ("rshg", Real(100.)),
+                ("rgatemod", Integer(gate)),
+                ("rbodymod", Integer(body)),
+                ("trnqsmod", Integer(nqs)),
+                ("acnqsmod", Integer(nqs)),
+                ("igcmod", Integer(1)),
+                ("igbmod", Integer(1)),
+            ],
+            300.15,
+        )?;
+        let instance = [
+            ("l", Real(0.7e-6)),
+            ("w", Real(6e-6)),
+            ("nf", Real(3.)),
+            ("nrd", Real(2.)),
+            ("nrs", Real(1.)),
+            ("ad", Real(1e-12)),
+            ("as", Real(1.2e-12)),
+            ("pd", Real(8e-6)),
+            ("ps", Real(9e-6)),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
+        let (artifact, _) = Arc::new(Bsim4Group::new(model, vec![instance], false)?)
+            .compile(temp.reference_kelvin, 1e-12, &[[8; 16]])?
+            .pop()
+            .ok_or("missing BSIM4 artifact")?;
+        let mut biases = Vec::new();
+        for (d, g) in [(0.8, 1.1), (0.05, 0.8), (-0.4, 1.2), (1.2, 0.2)] {
+            biases.push(
+                artifact
+                    .descriptor()
+                    .equations
+                    .iter()
+                    .map(|row| match row.name.as_str() {
+                        "drain" => Ok(d + 0.01),
+                        "drain_prime" => Ok(d),
+                        "gate" => Ok(g + 0.02),
+                        "gate_prime" => Ok(g),
+                        "midgate" => Ok(g + 0.01),
+                        "source" => Ok(0.),
+                        "source_prime" => Ok(0.01),
+                        "bulk" => Ok(-0.2),
+                        "bulk_prime" => Ok(-0.19),
+                        "drain_bulk" => Ok(-0.18),
+                        "source_bulk" => Ok(-0.17),
+                        "charge_deficit" => Ok(1e-6),
+                        name => Err(model_kernel_api::Error::Domain(format!(
+                            "unexpected coordinate: {name}"
+                        ))),
+                    })
+                    .collect::<model_kernel_api::Result<Vec<_>>>()?,
+            );
+        }
+        profile(
+            &format!("bsim4 rsh={rsh} series={series} gate={gate} body={body} nqs={nqs}"),
+            &artifact,
+            temp,
+            &biases,
+        )?;
+    }
+    Ok(())
+}

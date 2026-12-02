@@ -5,6 +5,7 @@
 //! before installing the series-resistance topology. See HSPICE MOSFET
 //! Models Manual X-2005.09, pp. 443–444, Tables 111–112.
 
+use crate::bsim4_numeric::finite;
 use crate::{
     Bsim4JunctionGeometry, Bsim4NativeDiffusion, ModelError, MosDiffusionGeometry,
     PreparedBsim4PhysicalJunction, mos_resistance_at_temperature,
@@ -51,14 +52,10 @@ pub struct Bsim4ChannelModifierResets {
 pub struct Bsim4ModifiedChannel {
     pub coefficients: Bsim4PrimaryCoefficients,
     pub resets: Bsim4ChannelModifierResets,
-}
-
-const fn finite(value: f64, parameter: &'static str) -> Result<f64, ModelError> {
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err(ModelError::InvalidPhysicalParameter(parameter))
-    }
+    // Preserve the exact input and shift: reconstructing DELVTO by
+    // subtracting two thresholds can lose a representable small shift.
+    pub(crate) base: Bsim4PrimaryCoefficients,
+    pub(crate) threshold_shift_v: f64,
 }
 
 impl Bsim4ChannelModifiers {
@@ -103,6 +100,8 @@ impl Bsim4ChannelModifiers {
         Ok(Bsim4ModifiedChannel {
             coefficients,
             resets,
+            base,
+            threshold_shift_v: threshold,
         })
     }
 }

@@ -6,7 +6,10 @@ use super::{
 use crate::bsim3_common::charge::{
     abrupt_overlap, channel, depletion, overlap_cv, saturated, smooth_drain,
 };
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{DifferentiableScalar, Scalar},
+};
 use std::cmp::Ordering;
 
 /// Per-occurrence normalized terminal charge, excluding junction storage.
@@ -239,7 +242,7 @@ impl Bsim3V0InstanceSetup {
     /// electrostatic/transport calculation and one trace of physical guards.
     /// # Errors
     /// Invalid bias or nonrepresentable current, charge or derivative.
-    pub fn evaluate_intrinsic<S: Scalar>(
+    pub fn evaluate_intrinsic<S: DifferentiableScalar>(
         &self,
         bias: Bsim3V0Bias<S>,
         guards: &mut GuardRecorder<'_>,
