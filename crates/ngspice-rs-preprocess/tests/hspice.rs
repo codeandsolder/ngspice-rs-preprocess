@@ -168,6 +168,134 @@ fn standalone_library_keeps_neutral_source_and_binds_in_consuming_deck() -> Resu
     Ok(())
 }
 
+fn listing_graph(
+    bundle: &PreparedBundle,
+) -> Result<&model_normalize_ngspice::linked_source::SourceGraph> {
+    let Provenance::Native {
+        source_graph: Some(graph),
+        ..
+    } = &bundle.primary.provenance
+    else {
+        anyhow::bail!("missing native source graph");
+    };
+    Ok(graph)
+}
+
+fn check_protected_divider(directory: &Path, bundle: &PreparedBundle) -> Result<()> {
+    ngspice_rs_preprocess::bundle::validate(bundle)?;
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    measure_native(directory, text, "op\nwrdata op.dat v(out) i(v1)")?;
+    let result = values(directory, "op.dat")?;
+    let row = result.first().context("missing divider operating point")?;
+    ensure!(
+        (row[1] - 1.).abs() < 1e-10 && (row[2] + 5e-4).abs() < 1e-12,
+        "incorrect protected divider {row:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn hspice_listing_region_covers_active_include_rows_without_changing_circuit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    fs::write(
+        &root,
+        ".protect is just the title\nV1 in 0 2\n.PrOt $ listing only\nR1 in inner 1k\n.lib 'corners.lib' tt\n.unprotect\nRload out 0 2k\n.op\n.end\n",
+    )?;
+    fs::write(
+        dir.path().join("corners.lib"),
+        ".lib ss\n.prot\nR2 inner out 99k\n.endl ss\n.lib tt\nR2 inner out 1k\n.endl tt\n",
+    )?;
+    let bundle = compile(&root, InputFormat::HspiceDeck)?;
+    let graph = listing_graph(&bundle)?;
+    assert_eq!(graph.visits.len(), 2);
+    assert_eq!(graph.listing_protection.len(), 2);
+    assert!(graph.listing_protected(0, 4));
+    assert!(graph.listing_protected(1, 6));
+    assert!(!graph.listing_protected(0, 2));
+    assert!(!graph.listing_protected(0, 7));
+    assert!(!graph.listing_protected(1, 3));
+    let text = std::str::from_utf8(&bundle.primary.bytes)?;
+    assert!(text.contains("* .PrOt"));
+    assert!(text.contains("* .unprotect"));
+    assert!(!text.contains("99k"));
+    check_protected_divider(dir.path(), &bundle)
+}
+
+#[test]
+fn hspice_listing_protection_survives_parsed_catalog_and_occurrence_binding() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let lib = dir.path().join("cell.lib");
+    let root = dir.path().join("root.cir");
+    fs::write(
+        &lib,
+        ".protect\n.subckt cell in out\nR1 in mid 1k\nR2 mid out 1k\n.ends cell\n.unprot\n",
+    )?;
+    fs::write(
+        &root,
+        "Protected catalog\nV1 in 0 2\nX1 in out cell\nRload out 0 2k\n.op\n.end\n",
+    )?;
+    let compiled = compile(&lib, InputFormat::HspiceLibrary)?;
+    let parsed = ParsedLibrary::from_json(&compiled.primary.bytes)?;
+    let catalog = parsed.source_graph().context("missing catalog graph")?;
+    assert_eq!(catalog.graph.listing_protection.len(), 1);
+    assert!(catalog.graph.listing_protected(0, 3));
+    assert!(!catalog.graph.listing_protected(0, 6));
+    let mut invalid: serde_json::Value = serde_json::from_slice(&compiled.primary.bytes)?;
+    invalid["source_graph"]["graph"]["listing_protection"] = serde_json::json!([]);
+    assert!(ParsedLibrary::from_json(&serde_json::to_vec(&invalid)?).is_err());
+    let request = Request {
+        format: InputFormat::HspiceDeck,
+        input: SourceInput::File(root),
+        libraries: vec![LibraryInput::Source(SourceInput::File(lib.clone()))],
+        search_paths: Vec::new(),
+    };
+    let raw = prepare(&request, &Options::default(), &Cancellation::default())?;
+    fs::remove_file(lib)?;
+    let cached = prepare(
+        &Request {
+            libraries: vec![LibraryInput::Parsed(parsed)],
+            ..request
+        },
+        &Options::default(),
+        &Cancellation::default(),
+    )?;
+    assert_eq!(raw.primary.bytes, cached.primary.bytes);
+    assert_eq!(listing_graph(&raw)?, listing_graph(&cached)?);
+    let graph = listing_graph(&cached)?;
+    assert_eq!(graph.visits.len(), 2);
+    assert!(graph.listing_protected(1, 3));
+    assert!(graph.listing_protected(1, 4));
+    assert!(!graph.listing_protected(0, 3));
+    check_protected_divider(dir.path(), &cached)
+}
+
+#[test]
+fn hspice_listing_boundaries_reject_invalid_or_nonbare_directives() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.cir");
+    for region in [
+        ".prot FREELIB\nR1 in 0 1k\n.unprot",
+        ".unprotect\nR1 in 0 1k",
+        ".protect\nR1 in 0 1k",
+        ".prot\n.protect\nR1 in 0 1k\n.unprot\n.unprotect",
+        ".prot\nR1 in 0 1k\n.unprot extra",
+    ] {
+        fs::write(
+            &root,
+            format!("Invalid region\nV1 in 0 2\n{region}\n.op\n.end\n"),
+        )?;
+        let Err(error) = compile(&root, InputFormat::HspiceDeck) else {
+            anyhow::bail!("invalid listing protection was admitted: {region}");
+        };
+        ensure!(
+            format!("{error:#}").contains("listing"),
+            "{region}: {error:#}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn unqualified_hspice_semantics_are_errors() -> Result<()> {
     let dir = tempfile::tempdir()?;
