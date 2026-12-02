@@ -7,7 +7,10 @@ use crate::{
         terminal::oriented_gradient,
     },
 };
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{DifferentiableScalar, Scalar},
+};
 
 impl Bsim3V0InstanceSetup {
     fn relaxation<S: Scalar>(
@@ -59,7 +62,7 @@ impl Bsim3V0InstanceSetup {
     /// is fixed and is independent of the equilibrium XPART selector.
     /// # Errors
     /// Disabled NQS or nonrepresentable physical equations.
-    pub fn nqs_sample<S: Scalar>(
+    pub fn nqs_sample<S: DifferentiableScalar>(
         &self,
         voltage: [S; 4],
         deficit: S,
