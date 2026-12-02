@@ -1,7 +1,3 @@
-#![expect(
-    clippy::float_cmp,
-    reason = "exact deterministic identities and endpoints"
-)]
 use anyhow::{Context, Result};
 use model_statistics::{CounterStream, Function, Identity, Realization, Site};
 
@@ -145,7 +141,7 @@ fn distribution_moments_and_exact_support() -> Result<()> {
             })?;
             assert!((low..=high).contains(&value), "{name}: {value}");
             if name.starts_with("wc") {
-                assert!(value == low || value == high);
+                assert!([low, high].contains(&value));
             }
             if args.len() == 13 {
                 assert!(value <= 0.5 || value >= 1.5, "zero-density gap: {value}");
@@ -266,7 +262,13 @@ fn identity_component_boundaries_and_domains() {
     assert_ne!(root.child(b"a"), other.child(b"a"));
     assert_ne!(root.combine(other), other.combine(root));
     assert_ne!(root.combine(other), root.child(&other.bytes()));
-    assert_eq!(root.bytes().len(), 16);
+    for identity in [root, other, root.child(b"a"), root.combine(other)] {
+        let [low, high] = identity.words();
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&low.to_le_bytes());
+        bytes[8..].copy_from_slice(&high.to_le_bytes());
+        assert_eq!(bytes, identity.bytes());
+    }
 }
 
 fn compare_block_lanes<const N: usize>() {

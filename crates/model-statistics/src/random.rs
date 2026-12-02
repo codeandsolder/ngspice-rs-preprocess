@@ -16,14 +16,10 @@ trait Word: Copy + BitXor<Output = Self> {
 }
 
 impl Word for u64 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "split the full product into its exact low and high limbs"
-    )]
     #[inline]
     fn product(self, multiplier: u64) -> (Self, Self) {
-        let full = u128::from(self) * u128::from(multiplier);
-        ((full >> 64) as Self, full as Self)
+        let (low, high) = self.carrying_mul(multiplier, 0);
+        (high, low)
     }
 
     #[inline]

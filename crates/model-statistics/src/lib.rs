@@ -304,12 +304,10 @@ impl Identity {
 
     /// The low and high 64-bit words of this sampling key.
     #[must_use = "the returned words identify the immutable stream key"]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "split the 128-bit identity into exact low and high limbs"
-    )]
     pub const fn words(self) -> [u64; 2] {
-        [self.0 as u64, (self.0 >> 64) as u64]
+        let bytes = self.bytes();
+        let (limbs, _) = bytes.as_chunks::<8>();
+        [u64::from_le_bytes(limbs[0]), u64::from_le_bytes(limbs[1])]
     }
 }
 
