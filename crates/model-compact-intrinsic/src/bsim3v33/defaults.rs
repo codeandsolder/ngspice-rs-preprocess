@@ -253,7 +253,7 @@ impl ModelDefaults {
         })
     }
 
-    pub fn scale_length(&self, length: f64) -> f64 {
+    pub(crate) fn scale_length(&self, length: f64) -> f64 {
         self.length_multiplier
             .map_or(length, |field| length * field.value)
     }
@@ -563,10 +563,7 @@ pub fn apply_common_defaults<S: Scalar>(
     values.mjswg.apply_default(values.mjsw.value);
 }
 
-pub fn derive_capacitances<S: Scalar>(
-    values: &mut ModelValues<S>,
-    policy: OverlapDefaults,
-) -> S {
+pub fn derive_capacitances<S: Scalar>(values: &mut ModelValues<S>, policy: OverlapDefaults) -> S {
     // A nonpositive TOX/TOXM or negative IJTH is reported by
     // `b3check.c` in the instance phase, with C's own message.
     let tox = values.tox.value;
