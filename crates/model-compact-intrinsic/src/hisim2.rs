@@ -1,6 +1,11 @@
 //! `HiSIM` 2.8.0 model-card setup, distinct from HiSIM-HV.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
+mod depletion_endpoint;
+pub use depletion_endpoint::{
+    HiSim2DepletionDifferential, HiSim2DepletionEndpoint, HiSim2DepletionInput,
+    HiSim2DepletionPoint, HiSim2DepletionPotentials, HiSim2DepletionRegion,
+};
 mod channel;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
