@@ -1,5 +1,7 @@
 # ambient Kelvin 315
 m nsub -2000000000000000.0
+m k1 0.53
+m k2 -0.0186
 m nch 2e17
 i l 0.8e-6
 i w 3e-6
