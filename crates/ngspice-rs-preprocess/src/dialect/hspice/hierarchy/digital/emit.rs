@@ -161,19 +161,28 @@ impl Timing {
         let Some([rise, fall]) = self.compensation else {
             return Ok(value);
         };
+        // PSpice subtracts the output transition's threshold compensation,
+        // including both transitions into and out of the high-impedance
+        // state. A transport path has one nominal delay but two directional
+        // compensation values, in the native rise/fall order.
         let correction = match path {
-            P::Rise | P::ClockRise | P::PresetClearRise | P::DataRise | P::GateRise => rise,
-            P::Fall | P::ClockFall | P::PresetClearFall | P::DataFall | P::GateFall => fall,
-            // High-impedance transition compensation is not inferred from a
-            // binary voltage threshold. Preserve a clear admission boundary
-            // until the independent tri-state reference is qualified.
-            P::LowToZ | P::HighToZ | P::ZToLow | P::ZToHigh | P::Transport => {
-                ensure!(
-                    rise == 0. && fall == 0.,
-                    "unqualified automatic interface compensation for {path:?} at {index}"
-                );
-                0.
-            }
+            P::Rise
+            | P::ClockRise
+            | P::PresetClearRise
+            | P::DataRise
+            | P::GateRise
+            | P::LowToZ
+            | P::ZToHigh => rise,
+            P::Fall
+            | P::ClockFall
+            | P::PresetClearFall
+            | P::DataFall
+            | P::GateFall
+            | P::HighToZ
+            | P::ZToLow => fall,
+            P::Transport if index == 0 => rise,
+            P::Transport if index == 1 => fall,
+            P::Transport => anyhow::bail!("invalid directional transport path index {index}"),
             _ => 0.,
         };
         let correction = (correction * self.frequency).round_ties_even();

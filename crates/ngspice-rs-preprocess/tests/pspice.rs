@@ -1540,18 +1540,61 @@ Rpower g g 1G
     }
 
     #[test]
+    fn automatic_interfaces_compensate_directional_and_transport_delays() -> Result<()> {
+        // Independently measured with PSpice 9.1: on the same analog driver,
+        // low->Z and Z->high transitions shift by TSWLH; high->Z and Z->low
+        // shift by TSWHL. DLYLINE uses both despite one nominal DLY value.
+        for (gate, pins, timing, expected) in [
+            (
+                "BUF3",
+                "a en y",
+                "UTGATE(TPLHTY=4n TPHLTY=4n TPLZTY=4n TPHZTY=4n TPZHTY=4n TPZLTY=4n)",
+                "[ 0.000000003 0.000000002 0.000000003 0.000000002 0.000000002 0.000000003 ]",
+            ),
+            (
+                "DLYLINE",
+                "a y",
+                "UDLY(DLYTY=4n)",
+                "[ 0.000000003 0.000000002 ]",
+            ),
+        ] {
+            let bundle = compile(&format!(
+                r#"Directional automatic interfaces
+V1 a 0 1
+V2 vcc 0 5
+V3 en 0 5
+R1 y 0 1k
+.model t {timing}
+.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow TSWLH1=1n TSWHL1=2n)
+U1 {gate} vcc 0 {pins} t io
+{WRAPPERS}
+.subckt pow g
+Rpower g g 1G
+.ends pow
+.options DIGFREQ=1e9
+.end
+"#
+            ))?;
+            let text = std::str::from_utf8(&bundle.primary.bytes)?;
+            assert!(text.contains(&format!("delay_paths={expected}")), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn automatic_interfaces_keep_actual_lexical_parameters_and_internal_nodes() -> Result<()> {
         let bundle = compile(&format!(
             r#"Local automatic interfaces
 V1 a 0 1
 V2 vcc 0 5
 .model t UGATE(TPLHTY=4n TPHLTY=4n)
-.subckt cell in out p g PARAMS: cap=2p sink=10
-.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow INLD={{cap}} DRVL={{sink}})
+Vpower $G_MEASURE 0 1
 {WRAPPERS}
 .subckt pow g
-Rpower g g 1G
+Rpower $G_MEASURE g 1k
 .ends pow
+.subckt cell in out p g PARAMS: cap=2p sink=10
+.model io UIO(ATOD1=rx DTOA1=tx DIGPOWER=pow INLD={{cap}} DRVL={{sink}})
 Rin in local 100
 U1 BUF p g local out t io
 Rout out g 1k
@@ -1576,7 +1619,7 @@ X2 a z vcc 0 cell PARAMS: cap=5p sink=25
         assert!(text.contains("5e-12"), "{text}");
         assert_eq!(
             text.to_ascii_lowercase().matches("rpower ").count(),
-            2,
+            1,
             "{text}"
         );
         Ok(())
