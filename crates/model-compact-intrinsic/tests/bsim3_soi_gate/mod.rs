@@ -11,7 +11,7 @@ use model_kernel_api::taylor::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn polarity(prepared: &Bsim3SoiPreparedOccurrence) -> f64 {
+const fn polarity(prepared: &Bsim3SoiPreparedOccurrence) -> f64 {
     match prepared.polarity() {
         MosPolarity::Nmos => 1.0,
         MosPolarity::Pmos => -1.0,
@@ -31,10 +31,11 @@ fn check_chain(
         let derivative = (1..=degree)
             .map(|k| {
                 f64::from(k)
-                    * (inputs[0].coefficient(k as usize)
-                        * partials[0].coefficient((degree - k) as usize)
-                        + inputs[1].coefficient(k as usize)
-                            * partials[1].coefficient((degree - k) as usize))
+                    * inputs[1].coefficient(k as usize).mul_add(
+                        partials[1].coefficient((degree - k) as usize),
+                        inputs[0].coefficient(k as usize)
+                            * partials[0].coefficient((degree - k) as usize),
+                    )
             })
             .sum::<f64>();
         close(
