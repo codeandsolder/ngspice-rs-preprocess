@@ -32,3 +32,4 @@
 {"case": 31, "attrs": "UVLO=-1 REF=-1e-100", "lo": 0, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406}
 {"case": 32, "attrs": "UVLO=-1", "lo": 0, "status": 0, "iout": 0.001, "iref": -0.0015}
 {"case": 33, "attrs": "UVLO=-1", "lo": 1e-300, "status": 0, "iout": 0.0029990234375, "iref": -0.00433162450790406}
+{"case":"zero","attrs":"UVLO=0","lo":0,"status":0,"sha256":"6e74308b34aac407c3a9312691761841853f8017bc3de12d4aae13b0bc8da058","iout":0.001,"iref":-0.0015}
