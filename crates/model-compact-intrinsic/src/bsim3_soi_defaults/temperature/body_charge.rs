@@ -192,7 +192,7 @@ fn dd_exp<S: Scalar>(argument: S, site: u16, guards: &mut GuardRecorder<'_>) -> 
         // Source uses rounded exp(30), not the mathematical value.
         let slope = 1.0686e13;
         (
-            argument.scale(slope).offset(-29.0 * slope - 1.0),
+            argument.scale(slope).offset(-29.0 * slope).offset(-1.0),
             S::constant(slope),
         )
     }

@@ -955,3 +955,12 @@ accept scalar values or Taylor germs; bottom-charge region guards have stable
 separate drain/source sites. These are extrinsic branch laws, not complete
 intrinsic channel current or charge kernels. Native oracle reproduction is
 documented in the bottom-charge and overlap fixture directories.
+
+The prepared occurrence also evaluates intrinsic body-to-drain/source
+junction storage with physical polarity and local thermal rise. FD disables
+this charge; DD retains its zero-bias quadratic continuation and diffusion
+transit time; PD retains the moving depletion knee, temperature-dependent
+junction parameters and high-level-injection diffusion storage. The existing
+MOS depletion integral is shared with the bulk junction laws. Scalar and
+Taylor evaluation use the same physical constitutive law, including
+electrothermal derivatives. See `tests/fixtures/bsim3-soi-body-charge/README.md`.

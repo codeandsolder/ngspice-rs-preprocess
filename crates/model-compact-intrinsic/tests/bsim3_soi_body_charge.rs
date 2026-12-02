@@ -1,53 +1,67 @@
 //! Native body junction storage and electrothermal Taylor witnesses.
-use model_compact_intrinsic::{
-    Bsim3SoiPreparedOccurrence, ModelVariant, prepare_bsim3_soi_model, prepare_bsim3_soi_occurrence,
-};
+use model_compact_intrinsic::{Bsim3SoiPreparedOccurrence, ModelError, ModelVariant};
 use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
 
+mod bsim3_soi_charge_common;
 mod bsim3_soi_common;
-use bsim3_soi_common::from_fixture;
+use bsim3_soi_charge_common::{check_chain_rule, close, fixture};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn fixture(
-    variant: ModelVariant,
-    text: &str,
-) -> Result<(Bsim3SoiPreparedOccurrence, &str), Box<dyn std::error::Error>> {
-    let (card, records) = text.split_once("---\n").ok_or("separator")?;
-    let (header, card) = card.split_once('\n').ok_or("ambient")?;
-    let ambient = header
-        .strip_prefix("# ambient Kelvin ")
-        .ok_or("ambient")?
-        .parse()?;
-    let (model, instance) = from_fixture(variant, card)?;
-    Ok((
-        prepare_bsim3_soi_occurrence(
-            &prepare_bsim3_soi_model(&model, 300.15)?,
-            &instance,
-            ambient,
-            4,
-        )?,
-        records,
-    ))
-}
-
-fn close(actual: f64, expected: f64, scale: f64, description: &str) {
-    assert!(
-        actual.is_finite()
-            && (actual - expected).abs() <= 3e-13 * scale.max(actual.abs()).max(expected.abs()),
-        "{description}: {actual:.17e} vs {expected:.17e}, scale {scale:.17e}"
-    );
+fn check_temperature(
+    prepared: &Bsim3SoiPreparedOccurrence,
+    voltage: [f64; 2],
+    rise: f64,
+    expected_slope: [f64; 2],
+    charge_scale: [f64; 2],
+) -> TestResult {
+    let thermal_germ = prepared.evaluate_body_junction_charge(
+        [
+            Series::from_coefficients([voltage[0], 0.0])?,
+            Series::from_coefficients([voltage[1], 0.0])?,
+        ],
+        Series::from_coefficients([rise, 1.0])?,
+        &mut GuardRecorder::disabled(),
+    )?;
+    for index in 0..2 {
+        let actual = thermal_germ[index].charge.coefficient(1);
+        let expected = expected_slope[index];
+        // The native oracle differentiates Q(T) by fourth-order Richardson.
+        // Native Q subtracts nearly equal depletion terms at tiny voltage.
+        // Bound its binary64 cancellation by the physical Q scale, not the
+        // small residual Q. The finest central difference has h=0.01 K;
+        // 32 roundoff units include the source arithmetic and Richardson weights.
+        let roundoff = 32.0 * f64::EPSILON * charge_scale[index] / 0.01;
+        let scale = expected.abs().max(actual.abs());
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= (2e-7_f64).mul_add(scale, roundoff),
+            "thermal slope: {actual:.17e} vs {expected:.17e}, bias {}, rise {rise}",
+            voltage[index]
+        );
+    }
+    Ok(())
 }
 
 fn compare(variant: ModelVariant, text: &str) -> TestResult {
-    let (prepared, records) = fixture(variant, text)?;
+    let (prepared, rise, records) = fixture(variant, text)?;
     assert_eq!(records.lines().count(), 11);
     for line in records.lines() {
         let values: Vec<f64> = line.split('\t').map(str::parse).collect::<Result<_, _>>()?;
-        let [drain_v, source_v, drain_q, drain_c, source_q, source_c]: [f64; 6] =
-            values.try_into().map_err(|_| "columns")?;
+        let [
+            drain_v,
+            source_v,
+            drain_q,
+            drain_c,
+            source_q,
+            source_c,
+            drain_t,
+            source_t,
+        ]: [f64; 8] = values.try_into().map_err(|_| "columns")?;
         let voltage = [drain_v, source_v];
-        let result =
-            prepared.evaluate_body_junction_charge(voltage, 0.0, &mut GuardRecorder::disabled())?;
+        let result = prepared.evaluate_body_junction_charge(
+            voltage,
+            rise,
+            &mut GuardRecorder::disabled(),
+        )?;
         let expected = [(drain_q, drain_c), (source_q, source_c)];
         for index in 0..2 {
             let (charge, capacitance) = expected[index];
@@ -71,11 +85,19 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
         let mut trace = GuardTrace::default();
         let germ = prepared.evaluate_body_junction_charge(
             input,
-            Series::from_coefficients([0.0, 0., 0., 0., 0., 0., 0.])?,
+            Series::from_coefficients([rise, 0., 0., 0., 0., 0., 0.])?,
             &mut GuardRecorder::new(&mut trace),
         )?;
         let mut sites = std::collections::BTreeSet::new();
-        assert!(trace.records().iter().all(|guard| sites.insert(guard.site)));
+        assert!(
+            trace
+                .records()
+                .iter()
+                .all(|guard| (6..=16).contains(&guard.site) && sites.insert(guard.site))
+        );
+        if variant == ModelVariant::Bsim3SoiFd {
+            assert!(sites.is_empty());
+        }
         for index in 0..2 {
             let scale = expected[index].1.abs();
             close(
@@ -90,63 +112,78 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
                 scale,
                 "Taylor capacitance",
             );
-            for degree in 1..=6_u32 {
-                let derivative = (1..=degree)
-                    .map(|k| {
-                        f64::from(k)
-                            * input[index].coefficient(k as usize)
-                            * germ[index].capacitance.coefficient((degree - k) as usize)
-                    })
-                    .sum::<f64>();
-                close(
-                    germ[index].charge.coefficient(degree as usize) * f64::from(degree),
-                    derivative,
-                    scale,
-                    "Taylor chain rule",
-                );
-            }
+            check_chain_rule(&germ[index], &input[index], scale);
         }
+        check_temperature(
+            &prepared,
+            voltage,
+            rise,
+            [drain_t, source_t],
+            std::array::from_fn(|index| {
+                expected[index]
+                    .0
+                    .abs()
+                    .max(expected[index].1.abs() * voltage[index].abs().max(1.0))
+            }),
+        )?;
     }
     Ok(())
 }
 
+macro_rules! compare_families {
+    ($($case:literal),+ $(,)?) => {{
+        $(
+            compare(ModelVariant::Bsim3SoiFd,include_str!(concat!("fixtures/bsim3-soi-body-charge/55-",$case,".txt")))?;
+            compare(ModelVariant::Bsim3SoiDd,include_str!(concat!("fixtures/bsim3-soi-body-charge/56-",$case,".txt")))?;
+            compare(ModelVariant::Bsim3SoiPd,include_str!(concat!("fixtures/bsim3-soi-body-charge/57-",$case,".txt")))?;
+        )+
+    }};
+}
+
 #[test]
 fn native_depletion() -> TestResult {
-    macro_rules! family {
-        ($variant:expr,$level:literal) => {
-            for text in [
-                include_str!(concat!(
-                    "fixtures/bsim3-soi-body-charge/",
-                    $level,
-                    "-half.txt"
-                )),
-                include_str!(concat!(
-                    "fixtures/bsim3-soi-body-charge/",
-                    $level,
-                    "-hot.txt"
-                )),
-                include_str!(concat!(
-                    "fixtures/bsim3-soi-body-charge/",
-                    $level,
-                    "-cold-p.txt"
-                )),
-                include_str!(concat!(
-                    "fixtures/bsim3-soi-body-charge/",
-                    $level,
-                    "-linear.txt"
-                )),
-                include_str!(concat!(
-                    "fixtures/bsim3-soi-body-charge/",
-                    $level,
-                    "-zero.txt"
-                )),
-            ] {
-                compare($variant, text)?;
-            }
-        };
-    }
-    family!(ModelVariant::Bsim3SoiFd, "55");
-    family!(ModelVariant::Bsim3SoiDd, "56");
-    family!(ModelVariant::Bsim3SoiPd, "57");
+    compare_families!("half", "hot", "cold-p", "linear", "zero");
+    Ok(())
+}
+
+#[test]
+fn native_diffusion_and_local_temperature() -> TestResult {
+    compare_families!(
+        "diffusion",
+        "diffusion-p",
+        "heated",
+        "heated-p",
+        "heated-zero-rise"
+    );
+    Ok(())
+}
+
+#[test]
+fn temperature_is_only_a_coordinate_when_self_heating_is_active() -> TestResult {
+    let (ambient, _, _) = fixture(
+        ModelVariant::Bsim3SoiPd,
+        include_str!("fixtures/bsim3-soi-body-charge/57-diffusion.txt"),
+    )?;
+    let (heated, _, _) = fixture(
+        ModelVariant::Bsim3SoiPd,
+        include_str!("fixtures/bsim3-soi-body-charge/57-heated.txt"),
+    )?;
+    let voltage = [0.1, 0.3];
+    assert_eq!(
+        ambient.evaluate_body_junction_charge(voltage, 0.0, &mut GuardRecorder::disabled())?,
+        ambient.evaluate_body_junction_charge(voltage, f64::NAN, &mut GuardRecorder::disabled())?
+    );
+    assert_eq!(
+        heated.evaluate_body_junction_charge(voltage, -400.0, &mut GuardRecorder::disabled()),
+        Err(ModelError::InvalidPhysicalParameter(
+            "SOI junction temperature"
+        ))
+    );
+    assert_eq!(
+        heated.evaluate_body_junction_charge([0., f64::NAN], 0.0, &mut GuardRecorder::disabled()),
+        Err(ModelError::InvalidPhysicalParameter(
+            "SOI body junction voltage"
+        ))
+    );
     Ok(())
 }

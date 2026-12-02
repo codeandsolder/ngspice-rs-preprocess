@@ -90,7 +90,11 @@ int main(int argc, char **argv) {
     int count=atoi(argv[1]);
     if (count<4 || count>7) return 1;
 #else
+#ifdef BSIM3_SOI_BODY_CHARGE
+    if (argc > 3) return 1;
+#else
     if (argc > 2) return 1;
+#endif
     int count=4;
 #endif
     SYM(model) model={0};
@@ -102,7 +106,7 @@ int main(int argc, char **argv) {
 #ifdef BSIM3_SOI_TOPOLOGY
     ckt.CKTtemp=ckt.CKTnomTemp;
 #else
-    ckt.CKTtemp=argc==2 ? strtod(argv[1],NULL) : ckt.CKTnomTemp;
+    ckt.CKTtemp=argc>=2 ? strtod(argv[1],NULL) : ckt.CKTnomTemp;
 #endif
     model.gen.GENinstances=(GENinstance *)&device;
     model.SYM(modName)="model"; device.SYM(name)="device";
@@ -167,14 +171,38 @@ int main(int argc, char **argv) {
         double qjs=0,qjd=0,gcjsbs=0,gcjdbs=0,gcjdds=0,gcjsT=0,gcjdT=0;
         double PhiBSWG,MJSWG,cjsbs,cjdbs,arg,T3,dT3_dVb,dT3_dVd;
         double dPhiBSWG_dT,dcjsbs_dT,dcjdbs_dT,DioMax,darg_dT,ddT3_dVb_dT,dT3_dT;
-        double Temp=ckt.CKTtemp;
-        int selfheat=0;
+        double Temp=ckt.CKTtemp + (argc==3 ? strtod(argv[2],NULL) : 0.0);
+        int selfheat=(native_model->SYM(shMod)==1 && device.SYM(rth0)!=0.0);
+        if (!selfheat) Temp=ckt.CKTtemp;
         double Ibs1=0,Ibd1=0,dIbs1_dVb=0,dIbd1_dVb=0,dIbd1_dVd=0,dIbs1_dT=0,dIbd1_dT=0;
         double Ibsdif=0,Ibddif=0,dIbsdif_dVb=0,dIbddif_dVb=0,dIbddif_dVd=0,dIbsdif_dT=0,dIbddif_dT=0;
 #if SOI_LEVEL == 57
         double wdiosCV=pParam->SYM(wdiosCV),wdiodCV=pParam->SYM(wdiodCV);
 #endif
         SYM(model) *model=native_model;
+        SYM(instance) *here=&device;
+#if SOI_LEVEL != 55
+#include "body-constants.inc"
+        double TempRatio=Temp/model->SYM(tnom),Vtm=selfheat ? KboQ*Temp : model->SYM(vtm);
+        double jbjt=pParam->SYM(jbjt),jdif=pParam->SYM(jdif),jrec=pParam->SYM(jrec);
+        double djbjt_dT=0,djdif_dT=0,djrec_dT=0,dVtm_dT=selfheat ? KboQ : 0.0;
+        double T0,T1,T2,T4,T5,T6,T7,T8;
+        double dT0_dVe,dT1_dVe,dT2_dVe,dT4_dVe,dT5_dVe,dT6_dVe;
+        double dT4_dT,dT7_dT,dT0_dT7,dT1_dT7,dT2_dT7,dT0_dT,dT1_dT,dT2_dT;
+#if SOI_LEVEL == 57
+        double Ahli=pParam->SYM(ahli0),dAhli_dT=0;
+        double NVtm1,dNVtm1_dT,dT0_dVb,dT0_dVd,ExpVbsNVtm,ExpVbdNVtm;
+        double dExpVbsNVtm_dVb,dExpVbdNVtm_dVb,dExpVbdNVtm_dVd,dExpVbsNVtm_dT,dExpVbdNVtm_dT;
+        double WTsi,Ien,dIen_dT,Iendif,dIendif_dT,Ibs3,Ibd3,dIbs3_dVb,dIbs3_dVd,dIbs3_dT,dIbd3_dVb,dIbd3_dVd,dIbd3_dT,Ic,Gcd,Gcb,GcT;
+        double Ehlis,Ehlid,EhlisFactor,EhlidFactor,dEhlis_dVb,dEhlis_dT,dEhlid_dVb,dEhlid_dVd,dEhlid_dT,dEhlisFactor_dVb,dEhlisFactor_dT,dEhlidFactor_dVb,dEhlidFactor_dVd,dEhlidFactor_dT;
+#else
+        double WTsi,NVtm1,NVtm2,ExpVbs1,ExpVbd1,dExpVbs1_dVb,dExpVbd1_dVb,dExpVbs1_dT,dExpVbd1_dT;
+#endif
+        if(selfheat) {
+#include "body-thermal.inc"
+        }
+#include "body-diffusion.inc"
+#endif
 #include "body-charge.inc"
         printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",polarity*Vbd,polarity*Vbs,polarity*qjd,gcjdbs,polarity*qjs,gcjsbs);
     }

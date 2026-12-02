@@ -1,58 +1,11 @@
 //! Native extrinsic bottom-charge values and normalized Taylor derivatives.
-use model_compact_intrinsic::{
-    Bsim3SoiChargePoint, Bsim3SoiPreparedOccurrence, ModelError, ModelVariant,
-    prepare_bsim3_soi_model, prepare_bsim3_soi_occurrence,
-};
+use model_compact_intrinsic::{Bsim3SoiPreparedOccurrence, ModelError, ModelVariant};
 use model_kernel_api::taylor::{GuardRecorder, GuardTrace, arithmetic::Series};
 
+mod bsim3_soi_charge_common;
 mod bsim3_soi_common;
-use bsim3_soi_common::from_fixture;
+use bsim3_soi_charge_common::{check_chain_rule, close, fixture};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn fixture(
-    variant: ModelVariant,
-    text: &str,
-) -> Result<(Bsim3SoiPreparedOccurrence, &str), Box<dyn std::error::Error>> {
-    let (card, records) = text.split_once("---\n").ok_or("separator")?;
-    let (header, card) = card.split_once('\n').ok_or("ambient header")?;
-    let ambient = header
-        .strip_prefix("# ambient Kelvin ")
-        .ok_or("ambient")?
-        .parse()?;
-    let (model, instance) = from_fixture(variant, card)?;
-    let source = prepare_bsim3_soi_model(&model, 300.15)?;
-    Ok((
-        prepare_bsim3_soi_occurrence(&source, &instance, ambient, 4)?,
-        records,
-    ))
-}
-
-fn close(actual: f64, expected: f64, scale: f64, label: &str) {
-    assert!(
-        actual.is_finite()
-            && (actual - expected).abs() <= 2e-13 * scale.max(actual.abs()).max(expected.abs()),
-        "{label}: {actual:.17e} vs {expected:.17e} (scale {scale:.17e})"
-    );
-}
-
-// dQ/dt = C(V) dV/dt, checked coefficientwise through order six.
-fn check_chain_rule(point: &Bsim3SoiChargePoint<Series>, voltage: &Series, scale: f64) {
-    for degree in 1..=6_u32 {
-        let derivative = (1..=degree)
-            .map(|k| {
-                f64::from(k)
-                    * voltage.coefficient(k as usize)
-                    * point.capacitance.coefficient((degree - k) as usize)
-            })
-            .sum::<f64>();
-        close(
-            point.charge.coefficient(degree as usize) * f64::from(degree),
-            derivative,
-            scale,
-            "Taylor chain rule",
-        );
-    }
-}
 
 fn check_germ(
     prepared: &Bsim3SoiPreparedOccurrence,
@@ -100,7 +53,7 @@ fn check_germ(
 }
 
 fn compare(variant: ModelVariant, text: &str) -> TestResult {
-    let (prepared, records) = fixture(variant, text)?;
+    let (prepared, _, records) = fixture(variant, text)?;
     assert_eq!(records.lines().count(), 28);
     let cap_scale = prepared.junction.diffusion_charge.map(|c| {
         c.box_capacitance.abs().max(c.minimum_capacitance.abs()) + c.edge_capacitance.abs()
@@ -184,7 +137,7 @@ fn inactive_interpolation_has_no_guards() -> TestResult {
             include_str!("fixtures/bsim3-soi-bottom-charge/57-zero-min.txt"),
         ),
     ] {
-        let (prepared, _) = fixture(variant, text)?;
+        let (prepared, _, _) = fixture(variant, text)?;
         let mut trace = GuardTrace::default();
         prepared.junction.evaluate_bottom_charge(
             [Series::from_coefficients([0., 0.2])?; 2],
@@ -204,7 +157,7 @@ fn inactive_interpolation_has_no_guards() -> TestResult {
 }
 
 fn compare_overlap(variant: ModelVariant, text: &str) -> TestResult {
-    let (prepared, records) = fixture(variant, text)?;
+    let (prepared, _, records) = fixture(variant, text)?;
     assert_eq!(records.lines().count(), 11);
     for line in records.lines() {
         let values: Vec<f64> = line.split('\t').map(str::parse).collect::<Result<_, _>>()?;

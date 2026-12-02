@@ -502,7 +502,7 @@ pub fn depletion_law<S: Scalar>(
 }
 
 /// Integrate the power-law region for constant or electrothermal parameters.
-pub(crate) fn power_depletion<S: Scalar>(
+pub fn power_depletion<S: Scalar>(
     voltage: S,
     capacitance: S,
     potential: S,
@@ -523,7 +523,7 @@ pub(crate) fn power_depletion<S: Scalar>(
 }
 
 /// Zero-bias quadratic continuation of the same power-law integral.
-pub(crate) fn quadratic_depletion<S: Scalar>(
+pub fn quadratic_depletion<S: Scalar>(
     voltage: S,
     capacitance: S,
     potential: S,
