@@ -219,6 +219,56 @@ Mroot d g 0 0 ordinary l=1u w=2u
 }
 
 #[test]
+fn vdmos_instance_flags_accept_only_exact_binary_values() -> Result<()> {
+    use crate::model_card::FieldSpan;
+
+    for name in ["thermal", "off"] {
+        let mut field = ModelParameter {
+            name: name.into(),
+            expression: Some("flag".into()),
+            span: FieldSpan {
+                name: 0..name.len(),
+                value: None,
+                explicit_equals: true,
+            },
+        };
+        let selected = |instance: VdmosInstance| {
+            if name == "thermal" {
+                instance.thermal_requested
+            } else {
+                instance.off
+            }
+        };
+        for (value, enabled) in [(0., false), (-0., false), (1., true)] {
+            let mut instance = VdmosInstance::default();
+            apply_instance(&mut instance, &field, |_| Ok(value))?;
+            assert_eq!(selected(instance), enabled);
+        }
+        for value in [
+            f64::from_bits(1),
+            1.0_f64.next_down(),
+            1.0_f64.next_up(),
+            -1.,
+            2.,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let mut instance = VdmosInstance::default();
+            assert!(apply_instance(&mut instance, &field, |_| Ok(value)).is_err());
+            assert_eq!(instance, VdmosInstance::default());
+        }
+        field.expression = None;
+        let mut instance = VdmosInstance::default();
+        apply_instance(&mut instance, &field, |_| {
+            bail!("bare flag must not be evaluated")
+        })?;
+        assert!(selected(instance));
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_reachable_hierarchy_and_limits_are_errors() -> Result<()> {
     for deck in [
         "title\nX1 d g 0 missing",

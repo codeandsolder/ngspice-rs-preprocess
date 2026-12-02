@@ -654,7 +654,6 @@ impl<'a> Builder<'a> {
     }
 }
 
-#[expect(clippy::float_cmp, reason = "native flags accept exact zero or one")]
 fn apply_instance(
     instance: &mut VdmosInstance,
     field: &ModelParameter,
@@ -663,12 +662,15 @@ fn apply_instance(
     let name = field.name.to_ascii_lowercase();
     let expr = field.expression.as_deref();
     if matches!(name.as_str(), "thermal" | "off") {
-        let flag = expr.map_or(Ok(1.), &mut evaluate)?;
-        ensure!(flag == 0. || flag == 1., "VDMOS flag {name} must be 0 or 1");
+        let enabled = match expr.map_or(Ok(1.), &mut evaluate)? {
+            0. => false,
+            1. => true,
+            _ => bail!("VDMOS flag {name} must be 0 or 1"),
+        };
         if name == "thermal" {
-            instance.thermal_requested = flag != 0.;
+            instance.thermal_requested = enabled;
         } else {
-            instance.off = flag != 0.;
+            instance.off = enabled;
         }
         return Ok(());
     }
