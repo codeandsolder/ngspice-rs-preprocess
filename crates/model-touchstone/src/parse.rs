@@ -235,13 +235,10 @@ impl<'a> Parser<'a> {
         keyword: &str,
         argument: &str,
     ) -> TouchstoneResult<()> {
+        let declared_ports =
+            self.result.version.modern() && self.ports.is_some() && self.section == Section::Header;
         match keyword {
-            "begin information"
-                if self.result.version.modern()
-                    && self.ports.is_some()
-                    && self.section == Section::Header
-                    && argument.is_empty() =>
-            {
+            "begin information" if declared_ports && argument.is_empty() => {
                 self.section = Section::Information;
             }
             "network data"
