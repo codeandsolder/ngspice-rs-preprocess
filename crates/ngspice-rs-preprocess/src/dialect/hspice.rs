@@ -766,11 +766,6 @@ fn lower_card(
         "foreign source dialect {:?} requires physical occurrence lowering",
         context.language
     );
-    if listing_marker(context.language, text)?.is_some() {
-        // Original listing visibility is recorded on the source graph.
-        // Leave an exact, source-mapped marker as non-electrical text.
-        return Ok(format!("* {text}"));
-    }
     let fields = statement_token_spans(text)?;
     if command == ".SUBCKT" {
         state.depth += 1;
@@ -1017,6 +1012,14 @@ impl ExpansionBuilder<'_> {
     }
 
     fn lower_statement(&mut self, statement: &ScopedStatement, origin: OriginLine) -> Result<()> {
+        if listing_marker(statement.context.language, &statement.text)?.is_some() {
+            // Listing visibility is already recorded on the admitted graph.
+            return self.append(
+                &format!("* {}", statement.text.trim()),
+                statement.context,
+                origin,
+            );
+        }
         let remaining = self.limit.saturating_sub(self.output.bytes.len());
         let command = analysis_plan::command(&statement.text);
         if statement.context.language == SourceDialect::Hspice
