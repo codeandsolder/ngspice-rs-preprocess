@@ -66,6 +66,7 @@ pub struct ListingRow<'a> {
 }
 
 /// Capture the protected active statements of one independent linked root.
+///
 /// Includes and selected library sections follow the admitted stream order.
 /// The markers themselves remain source metadata. A separate catalog root
 /// cannot close or open another root's region.
