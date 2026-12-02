@@ -1,5 +1,5 @@
 //! Shared graph provenance for source streams, catalog members and artifacts.
-use super::{SourceScope, SourceVisit};
+use super::{ListingSpan, SourceScope, SourceVisit};
 use anyhow::{Context, Result, ensure};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub struct SourceGraph {
     pub scopes: Vec<SourceScope>,
     /// Non-circuit resources and the exact statements referring to them.
     pub data_sources: Vec<super::DataSourceVisit>,
+    /// Source spans excluded from vendor listing and implicit operating-point
+    /// text reports. This does not change physical device equations or
+    /// native raw waveform selection.
+    pub listing_protection: Vec<ListingSpan>,
 }
 
 /// Translation from one admitted graph to its appended position in a deck.
@@ -101,6 +105,24 @@ impl SourceGraph {
                 "invalid source scope declaration {index}"
             );
         }
+        let mut previous: Option<ListingSpan> = None;
+        for &span in &self.listing_protection {
+            ensure!(
+                span.visit < self.visits.len()
+                    && span.first_line > 0
+                    && span.last_line >= span.first_line
+                    && previous.is_none_or(|old| {
+                        old.visit < span.visit
+                            || old.visit == span.visit
+                                && old
+                                    .last_line
+                                    .checked_add(1)
+                                    .is_some_and(|end| end < span.first_line)
+                    }),
+                "invalid or overlapping source listing protection span"
+            );
+            previous = Some(span);
+        }
         for data in &self.data_sources {
             let origin = &data.reference;
             let visit = self
@@ -116,6 +138,18 @@ impl SourceGraph {
             );
         }
         Ok(())
+    }
+
+    /// Whether a physical source row is subject to the original listing
+    /// restriction. Generated electrical rows have no physical line.
+    #[must_use = "listing visibility does not change electrical evaluation"]
+    pub fn listing_protected(&self, visit: usize, line: usize) -> bool {
+        let end = self
+            .listing_protection
+            .partition_point(|span| (span.visit, span.first_line) <= (visit, line));
+        end.checked_sub(1)
+            .and_then(|index| self.listing_protection.get(index))
+            .is_some_and(|span| span.visit == visit && line <= span.last_line)
     }
 
     /// Append an independently admitted catalog graph, sharing the receiving
@@ -135,7 +169,8 @@ impl SourceGraph {
                 .visits
                 .len()
                 .saturating_add(source.scopes.len())
-                .saturating_add(source.data_sources.len()),
+                .saturating_add(source.data_sources.len())
+                .saturating_add(source.listing_protection.len()),
         )?;
         source.validate()?;
         let remap = GraphRemap {
@@ -201,6 +236,13 @@ impl SourceGraph {
             data.reference.visit = remap.visit(data.reference.visit)?;
             data.reference.scope = remap.scope(data.reference.scope)?;
             self.data_sources.push(data);
+        }
+        budget.charge(Resource::GeneratedNodes, source.listing_protection.len())?;
+        for span in &source.listing_protection {
+            self.listing_protection.push(ListingSpan {
+                visit: remap.visit(span.visit)?,
+                ..*span
+            });
         }
         Ok(remap)
     }

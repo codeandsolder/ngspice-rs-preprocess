@@ -2,7 +2,9 @@
 //! identity, but relocation and physical line numbers do not.
 use crate::source_dialect::ScopedStatement;
 use anyhow::{Context, Result, ensure};
-use model_normalize_ngspice::linked_source::{LinkedLocation, SourceGraph};
+use model_normalize_ngspice::linked_source::{
+    LinkedLocation, ListingRow, SourceGraph, capture_listing_protection,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -71,6 +73,19 @@ impl LibrarySourceGraph {
                 "catalog statement does not match its source graph"
             );
         }
+        let protection = capture_listing_protection(statements.iter().zip(&self.locations).map(
+            |(statement, location)| ListingRow {
+                dialect: statement.context.language,
+                text: &statement.text,
+                location: *location,
+                first_line: statement.first_line,
+                last_line: statement.last_line,
+            },
+        ))?;
+        ensure!(
+            protection == self.graph.listing_protection,
+            "catalog listing protection differs from its admitted statements"
+        );
         Ok(())
     }
 
@@ -118,7 +133,8 @@ impl LibrarySourceGraph {
                 .visits
                 .len()
                 .saturating_add(self.graph.scopes.len())
-                .saturating_add(self.locations.len()),
+                .saturating_add(self.locations.len())
+                .saturating_add(self.graph.listing_protection.len()),
         )?;
         for visit in &self.graph.visits {
             budget.charge(

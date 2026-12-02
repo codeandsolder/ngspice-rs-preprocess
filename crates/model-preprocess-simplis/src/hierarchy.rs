@@ -20,7 +20,7 @@ use runtime_params::RuntimeScope;
 pub use source_graph::LibrarySourceGraph;
 pub use source_includes::RootIncludes;
 
-const PARSED_LIBRARY_FORMAT_VERSION: u32 = 9;
+const PARSED_LIBRARY_FORMAT_VERSION: u32 = 10;
 
 fn lower_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

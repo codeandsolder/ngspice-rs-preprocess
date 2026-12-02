@@ -11,7 +11,10 @@ use anyhow::{Context, Result, bail, ensure};
 use model_normalize_ngspice::{
     NormalizationPass, SourceStatement,
     controlled_transfer::ControlledTransfer,
-    linked_source::{LinkLimits, LinkedSource, RootKind, SourceLinker},
+    linked_source::{
+        LinkLimits, LinkedSource, ListingRow, RootKind, SourceLinker, capture_listing_protection,
+        listing_marker,
+    },
     model_card::{
         FunctionSignature, parse_function_signature, parse_parameter_declarations,
         parse_parameter_fields,
@@ -126,6 +129,25 @@ fn project_expansion(
         statements.push(statement);
         origins.push(origin);
     }
+    let skip = usize::from(kind == RootKind::Deck);
+    budget.charge(Resource::EvaluationSteps, statements.len())?;
+    let listing_rows = statements
+        .iter()
+        .zip(&origins)
+        .skip(skip)
+        .map(|(statement, origin)| {
+            Ok(ListingRow {
+                dialect: statement.context.language,
+                text: &statement.text,
+                location: origin.linked.context("missing admitted listing origin")?,
+                first_line: origin.line,
+                last_line: origin.last_line,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    budget.charge(Resource::GeneratedNodes, listing_rows.len())?;
+    let listing_protection = capture_listing_protection(listing_rows)?;
+    budget.charge(Resource::GeneratedNodes, listing_protection.len())?;
     let mut sources = BTreeSet::new();
     for visit in &linked.visits {
         let name = display_path(&visit.path);
@@ -142,6 +164,7 @@ fn project_expansion(
             visits: linked.visits,
             scopes: linked.scopes,
             data_sources: Vec::new(),
+            listing_protection,
         },
     })
 }
@@ -743,6 +766,11 @@ fn lower_card(
         "foreign source dialect {:?} requires physical occurrence lowering",
         context.language
     );
+    if listing_marker(context.language, text)?.is_some() {
+        // Original listing visibility is recorded on the source graph.
+        // Leave an exact, source-mapped marker as non-electrical text.
+        return Ok(format!("* {text}"));
+    }
     let fields = statement_token_spans(text)?;
     if command == ".SUBCKT" {
         state.depth += 1;
@@ -1193,6 +1221,11 @@ fn add_catalog(
             } else {
                 None
             };
+            ensure!(
+                listing_marker(statement.context.language, &statement.text)?.is_none()
+                    || location.is_some(),
+                "HSPICE listing protection requires admitted catalog provenance"
+            );
             linked_origins.push(crate::OriginLine {
                 source: std::path::PathBuf::from(&statement.source),
                 line: statement.first_line,

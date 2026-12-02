@@ -602,6 +602,7 @@ fn prepare_native_linked(
             visits: linked.visits,
             scopes: linked.scopes,
             data_sources,
+            listing_protection: Vec::new(),
         }),
         budget,
     )?;

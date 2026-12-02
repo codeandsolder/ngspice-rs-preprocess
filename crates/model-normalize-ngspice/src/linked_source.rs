@@ -12,7 +12,11 @@ use model_preprocess_command::{AdmittedSource, Resource, SourceSession, WorkBudg
 use std::path::{Path, PathBuf};
 
 mod graph;
+mod listing;
 pub use graph::{GraphRemap, LinkedLocation, SourceGraph};
+pub use listing::{
+    ListingMarker, ListingRow, ListingSpan, capture_listing_protection, listing_marker,
+};
 
 /// Physical source location corresponding to a linked output line.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

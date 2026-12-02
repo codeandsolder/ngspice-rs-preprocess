@@ -23,7 +23,7 @@ use std::{
 };
 
 /// The only supported prepared bundle wire version.
-pub const MANIFEST_VERSION: u32 = 21;
+pub const MANIFEST_VERSION: u32 = 22;
 const MANIFEST: &str = "manifest.json";
 
 // A nullable field is mandatory on the wire, even when its value is null.
