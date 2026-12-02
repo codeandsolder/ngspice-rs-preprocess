@@ -12,6 +12,12 @@ use model_normalize_ngspice::{
     linked_source::RootKind,
     model_card::{parse_assignments, parse_model_card, positional_prefix},
     parameter_scope::{ModelLibrary, SubcircuitIndex},
+    pspice::{
+        digital_options::DigitalOptions,
+        digital_source::DigitalDeclaration,
+        nodes::{NodeKind, NodeReference},
+        optional_ports::{OptionalPorts, PortArgument},
+    },
     statement_token_spans,
     waveform::{PreparedWaveform, WaveformSpec},
 };
@@ -27,6 +33,7 @@ use std::{
     sync::Arc,
 };
 
+mod digital;
 mod functions;
 use functions::{BindContext, Functions, Scope};
 
@@ -332,7 +339,7 @@ impl<'a> ModelFrame<'a> {
     }
 }
 
-struct Binder<'a> {
+struct Binder<'a, 'd> {
     target: ModelTarget,
     budget: &'a WorkBudget,
     source: &'a ModelLibrary,
@@ -344,6 +351,12 @@ struct Binder<'a> {
     model_bindings: Vec<ModelBinding>,
     instance_path: Vec<String>,
     transfers: &'a BTreeMap<usize, ControlledTransfer>,
+    optional_ports: &'a BTreeMap<usize, OptionalPorts>,
+    digital: &'d BTreeMap<usize, DigitalDeclaration>,
+    digital_scopes: Vec<digital::ScopeFrame>,
+    digital_topology: digital::Topology,
+    pending_digital: Vec<digital::Pending<'d>>,
+    root_ports: Vec<BTreeMap<String, String>>,
     waveforms: &'a BTreeMap<usize, PreparedWaveform>,
     bound_waveforms: Vec<PreparedWaveform>,
     native_scopes: Vec<String>,
@@ -363,7 +376,7 @@ struct Binder<'a> {
     limit: usize,
 }
 
-impl<'a> Binder<'a> {
+impl<'a, 'd> Binder<'a, 'd> {
     fn account(&mut self, text: String, line: usize) -> Result<(String, usize)> {
         self.budget.charge(Resource::GeneratedNodes, 1)?;
         self.budget
@@ -707,7 +720,7 @@ impl<'a> Binder<'a> {
                 };
                 range
             }
-            // Generated PSpice continuous switch code models end with a
+            // Generated PSpice switch code models end with a
             // model name, while their typed control ports contain nodes.
             b'A' if language == SourceDialect::Pspice => {
                 spans.last().context("missing switch model")?.clone()
@@ -744,7 +757,10 @@ impl<'a> Binder<'a> {
             let matches = if kind == b'A' {
                 matches!(
                     selected.device,
-                    Device::PspiceContinuousVoltageSwitch | Device::PspiceContinuousCurrentSwitch
+                    Device::PspiceContinuousVoltageSwitch
+                        | Device::PspiceContinuousCurrentSwitch
+                        | Device::PspiceThresholdVoltageSwitch
+                        | Device::PspiceThresholdCurrentSwitch
                 )
             } else {
                 selected.letter == char::from(kind)
@@ -814,6 +830,138 @@ impl<'a> Binder<'a> {
             .collect())
     }
 
+    // A PSpice omitted node resolves in the root electrical context,
+    // even inside a caller with a same-named local node. Thread only
+    // actually needed root terminals through specialized definitions.
+    fn root_node(&mut self, node: &str) -> Result<String> {
+        let Some(frame) = self.root_ports.last() else {
+            return Ok(node.to_owned());
+        };
+        let key = node.to_ascii_lowercase();
+        if let Some(alias) = frame.get(&key) {
+            return Ok(alias.clone());
+        }
+        let alias = self.fresh('n')?;
+        if !self.digital.is_empty() {
+            self.digital_topology.root_alias(&alias, node)?;
+        }
+        self.budget.charge(Resource::GeneratedNodes, 1)?;
+        self.budget.charge(Resource::EmittedBytes, key.len())?;
+        self.root_ports
+            .last_mut()
+            .context("missing root-terminal frame")?
+            .insert(key, alias.clone());
+        Ok(alias)
+    }
+
+    fn call_nodes(&mut self, scope: usize, nodes: &[(&str, usize)]) -> Result<Vec<String>> {
+        let opening = self.source.scopes[scope].source_line - 1;
+        let Some(signature) = self.optional_ports.get(&opening) else {
+            ensure!(
+                nodes.len() == self.source.scopes[scope].ports.len(),
+                "HSPICE subcircuit {:?} expects {} terminals, got {}",
+                self.source.scopes[scope].name,
+                self.source.scopes[scope].ports.len(),
+                nodes.len()
+            );
+            return Ok(nodes.iter().map(|(node, _)| (*node).to_owned()).collect());
+        };
+        let actual = nodes
+            .iter()
+            .map(|(node, _)| NodeReference::parse(node))
+            .collect::<Result<Vec<_>>>()?;
+        let mut bound = Vec::new();
+        for port in signature.bind(&actual)? {
+            let node = match port.argument {
+                PortArgument::Actual(node) => node.name.clone(),
+                PortArgument::Default(node) => match node.kind {
+                    NodeKind::Named if node.name.eq_ignore_ascii_case("gnd") => "0".to_owned(),
+                    NodeKind::Named => self.root_node(&node.name)?,
+                    NodeKind::Global => node.name.clone(),
+                    _ if !self.digital.is_empty() => node.name.clone(),
+                    _ => anyhow::bail!(
+                        "PSpice digital optional node {} requires digital occurrence binding",
+                        node.name
+                    ),
+                },
+            };
+            self.budget.charge(Resource::GeneratedNodes, 1)?;
+            self.budget.charge(Resource::EmittedBytes, node.len())?;
+            bound.push(node);
+        }
+        Ok(bound)
+    }
+
+    fn enter_digital_topology(
+        &mut self,
+        scope: usize,
+        instance: &str,
+        line: usize,
+        actual_nodes: &mut [String],
+    ) -> Result<()> {
+        if !self.digital.is_empty() {
+            self.digital_topology.enter(
+                self.source,
+                &self.source.scopes[scope].ports,
+                actual_nodes,
+                instance,
+                self.contexts[line].language,
+                self.budget,
+            )?;
+            // Reserved constant / NC spellings are not native analog node
+            // names. Keep the semantic connection in the typed frame.
+            if self.contexts[line].language == SourceDialect::Pspice {
+                for node in actual_nodes {
+                    if matches!(
+                        NodeReference::parse(node)?.kind,
+                        NodeKind::LogicLow
+                            | NodeKind::LogicHigh
+                            | NodeKind::LogicUnknown
+                            | NodeKind::NotConnected
+                    ) {
+                        *node = self.fresh('n')?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_multiplier(
+        &mut self,
+        line: usize,
+        parent: &Scope,
+        actuals: &mut Parameters,
+        inherited_multiplier: Option<&str>,
+    ) -> Result<Option<String>> {
+        // HSPICE X syntax gives M a separate physical multiplier meaning.
+        // PSpice X PARAMS: values are ordinary actual arguments; do not turn
+        // them into a multiplier or apply the HSPICE XMULT_IN_EXP option.
+        let local_multiplier = if self.contexts[line].language == SourceDialect::Hspice {
+            let multiplier = actuals
+                .get("M")
+                .map(|parameter| parent.expression(&parameter.value))
+                .transpose()?;
+            if !self.xmult_in_exp {
+                actuals.remove("M");
+            }
+            multiplier
+        } else {
+            None
+        };
+        Ok(if let Some(local) = local_multiplier {
+            let alias = self.fresh('m')?;
+            let expression = inherited_multiplier.map_or_else(
+                || inner(&local).to_owned(),
+                |parent| format!("({parent})*({})", inner(&local)),
+            );
+            self.declare(&alias, &expression, line)?;
+            Some(alias)
+        } else {
+            inherited_multiplier.map(str::to_owned)
+        })
+    }
+
     fn call(
         &mut self,
         owner: usize,
@@ -831,13 +979,7 @@ impl<'a> Binder<'a> {
             .index
             .resolve(self.source, owner, target.0)
             .with_context(|| format!("unknown HSPICE subcircuit {}", target.0))?;
-        ensure!(
-            nodes.len() == self.source.scopes[scope].ports.len(),
-            "HSPICE subcircuit {} expects {} terminals, got {}",
-            target.0,
-            self.source.scopes[scope].ports.len(),
-            nodes.len()
-        );
+        let mut actual_nodes = self.call_nodes(scope, nodes)?;
         ensure!(
             !self.active.contains(&scope),
             "recursive HSPICE subcircuit {}",
@@ -846,35 +988,15 @@ impl<'a> Binder<'a> {
         let _depth = self.budget.enter()?;
         self.budget.charge(Resource::EvaluationSteps, 1)?;
         let mut actuals = self.call_actuals(fields, line, parent)?;
-        // HSPICE X syntax gives M a separate physical multiplier meaning.
-        // PSpice X PARAMS: values are ordinary actual arguments; do not turn
-        // them into a multiplier or apply the HSPICE XMULT_IN_EXP option.
-        let local_multiplier = if self.contexts[line].language == SourceDialect::Hspice {
-            let multiplier = actuals
-                .get("M")
-                .map(|parameter| parent.expression(&parameter.value))
-                .transpose()?;
-            if !self.xmult_in_exp {
-                actuals.remove("M");
-            }
-            multiplier
-        } else {
-            None
-        };
-        let multiplier = if let Some(local) = local_multiplier {
-            let alias = self.fresh('m')?;
-            let expression = inherited_multiplier.map_or_else(
-                || inner(&local).to_owned(),
-                |parent| format!("({parent})*({})", inner(&local)),
-            );
-            self.declare(&alias, &expression, line)?;
-            Some(alias)
-        } else {
-            inherited_multiplier.map(str::to_owned)
-        };
-        let visible = self.visible(scope, parent, root, actuals)?;
+        let multiplier = self.bind_multiplier(line, parent, &mut actuals, inherited_multiplier)?;
+        self.enter_digital_topology(scope, instance.0, line, &mut actual_nodes)?;
+        let visible = Arc::new(self.visible(scope, parent, root, actuals)?);
+        if !self.digital.is_empty() {
+            self.digital_scopes.push((scope, Arc::clone(&visible)));
+        }
         let native_name = self.fresh('s')?;
         self.active.push(scope);
+        self.root_ports.push(BTreeMap::new());
         self.native_scopes.push(native_name.clone());
         self.budget
             .charge(Resource::EmittedBytes, instance.0.len())?;
@@ -886,7 +1008,7 @@ impl<'a> Binder<'a> {
         }
         let opening = self.source.scopes[scope].source_line - 1;
         let closing = self.source.scopes[scope].end_line - 1;
-        let mut body = vec![self.account(header, opening)?];
+        let mut body = Vec::new();
         self.budget
             .charge(Resource::GeneratedNodes, self.definitions[scope].body.len())?;
         for card in self.definitions[scope].body.clone() {
@@ -900,14 +1022,29 @@ impl<'a> Binder<'a> {
             let text = self.card(scope, card, &visible, root, multiplier.as_deref())?;
             body.push(self.account(text, card)?);
         }
+        if !self.digital.is_empty() {
+            self.digital_topology.leave()?;
+        }
+        let root_ports = self
+            .root_ports
+            .pop()
+            .context("missing root-terminal frame")?;
+        for (node, formal) in root_ports {
+            write!(header, " {formal}")?;
+            actual_nodes.push(self.root_node(&node)?);
+        }
+        body.insert(0, self.account(header, opening)?);
         body.push(self.account(format!(".ends {native_name}"), closing)?);
         self.active.pop();
         self.native_scopes.pop();
         self.instance_path.pop();
         self.model_frames.pop();
+        if !self.digital.is_empty() {
+            self.digital_scopes.pop();
+        }
         self.emitted_definitions.extend(body);
         let mut call = instance.0.to_owned();
-        for (node, _) in nodes {
+        for node in actual_nodes {
             write!(call, " {node}")?;
         }
         write!(call, " {native_name}")?;
@@ -982,6 +1119,28 @@ impl<'a> Binder<'a> {
         let text = self.lines[line];
         self.budget.charge(Resource::ScannedBytes, text.len())?;
         self.budget.charge(Resource::Statements, 1)?;
+        if let Some(declaration) = self.digital.get(&line) {
+            self.budget.charge(
+                Resource::GeneratedNodes,
+                self.digital_scopes.len().saturating_add(1),
+            )?;
+            let mut path = self.instance_path.clone();
+            path.push(declaration.instance.declaration.name.clone());
+            for component in &path {
+                self.budget
+                    .charge(Resource::EmittedBytes, component.len())?;
+            }
+            self.pending_digital.push(digital::Pending {
+                declaration,
+                line,
+                path,
+                scopes: self.digital_scopes.clone(),
+                pins: self
+                    .digital_topology
+                    .pins(self.source, declaration, self.budget)?,
+            });
+            return Ok(text.to_owned());
+        }
         let command = analysis_plan::command(text);
         if command.starts_with('X') {
             return self.call(owner, line, names, root, multiplier);
@@ -993,13 +1152,59 @@ impl<'a> Binder<'a> {
             return names.calls(text);
         }
         if let Some(transfer) = self.bind_transfer(line, names, multiplier)? {
+            if !self.digital.is_empty() {
+                self.digital_topology
+                    .observe_analog(self.source, &transfer, None, self.budget)?;
+            }
             return Ok(transfer);
         }
         self.bind_waveform(line, names)?;
         let context = self.contexts[line];
         let bound = self.model_reference(owner, text, context.language)?;
+        if !self.digital.is_empty() {
+            self.digital_topology.observe_analog(
+                self.source,
+                &bound.text,
+                bound.value_start,
+                self.budget,
+            )?;
+        }
         let bound = bound.bind(context, names, self.limit, self.budget)?;
         multiplier_card(&bound, multiplier)
+    }
+
+    fn bind_digital(
+        &mut self,
+        plan: Option<&analysis_plan::AnalysisPlan>,
+        names: &Scope,
+        library: &ModelLibrary,
+        swept_root_parameters: &BTreeSet<String>,
+    ) -> Result<Vec<digital::Occurrence<'d>>> {
+        let mut digital = Vec::new();
+        if !self.pending_digital.is_empty() {
+            let options = if let Some(plan) = plan {
+                plan.bind_pspice_digital_options(
+                    |_, value| {
+                        let value = names.expression(value)?;
+                        library.evaluate_fixed_scalar(0, inner(&value), swept_root_parameters)
+                    },
+                    self.budget,
+                )?
+            } else {
+                DigitalOptions::from_effective(&BTreeMap::new())?
+            };
+            for pending in std::mem::take(&mut self.pending_digital) {
+                digital.push(pending.bind(
+                    self.source,
+                    library,
+                    options,
+                    swept_root_parameters,
+                    self.limit,
+                    self.budget,
+                )?);
+            }
+        }
+        Ok(digital)
     }
 
     fn finish(
@@ -1007,14 +1212,18 @@ impl<'a> Binder<'a> {
         mos_options: &mos::Options,
         default_temperature: f64,
         swept_root_parameters: &BTreeSet<String>,
-    ) -> Result<BoundRows> {
+        plan: Option<&analysis_plan::AnalysisPlan>,
+    ) -> Result<BoundRows<'d>> {
         let title = self.account(self.lines[0].to_owned(), 0)?;
         let names = self.definitions[0]
             .parameters
             .keys()
             .map(|name| (name.clone(), name.clone()))
             .collect();
-        let names = self.bind_scope(0, names, None)?;
+        let names = Arc::new(self.bind_scope(0, names, None)?);
+        if !self.digital.is_empty() {
+            self.digital_scopes.push((0, Arc::clone(&names)));
+        }
         self.enter_models(0, &names)?;
         let mut root = Vec::new();
         let mut ends = Vec::new();
@@ -1040,6 +1249,7 @@ impl<'a> Binder<'a> {
         result.append(&mut ends);
         let mos_options = mos_options.rewrite(|value| names.expression(value), self.budget)?;
         let library = bound_model_library(&result, self.budget)?;
+        let digital = self.bind_digital(plan, &names, &library, swept_root_parameters)?;
         let (bsim3, bsim4) = mos::finish(
             &mut result,
             &self.pending_mos,
@@ -1068,8 +1278,35 @@ impl<'a> Binder<'a> {
             ModelBindingKind::PreparedBsim4 => bsim4.models.contains_key(&binding.alias),
             _ => true,
         });
+        self.digital_topology
+            .resolve_probes(self.source, self.budget)?;
+        let event_graph =
+            digital::graph::Graph::build(&digital, self.digital_topology.analog(), self.budget)?;
+        if self.target == ModelTarget::PreparedSolverV1 {
+            let (generated, generated_bytes) = digital::emit::rows(
+                &event_graph,
+                &digital,
+                &self.digital_topology,
+                &self.prefix,
+                self.budget,
+                self.limit.saturating_sub(self.emitted_bytes),
+                if event_graph.explicit.is_empty() {
+                    1e-12
+                } else {
+                    digital::effective_gmin(&result, &library, swept_root_parameters, self.budget)?
+                },
+            )?;
+            self.emitted_bytes += generated_bytes;
+            let end = result
+                .iter()
+                .position(|(row, _)| analysis_plan::command(row) == ".END")
+                .unwrap_or(result.len());
+            result.splice(end..end, generated);
+        }
         Ok(BoundRows {
             rows: result,
+            digital,
+            event_graph,
             waveforms: self.bound_waveforms,
             bsim3,
             bsim4,
@@ -1119,7 +1356,9 @@ fn bound_model_library(rows: &Rows, budget: &WorkBudget) -> Result<ModelLibrary>
     ModelLibrary::parse_source_with_budget(linked.as_bytes(), RootKind::Deck, budget.clone())
 }
 
-struct BoundRows {
+struct BoundRows<'a> {
+    digital: Vec<digital::Occurrence<'a>>,
+    event_graph: digital::graph::Graph,
     rows: Rows,
     waveforms: Vec<PreparedWaveform>,
     bsim3: HspiceMosDeck,
@@ -1127,7 +1366,9 @@ struct BoundRows {
     model_bindings: Vec<ModelBinding>,
 }
 
-pub(super) struct BoundExpansion {
+pub(super) struct BoundExpansion<'a> {
+    pub digital: Vec<digital::Occurrence<'a>>,
+    pub event_graph: digital::graph::Graph,
     pub bytes: Vec<u8>,
     pub origins: Vec<OriginLine>,
     pub dialects: Vec<SourceDialect>,
@@ -1137,17 +1378,38 @@ pub(super) struct BoundExpansion {
     pub model_bindings: Vec<ModelBinding>,
 }
 
-pub(super) fn bind(
-    lowered: &LoweredExpansion,
+impl BoundExpansion<'_> {
+    pub(super) fn require_digital_target(&self, target: ModelTarget) -> Result<bool> {
+        let emitted = !self.digital.is_empty();
+        if emitted {
+            ensure!(
+                target == ModelTarget::PreparedSolverV1,
+                "PSpice digital execution requires the prepared solver target"
+            );
+            ensure!(
+                self.event_graph.interfaces.is_empty(),
+                "PSpice digital execution requires binding {} electrical interfaces",
+                self.event_graph.interfaces.len()
+            );
+        }
+        Ok(emitted)
+    }
+}
+
+pub(super) fn bind<'a>(
+    lowered: &'a LoweredExpansion,
+    plan: Option<&analysis_plan::AnalysisPlan>,
     limit: usize,
     budget: &WorkBudget,
-) -> Result<BoundExpansion> {
+) -> Result<BoundExpansion<'a>> {
     let LoweredExpansion {
         bytes,
         origins,
         contexts,
         selections,
         transfers,
+        optional_ports,
+        digital,
         waveforms,
         native_functions,
         state,
@@ -1202,6 +1464,12 @@ pub(super) fn bind(
         model_bindings: Vec::new(),
         instance_path: Vec::new(),
         transfers,
+        optional_ports,
+        digital,
+        digital_scopes: Vec::new(),
+        digital_topology: digital::Topology::default(),
+        pending_digital: Vec::new(),
+        root_ports: Vec::new(),
         waveforms,
         bound_waveforms: Vec::new(),
         native_scopes: Vec::new(),
@@ -1224,17 +1492,18 @@ pub(super) fn bind(
         &state.mos,
         state.default_temperature(),
         &state.swept_root_parameters,
+        plan,
     )?;
     project_bound_rows(rows, origins, contexts, limit, budget)
 }
 
-fn project_bound_rows(
-    bound: BoundRows,
+fn project_bound_rows<'a>(
+    bound: BoundRows<'a>,
     origins: &[OriginLine],
     contexts: &[DialectContext],
     limit: usize,
     budget: &WorkBudget,
-) -> Result<BoundExpansion> {
+) -> Result<BoundExpansion<'a>> {
     let mut output = Vec::new();
     let mut mapped = Vec::new();
     let mut dialects = Vec::new();
@@ -1277,6 +1546,8 @@ fn project_bound_rows(
         }
     }
     Ok(BoundExpansion {
+        digital: bound.digital,
+        event_graph: bound.event_graph,
         bytes: output,
         origins: mapped,
         dialects,

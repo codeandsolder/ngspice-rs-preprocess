@@ -707,7 +707,8 @@ fn validate_device(
                     | b'X'
                     | b'D'
                     | b'M'
-            ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q')
+            ) || language == SourceDialect::Pspice
+                && matches!(kind, b'S' | b'W' | b'Q' | b'U' | b'N' | b'O')
                 || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
                 || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
@@ -873,6 +874,8 @@ struct LoweredExpansion {
     /// Keys index the emitted logical source rows before occurrence binding.
     selections: SelectedModels,
     transfers: BTreeMap<usize, ControlledTransfer>,
+    optional_ports: BTreeMap<usize, model_normalize_ngspice::pspice::optional_ports::OptionalPorts>,
+    digital: BTreeMap<usize, model_normalize_ngspice::pspice::digital_source::DigitalDeclaration>,
     waveforms: BTreeMap<usize, PreparedWaveform>,
     native_functions: BTreeSet<String>,
     device_identities: Vec<DeviceIdentity>,
@@ -1086,6 +1089,8 @@ fn lower_expansion(
             contexts: Vec::new(),
             selections: SelectedModels::new(),
             transfers: BTreeMap::new(),
+            optional_ports: BTreeMap::new(),
+            digital: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             native_functions: BTreeSet::new(),
             device_identities: Vec::new(),
@@ -1440,6 +1445,26 @@ fn captured_sweep_targets(
         })
 }
 
+fn physical_expansion(
+    statements: &[ScopedStatement],
+    origins: Vec<OriginLine>,
+    options: &Options,
+    sweep_targets: Vec<model_analysis_plan::sweep::SweepTarget>,
+    budget: &WorkBudget,
+) -> Result<LoweredExpansion> {
+    let lowered = lower_expansion(
+        statements,
+        origins,
+        options.model_target,
+        sweep_targets,
+        options.output_bytes,
+        budget,
+    )?;
+    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
+    let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
+    pspice::project(lowered, options.output_bytes, budget)
+}
+
 fn prepare_expansion(
     root: &std::path::Path,
     format: crate::InputFormat,
@@ -1472,18 +1497,12 @@ fn prepare_expansion(
     } else {
         captured_sweep_targets(captured.as_ref()).cloned().collect()
     };
-    let lowered = lower_expansion(
-        &statements,
-        origins,
-        options.model_target,
-        sweep_targets,
-        options.output_bytes,
-        budget,
-    )?;
-    let lowered = simetrix::project(lowered, options.output_bytes, budget)?;
-    let lowered = ltspice::project(lowered, options.model_target, options.output_bytes, budget)?;
-    let lowered = pspice::project(lowered, options.output_bytes, budget)?;
+    let lowered = physical_expansion(&statements, origins, options, sweep_targets, budget)?;
+    let bound = hierarchy::bind(&lowered, captured.as_ref(), options.output_bytes, budget)?;
+    let emitted_digital = bound.require_digital_target(options.model_target)?;
     let hierarchy::BoundExpansion {
+        digital,
+        event_graph: _,
         mut bytes,
         mut origins,
         mut dialects,
@@ -1491,7 +1510,8 @@ fn prepare_expansion(
         bsim3,
         bsim4,
         model_bindings,
-    } = hierarchy::bind(&lowered, options.output_bytes, budget)?;
+    } = bound;
+    drop(digital);
     let LoweredExpansion {
         selections,
         state,
@@ -1508,7 +1528,7 @@ fn prepare_expansion(
         options.output_bytes,
         budget,
     )?;
-    let analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
+    let mut analysis_plan = if let (Some(original), Some(targets)) = (original, targets) {
         let (electrical, plan) = analysis::extract(
             &bytes,
             &origins,
@@ -1523,6 +1543,9 @@ fn prepare_expansion(
     } else {
         captured
     };
+    if emitted_digital && let Some(plan) = &mut analysis_plan {
+        analysis_plan::materialize_pspice_digital_options(plan, budget)?;
+    }
     let mut bundle = native_bundle(
         root.to_owned(),
         format,
@@ -1532,6 +1555,12 @@ fn prepare_expansion(
         Some(graph),
         budget,
     )?;
+    if emitted_digital {
+        bundle
+            .primary
+            .required_code_models
+            .push(crate::CodeModelRuntime::Logic);
+    }
     bundle.model_selections = selections.into_values().collect();
     bundle.model_bindings = model_bindings;
     bundle.device_identities = device_identities;

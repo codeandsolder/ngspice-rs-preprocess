@@ -10,10 +10,61 @@ pub use model_analysis_plan::{
     BoundSweep, Directive, DirectiveOrigin, Disposition, OptionSetting, PlanEntry, PlanKind, graph,
     measurement, sweep, timing,
 };
-use model_normalize_ngspice::ltspice::transient::TransientIntent;
+use model_normalize_ngspice::{
+    ltspice::transient::TransientIntent, pspice::digital_options::DigitalOption,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 use std::fmt::Write as _;
 use sweep::{CoordinateOrder, SweepAxis, SweepExecution};
+
+/// Mark only the digital options already represented by successfully
+/// bound and emitted electrical occurrences. Reporting limits still
+/// require execution-side handling; their original expressions remain
+/// in the ordered source plan.
+pub(crate) fn materialize_pspice_digital_options(
+    plan: &mut AnalysisPlan,
+    budget: &WorkBudget,
+) -> Result<()> {
+    for entry in &mut plan.entries {
+        budget.charge(Resource::EvaluationSteps, 1)?;
+        if entry.dialect != AnalysisDialect::Pspice
+            || entry.disposition != Disposition::RequiresBinding
+        {
+            continue;
+        }
+        let Directive::Options { settings } = &mut entry.directive else {
+            continue;
+        };
+        for setting in &mut *settings {
+            budget.charge(Resource::EvaluationSteps, 1)?;
+            if setting.disposition == Disposition::RequiresBinding
+                && matches!(
+                    DigitalOption::from_name(&setting.name),
+                    Some(
+                        DigitalOption::DelaySelection
+                            | DigitalOption::InterfaceLevel
+                            | DigitalOption::MinimumScale
+                            | DigitalOption::MaximumScale
+                            | DigitalOption::InitialState
+                            | DigitalOption::Frequency
+                            | DigitalOption::DriveMinimum
+                            | DigitalOption::DriveMaximum
+                            | DigitalOption::OverrideRatio
+                    )
+                )
+            {
+                setting.disposition = Disposition::Circuit;
+            }
+        }
+        if settings
+            .iter()
+            .all(|setting| setting.disposition == Disposition::Circuit)
+        {
+            entry.disposition = Disposition::Circuit;
+        }
+    }
+    Ok(())
+}
 
 // Select an actual member of a Monte Carlo sweep, not a nominal
 // substitute for the source analysis. Keep the original source statement
@@ -247,6 +298,9 @@ fn option_disposition(name: &str, dialect: AnalysisDialect) -> Disposition {
     {
         return Circuit;
     }
+    if dialect == AnalysisDialect::Pspice && DigitalOption::from_name(name).is_some() {
+        return RequiresBinding;
+    }
     match (dialect, name) {
         (
             AnalysisDialect::Ltspice | AnalysisDialect::Simetrix,
@@ -314,6 +368,12 @@ fn option_fields(
             ensure!(
                 !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
                 "invalid option name {name:?}"
+            );
+            ensure!(
+                dialect != AnalysisDialect::Pspice
+                    || !name.starts_with("DIG")
+                    || DigitalOption::from_name(&name).is_some(),
+                "unsupported PSpice digital option {name}"
             );
             let disposition = option_disposition(&name, dialect);
             ensure!(
