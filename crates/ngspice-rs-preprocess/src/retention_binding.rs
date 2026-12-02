@@ -32,6 +32,7 @@ pub struct SourceDeviceBinding {
 }
 
 type DeclarationKey<'a> = (&'a str, Option<&'a str>, Option<&'a str>, String);
+type ScopeKey<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
 type ScopeIndex<'a> = BTreeMap<String, &'a LinkedScopeBinding>;
 
 fn scope_index(bindings: &[LinkedScopeBinding]) -> Result<ScopeIndex<'_>> {
@@ -62,7 +63,7 @@ fn scope_key<'a>(
     program: &'a str,
     scope: Option<&str>,
     scopes: &ScopeIndex<'a>,
-) -> Result<Option<(&'a str, Option<&'a str>, Option<&'a str>)>> {
+) -> Result<Option<ScopeKey<'a>>> {
     let Some(scope) = scope else {
         return Ok(Some((program, None, None)));
     };
@@ -81,7 +82,7 @@ fn scope_key<'a>(
     )))
 }
 
-pub(crate) fn bind(
+pub fn bind(
     linked: &LinkedPreprocessedNetlist,
     root: &mut WholeModelTranslation,
     libraries: &mut [WholeModelTranslation],
@@ -249,7 +250,49 @@ impl Inventory {
     }
 }
 
-pub(crate) fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<()> {
+fn validate_pin_projection<'a>(
+    identity: &DeviceIdentity,
+    binding: &'a SourceDeviceBinding,
+) -> Result<Option<(&'a str, usize)>> {
+    let pin_count = identity
+        .simetrix
+        .as_ref()
+        .and_then(|metadata| metadata.subcircuit_pins.as_ref())
+        .map(|pins| match pins {
+            SubcircuitPins::Named { names } => names.len(),
+            SubcircuitPins::Ordinal { count } => *count,
+        });
+    let mut direct_arity = None;
+    if let Some(count) = pin_count {
+        match &binding.terminal_currents {
+            TerminalCurrents::Direct { card, first_sensor } => {
+                ensure!(
+                    first_sensor.is_none(),
+                    "subcircuit call has an unexpected first-port sensor"
+                );
+                direct_arity = Some((card.as_str(), count));
+            }
+            TerminalCurrents::Explicit { ports } => ensure!(
+                ports.len() == count,
+                "source pin count disagrees with expanded port projection"
+            ),
+            TerminalCurrents::NoPorts => {
+                ensure!(
+                    count == 0,
+                    "source pin count disagrees with portless projection"
+                );
+            }
+        }
+    } else {
+        ensure!(
+            !identity.declared.starts_with(['X', 'x']),
+            "bound source subcircuit call lacks pin metadata"
+        );
+    }
+    Ok(direct_arity)
+}
+
+pub fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<()> {
     let Some(root_program) = bundle.root_program_id.as_deref() else {
         ensure!(
             bundle.scope_bindings.is_empty() && bundle.device_bindings.is_empty(),
@@ -316,41 +359,7 @@ pub(crate) fn validate(bundle: &PreparedBundle, budget: &WorkBudget) -> Result<(
         );
         ensure!(!binding.cards.is_empty(), "empty electrical source binding");
         binding.terminal_currents.validate(&binding.cards, budget)?;
-        let pin_count = identity
-            .simetrix
-            .as_ref()
-            .and_then(|metadata| metadata.subcircuit_pins.as_ref())
-            .map(|pins| match pins {
-                SubcircuitPins::Named { names } => names.len(),
-                SubcircuitPins::Ordinal { count } => *count,
-            });
-        let mut direct_arity = None;
-        if let Some(count) = pin_count {
-            match &binding.terminal_currents {
-                TerminalCurrents::Direct { card, first_sensor } => {
-                    ensure!(
-                        first_sensor.is_none(),
-                        "subcircuit call has an unexpected first-port sensor"
-                    );
-                    direct_arity = Some((card.as_str(), count));
-                }
-                TerminalCurrents::Explicit { ports } => ensure!(
-                    ports.len() == count,
-                    "source pin count disagrees with expanded port projection"
-                ),
-                TerminalCurrents::NoPorts => {
-                    ensure!(
-                        count == 0,
-                        "source pin count disagrees with portless projection"
-                    );
-                }
-            }
-        } else {
-            ensure!(
-                !identity.declared.starts_with(['X', 'x']),
-                "bound source subcircuit call lacks pin metadata"
-            );
-        }
+        let direct_arity = validate_pin_projection(identity, binding)?;
         let inventory = inventories
             .entry(&binding.artifact)
             .or_default()

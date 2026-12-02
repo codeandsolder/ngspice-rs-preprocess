@@ -957,6 +957,53 @@ fn capture_sampled_linked_plan(
     Ok(plan)
 }
 
+fn link_resolved_deck(
+    expanded_root: &[u8],
+    catalog: &model_preprocess_simplis::SubcircuitCatalog,
+    root: &AdmittedSource,
+    format: InputFormat,
+    identities: &[model_preprocess_simplis::source_dialect::DeviceIdentity],
+) -> Result<model_preprocess_simplis::LinkedPreprocessedNetlist> {
+    if format == InputFormat::SimetrixDeck {
+        preprocess_netlist_linked_with_identities_at(
+            expanded_root,
+            catalog,
+            Some(&root.path.to_string_lossy()),
+            identities,
+        )
+    } else {
+        preprocess_netlist_linked_at(expanded_root, catalog, Some(&root.path.to_string_lossy()))
+    }
+}
+
+fn prepare_translated_passives(
+    translated_root: &mut model_translate_simplis::WholeModelTranslation,
+    translated_libraries: &mut [model_translate_simplis::WholeModelTranslation],
+    format: InputFormat,
+    initial_conditions: &mut Option<super::passive_ic::InitialConditions>,
+    budget: &WorkBudget,
+) -> Result<Vec<model_normalize_ngspice::pwl_resistor::PreparedPwlResistor>> {
+    let mut pwl_resistors = std::mem::take(&mut translated_root.pwl_resistors);
+    for library in translated_libraries {
+        pwl_resistors.append(&mut library.pwl_resistors);
+    }
+    if format == InputFormat::SimplisDeck {
+        *initial_conditions = Some(super::passive_ic::InitialConditions {
+            mode: Some("1".to_owned()),
+            ..Default::default()
+        });
+    }
+    if let Some(policy) = initial_conditions {
+        capture_artifact_initial_conditions(
+            &mut translated_root.bytes,
+            "deck.cir",
+            policy,
+            budget,
+        )?;
+    }
+    Ok(pwl_resistors)
+}
+
 fn linked(
     root: &AdmittedSource,
     request: &Request,
@@ -976,16 +1023,13 @@ fn linked(
                 model_selections,
             },
     } = resolve_deck(root, request, options, cancellation, session)?;
-    let mut linked = if request.format == InputFormat::SimetrixDeck {
-        preprocess_netlist_linked_with_identities_at(
-            &expanded_root,
-            &catalog,
-            Some(&root.path.to_string_lossy()),
-            &device_identities,
-        )?
-    } else {
-        preprocess_netlist_linked_at(&expanded_root, &catalog, Some(&root.path.to_string_lossy()))?
-    };
+    let mut linked = link_resolved_deck(
+        &expanded_root,
+        &catalog,
+        root,
+        request.format,
+        &device_identities,
+    )?;
     extend_include_origins(
         &mut root_sources,
         &linked.included_sources,
@@ -1017,24 +1061,13 @@ fn linked(
         &mut device_identities,
         session.budget(),
     )?;
-    let mut pwl_resistors = std::mem::take(&mut translated_root.pwl_resistors);
-    for library in &mut translated_libraries {
-        pwl_resistors.append(&mut library.pwl_resistors);
-    }
-    if request.format == InputFormat::SimplisDeck {
-        initial_conditions = Some(super::passive_ic::InitialConditions {
-            mode: Some("1".to_owned()),
-            ..Default::default()
-        });
-    }
-    if let Some(policy) = &mut initial_conditions {
-        capture_artifact_initial_conditions(
-            &mut translated_root.bytes,
-            "deck.cir",
-            policy,
-            session.budget(),
-        )?;
-    }
+    let pwl_resistors = prepare_translated_passives(
+        &mut translated_root,
+        &mut translated_libraries,
+        request.format,
+        &mut initial_conditions,
+        session.budget(),
+    )?;
     analysis_plan::append_native_options(&plan, &mut translated_root.bytes, session.budget())?;
     check_closed_includes(&translated_root.bytes, &known)?;
     let remaining = options
