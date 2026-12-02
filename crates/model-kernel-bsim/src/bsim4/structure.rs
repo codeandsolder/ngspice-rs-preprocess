@@ -75,57 +75,57 @@ pub(super) fn patterns(
     layout: Bsim4Layout,
     metadata: Bsim4NativeOccurrenceMetadata,
 ) -> Result<Patterns> {
-    let [d, gate, s, b] = layout.intrinsic;
-    let [db, sb] = layout.junction_bulk;
-    let mut g = Builder::new(layout.width)?;
-    let mut c = Builder::new(layout.width)?;
+    let [drain, gate, source, bulk] = layout.intrinsic;
+    let [drain_bulk, source_bulk] = layout.junction_bulk;
+    let mut conductance_builder = Builder::new(layout.width)?;
+    let mut capacitance_builder = Builder::new(layout.width)?;
     // Intrinsic channel, edge leakage, substrate and gate tunnelling
     // use the three normalized bias axes and their common source.
     for row in layout.intrinsic {
-        g.row(row, layout.intrinsic)?;
+        conductance_builder.row(row, layout.intrinsic)?;
     }
-    current_network(layout, metadata, &mut g)?;
-    for (a, z) in [(db, d), (sb, s)] {
-        g.branch(a, z, [a, z])?;
-        c.branch(a, z, [a, z])?;
+    current_network(layout, metadata, &mut conductance_builder)?;
+    for (a, z) in [(drain_bulk, drain), (source_bulk, source)] {
+        conductance_builder.branch(a, z, [a, z])?;
+        capacitance_builder.branch(a, z, [a, z])?;
     }
-    for row in [d, s, b] {
-        c.branch(layout.overlap_gate, row, [layout.overlap_gate, row])?;
+    for row in [drain, source, bulk] {
+        capacitance_builder.branch(layout.overlap_gate, row, [layout.overlap_gate, row])?;
     }
     if let Some(state) = layout.deficit {
         // Intrinsic QS storage is replaced by the charge-deficit equation.
         // Its charge includes the equilibrium channel charge, while its
         // relaxation currents couple the state to the D/G/S equations.
         let controls = layout.intrinsic.into_iter().chain([state]);
-        g.row(state, controls.clone())?;
-        c.row(state, controls)?;
-        for row in [d, gate, s] {
-            g.row(row, [state])?;
+        conductance_builder.row(state, controls.clone())?;
+        capacitance_builder.row(state, controls)?;
+        for row in [drain, gate, source] {
+            conductance_builder.row(row, [state])?;
         }
     } else {
         for row in layout.intrinsic {
-            c.row(row, layout.intrinsic)?;
+            capacitance_builder.row(row, layout.intrinsic)?;
         }
     }
-    let conductance = g.finish();
-    let capacitance = c.finish();
-    let mut y = Builder::new(layout.width)?;
+    let conductance = conductance_builder.finish();
+    let capacitance = capacitance_builder.finish();
+    let mut admittance_builder = Builder::new(layout.width)?;
     for (row, column) in conductance.coordinates().chain(capacitance.coordinates()) {
         if layout.deficit != Some(row) && layout.deficit != Some(column) {
-            y.insert(row, column)?;
+            admittance_builder.insert(row, column)?;
         }
     }
     // Native AC uses intrinsic storage even when the transient state is
     // present. The state is pinned independently of ACNQSMOD.
     for row in layout.intrinsic {
-        y.row(row, layout.intrinsic)?;
+        admittance_builder.row(row, layout.intrinsic)?;
     }
     if let Some(state) = layout.deficit {
-        y.insert(state, state)?;
+        admittance_builder.insert(state, state)?;
     }
     Ok(Patterns {
         conductance,
         capacitance,
-        admittance: Some(y.finish()),
+        admittance: Some(admittance_builder.finish()),
     })
 }
