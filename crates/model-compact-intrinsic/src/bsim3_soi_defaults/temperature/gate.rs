@@ -38,6 +38,8 @@ pub struct Bsim3SoiGatePoint<S = f64> {
     pub effective_gate: S,
     /// Effective gate voltage derivative with respect to gate voltage.
     pub gate_slope: S,
+    /// Effective gate voltage derivative with respect to physical VDS.
+    pub drain_slope: S,
     /// Physical drain and source currents, in source terminal order.
     pub leakage: [Bsim3SoiLeakagePoint<S>; 2],
 }
@@ -198,6 +200,7 @@ impl Bsim3SoiPreparedOccurrence {
         let result = Bsim3SoiGatePoint {
             effective_gate: effective.scale(polarity),
             gate_slope: slope,
+            drain_slope: if inverse { -slope } else { S::constant(0.0) },
             leakage,
         };
         if !result.effective_gate.is_finite()

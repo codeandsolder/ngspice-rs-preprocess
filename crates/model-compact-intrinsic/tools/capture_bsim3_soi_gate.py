@@ -32,6 +32,6 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
         header,*inputs=card.splitlines()
         result=subprocess.run([str(executable),header.split()[-1]],input='\n'.join(inputs)+'\n',text=True,capture_output=True,cwd=build,check=True)
         rows=[line for line in result.stdout.splitlines() if '\t' in line]
-        assert len(rows)==24 and all(len(row.split('\t'))==9 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
+        assert len(rows)==51 and all(len(row.split('\t'))==9 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
         fixture.write_text(card+'---\n'+'\n'.join(rows)+'\n')
         print(level,fixture.name,len(rows),flush=True)

@@ -212,10 +212,21 @@ int main(int argc, char **argv) {
     __typeof__(device.pParam) pParam=device.pParam;
     int polarity=model.SYM(type);
     double threshold=pParam->SYM(vfb)+pParam->SYM(phi);
-    double points[]={-10,-3,-1,-0.1,0,threshold-1e-8,threshold,threshold+1e-8,0.5,1,3,10};
+    double onset=-pParam->SYM(ngidl);
+    double tail=onset-3*native_model->SYM(tox)*pParam->SYM(bgidl)/(SOI_LEVEL==57?100.0:34.0);
+    double delta=1e-8*fmax(1.0,fabs(tail));
+    double points[]={-10,-3,-1,-0.1,0,threshold-1e-8,threshold,threshold+1e-8,0.5,1,3,10,
+        onset-1e-8,onset,onset+1e-8,tail-delta,tail+delta};
     for(size_t i=0;i<sizeof(points)/sizeof(points[0]);++i) {
-      for(int inverse=0;inverse<2;++inverse) {
-        double Vgs=points[i],Vds=0.25+(double)(i%4);
+      for(int mode=0;mode<3;++mode) {
+        int inverse=mode==1;
+        double Vgs=points[i],Vds=mode==2?0.0:0.25+(double)(i%4);
+        double physical_vgs=polarity*(inverse?Vgs-Vds:Vgs);
+        double physical_vds=polarity*(inverse?-Vds:Vds);
+        /* Reconstruct the native local bias from the actual physical inputs,
+           so inverse-mode cancellation does not change the witness branch. */
+        Vgs=polarity*physical_vgs;
+        if(inverse) Vgs-=polarity*physical_vds;
         double phi=pParam->SYM(phi),Vgs_eff,dVgs_eff_dVg,T0,T1,T2,T3,T4,T5,T6,T7;
         double Idgidl=0,Isgidl=0,Gdgidld=0,Gdgidlg=0,Gsgidlg=0,dT1_dVd,dT1_dVg;
         SYM(model) *model=native_model;
@@ -227,8 +238,6 @@ int main(int argc, char **argv) {
 #include "gate-constants.inc"
 #include "gate-poly.inc"
 #include "gate-gidl.inc"
-        double physical_vgs=polarity*(inverse?Vgs-Vds:Vgs);
-        double physical_vds=polarity*(inverse?-Vds:Vds);
         printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",
             physical_vgs,physical_vds,polarity*Vgs_eff,dVgs_eff_dVg,
             polarity*(inverse?Isgidl:Idgidl),polarity*(inverse?Idgidl:Isgidl),
