@@ -15,6 +15,14 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
     (build / 'gate-poly.inc').write_text(native[start:end])
     constants = ''.join(line for line in native.splitlines(keepends=True) if line.startswith(('#define Charge_q ', '#define EPSSI ', '#define MIN_EXP ', '#define EXP_THRESHOLD ', '#define MIN_EXPL ', '#define EXPL_THRESHOLD ')))
     (build / 'gate-constants.inc').write_text(constants)
+    thermal_start=native.index('Vtm = KboQ * Temp;',native.index('/*  Calculate temperature dependent values for self-heating effect  */'))
+    thermal_end=native.index('T0 = log(1.0e20 * pParam->',thermal_start)
+    kboq=next(line for line in native.splitlines(keepends=True) if line.startswith('#define KboQ '))
+    (build/'gate-thermal.inc').write_text(kboq+native[thermal_start:thermal_end])
+    predictor_start=native.index(f'here->B3SOI{family.upper()}phi = 2.0 * here->')
+    predictor_end=native.index(';',predictor_start)+1
+    (build/'gate-predictor.inc').write_text(native[predictor_start:predictor_end])
+
     if level == 55:
         start = native.index('Idgidl = Gdgidld = Gdgidlg = 0.0;', native.index('/* Poly Gate Si Depletion Effect */'))
         end = native.index('Isgidl = Gsgidlg = 0;', start)+len('Isgidl = Gsgidlg = 0;')
@@ -30,8 +38,11 @@ for level, family in [(55, 'fd'), (56, 'dd'), (57, 'pd')]:
     for fixture in sorted(fixtures.glob(f'{level}-*.txt')):
         card,_=fixture.read_text().split('---\n',1)
         header,*inputs=card.splitlines()
-        result=subprocess.run([str(executable),header.split()[-1]],input='\n'.join(inputs)+'\n',text=True,capture_output=True,cwd=build,check=True)
+        arguments=[str(executable),header.split()[-1]]
+        if inputs and inputs[0].startswith('# temperature rise Kelvin '):
+            arguments.append(inputs.pop(0).split()[-1])
+        result=subprocess.run(arguments,input='\n'.join(inputs)+'\n',text=True,capture_output=True,cwd=build,check=True)
         rows=[line for line in result.stdout.splitlines() if '\t' in line]
-        assert len(rows)==51 and all(len(row.split('\t'))==9 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
+        assert len(rows)==51 and all(len(row.split('\t'))==10 and all(math.isfinite(float(x)) for x in row.split('\t')) for row in rows),(fixture,result.stdout)
         fixture.write_text(card+'---\n'+'\n'.join(rows)+'\n')
         print(level,fixture.name,len(rows),flush=True)

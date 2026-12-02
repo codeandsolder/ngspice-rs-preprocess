@@ -219,8 +219,8 @@ impl DcModel<'_> {
         let dn_dvd = theta0.scale(p.binned.cdscd) / S::constant(cox) * multiplier;
 
         let (vgs_eff, dvgseff_dvg) =
-            crate::bsim3_common::gate::PolyGate::new(p.vfb, phi, p.binned.ngate, cox)
-                .evaluate(vgs, 9, guards);
+            crate::bsim3_common::gate::PolyGate::new(p.vfb, p.binned.ngate, cox)
+                .evaluate(vgs, phi, 9, guards);
         let vgst = vgs_eff - vth;
         let t10 = S::constant(2.) * n * S::constant(vtm);
         let vgst_nvt = vgst / t10;

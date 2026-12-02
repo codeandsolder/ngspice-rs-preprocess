@@ -1,7 +1,8 @@
 //! Native physical gate-depletion and GIDL witnesses.
 use super::bsim3_soi_charge_common::{close, fixture};
 use model_compact_intrinsic::{
-    Bsim3SoiGatePoint, Bsim3SoiPreparedOccurrence, ModelError, ModelVariant, MosPolarity,
+    Bsim3SoiGatePoint, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState, ModelError, ModelVariant,
+    MosPolarity,
 };
 use model_kernel_api::taylor::{
     GuardRecorder, GuardTrace,
@@ -50,13 +51,19 @@ fn check_germ(
     voltage: [f64; 2],
     direction: f64,
     point: &Bsim3SoiGatePoint,
+    surface: Bsim3SoiSurfaceState,
 ) -> TestResult {
     let inputs = [
         Series::from_coefficients([voltage[0], 0.13, -0.01, 0.02, 0.0, 0.0, 0.0])?,
         Series::from_coefficients([voltage[1], direction, 0.01, 0.02, 0.0, 0.0, 0.0])?,
     ];
     let mut trace = GuardTrace::default();
-    let germ = prepared.evaluate_gate(inputs[0], inputs[1], &mut GuardRecorder::new(&mut trace))?;
+    let germ = prepared.evaluate_gate(
+        inputs[0],
+        inputs[1],
+        surface,
+        &mut GuardRecorder::new(&mut trace),
+    )?;
     let mut sites = std::collections::BTreeSet::new();
     assert!(
         trace
@@ -75,7 +82,7 @@ fn check_germ(
         < 0.0;
     assert_eq!(mode.selected, inverse);
     if inverse {
-        assert_eq!(germ.drain_slope, -germ.gate_slope);
+        assert!((germ.drain_slope + germ.gate_slope).is_zero());
     } else {
         assert!(germ.drain_slope.is_zero());
     }
@@ -146,7 +153,7 @@ fn compare_leakage(
         } else {
             voltage_error / current_scale
         };
-        let derivative_error = field_slope * (2.0 * relative_shift + slope_delta);
+        let derivative_error = field_slope * (2.0_f64.mul_add(relative_shift, slope_delta));
         assert!(
             actual.current.is_finite()
                 && (actual.current - current).abs()
@@ -169,7 +176,12 @@ fn compare_leakage(
 }
 
 fn compare(variant: ModelVariant, text: &str) -> TestResult {
-    let (prepared, _, records) = fixture(variant, text)?;
+    let (prepared, rise, records) = fixture(variant, text)?;
+    let surface = if text.contains("# temperature rise Kelvin ") {
+        prepared.surface_state_at_temperature(prepared.material.ambient_kelvin + rise)?
+    } else {
+        prepared.initial_surface_state()
+    };
     assert_eq!(records.lines().count(), 51);
     let polarity = polarity(&prepared);
     for line in records.lines() {
@@ -184,7 +196,14 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
             dg,
             sg,
             local_dd,
-        ]: [f64; 9] = values.try_into().map_err(|_| "gate witness columns")?;
+            native_phi,
+        ]: [f64; 10] = values.try_into().map_err(|_| "gate witness columns")?;
+        close(
+            surface.potential(),
+            native_phi,
+            1.0,
+            "native frozen surface potential",
+        );
         let inverse = polarity * vds < 0.0;
         let drain_slopes = if inverse {
             [-dg, -sg - local_dd]
@@ -193,7 +212,8 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
         };
         let expected = [(drain, dg, drain_slopes[0]), (source, sg, drain_slopes[1])];
         let mut trace = GuardTrace::default();
-        let point = prepared.evaluate_gate(vgs, vds, &mut GuardRecorder::new(&mut trace))?;
+        let point =
+            prepared.evaluate_gate(vgs, vds, surface, &mut GuardRecorder::new(&mut trace))?;
         close(
             point.effective_gate,
             effective,
@@ -211,13 +231,13 @@ fn compare(variant: ModelVariant, text: &str) -> TestResult {
             assert!(trace.records().iter().all(|guard| guard.site < 19));
         }
         compare_leakage(&point, &expected, [effective, gate_slope], line);
-        check_germ(&prepared, [vgs, vds], -0.07, &point)?;
+        check_germ(&prepared, [vgs, vds], -0.07, &point, surface)?;
         if vds == 0.0 {
-            check_germ(&prepared, [vgs, vds], 0.07, &point)?;
+            check_germ(&prepared, [vgs, vds], 0.07, &point, surface)?;
         }
     }
     assert_eq!(
-        prepared.evaluate_gate(f64::NAN, 0.0, &mut GuardRecorder::disabled()),
+        prepared.evaluate_gate(f64::NAN, 0.0, surface, &mut GuardRecorder::disabled()),
         Err(ModelError::InvalidPhysicalParameter("SOI gate voltage"))
     );
     Ok(())
@@ -234,6 +254,15 @@ fn native_gate_depletion_and_gidl() -> TestResult {
             )+
         }};
     }
-    cases!("default", "active", "cold-p", "tail", "upper");
+    cases!(
+        "default",
+        "active",
+        "cold-p",
+        "tail",
+        "upper",
+        "heated",
+        "heated-p",
+        "inactive-rise"
+    );
     Ok(())
 }

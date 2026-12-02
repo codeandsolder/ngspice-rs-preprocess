@@ -1,6 +1,9 @@
 //! Native BSIM3SOI poly-gate depletion and gate-induced junction leakage.
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
-use super::{Bsim3SoiElectrostatics, Bsim3SoiMaterial, Bsim3SoiPreparedOccurrence, Context};
+use super::{
+    Bsim3SoiElectrostatics, Bsim3SoiMaterial, Bsim3SoiPreparedOccurrence, Bsim3SoiSurfaceState,
+    Context,
+};
 use crate::{ModelError, ModelVariant, MosPolarity, bsim3_common::gate::PolyGate};
 use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
 
@@ -52,7 +55,6 @@ impl GateLaw {
     ) -> Result<Self, ModelError> {
         let poly = PolyGate::new(
             electrostatics.flat_band,
-            electrostatics.phi,
             ctx.s("ngate")?,
             material.oxide_capacitance,
         );
@@ -147,7 +149,9 @@ impl Bsim3SoiPreparedOccurrence {
     /// Inputs are physical VGS and VDS at the intrinsic terminals. Negative
     /// normalized VDS reverses the internal source and drain; leakage outputs
     /// and partial derivatives remain in the original physical coordinates.
-    /// No multiplicity or artificial solver conductance is included.
+    /// The frozen surface potential is supplied by the solver, not differentiated
+    /// with respect to the current trial thermal coordinate. No multiplicity
+    /// or artificial solver conductance is included.
     ///
     /// # Errors
     /// Nonfinite input or nonrepresentable output.
@@ -155,6 +159,7 @@ impl Bsim3SoiPreparedOccurrence {
         &self,
         vgs: S,
         vds: S,
+        surface: Bsim3SoiSurfaceState,
         guards: &mut GuardRecorder<'_>,
     ) -> Result<Bsim3SoiGatePoint<S>, ModelError> {
         if !vgs.is_finite() || !vds.is_finite() {
@@ -168,7 +173,7 @@ impl Bsim3SoiPreparedOccurrence {
         let ds = vds.scale(polarity);
         let inverse = guards.select(17, GuardPredicate::Less, ds, S::constant(0.0), true);
         let (mode_gs, mode_ds) = if inverse { (gs - ds, -ds) } else { (gs, ds) };
-        let (effective, slope) = self.gate.poly.evaluate(mode_gs, 18, guards);
+        let (effective, slope) = self.gate.poly.evaluate(mode_gs, surface.phi, 18, guards);
         let mut leakage = [Bsim3SoiLeakagePoint::zero(); 2];
         if let Some(law) = self.gate.leakage {
             let fields = [

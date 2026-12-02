@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     int count=atoi(argv[1]);
     if (count<4 || count>7) return 1;
 #else
-#ifdef BSIM3_SOI_BODY_CHARGE
+#if defined(BSIM3_SOI_BODY_CHARGE) || defined(BSIM3_SOI_GATE)
     if (argc > 3) return 1;
 #else
     if (argc > 2) return 1;
@@ -211,7 +211,18 @@ int main(int argc, char **argv) {
     SYM(model) *native_model=&model;
     __typeof__(device.pParam) pParam=device.pParam;
     int polarity=model.SYM(type);
-    double threshold=pParam->SYM(vfb)+pParam->SYM(phi);
+    double surface_phi=pParam->SYM(phi);
+    if(argc==3 && native_model->SYM(shMod)==1 && device.SYM(rth0)!=0.0) {
+        double Temp=ckt.CKTtemp+strtod(argv[2],NULL);
+        double Vtm,Eg,ni,dni_dT,T0,T1,T2,T3,T4,T5;
+        SYM(instance) *here=&device;
+#include "gate-thermal.inc"
+        here->SYM(vtm)=Vtm;
+        here->SYM(ni)=ni;
+#include "gate-predictor.inc"
+        surface_phi=here->SYM(phi);
+    }
+    double threshold=pParam->SYM(vfb)+surface_phi;
     double onset=-pParam->SYM(ngidl);
     double tail=onset-3*native_model->SYM(tox)*pParam->SYM(bgidl)/(SOI_LEVEL==57?100.0:34.0);
     double delta=1e-8*fmax(1.0,fabs(tail));
@@ -227,7 +238,7 @@ int main(int argc, char **argv) {
            so inverse-mode cancellation does not change the witness branch. */
         Vgs=polarity*physical_vgs;
         if(inverse) Vgs-=polarity*physical_vds;
-        double phi=pParam->SYM(phi),Vgs_eff,dVgs_eff_dVg,T0,T1,T2,T3,T4,T5,T6,T7;
+        double phi=surface_phi,Vgs_eff,dVgs_eff_dVg,T0,T1,T2,T3,T4,T5,T6,T7;
         double Idgidl=0,Isgidl=0,Gdgidld=0,Gdgidlg=0,Gsgidlg=0,dT1_dVd,dT1_dVg;
         SYM(model) *model=native_model;
         SYM(instance) *here=&device;
@@ -238,10 +249,10 @@ int main(int argc, char **argv) {
 #include "gate-constants.inc"
 #include "gate-poly.inc"
 #include "gate-gidl.inc"
-        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",
+        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",
             physical_vgs,physical_vds,polarity*Vgs_eff,dVgs_eff_dVg,
             polarity*(inverse?Isgidl:Idgidl),polarity*(inverse?Idgidl:Isgidl),
-            inverse?Gsgidlg:Gdgidlg,inverse?Gdgidlg:Gsgidlg,Gdgidld);
+            inverse?Gsgidlg:Gdgidlg,inverse?Gdgidlg:Gsgidlg,Gdgidld,surface_phi);
       }
     }
 #endif

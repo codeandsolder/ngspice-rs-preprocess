@@ -3,22 +3,28 @@ use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PolyGate {
-    threshold: f64,
+    flat_band: f64,
     depletion: Option<f64>,
 }
 
 impl PolyGate {
-    pub fn new(flat_band: f64, phi: f64, doping: f64, cox: f64) -> Self {
+    pub fn new(flat_band: f64, doping: f64, cox: f64) -> Self {
         let depletion = (doping > 1e18 && doping < 1e25)
             .then(|| 1e6 * 1.602_19e-19 * 1.035_94e-10 * doping / (cox * cox));
         Self {
-            threshold: flat_band + phi,
+            flat_band,
             depletion,
         }
     }
 
-    pub fn evaluate<S: Scalar>(self, vgs: S, site: u16, guards: &mut GuardRecorder<'_>) -> (S, S) {
-        let threshold = self.threshold;
+    pub fn evaluate<S: Scalar>(
+        self,
+        vgs: S,
+        phi: f64,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> (S, S) {
+        let threshold = self.flat_band + phi;
         if let Some(t1) = self.depletion
             && guards.select(
                 site,

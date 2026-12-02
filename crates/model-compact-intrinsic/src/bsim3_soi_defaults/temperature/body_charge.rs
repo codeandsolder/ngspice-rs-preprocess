@@ -16,7 +16,6 @@ use crate::{
 pub(super) struct BodyChargeLaw {
     depletion: Depletion,
     diffusion: Diffusion,
-    ambient_kelvin: f64,
     nominal_kelvin: f64,
     diode_factor: f64,
     transit_time: f64,
@@ -64,7 +63,6 @@ impl BodyChargeLaw {
         ctx: &Context<'_>,
         junction: &Bsim3SoiJunction,
         pd: Option<Bsim3SoiPdCoefficients>,
-        ambient_kelvin: f64,
         self_heating: bool,
     ) -> Result<Self, ModelError> {
         let geometry = ctx.geometry.geometry();
@@ -128,7 +126,6 @@ impl BodyChargeLaw {
         Ok(Self {
             depletion,
             diffusion,
-            ambient_kelvin,
             nominal_kelvin: ctx.m("tnom")?,
             diode_factor,
             transit_time,
@@ -419,9 +416,9 @@ impl Bsim3SoiPreparedOccurrence {
             return Ok([zero(); 2]);
         }
         let temperature = if law.self_heating {
-            temperature_rise.offset(law.ambient_kelvin)
+            temperature_rise.offset(self.material.ambient_kelvin)
         } else {
-            S::constant(law.ambient_kelvin)
+            S::constant(self.material.ambient_kelvin)
         };
         if !temperature.is_finite() || temperature.value() <= 0.0 {
             return Err(ModelError::InvalidPhysicalParameter(

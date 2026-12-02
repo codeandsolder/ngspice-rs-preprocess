@@ -969,6 +969,8 @@ The prepared SOI gate evaluator shares the rationalized BSIM3 poly-depletion
 law with the bulk BSIM3 evaluator, and evaluates native family-specific
 gate-induced drain/source leakage in physical source-order coordinates.
 It preserves FD's disabled leakage, the DD/PD distinct exponential tails,
-and PD's asymmetric effective diode widths. Mode reversal maps currents
+and PD's asymmetric effective diode widths. The solver supplies a frozen
+surface state, initialized at ambient and refreshable from the preceding
+accepted device temperature using the native predictor update. Mode reversal maps currents
 and voltage partials to the original terminals; scalar and Taylor evaluation
 use one law. See `tests/fixtures/bsim3-soi-gate/README.md`.
