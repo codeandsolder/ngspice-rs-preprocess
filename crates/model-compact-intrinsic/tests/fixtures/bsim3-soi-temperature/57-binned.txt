@@ -1,0 +1,141 @@
+# ambient Kelvin 365.0
+m tnom 25
+m nsub 8e16
+m nch 2e17
+m lint 1e-8
+m wint 2e-8
+m dlc 5e-9
+m dwc 8e-9
+m binunit 1
+m lu0 0.02
+m wua 1e-10
+m pvsat 500
+m lndiode 0.03
+m lisbjt 1e-8
+m lisdif 2e-9
+m lisrec 4e-9
+m lntun 0.2
+m pbswg 0.05
+m csdesw 1e-10
+m vsdfb -0.3
+m vsdth 1.5
+m csdmin 1e-4
+m k2 -0.04
+m vth0 0.55
+m rbody 12
+m rbsh 20
+m rth0 0.001
+m cth0 2e-6
+m cgdo 2e-10
+m cgso 3e-10
+m cgeo 1e-10
+i l 1e-6
+i w 3e-6
+i ad 2e-12
+i as 4e-12
+i pd 6e-6
+i ps 7e-6
+i rth0 2e-3
+i nrb 4
+m dwbc 4e-8
+m wth0 1e-7
+m k1w1 1e-8
+m k1w2 2e-8
+m lk1w1 5e-9
+m lnrecf0 0.1
+m lahli 0.002
+i nbc 1
+i nseg 2
+i frbody 1.1
+i pdbcp 5e-8
+i psbcp 7e-8
+---
+model:cox	0.0034531330000000002
+model:cbox	0.00011510443333333334
+model:csi	0.00103594
+model:qsi	0.0032043799999999993
+model:eg0	1.1156212476656118
+model:vtm	0.031452367549999999
+model:vcrit	0.73028946359035485
+model:factor1	0.00017320508911669106
+model:csdmin	0.0001
+model:GatesidewallJctPotential	0.10000000000000001
+model:cgdo	2.0000000000000001e-10
+model:cgso	3e-10
+model:cgeo	1e-10
+size:uatemp	2.2840136054421769e-09
+size:ubtemp	5.8700000000000004e-19
+size:uctemp	-4.6500000000000001e-11
+size:ua	3.2503845596598536e-09
+size:ub	-1.1192837497903752e-18
+size:uc	-5.9056095924870037e-11
+size:u0	0.087408163265306121
+size:u0temp	0.064530483366158478
+size:vsattemp	72774.410847549429
+size:rds0denom	2.9400000000000004
+size:rds0	34.013605442176868
+size:rth	1315.7894736842104
+size:cth	3.04e-12
+size:rbody	19.799999515102062
+size:a1	0
+size:a2	1
+size:rdsw	100
+size:cgdo	4.2977755951742213e-16
+size:cgso	5.9001029293180505e-16
+size:cgeo	9.9000000000000006e-17
+size:jbjt	0.002258848848358534
+size:jdif	4.5633310067849175e-06
+size:jrec	0.00043893180252012234
+size:jtun	0
+size:npeak	2e+17
+size:nsub	80000000000000000
+size:vfbb	-0.028819512881564424
+size:vsdfb	-0.29999999999999999
+size:vsdth	1.5
+size:phi	0.75617175292967431
+size:sqrtPhi	0.86958136648025885
+size:phis3	0.65755286620635889
+size:Xdep0	6.9923074828690793e-08
+size:sqrtXdep0	0.00026442971623607435
+size:litl	5.4772255750516608e-08
+size:vbi	0.95163589102045554
+size:cdep0	0.0014815423986116437
+size:gamma1	0
+size:gamma2	0
+size:vbx	0
+size:vbm	-3
+size:k1	0.53000000000000003
+size:k2	-0.040000000000000001
+size:vbsc	-30
+size:vfb	-0.66940129616540811
+size:vth0	0.55000000000000004
+size:theta0vb0	0.002513189596981498
+size:thetaRout	0.0095801439428227844
+size:sdt1	0.24000000000000005
+size:st2	6.2158161865569297e-17
+size:st3	2.6639212228101127e-17
+size:dt2	3.1079080932784649e-17
+size:dt3	1.3319606114050564e-17
+size:oxideRatio	2500000000000000
+size:ahli0	4.5633310067849173
+size:k1eff	0.53270408163265304
+size:arfabjt	0.88687609180395377
+size:lratio	0.30408163265306121
+size:lratiodif	4.2885906040268456
+size:vearly	10
+size:vfbzb	-0.65611348008495529
+size:ldeb	3.0378874937034546e-09
+size:acde	0.56234132519034907
+inst:csesw	1.1507282898071233e-16
+inst:cdesw	8.6304621735534259e-17
+inst:rbodyext	80
+inst:drainConductance	0
+inst:sourceConductance	0
+inst:drainPerimeter	6.0000000000000002e-06
+inst:sourcePerimeter	6.9999999999999999e-06
+inst:csbox	4.6041773333333334e-16
+inst:csmin	3.9999999999999999e-16
+inst:cdbox	2.3020886666666667e-16
+inst:cdmin	2e-16
+inst:st4	1.6712583200000002e-16
+inst:dt4	8.3562916000000008e-17
