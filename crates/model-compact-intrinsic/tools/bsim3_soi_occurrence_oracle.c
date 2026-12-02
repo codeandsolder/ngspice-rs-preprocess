@@ -157,6 +157,28 @@ int main(int argc, char **argv) {
         printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",polarity*vgd,polarity*vgs,polarity*vge,polarity*qgdo,cgdo,polarity*qgso,cgso,polarity*qge,pParam->SYM(cgeo));
     }
 #endif
+#ifdef BSIM3_SOI_BODY_CHARGE
+    SYM(model) *native_model=&model;
+    __typeof__(device.pParam) pParam=device.pParam;
+    int polarity=model.SYM(type);
+    double points[]={-4,-1,-0.1,-1e-7,0,1e-7,0.1,0.5,0.9,1.5,3.0};
+    for(size_t i=0;i<sizeof(points)/sizeof(points[0]);++i) {
+        double Vbs=points[i], Vbd=points[sizeof(points)/sizeof(points[0])-1-i];
+        double qjs=0,qjd=0,gcjsbs=0,gcjdbs=0,gcjdds=0,gcjsT=0,gcjdT=0;
+        double PhiBSWG,MJSWG,cjsbs,cjdbs,arg,T3,dT3_dVb,dT3_dVd;
+        double dPhiBSWG_dT,dcjsbs_dT,dcjdbs_dT,DioMax,darg_dT,ddT3_dVb_dT,dT3_dT;
+        double Temp=ckt.CKTtemp;
+        int selfheat=0;
+        double Ibs1=0,Ibd1=0,dIbs1_dVb=0,dIbd1_dVb=0,dIbd1_dVd=0,dIbs1_dT=0,dIbd1_dT=0;
+        double Ibsdif=0,Ibddif=0,dIbsdif_dVb=0,dIbddif_dVb=0,dIbddif_dVd=0,dIbsdif_dT=0,dIbddif_dT=0;
+#if SOI_LEVEL == 57
+        double wdiosCV=pParam->SYM(wdiosCV),wdiodCV=pParam->SYM(wdiodCV);
+#endif
+        SYM(model) *model=native_model;
+#include "body-charge.inc"
+        printf("%.17g\t%.17g\t%.17g\t%.17g\t%.17g\t%.17g\n",polarity*Vbd,polarity*Vbs,polarity*qjd,gcjdbs,polarity*qjs,gcjsbs);
+    }
+#endif
 #ifdef BSIM3_SOI_TEMPERATURE
 #define FIELD(label, object, name) printf(label "\t%.17g\n", (double)(object).SYM(name))
 #define SIZE(label, name) printf(label "\t%.17g\n", device.pParam->SYM(name))

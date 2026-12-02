@@ -1,5 +1,6 @@
 //! Native BSIM3SOI setup and temperature preparation, prior to terminal laws.
 //! Copyright 1990, 1999 Regents of the University of California; see package LICENSE.
+mod body_charge;
 mod electrostatics;
 mod junction;
 mod transport;
@@ -86,6 +87,7 @@ pub struct Bsim3SoiPreparedOccurrence {
     /// Partially depleted bipolar and capacitance-mode-three coefficients.
     pub pd: Option<Bsim3SoiPdCoefficients>,
     topology: Bsim3SoiTopology,
+    body_charge: body_charge::BodyChargeLaw,
     model: BoundParameters,
     instance: BoundParameters,
     size: BoundParameters,
@@ -387,9 +389,17 @@ pub fn prepare_bsim3_soi_occurrence(
     } else {
         None
     };
+    let body_charge = body_charge::BodyChargeLaw::prepare(
+        &ctx,
+        &junction,
+        pd,
+        temperature_kelvin,
+        topology.thermal.is_some(),
+    )?;
     Ok(Bsim3SoiPreparedOccurrence {
         geometry: ctx.geometry,
         topology,
+        body_charge,
         material,
         transport,
         electrostatics,

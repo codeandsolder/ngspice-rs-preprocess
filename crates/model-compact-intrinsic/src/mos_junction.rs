@@ -501,6 +501,41 @@ pub fn depletion_law<S: Scalar>(
     Ok(result)
 }
 
+/// Integrate the power-law region for constant or electrothermal parameters.
+pub(crate) fn power_depletion<S: Scalar>(
+    voltage: S,
+    capacitance: S,
+    potential: S,
+    grading: f64,
+) -> MosDepletionPoint<S> {
+    let log = (-voltage / potential).ln_1p();
+    let exponent = 1. - grading;
+    let scaled = log.scale(exponent);
+    let integral = if exponent == 0. || scaled.is_zero() {
+        log
+    } else {
+        scaled.exp_m1() / S::constant(exponent)
+    };
+    MosDepletionPoint {
+        charge_c: -integral * (capacitance * potential),
+        capacitance_f: log.scale(-grading).exp() * capacitance,
+    }
+}
+
+/// Zero-bias quadratic continuation of the same power-law integral.
+pub(crate) fn quadratic_depletion<S: Scalar>(
+    voltage: S,
+    capacitance: S,
+    potential: S,
+    grading: f64,
+) -> MosDepletionPoint<S> {
+    let delta = (voltage / potential).scale(grading);
+    MosDepletionPoint {
+        charge_c: voltage * capacitance * S::constant(0.5).mul_add(delta, S::constant(1.)),
+        capacitance_f: delta.offset(1.) * capacitance,
+    }
+}
+
 impl MosDepletionComponent {
     /// Prepare a single bottom, sidewall, or gate-edge depletion contribution.
     ///
@@ -536,29 +571,24 @@ impl MosDepletionComponent {
                 capacitance_f: S::constant(0.),
             });
         }
-        let (charge, capacitance) = if reverse {
-            let log = (-voltage_v / S::constant(self.potential_v)).ln_1p();
-            let exponent = 1. - self.grading;
-            let scaled = log.scale(exponent);
-            let integral = if exponent == 0. || scaled.is_zero() {
-                log
-            } else {
-                scaled.exp_m1() / S::constant(exponent)
-            };
-            (
-                integral.scale(-c0 * self.potential_v),
-                log.scale(-self.grading).exp().scale(c0),
+        let point = if reverse {
+            power_depletion(
+                voltage_v,
+                S::constant(c0),
+                S::constant(self.potential_v),
+                self.grading,
             )
         } else {
-            let delta = (voltage_v / S::constant(self.potential_v)).scale(self.grading);
-            (
-                voltage_v.scale(c0) * S::constant(0.5).mul_add(delta, S::constant(1.)),
-                delta.offset(1.).scale(c0),
+            quadratic_depletion(
+                voltage_v,
+                S::constant(c0),
+                S::constant(self.potential_v),
+                self.grading,
             )
         };
         Ok(MosDepletionPoint {
-            charge_c: finite_law(charge, "MOS depletion charge")?,
-            capacitance_f: nonnegative_law(capacitance, "MOS depletion capacitance")?,
+            charge_c: finite_law(point.charge_c, "MOS depletion charge")?,
+            capacitance_f: nonnegative_law(point.capacitance_f, "MOS depletion capacitance")?,
         })
     }
 }
