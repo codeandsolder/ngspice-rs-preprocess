@@ -302,7 +302,7 @@ fn assert_composed_stamp(
     let mut point = buffer.point();
     artifact.evaluate(&prepared, &coordinates, &mut point)?;
     // Physical contact current is multiplied exactly once.
-    assert!((point.current[0] - sign * 0.03).abs() < 1e-14);
+    assert!(sign.mul_add(-0.03, point.current[0]).abs() < 1e-14);
     assert!(point.current.iter().sum::<f64>().abs() < 1e-12);
     assert!(point.charge.iter().sum::<f64>().abs() < 1e-24);
     assert!(
