@@ -191,6 +191,16 @@ The serialized catalog preserves resource visits, lexical scopes and logical
 statement locations; independent catalog admission roots are retained and
 scope indices remapped into the consuming deck. Graph topology participates
 in the catalog digest, while resource relocation does not.
+Bare `.PROT` / `.PROTECT` and `.UNPROT` / `.UNPROTECT` mark HSPICE
+listing visibility, not device equations. Balanced regions in the admitted
+logical statement stream are recorded as physical source spans in the
+source graph, including active included statements and selected library
+sections. Independent catalog roots must balance their own markers.
+Argument-bearing, nested and unmatched markers are rejected. The native
+deck retains these markers as comments and all electrical statements remain
+active. The metadata describes source listing visibility; it does not
+alter native rawfile observation or implement vendor-specific text reports.
+See the HSPICE J-2014.09 command reference, pp. 288 and 361.
 The root deck owns `PARHIER`, `XMULT_IN_EXP`, temperature defaults and
 model-selection policies. HSPICE definitions use its parameter precedence
 policy; PSpice definitions instead inherit root globals and bind private
