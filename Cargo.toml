@@ -60,6 +60,7 @@ model-analysis-plan = { path = "crates/model-analysis-plan", version = "=0.1.0" 
 model-alb-experimental = { path = "crates/model-alb-experimental", version = "=0.1.0" }
 model-compact-intrinsic = { path = "crates/model-compact-intrinsic", version = "=0.1.0" }
 model-kernel-api = { path = "crates/model-kernel-api", version = "=0.1.0" }
+model-kernel-mixed-signal = { path = "crates/model-kernel-mixed-signal", version = "=0.1.0" }
 model-import-ltspice = { path = "crates/model-import-ltspice", version = "=0.1.0" }
 model-kernel-diode = { path = "crates/model-kernel-diode", version = "=0.1.0" }
 model-kernel-ekv = { path = "crates/model-kernel-ekv", version = "=0.1.0" }
