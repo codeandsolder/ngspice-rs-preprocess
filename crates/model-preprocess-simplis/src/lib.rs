@@ -1534,14 +1534,14 @@ fn process_range(
         let (rendered, count) = substitute_line(line, state.env, mode)
             .with_context(|| format!("SIMPLIS substitution at line {}", index + 1))?;
         *state.substituted_expressions = state.substituted_expressions.saturating_add(count);
-        if let Some(Some(ordinal)) = state.declaration_ordinals.get(index) {
-            state
-                .executed_declarations
-                .push(source_dialect::ExecutedDeclaration::capture(
-                    *ordinal,
-                    &rendered,
-                    &state.env.budget,
-                )?);
+        if let Some(Some(ordinal)) = state.declaration_ordinals.get(index)
+            && let Some(declaration) = source_dialect::ExecutedDeclaration::capture(
+                *ordinal,
+                &rendered,
+                &state.env.budget,
+            )?
+        {
+            state.executed_declarations.push(declaration);
         }
         state
             .env

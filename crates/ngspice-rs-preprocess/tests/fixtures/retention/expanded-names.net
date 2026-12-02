@@ -3,6 +3,7 @@
 V1 supply 0 6
 .var I=1
 .while {I<=2} 2
+{'*'} emitted comment {I}
 V:probe{I} p{I} 0 0
 R:load{I} supply p{I} {I*1000}
 B:out{I} out{I} 0 V=1000*I(probe{I})

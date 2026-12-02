@@ -290,14 +290,22 @@ pub(crate) struct ExecutedDeclaration {
 }
 
 impl ExecutedDeclaration {
-    pub(crate) fn capture(ordinal: usize, after: &str, budget: &WorkBudget) -> Result<Self> {
-        let rendered = device_token(after)?.context("executed device declaration lost its name")?;
+    pub(crate) fn capture(
+        ordinal: usize,
+        after: &str,
+        budget: &WorkBudget,
+    ) -> Result<Option<Self>> {
+        // A lexical name template can render a comment, directive or continuation.
+        // Its ordinal remains reserved, but only actual device emissions bind.
+        let Some(rendered) = device_token(after)? else {
+            return Ok(None);
+        };
         budget.charge(Resource::GeneratedNodes, 1)?;
         budget.charge(Resource::EmittedBytes, rendered.len())?;
-        Ok(Self {
+        Ok(Some(Self {
             ordinal,
             rendered: rendered.to_owned(),
-        })
+        }))
     }
 }
 
