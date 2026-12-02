@@ -30,7 +30,7 @@ pub use berkeley::{
 };
 pub use bsim4::{
     Bsim4DiodeLaw, Bsim4JunctionComponent, Bsim4JunctionGeometry, Bsim4JunctionModel,
-    Bsim4JunctionPerimeter, Bsim4JunctionRevision, Bsim4Tunneling, PreparedBsim4Junction,
+    Bsim4JunctionPerimeter, Bsim4Revision, Bsim4Tunneling, PreparedBsim4Junction,
 };
 pub use bsim4_layout::{
     Bsim4DiffusionOverrides, Bsim4NativeDiffusion, Bsim4NativeLayout, Bsim4PerimeterMode,
@@ -56,9 +56,22 @@ impl PreparedBsim4PhysicalJunction {
     /// # Errors
     /// Invalid voltage or nonrepresentable physical output.
     pub fn evaluate(&self, voltage_v: f64) -> Result<MosJunctionPoint, ModelError> {
+        self.evaluate_law(voltage_v, 0, &mut GuardRecorder::disabled())
+    }
+
+    /// Evaluate current and storage with a shared scalar or Taylor germ.
+    /// Reserves fourteen consecutive guard identifiers from `site`.
+    /// # Errors
+    /// Nonfinite voltage or nonrepresentable physical output.
+    pub fn evaluate_law<S: Scalar>(
+        &self,
+        voltage_v: S,
+        site: u16,
+        guards: &mut GuardRecorder<'_>,
+    ) -> Result<MosJunctionPoint<S>, ModelError> {
         match self {
-            Self::Berkeley(law) => law.evaluate(voltage_v),
-            Self::LinearReverse(law) => law.evaluate(voltage_v),
+            Self::Berkeley(law) => law.evaluate_law(voltage_v, site, guards),
+            Self::LinearReverse(law) => law.evaluate_law(voltage_v, site, guards),
         }
     }
 }

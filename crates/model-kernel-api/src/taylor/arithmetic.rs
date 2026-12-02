@@ -102,6 +102,17 @@ pub trait Scalar:
     }
 }
 
+/// A scalar that supports forward differentiation of every elementary law.
+///
+/// Coordinate derivatives have the same coefficient type as the value, so
+/// this also supports derivatives along a normalized time series. The
+/// curvature of the regular exponential quotient is needed when
+/// differentiating its slope.
+pub trait DifferentiableScalar: Scalar {
+    #[must_use = "scalar operations return a new value"]
+    fn exprel_curvature(self) -> Self;
+}
+
 /// Lift immutable prepared coefficients into the evaluation scalar.
 ///
 /// Ordinary time germs use constant f64 coefficients; parameter germs carry their
@@ -141,14 +152,14 @@ impl<const CAPACITY: usize> Lift<Self> for Polynomial<CAPACITY> {
 }
 
 // Integral of exp(value*t)*t^(moment-1) on [0,1] near zero.
-// |value| <= 1/8: 12 terms bound the omitted tail below binary64 rounding
+// |value| <= 1: 24 terms bound the omitted tail below binary64 rounding
 // even at the largest requested moment. No subtraction of nearly equal
 // exponentials and no division by a vanishing germ are needed.
 const MOMENT_LIMIT: f64 = 0.125;
 fn small_exp_moment(value: f64, moment: u32) -> f64 {
     let mut term = 1.;
     let mut sum = f64::from(moment).recip();
-    for n in 1..=12_u32 {
+    for n in 1..=24_u32 {
         term *= value / f64::from(n);
         let addition = term / f64::from(n + moment);
         sum += addition;
@@ -236,7 +247,20 @@ impl Scalar for f64 {
     }
 }
 
+impl DifferentiableScalar for f64 {
+    fn exprel_curvature(self) -> Self {
+        if self.abs() <= 1. {
+            small_exp_moment(self, 3)
+        } else {
+            (-2.0_f64).mul_add(self.exprel_slope(), self.exp()) / self
+        }
+    }
+}
+
 /// Bounded, allocation-free local series. The inactive suffix is always zero.
+///
+/// The capacity is a compile-time coefficient count in `1..=MAX_ORDER+1`,
+/// allowing low-order derivative kernels to avoid maximum-order temporaries.
 #[derive(Clone, Copy, Debug)]
 pub struct Polynomial<const CAPACITY: usize> {
     coefficients: [f64; CAPACITY],
@@ -613,9 +637,84 @@ impl<const CAPACITY: usize> Scalar for Polynomial<CAPACITY> {
     }
 }
 
+impl<const CAP: usize> DifferentiableScalar for Polynomial<CAP> {
+    fn exprel_curvature(self) -> Self {
+        if self.is_constant() {
+            return Self::constant(self.value().exprel_curvature());
+        }
+        if self.value().abs() <= 1. {
+            self.small_exp_moment(3)
+        } else {
+            (self.exp() - self.exprel_slope().scale(2.)) / self
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_capacity_preserves_the_full_arithmetic_and_guard_germ() -> Result<()> {
+        type Short = Polynomial<4>;
+        let coefficients = [0.2, -0.3, 0.1, 0.05];
+        let short = Short::from_coefficients(coefficients)?;
+        let full = Series::from_coefficients(coefficients)?;
+        let law = |x: Short| x.exp().mul_add(x.atan(), x.exprel_curvature()) / x.offset(2.);
+        let baseline = full.exp().mul_add(full.atan(), full.exprel_curvature()) / full.offset(2.);
+        let actual = law(short).into_series();
+        assert_eq!(actual.order(), 3);
+        for degree in 0..=3 {
+            assert_eq!(
+                actual.coefficient(degree).to_bits(),
+                baseline.coefficient(degree).to_bits()
+            );
+        }
+        assert!(Short::from_coefficients([0.; 5]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn regular_exponential_curvature_has_exact_analytic_coefficients() -> Result<()> {
+        const SUBDIVISIONS: u32 = 16_384;
+        let series = Series::from_coefficients(
+            [0., 1.]
+                .into_iter()
+                .chain(std::iter::repeat_n(0., MAX_ORDER - 1)),
+        )?;
+        let curvature = series.exprel_curvature();
+        let mut reciprocal_factorial = 1.;
+        for (index, degree) in (0..=MAX_ORDER).zip(0_u32..) {
+            if degree != 0 {
+                reciprocal_factorial /= f64::from(degree);
+            }
+            let expected = reciprocal_factorial / f64::from(degree + 3);
+            let actual = curvature.coefficient(index);
+            assert!((actual - expected).abs() <= 4. * f64::EPSILON * expected);
+        }
+        // Independent composite Simpson integral of t² exp(x*t).
+        for center in [-100., -2., -1., -0.5, 0., 0.5, 1., 2., 100.] {
+            let integrate = |index: u32| {
+                let t = f64::from(index) / f64::from(SUBDIVISIONS);
+                let weight = if index == 0 || index == SUBDIVISIONS {
+                    1.
+                } else if index % 2 == 0 {
+                    2.
+                } else {
+                    4.
+                };
+                weight * t * t * (center * t).exp()
+            };
+            let expected =
+                (0..=SUBDIVISIONS).map(integrate).sum::<f64>() / (3. * f64::from(SUBDIVISIONS));
+            let actual = center.exprel_curvature();
+            assert!(
+                (actual - expected).abs() <= 2e-9 * expected,
+                "{center}: {actual} vs {expected}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn midpoint_preserves_extreme_coefficients_and_broadcast_order() -> Result<()> {

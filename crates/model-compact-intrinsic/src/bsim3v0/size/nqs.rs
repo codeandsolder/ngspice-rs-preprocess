@@ -6,7 +6,10 @@ use crate::{
         AcAdmittance, FixedRelaxation, NqsPoint, Relaxation, ac_relaxation, augmented,
     },
 };
-use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardRecorder,
+    arithmetic::{DifferentiableScalar, Scalar},
+};
 
 impl Bsim3V0InstanceSetup {
     fn relaxation<S: Scalar>(
@@ -42,7 +45,7 @@ impl Bsim3V0InstanceSetup {
     /// is fixed and is independent of the equilibrium XPART selector.
     /// # Errors
     /// Disabled NQS or nonrepresentable physical equations.
-    pub fn nqs_sample<S: Scalar>(
+    pub fn nqs_sample<S: DifferentiableScalar>(
         &self,
         voltage: [S; 4],
         deficit: S,

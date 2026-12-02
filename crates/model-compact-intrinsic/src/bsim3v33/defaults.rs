@@ -563,10 +563,7 @@ pub fn apply_common_defaults<S: Scalar>(
     values.mjswg.apply_default(values.mjsw.value);
 }
 
-pub fn derive_capacitances<S: Scalar>(
-    values: &mut ModelValues<S>,
-    policy: OverlapDefaults,
-) -> S {
+pub fn derive_capacitances<S: Scalar>(values: &mut ModelValues<S>, policy: OverlapDefaults) -> S {
     // A nonpositive TOX/TOXM or negative IJTH is reported by
     // `b3check.c` in the instance phase, with C's own message.
     let tox = values.tox.value;

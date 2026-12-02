@@ -13,6 +13,7 @@ pub mod bsim3_early;
 pub mod bsim3v0;
 pub mod bsim3v31;
 pub mod bsim3v33;
+pub mod bsim4;
 mod junction;
 mod noise;
 mod taylor;

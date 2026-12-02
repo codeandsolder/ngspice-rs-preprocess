@@ -1,0 +1,858 @@
+case 5 0 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 5 1 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 5 2 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 5 3 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 6 0 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 6 1 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 6 2 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 6 3 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 6 4 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 6 5 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 6 6 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 6 7 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 6 8 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input leffeot real 3.9999999999999998e-07
+input weffeot real 1.9999999999999999e-06
+input tempeot real 330
+input vddeot real 1.8
+input dvtp0 real 2e-08
+input dvtp1 real 3
+input dvt0 real 1.5
+input dvt1 real 0.40000000000000002
+input dvt0w real 0.29999999999999999
+input dvt1w real 2000000
+input lpe0 real 2e-08
+input lpeb real 1e-08
+field toxp 1.3789688905866887e-09
+field coxp 0.025041393055146077
+field phi 0.88864777569099651
+field gate 1.1434678877227922
+field vth -0.021682088048437954
+field overdrive 1.16514997577123
+field centroid 4.0343703137770478e-10
+field iterations 3
+case 6 9 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input leffeot real 3.9999999999999998e-07
+input weffeot real 1.9999999999999999e-06
+input tempeot real 330
+input vddeot real 1.8
+input dvtp0 real 2e-08
+input dvtp1 real 3
+input dvt0 real 1.5
+input dvt1 real 0.40000000000000002
+input dvt0w real 0.29999999999999999
+input dvt1w real 2000000
+input lpe0 real 2e-08
+input lpeb real 1e-08
+field toxp 1.3789688905866887e-09
+field coxp 0.025041393055146077
+field phi 0.88864777569099651
+field gate 1.1434678877227922
+field vth -0.021682088048437954
+field overdrive 1.16514997577123
+field centroid 4.0343703137770478e-10
+field iterations 3
+case 6 10 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0.69999999999999996
+input bdos real 1.3999999999999999
+input vddeot real 2
+instance delvto real 0.12
+field toxp 1.4478801718736651e-09
+field coxp 0.023849557905965321
+field phi 0.8471609996171291
+field gate 1.2911820256025526
+field vth 0.083331502526174328
+field overdrive 1.2078505230763783
+field centroid 1.7373276042111638e-10
+field iterations 3
+case 6 11 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0.69999999999999996
+input bdos real 1.3999999999999999
+input vddeot real 2
+instance delvto real 0.12
+field toxp 1.4478801718736651e-09
+field coxp 0.023849557905965321
+field phi 0.8471609996171291
+field gate 1.2911820256025526
+field vth 0.083331502526174328
+field overdrive 1.2078505230763783
+field centroid 1.7373276042111638e-10
+field iterations 3
+case 6 12 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0
+input bdos real 1.2
+field toxp 1.5e-09
+field coxp 0.023020868
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 0
+field iterations 1
+case 6 13 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0
+input bdos real 1.2
+field toxp 1.5e-09
+field coxp 0.023020868
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 0
+field iterations 1
+case 6 14 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ngate real 0
+input epsrgate real 0
+field toxp 1.3948486377992503e-09
+field coxp 0.024756307648177822
+field phi 0.8471609996171291
+field gate 1.5
+field vth -0.036668497473825681
+field overdrive 1.5366684974738256
+field centroid 3.5050454066916574e-10
+field iterations 3
+case 6 15 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ngate real 0
+input epsrgate real 0
+field toxp 1.3948486377992503e-09
+field coxp 0.024756307648177822
+field phi 0.8471609996171291
+field gate 1.5
+field vth -0.036668497473825681
+field overdrive 1.5366684974738256
+field centroid 3.5050454066916574e-10
+field iterations 3
+case 6 16 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+input vth0 real -0.45000000000000001
+input vddeot real -2.5
+input tempeot real 270
+instance delvto real -0.080000000000000002
+field toxp 1.3920346391318262e-09
+field coxp 0.024806352535549133
+field phi 0.8052572710199063
+field gate 1.7188665103544296
+field vth 0.46002519146780912
+field overdrive 1.2588413188866205
+field centroid 3.5988453622724604e-10
+field iterations 3
+case 6 17 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+input vth0 real -0.45000000000000001
+input vddeot real -2.5
+input tempeot real 270
+instance delvto real -0.080000000000000002
+field toxp 1.3920346391318262e-09
+field coxp 0.024806352535549133
+field phi 0.8052572710199063
+field gate 1.7188665103544296
+field vth 0.46002519146780912
+field overdrive 1.2588413188866205
+field centroid 3.5988453622724604e-10
+field iterations 3
+case 7 0 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 7 1 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+field toxp 3e-09
+field coxp 0.011510434
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 7 2 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 7 3 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input pmos flag 1
+input toxe real 2.0000000000000001e-09
+field toxp 2.0000000000000001e-09
+field coxp 0.017265650999999996
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 7 4 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 7 5 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 7 6 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 7 7 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+field toxp 1.3788299886572901e-09
+field coxp 0.025043915699590136
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 4.039000378090329e-10
+field iterations 3
+case 7 8 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input leffeot real 3.9999999999999998e-07
+input weffeot real 1.9999999999999999e-06
+input tempeot real 330
+input vddeot real 1.8
+input dvtp0 real 2e-08
+input dvtp1 real 3
+input dvt0 real 1.5
+input dvt1 real 0.40000000000000002
+input dvt0w real 0.29999999999999999
+input dvt1w real 2000000
+input lpe0 real 2e-08
+input lpeb real 1e-08
+field toxp 1.3789688905866887e-09
+field coxp 0.025041393055146077
+field phi 0.88864777569099651
+field gate 1.1434678877227922
+field vth -0.021682088048437954
+field overdrive 1.16514997577123
+field centroid 4.0343703137770478e-10
+field iterations 3
+case 7 9 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input leffeot real 3.9999999999999998e-07
+input weffeot real 1.9999999999999999e-06
+input tempeot real 330
+input vddeot real 1.8
+input dvtp0 real 2e-08
+input dvtp1 real 3
+input dvt0 real 1.5
+input dvt1 real 0.40000000000000002
+input dvt0w real 0.29999999999999999
+input dvt1w real 2000000
+input lpe0 real 2e-08
+input lpeb real 1e-08
+field toxp 1.3789688905866887e-09
+field coxp 0.025041393055146077
+field phi 0.88864777569099651
+field gate 1.1434678877227922
+field vth -0.021682088048437954
+field overdrive 1.16514997577123
+field centroid 4.0343703137770478e-10
+field iterations 3
+case 7 10 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0.69999999999999996
+input bdos real 1.3999999999999999
+input vddeot real 2
+instance delvto real 0.12
+field toxp 1.4478801718736651e-09
+field coxp 0.023849557905965321
+field phi 0.8471609996171291
+field gate 1.2911820256025526
+field vth 0.083331502526174328
+field overdrive 1.2078505230763783
+field centroid 1.7373276042111638e-10
+field iterations 3
+case 7 11 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0.69999999999999996
+input bdos real 1.3999999999999999
+input vddeot real 2
+instance delvto real 0.12
+field toxp 1.4478801718736651e-09
+field coxp 0.023849557905965321
+field phi 0.8471609996171291
+field gate 1.2911820256025526
+field vth 0.083331502526174328
+field overdrive 1.2078505230763783
+field centroid 1.7373276042111638e-10
+field iterations 3
+case 7 12 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0
+input bdos real 1.2
+field toxp 1.5e-09
+field coxp 0.023020868
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 0
+field iterations 1
+case 7 13 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ados real 0
+input bdos real 1.2
+field toxp 1.5e-09
+field coxp 0.023020868
+field phi 0.8471609996171291
+field gate 0.95862499353966646
+field vth -0.036668497473825681
+field overdrive 0.99529349101349218
+field centroid 0
+field iterations 1
+case 7 14 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ngate real 0
+input epsrgate real 0
+field toxp 1.3948486377992503e-09
+field coxp 0.024756307648177822
+field phi 0.8471609996171291
+field gate 1.5
+field vth -0.036668497473825681
+field overdrive 1.5366684974738256
+field centroid 3.5050454066916574e-10
+field iterations 3
+case 7 15 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input ngate real 0
+input epsrgate real 0
+field toxp 1.3948486377992503e-09
+field coxp 0.024756307648177822
+field phi 0.8471609996171291
+field gate 1.5
+field vth -0.036668497473825681
+field overdrive 1.5366684974738256
+field centroid 3.5050454066916574e-10
+field iterations 3
+case 7 16 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+input vth0 real -0.45000000000000001
+input vddeot real -2.5
+input tempeot real 270
+instance delvto real -0.080000000000000002
+field toxp 1.3920346391318262e-09
+field coxp 0.024806352535549133
+field phi 0.8052572710199063
+field gate 1.7188665103544296
+field vth 0.46002519146780912
+field overdrive 1.2588413188866205
+field centroid 3.5988453622724604e-10
+field iterations 3
+case 7 17 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input pmos flag 1
+input vth0 real -0.45000000000000001
+input vddeot real -2.5
+input tempeot real 270
+instance delvto real -0.080000000000000002
+field toxp 1.3920346391318262e-09
+field coxp 0.024806352535549133
+field phi 0.8052572710199063
+field gate 1.7188665103544296
+field vth 0.46002519146780912
+field overdrive 1.2588413188866205
+field centroid 3.5988453622724604e-10
+field iterations 3
+case 7 18 230 3.8000000000000001e-07 1.7999999999999999e-06 3
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input mtrlcompatmod integer 1
+input toxp real 2.5000000000000001e-09
+field toxp 2.5000000000000001e-09
+field coxp 0.042500063999999997
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
+case 7 19 400 1.9999999999999999e-06 9.0000000000000002e-06 4
+input mtrlmod integer 1
+input eot real 1.5e-09
+input epsrox real 12
+input epsrsub real 13
+input epsrgate real 9
+input phig real 4.4500000000000002
+input easub real 4.0499999999999998
+input bg0sub real 1.2
+input ngate real 4e+19
+input lint real 1e-08
+input wint real 2e-08
+input phin real 0.029999999999999999
+input mtrlcompatmod integer 1
+input toxp real 2.5000000000000001e-09
+field toxp 2.5000000000000001e-09
+field coxp 0.042500063999999997
+field phi 0
+field gate 0
+field vth 0
+field overdrive 0
+field centroid 0
+field iterations 0
