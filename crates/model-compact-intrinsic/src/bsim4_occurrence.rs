@@ -52,6 +52,10 @@ pub struct Bsim4ChannelModifierResets {
 pub struct Bsim4ModifiedChannel {
     pub coefficients: Bsim4PrimaryCoefficients,
     pub resets: Bsim4ChannelModifierResets,
+    // Preserve the exact input and shift: reconstructing DELVTO by
+    // subtracting two thresholds can lose a representable small shift.
+    pub(crate) base: Bsim4PrimaryCoefficients,
+    pub(crate) threshold_shift_v: f64,
 }
 
 impl Bsim4ChannelModifiers {
@@ -96,6 +100,8 @@ impl Bsim4ChannelModifiers {
         Ok(Bsim4ModifiedChannel {
             coefficients,
             resets,
+            base,
+            threshold_shift_v: threshold,
         })
     }
 }

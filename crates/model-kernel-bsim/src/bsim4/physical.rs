@@ -331,7 +331,7 @@ fn extrinsic<T: DifferentiableScalar>(
     }
     let edges = [(db, d), (sb, s)];
     for (index, (bulk, terminal)) in edges.into_iter().enumerate() {
-        let junction = prepared.physical.junctions().junctions[index]
+        let junction = prepared.physical.junctions()[index]
             .evaluate_law(
                 coordinates.drop(bulk, terminal),
                 if index == 0 { 128 } else { 142 },

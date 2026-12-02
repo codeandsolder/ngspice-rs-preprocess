@@ -76,24 +76,34 @@ impl Bsim4ModelDefaults {
         occurrences: &[Bsim4InstanceDefaults<'_>],
         temperature_k: f64,
     ) -> Result<PreparedBsim4NativeModel> {
-        let mut channels = Vec::with_capacity(occurrences.len());
+        let channels = occurrences
+            .iter()
+            .map(|instance| {
+                if !std::ptr::eq(instance.model(), self) {
+                    return Err(ModelError::InvalidPhysicalParameter(
+                        "mixed native BSIM4 model group",
+                    ));
+                }
+                instance.prepare_native_channel(temperature_k)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.complete_native_model(channels)
+    }
+
+    pub(crate) fn complete_native_model(
+        &self,
+        channels: Vec<Bsim4NativeChannel>,
+    ) -> Result<PreparedBsim4NativeModel> {
         let mut physical = None;
         let mut eot = None;
-        for instance in occurrences {
-            if !std::ptr::eq(instance.model(), self) {
-                return Err(ModelError::InvalidPhysicalParameter(
-                    "mixed native BSIM4 model group",
-                ));
-            }
-            let native = instance.prepare_native_channel(temperature_k)?;
+        for native in &channels {
             if let Some(oxide) = native.size.material.oxide.physical {
                 physical = Some(oxide);
             } else {
-                let extracted = EotReference::new(self, &native)?.extract(self, &native)?;
+                let extracted = EotReference::new(self, native)?.extract(self, native)?;
                 physical = Some(extracted.oxide);
                 eot = Some(extracted);
             }
-            channels.push(native);
         }
         Ok(PreparedBsim4NativeModel {
             channels,

@@ -3,11 +3,12 @@
 //! intrinsic, overlap and junction terminals retain independent identities.
 
 use crate::{
-    Bsim4Bias, Bsim4ChargePoint, Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults,
-    Bsim4NativeBodyNetwork, Bsim4OverlapPoint, Bsim4PhysicalOxide, Bsim4Revision,
-    Bsim4TerminalCurrents, ModelError, MosJunctionPoint, MosPolarity, PreparedBsim4Intrinsic,
-    PreparedBsim4NativeGate, PreparedBsim4NativeJunctions, PreparedBsim4NativeNqs,
-    PreparedBsim4NativeSeries,
+    Bsim4Bias, Bsim4ChannelModifierResets, Bsim4ChargePoint, Bsim4EffectiveSize,
+    Bsim4InstanceDefaults, Bsim4IntrinsicPoint, Bsim4ModelDefaults, Bsim4NativeBodyNetwork,
+    Bsim4NativeChannel, Bsim4OverlapPoint, Bsim4PhysicalOxide, Bsim4PreparedGeometry,
+    Bsim4PrimaryCoefficients, Bsim4Revision, Bsim4TerminalCurrents, ModelError, MosJunctionPoint,
+    MosPolarity, PreparedBsim4Intrinsic, PreparedBsim4NativeGate, PreparedBsim4NativeNqs,
+    PreparedBsim4NativeSeries, PreparedBsim4PhysicalJunction, PreparedBsim4PhysicalOccurrence,
 };
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
 
@@ -62,13 +63,13 @@ pub struct Bsim4QuasistaticTerminals<S> {
 }
 
 /// Native external-to-prime connection for one drain or source terminal.
-/// A prime's base conductance is per finger group, before M, and can feed
+/// A prime's base resistance is per finger group, before M, and can feed
 /// either a fixed or a bias-dependent physical series law.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bsim4NativeSeriesConnection {
     Aliased,
     Prime {
-        conductance_s: f64,
+        resistance_ohm: f64,
         /// Native temperature-stage reset when setup required a prime but
         /// the nominal physical resistance was zero.
         reset: bool,
@@ -115,6 +116,15 @@ pub struct Bsim4NativeOccurrenceMetadata {
     pub ac_nqs: bool,
     pub series_law: Bsim4NativeSeriesLaw,
     pub series: [Bsim4NativeSeriesConnection; 2],
+    /// Source-selected modifier resets, absent for native occurrence policy.
+    pub modifier_resets: Option<Bsim4PhysicalModifierResets>,
+}
+
+/// Diagnostics of the physical occurrence modifier policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Bsim4PhysicalModifierResets {
+    pub channel: Bsim4ChannelModifierResets,
+    pub contact: [bool; 2],
 }
 
 /// Prepared exact native BSIM4 physical occurrence, independent of solver
@@ -123,12 +133,20 @@ pub struct Bsim4NativeOccurrenceMetadata {
 pub struct PreparedBsim4NativeOccurrence {
     intrinsic: PreparedBsim4Intrinsic,
     physical_oxide: Bsim4PhysicalOxide,
-    junctions: PreparedBsim4NativeJunctions,
+    geometry: Bsim4PreparedGeometry,
+    junctions: [PreparedBsim4PhysicalJunction; 2],
     metadata: Bsim4NativeOccurrenceMetadata,
     series: PreparedBsim4NativeSeries,
     gate: PreparedBsim4NativeGate,
     body: Option<Bsim4NativeBodyNetwork>,
     nqs: Option<PreparedBsim4NativeNqs>,
+}
+
+struct Extrinsics {
+    geometry: Bsim4PreparedGeometry,
+    junctions: [PreparedBsim4PhysicalJunction; 2],
+    series: [Bsim4NativeSeriesConnection; 2],
+    modifier_resets: Option<Bsim4PhysicalModifierResets>,
 }
 
 impl Bsim4ModelDefaults {
@@ -149,7 +167,6 @@ impl Bsim4ModelDefaults {
             .iter()
             .zip(&group.channels)
             .map(|(instance, native)| {
-                let intrinsic = PreparedBsim4Intrinsic::new(self, native, group.physical_oxide)?;
                 let junctions = instance.prepare_native_junctions_at_width(
                     native
                         .size
@@ -163,68 +180,118 @@ impl Bsim4ModelDefaults {
                     junctions.diffusion.nominal_resistance_ohm,
                     noise_analysis,
                 )?;
-                let metadata = Bsim4NativeOccurrenceMetadata {
-                    revision: self.revision(),
-                    polarity: self.polarity(),
-                    multiplier: instance.required("m")?,
-                    temperature_k,
-                    threshold_v: native.local.threshold_v,
-                    initial_voltages: instance.initial_conditions(),
-                    off: instance.required("off")? != 0.,
-                    gate: match instance.required("rgatemod")? {
-                        0. => Bsim4NativeGate::Direct,
-                        1. => Bsim4NativeGate::Electrode,
-                        2. => Bsim4NativeGate::Distributed,
-                        3. => Bsim4NativeGate::Midgate,
-                        _ => return Err(ModelError::InvalidPhysicalParameter("RGATEMOD")),
-                    },
-                    body: match instance.required("rbodymod")? {
-                        0. => Bsim4NativeBody::Direct,
-                        1. => Bsim4NativeBody::Fixed,
-                        2. => Bsim4NativeBody::Geometry,
-                        _ => return Err(ModelError::InvalidPhysicalParameter("RBODYMOD")),
-                    },
-                    transient_nqs: instance.required("trnqsmod")? != 0.,
-                    ac_nqs: instance.required("acnqsmod")? != 0.,
-                    series_law: match self.required("rdsmod")? {
-                        0. => Bsim4NativeSeriesLaw::Ohmic,
-                        1. => Bsim4NativeSeriesLaw::BiasDependent,
-                        _ => return Err(ModelError::InvalidPhysicalParameter("RDSMOD")),
-                    },
-                    series,
-                };
-                let series =
-                    PreparedBsim4NativeSeries::new(native, metadata.series_law, metadata.series)?;
-                let gate = PreparedBsim4NativeGate::prepare(
+                PreparedBsim4NativeOccurrence::assemble(
                     instance,
                     native,
-                    metadata.gate,
-                    metadata.transient_nqs || metadata.ac_nqs,
-                )?;
-                let body = Bsim4NativeBodyNetwork::prepare(
-                    instance,
-                    metadata.body,
-                    native.size.transport.binned.size,
-                )?;
-                let nqs = PreparedBsim4NativeNqs::prepare(
-                    self,
-                    native,
-                    metadata.transient_nqs,
-                    metadata.ac_nqs,
-                )?;
-                Ok(PreparedBsim4NativeOccurrence {
-                    intrinsic,
-                    physical_oxide: group.physical_oxide,
-                    junctions,
-                    metadata,
-                    series,
-                    gate,
-                    body,
-                    nqs,
-                })
+                    group.physical_oxide,
+                    Extrinsics {
+                        geometry: Bsim4PreparedGeometry::Native(junctions.diffusion),
+                        junctions: junctions
+                            .junctions
+                            .map(PreparedBsim4PhysicalJunction::Berkeley),
+                        series,
+                        modifier_resets: None,
+                    },
+                )
             })
             .collect()
     }
+
+    /// Compose exact channel and source-selected physical occurrence laws.
+    ///
+    /// Every policy is evaluated against its own effective size and primaries.
+    /// The ordered group shares the final extracted physical oxide; all
+    /// junctions and series topology are selected before stamping.
+    ///
+    /// # Errors
+    /// Mixed/empty groups, inconsistent temperature cardinality, invalid
+    /// physical inputs or errors returned by the occurrence policy.
+    pub fn prepare_composed_occurrences<E: From<ModelError>>(
+        &self,
+        occurrences: &[Bsim4InstanceDefaults<'_>],
+        temperatures_k: &[f64],
+        mut policy: impl FnMut(
+            usize,
+            Bsim4EffectiveSize,
+            Bsim4PrimaryCoefficients,
+        ) -> std::result::Result<PreparedBsim4PhysicalOccurrence, E>,
+    ) -> std::result::Result<Vec<PreparedBsim4NativeOccurrence>, E> {
+        if occurrences.len() != temperatures_k.len() {
+            return Err(
+                ModelError::InvalidPhysicalParameter("BSIM4 occurrence temperatures").into(),
+            );
+        }
+        let mut channels = Vec::with_capacity(occurrences.len());
+        let mut physical = Vec::with_capacity(occurrences.len());
+        for (index, (instance, &temperature)) in occurrences.iter().zip(temperatures_k).enumerate()
+        {
+            if !std::ptr::eq(instance.model(), self) {
+                return Err(ModelError::InvalidPhysicalParameter("mixed BSIM4 model group").into());
+            }
+            let (channel, occurrence) = instance
+                .prepare_composed_channel(temperature, |size, primary| {
+                    policy(index, size, primary)
+                })?;
+            channels.push(channel);
+            physical.push(occurrence);
+        }
+        let group = self.complete_native_model(channels)?;
+        occurrences
+            .iter()
+            .zip(&group.channels)
+            .zip(physical)
+            .map(|((instance, native), physical)| {
+                let series =
+                    composed_series_connections(self, native, physical.series.resistance_ohm)?;
+                PreparedBsim4NativeOccurrence::assemble(
+                    instance,
+                    native,
+                    group.physical_oxide,
+                    Extrinsics {
+                        geometry: physical.geometry,
+                        junctions: physical.junctions,
+                        series,
+                        modifier_resets: Some(Bsim4PhysicalModifierResets {
+                            channel: physical.channel.resets,
+                            contact: physical.series.reset_contact,
+                        }),
+                    },
+                )
+                .map_err(E::from)
+            })
+            .collect()
+    }
+}
+
+fn composed_series_connections(
+    model: &Bsim4ModelDefaults,
+    native: &Bsim4NativeChannel,
+    resistances: [f64; 2],
+) -> Result<[Bsim4NativeSeriesConnection; 2]> {
+    let bias_dependent = matches!(model.required("rdsmod")?, 1.);
+    let connection = |i: usize| {
+        let resistance_ohm = resistances[i];
+        if !resistance_ohm.is_finite() || resistance_ohm < 0. {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "BSIM4 composed series resistance",
+            ));
+        }
+        let dependent = bias_dependent
+            && native.size.transport.resistance.external[i]
+                .iter()
+                .any(|&value| value > 0.);
+        // Unlike native setup's historical numerical reset, a physical zero
+        // does not acquire a fictitious resistor. RDSMOD may still need a
+        // prime for its independent, nonzero bias-dependent resistance.
+        if resistance_ohm == 0. && !dependent {
+            return Ok(Bsim4NativeSeriesConnection::Aliased);
+        }
+        Ok(Bsim4NativeSeriesConnection::Prime {
+            resistance_ohm,
+            reset: false,
+        })
+    };
+    Ok([connection(0)?, connection(1)?])
 }
 
 impl Bsim4InstanceDefaults<'_> {
@@ -278,14 +345,14 @@ impl Bsim4InstanceDefaults<'_> {
                 return Ok(Bsim4NativeSeriesConnection::Aliased);
             }
             let reset = resistance == 0.;
-            let conductance_s = if reset { 1e3 } else { resistance.recip() };
-            if !conductance_s.is_finite() {
+            let resistance_ohm = if reset { 1e-3 } else { resistance };
+            if !resistance_ohm.recip().is_finite() {
                 return Err(ModelError::InvalidPhysicalParameter(
                     "BSIM4 series conductance",
                 ));
             }
             Ok(Bsim4NativeSeriesConnection::Prime {
-                conductance_s,
+                resistance_ohm,
                 reset,
             })
         };
@@ -294,6 +361,76 @@ impl Bsim4InstanceDefaults<'_> {
 }
 
 impl PreparedBsim4NativeOccurrence {
+    fn assemble(
+        instance: &Bsim4InstanceDefaults<'_>,
+        native: &Bsim4NativeChannel,
+        physical_oxide: Bsim4PhysicalOxide,
+        extrinsics: Extrinsics,
+    ) -> Result<Self> {
+        let model = instance.model();
+        let metadata = Bsim4NativeOccurrenceMetadata {
+            revision: model.revision(),
+            polarity: model.polarity(),
+            multiplier: instance.required("m")?,
+            temperature_k: native.size.transport.temperature_k,
+            threshold_v: native.local.threshold_v,
+            initial_voltages: instance.initial_conditions(),
+            off: instance.required("off")? != 0.,
+            gate: match instance.required("rgatemod")? {
+                0. => Bsim4NativeGate::Direct,
+                1. => Bsim4NativeGate::Electrode,
+                2. => Bsim4NativeGate::Distributed,
+                3. => Bsim4NativeGate::Midgate,
+                _ => return Err(ModelError::InvalidPhysicalParameter("RGATEMOD")),
+            },
+            body: match instance.required("rbodymod")? {
+                0. => Bsim4NativeBody::Direct,
+                1. => Bsim4NativeBody::Fixed,
+                2. => Bsim4NativeBody::Geometry,
+                _ => return Err(ModelError::InvalidPhysicalParameter("RBODYMOD")),
+            },
+            transient_nqs: instance.required("trnqsmod")? != 0.,
+            ac_nqs: instance.required("acnqsmod")? != 0.,
+            series_law: match model.required("rdsmod")? {
+                0. => Bsim4NativeSeriesLaw::Ohmic,
+                1. => Bsim4NativeSeriesLaw::BiasDependent,
+                _ => return Err(ModelError::InvalidPhysicalParameter("RDSMOD")),
+            },
+            series: extrinsics.series,
+            modifier_resets: extrinsics.modifier_resets,
+        };
+        let intrinsic = PreparedBsim4Intrinsic::new(model, native, physical_oxide)?;
+        let series = PreparedBsim4NativeSeries::new(native, metadata.series_law, metadata.series)?;
+        let gate = PreparedBsim4NativeGate::prepare(
+            instance,
+            native,
+            metadata.gate,
+            metadata.transient_nqs || metadata.ac_nqs,
+        )?;
+        let body = Bsim4NativeBodyNetwork::prepare(
+            instance,
+            metadata.body,
+            native.size.transport.binned.size,
+        )?;
+        let nqs = PreparedBsim4NativeNqs::prepare(
+            model,
+            native,
+            metadata.transient_nqs,
+            metadata.ac_nqs,
+        )?;
+        Ok(Self {
+            intrinsic,
+            physical_oxide,
+            geometry: extrinsics.geometry,
+            junctions: extrinsics.junctions,
+            metadata,
+            series,
+            gate,
+            body,
+            nqs,
+        })
+    }
+
     /// Native startup, polarity, topology selectors and temperature.
     #[must_use = "the metadata determines circuit-side physical binding"]
     pub const fn metadata(&self) -> Bsim4NativeOccurrenceMetadata {
@@ -312,9 +449,15 @@ impl PreparedBsim4NativeOccurrence {
         &self.intrinsic
     }
 
-    /// Prepared diffusion geometry, sheet resistance and junctions.
-    #[must_use = "the diffusion geometry determines physical terminal assembly"]
-    pub const fn junctions(&self) -> &PreparedBsim4NativeJunctions {
+    /// Exact occurrence-selected physical diffusion measures.
+    #[must_use = "the diffusion geometry identifies the prepared junction policy"]
+    pub const fn geometry(&self) -> Bsim4PreparedGeometry {
+        self.geometry
+    }
+
+    /// Prepared drain/source physical junction laws.
+    #[must_use = "the physical junctions determine terminal current and charge"]
+    pub const fn junctions(&self) -> &[PreparedBsim4PhysicalJunction; 2] {
         &self.junctions
     }
 
@@ -356,16 +499,8 @@ impl PreparedBsim4NativeOccurrence {
             intrinsic: self.intrinsic.evaluate(bias.intrinsic, guards)?,
             overlap: self.intrinsic.overlap().evaluate(bias.overlap)?,
             junctions: [
-                self.junctions.junctions[0].evaluate_law(
-                    bias.junction[0],
-                    DRAIN_JUNCTION_SITE,
-                    guards,
-                )?,
-                self.junctions.junctions[1].evaluate_law(
-                    bias.junction[1],
-                    SOURCE_JUNCTION_SITE,
-                    guards,
-                )?,
+                self.junctions[0].evaluate_law(bias.junction[0], DRAIN_JUNCTION_SITE, guards)?,
+                self.junctions[1].evaluate_law(bias.junction[1], SOURCE_JUNCTION_SITE, guards)?,
             ],
         })
     }

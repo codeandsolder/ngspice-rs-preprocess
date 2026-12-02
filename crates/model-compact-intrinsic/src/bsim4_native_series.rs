@@ -34,7 +34,7 @@ enum Branch {
     Aliased,
     Ohmic(f64),
     BiasDependent {
-        base_conductance: f64,
+        base_resistance: f64,
         resistance: ExternalResistance,
     },
 }
@@ -58,16 +58,24 @@ impl PreparedBsim4NativeSeries {
                 .ok_or(ModelError::InvalidPhysicalParameter(name))
         };
         let branch = |index: usize| -> Result<_> {
-            let Bsim4NativeSeriesConnection::Prime { conductance_s, .. } = connections[index]
+            let Bsim4NativeSeriesConnection::Prime { resistance_ohm, .. } = connections[index]
             else {
                 return Ok(Branch::Aliased);
             };
             Ok(match law {
-                Bsim4NativeSeriesLaw::Ohmic => Branch::Ohmic(conductance_s),
+                Bsim4NativeSeriesLaw::Ohmic => {
+                    let conductance = resistance_ohm.recip();
+                    if !conductance.is_finite() || conductance <= 0. {
+                        return Err(ModelError::InvalidPhysicalParameter(
+                            "BSIM4 series conductance",
+                        ));
+                    }
+                    Branch::Ohmic(conductance)
+                }
                 Bsim4NativeSeriesLaw::BiasDependent => {
                     let [base, minimum] = transport.resistance.external[index];
                     Branch::BiasDependent {
-                        base_conductance: conductance_s,
+                        base_resistance: resistance_ohm,
                         resistance: ExternalResistance {
                             minimum,
                             half_base: base * 0.5,
@@ -138,13 +146,13 @@ impl Branch {
             Self::Aliased => return Ok(None),
             Self::Ohmic(base) => S::constant(base),
             Self::BiasDependent {
-                base_conductance,
+                base_resistance,
                 resistance,
             } => {
                 let added = resistance.evaluate(gate, bulk);
                 // Sum series resistances before inversion. This avoids
                 // overflowing a conductance-times-resistance product.
-                added.offset(base_conductance.recip()).recip()
+                added.offset(base_resistance).recip()
             }
         };
         let current_a = conductance_s * drop;

@@ -638,13 +638,13 @@ mod native {
                                         close(&label, drops[i], 0., 0., 1e-12);
                                     }
                                     Bsim4NativeSeriesConnection::Prime {
-                                        conductance_s, ..
+                                        resistance_ohm, ..
                                     } => {
                                         // Two parallel occurrences; base
                                         // conductance is stored before M.
                                         close(
                                             &label,
-                                            drops[i] * conductance_s * 2.,
+                                            drops[i] * resistance_ohm.recip() * 2.,
                                             currents[i],
                                             2e-6,
                                             1e-11,

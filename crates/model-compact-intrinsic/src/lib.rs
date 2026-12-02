@@ -82,7 +82,7 @@ pub use bsim4_charge::{Bsim4ChargePoint, PreparedBsim4Charge};
 pub use bsim4_current::{Bsim4CurrentPoint, PreparedBsim4Current};
 pub use bsim4_electrostatics::{
     Bsim4BiasCoefficients, Bsim4BodyCoefficients, Bsim4Depletion, Bsim4Electrostatics,
-    Bsim4GateTunneling,
+    Bsim4GateTunneling, Bsim4PrimaryElectrostatics,
 };
 pub use bsim4_eot::{Bsim4EotExtraction, PreparedBsim4NativeModel};
 pub use bsim4_gate_current::{Bsim4GateCurrentPoint, PreparedBsim4GateCurrent};
@@ -99,7 +99,7 @@ pub use bsim4_native_channel::{
 pub use bsim4_native_device::{
     Bsim4NativeBias, Bsim4NativeBody, Bsim4NativeComponents, Bsim4NativeGate,
     Bsim4NativeOccurrenceMetadata, Bsim4NativeSeriesConnection, Bsim4NativeSeriesLaw,
-    Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
+    Bsim4PhysicalModifierResets, Bsim4QuasistaticTerminals, PreparedBsim4NativeOccurrence,
 };
 pub use bsim4_native_gate::{
     Bsim4NativeGateBranch, Bsim4NativeGatePoint, Bsim4NativeGateVoltages, PreparedBsim4NativeGate,

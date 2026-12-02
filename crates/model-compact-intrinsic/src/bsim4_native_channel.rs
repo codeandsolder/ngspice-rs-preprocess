@@ -7,8 +7,8 @@ mod layout;
 
 use crate::bsim4_numeric::{finite, positive};
 use crate::{
-    Bsim4Bias, Bsim4Electrostatics, Bsim4InstanceDefaults, Bsim4ModelDefaults, ModelError,
-    MosPolarity,
+    Bsim4Bias, Bsim4EffectiveSize, Bsim4Electrostatics, Bsim4InstanceDefaults, Bsim4ModelDefaults,
+    Bsim4PrimaryCoefficients, ModelError, MosPolarity, PreparedBsim4PhysicalOccurrence,
 };
 
 use model_kernel_api::taylor::{GuardRecorder, arithmetic::Scalar};
@@ -218,6 +218,43 @@ impl Bsim4InstanceDefaults<'_> {
             self.required("nf")?,
             temperature_k,
         )?;
+        self.complete_channel(size)
+    }
+
+    /// Compose an independently selected physical occurrence policy with
+    /// the exact channel before computing dependent electrostatics.
+    ///
+    /// # Errors
+    /// Invalid physical inputs, inconsistent policy, or native instance
+    /// modifiers duplicated by the supplied occurrence policy.
+    pub fn prepare_composed_channel<E: From<ModelError>>(
+        &self,
+        temperature_k: f64,
+        policy: impl FnOnce(
+            Bsim4EffectiveSize,
+            Bsim4PrimaryCoefficients,
+        ) -> std::result::Result<PreparedBsim4PhysicalOccurrence, E>,
+    ) -> std::result::Result<(Bsim4NativeChannel, PreparedBsim4PhysicalOccurrence), E> {
+        positive(self.required("m")?, "M")?;
+        if !matches!(self.required("delvto")?, 0.) || !matches!(self.required("mulu0")?, 1.) {
+            return Err(ModelError::InvalidPhysicalParameter(
+                "duplicate BSIM4 occurrence modifiers",
+            )
+            .into());
+        }
+        let primary = self.model().prepare_primary_electrostatics(
+            self.required("l")?,
+            self.required("w")?,
+            self.required("nf")?,
+            temperature_k,
+        )?;
+        let physical = policy(primary.size(), primary.coefficients())?;
+        let channel = self.complete_channel(primary.complete_modified(physical.channel)?)?;
+        Ok((channel, physical))
+    }
+
+    fn complete_channel(&self, size: Bsim4Electrostatics) -> Result<Bsim4NativeChannel> {
+        let model = self.model();
         let layout = layout::effects(model, self, &size)?;
         let local = local(model, self, &size, layout)?;
         Ok(Bsim4NativeChannel {

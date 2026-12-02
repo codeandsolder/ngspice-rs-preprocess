@@ -192,16 +192,20 @@ fn native_prime_selection_preserves_given_bits_and_analysis_context() -> TestRes
                             forced || explicit.map_or(automatic, |squares| squares > 0.);
                         let [drain, source] = occurrence.metadata().series;
                         if drain_prime {
-                            let resistance =
-                                occurrence.junctions().diffusion.nominal_resistance_ohm[0];
+                            let model_compact_intrinsic::Bsim4PreparedGeometry::Native(diffusion) =
+                                occurrence.geometry()
+                            else {
+                                return Err("missing native diffusion".into());
+                            };
+                            let resistance = diffusion.nominal_resistance_ohm[0];
                             let want = if resistance == 0. {
                                 Prime {
-                                    conductance_s: 1e3,
+                                    resistance_ohm: 1e-3,
                                     reset: true,
                                 }
                             } else {
                                 Prime {
-                                    conductance_s: resistance.recip(),
+                                    resistance_ohm: resistance,
                                     reset: false,
                                 }
                             };
@@ -213,7 +217,7 @@ fn native_prime_selection_preserves_given_bits_and_analysis_context() -> TestRes
                             source,
                             if forced {
                                 Prime {
-                                    conductance_s: 1e3,
+                                    resistance_ohm: 1e-3,
                                     reset: true,
                                 }
                             } else {

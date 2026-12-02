@@ -102,3 +102,78 @@ fn invalid_depletion_is_not_silently_clamped() -> TestResult {
     assert!(model.prepare_electrostatics(1e-6, 4e-6, 2., 300.).is_err());
     Ok(())
 }
+
+#[test]
+fn occurrence_primaries_precede_dependent_channel_coefficients() -> TestResult {
+    use model_compact_intrinsic::{Bsim4ChannelModifiers, MosPolarity};
+
+    for case in bsim4_fixture::cases(include_str!("fixtures/bsim4/electrostatics.tsv")) {
+        let case = case?;
+        let model = Bsim4ModelDefaults::prepare(case.revision, case.model_inputs, 315.15)?;
+        let [length, width, fingers] = case.geometry.ok_or("missing geometry")?;
+        let native = model.prepare_electrostatics(length, width, fingers, case.temperature)?;
+        let primary =
+            model.prepare_primary_electrostatics(length, width, fingers, case.temperature)?;
+        let base = primary.coefficients();
+        assert_eq!(primary.size(), native.transport.binned.size);
+        let modifiers = Bsim4ChannelModifiers {
+            threshold_shift_v: 0.125,
+            mobility_multiplier: 1.5,
+            body_effect_shift_sqrt_v: 0.25,
+            subthreshold_factor_shift: -0.125,
+        };
+        let modified = modifiers.apply(base)?;
+        let prepared = primary.complete_modified(modified)?;
+        let sign: f64 = if model.polarity() == MosPolarity::Nmos {
+            1.
+        } else {
+            -1.
+        };
+        let near = |actual: f64, expected: f64| {
+            assert!(
+                (actual - expected).abs() <= 128. * f64::EPSILON * expected.abs().max(1e-30),
+                "{actual:.17e} != {expected:.17e}"
+            );
+        };
+        near(prepared.body.threshold_v, base.threshold_voltage_v + 0.125);
+        near(
+            prepared.body.flatband_v,
+            sign.mul_add(0.125, native.body.flatband_v),
+        );
+        near(prepared.body.k1, base.body_effect_sqrt_v + 0.25);
+        near(
+            prepared.transport.mobility.operating_low_field_si,
+            1.5 * base.mobility_m2_per_vs,
+        );
+        near(
+            prepared.transport.offsets.subthreshold_factor,
+            base.subthreshold_factor - 0.125,
+        );
+        let oxide = native.material.oxide;
+        let ratio = oxide.electrical_thickness_m / oxide.mobility_reference_thickness_m;
+        near(
+            prepared.bias.k1_oxide_scaled,
+            (base.body_effect_sqrt_v + 0.25) * ratio,
+        );
+        let pocket = (1.
+            + native.transport.binned.get("lpe0").ok_or("missing LPE0")?
+                / native.transport.binned.size.dc_length_m)
+            .sqrt();
+        let delta =
+            0.25 * native.depletion.sqrt_surface_potential * ratio.mul_add(pocket - 1., -1.);
+        near(
+            prepared.bias.zero_bias_flatband_factor_v,
+            native.bias.zero_bias_flatband_factor_v + delta,
+        );
+        assert_eq!(prepared.transport.binned, native.transport.binned);
+        assert_eq!(
+            prepared.overlap_capacitances_f,
+            native.overlap_capacitances_f
+        );
+        assert_eq!(
+            model.prepare_electrostatics(length, width, fingers, case.temperature)?,
+            native
+        );
+    }
+    Ok(())
+}
