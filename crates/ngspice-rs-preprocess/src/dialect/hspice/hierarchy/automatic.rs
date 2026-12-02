@@ -17,6 +17,7 @@ use model_normalize_ngspice::{
 use model_preprocess_command::Resource;
 use std::{collections::BTreeSet, sync::Arc};
 
+#[derive(Clone, Copy)]
 struct Selected {
     interface: usize,
     supply: usize,
@@ -207,7 +208,7 @@ impl Binder<'_, '_> {
     }
 }
 
-impl<'a, 'd> Binder<'a, 'd> {
+impl<'d> Binder<'_, 'd> {
     /// Resolve interfaces in batches because the inserted definitions may have
     /// their own nested devices, model parameters and analog incidence.
     pub(super) fn bind_automatic_interfaces(

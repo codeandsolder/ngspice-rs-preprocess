@@ -1,7 +1,7 @@
 //! Source timing-corner completion and selection, independent of event execution.
 //!
 //! Reference: `PSpice` A/D Reference Guide 9.0, pp. 252–253. Propagation
-//! delays and timing checks have different omitted-corner completion rules.
+//! delays use extrapolation; timing checks and `UDLY` transport delays do not.
 
 use super::{
     digital_source::{DigitalDeclaration, Location},
@@ -48,7 +48,8 @@ impl DelaySelection {
     }
 }
 
-/// Source propagation extrapolation factors. These do not apply to checks.
+/// Source gate propagation extrapolation factors. These do not apply to
+/// timing checks or `UDLY` transport delays.
 #[derive(Clone, Copy, Debug)]
 pub struct TimingScales {
     minimum_from_typical: f64,
@@ -180,7 +181,7 @@ impl WrittenCorners {
         })
     }
 
-    fn constraint(self) -> CornerValues {
+    fn unscaled(self) -> CornerValues {
         let minimum = self.minimum.unwrap_or(0.);
         let maximum = self.maximum.or(self.typical).unwrap_or(minimum);
         let typical = self.typical.unwrap_or_else(|| minimum.midpoint(maximum));
@@ -191,30 +192,14 @@ impl WrittenCorners {
         }
     }
 
-    fn transport(self) -> Result<CornerValues> {
-        // The documented TP extrapolation rules do not explicitly cover DLY.
-        // Preserve complete declarations and the documented all-absent zero.
-        let (minimum, typical, maximum) = match (self.minimum, self.typical, self.maximum) {
-            (Some(minimum), Some(typical), Some(maximum)) => (minimum, typical, maximum),
-            (None, None, None) => (0., 0., 0.),
-            _ => anyhow::bail!(
-                "PSpice UDLY partial corner completion requires independent qualification"
-            ),
-        };
-        Ok(CornerValues {
-            minimum,
-            typical,
-            maximum,
-        })
-    }
-
     fn complete(self, path: TimingPath, scales: TimingScales) -> Result<CornerValues> {
-        let values = if path == TimingPath::Transport {
-            self.transport()?
-        } else if path.propagation() {
+        let values = if path.propagation() {
             self.propagation(scales)?
         } else {
-            self.constraint()
+            // Independently measured PSpice 9.1 UDLY declarations complete
+            // omitted DLY corners like timing constraints, independently of
+            // the gate propagation scaling factors.
+            self.unscaled()
         };
         let values_array = [values.minimum, values.typical, values.maximum];
         ensure!(
@@ -314,18 +299,20 @@ impl DigitalDeclaration {
                 field.name
             );
             ensure!(
-                !(path.propagation() || path == TimingPath::Transport) || value >= 0.,
+                !path.propagation() || value >= 0.,
                 "negative PSpice propagation expression {}",
                 field.name
             );
-            // The independently measured UEFF/UGFF law clamps each negative
-            // check field before omitted-corner completion. Do not silently
-            // apply the same law to propagation or an unqualified family.
+            // The independently measured UEFF/UGFF check and UDLY delay
+            // laws clamp negative fields before omitted-corner completion.
+            // Preserve the source diagnostic; do not extend the rule to
+            // gate propagation fields without independent qualification.
             let value = if value < 0.
                 && matches!(
                     family,
                     super::digital_timing::TimingFamily::EdgeFlipFlop
                         | super::digital_timing::TimingFamily::GatedLatch
+                        | super::digital_timing::TimingFamily::DelayLine
                 ) {
                 budget.charge(Resource::GeneratedNodes, 1)?;
                 adjustments.push(TimingAdjustment {
@@ -446,6 +433,44 @@ mod tests {
             .complete(TimingPath::Rise, TimingScales::new(0., 1.6)?)
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn transport_corner_completion_is_independent_of_gate_scaling() -> Result<()> {
+        // PSpice 9.1 model-parameter reports, all eight presence masks,
+        // with both default and independently varied gate delay scales.
+        for (minimum, typical, maximum, expected) in [
+            (None, None, None, [0., 0., 0.]),
+            (None, None, Some(8.), [0., 4., 8.]),
+            (None, Some(4.), None, [0., 4., 4.]),
+            (None, Some(4.), Some(8.), [0., 4., 8.]),
+            (Some(2.), None, None, [2., 2., 2.]),
+            (Some(2.), None, Some(8.), [2., 5., 8.]),
+            (Some(2.), Some(4.), None, [2., 4., 4.]),
+            (Some(2.), Some(4.), Some(8.), [2., 4., 8.]),
+            (Some(0.), Some(4.), None, [0., 4., 4.]),
+            (Some(2.), Some(0.), None, [2., 0., 0.]),
+            (None, Some(4.), Some(0.), [0., 4., 0.]),
+            (Some(8.), None, Some(2.), [8., 5., 2.]),
+        ] {
+            let written = WrittenCorners {
+                minimum,
+                typical,
+                maximum,
+            };
+            for scales in [TimingScales::default(), TimingScales::new(0.25, 2.5)?] {
+                let corners = written.complete(TimingPath::Transport, scales)?;
+                assert_eq!(
+                    [
+                        corners.minimum.to_bits(),
+                        corners.typical.to_bits(),
+                        corners.maximum.to_bits()
+                    ],
+                    expected.map(f64::to_bits)
+                );
+            }
+        }
         Ok(())
     }
 

@@ -1582,6 +1582,23 @@ Rpower g g 1G
     }
 
     #[test]
+    fn negative_transport_corners_keep_the_source_adjustment() -> Result<()> {
+        let bundle = compile(
+            "Negative transport delays\n.model t UDLY(DLYMN=2n DLYTY=-4n DLYMX=-8n)\n.model io UIO()\nU1 DLYLINE $G_DPWR $G_DGND $D_HI q t io\n.tran 1n 10n\n.end\n",
+        )?;
+        let text = std::str::from_utf8(&bundle.primary.bytes)?;
+        assert!(text.contains("delay_paths=[ 0 0 ]"), "{text}");
+        for field in ["DLYTY -4e-9 -> 0e0", "DLYMX -8e-9 -> 0e0"] {
+            assert!(
+                text.to_ascii_uppercase()
+                    .contains(&field.to_ascii_uppercase()),
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn automatic_interfaces_keep_actual_lexical_parameters_and_internal_nodes() -> Result<()> {
         let bundle = compile(&format!(
             r#"Local automatic interfaces
