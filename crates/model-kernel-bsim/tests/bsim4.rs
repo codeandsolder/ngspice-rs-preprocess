@@ -241,12 +241,12 @@ fn check(case: Case) -> TestResult {
         close("Q chain", out.charge[n + row], dq, 1e-9, 1e-25);
     }
     let residual = &artifact.descriptor().residual;
-    let g = derivatives::coefficients(residual.conductance(), out.conductance, 2);
-    let c = derivatives::coefficients(residual.capacitance(), out.capacitance, 2);
-    for (a, b) in g[..n * n].iter().zip(&point.g) {
+    let dense_conductance = derivatives::coefficients(residual.conductance(), out.conductance, 2);
+    let dense_capacitance = derivatives::coefficients(residual.capacitance(), out.capacitance, 2);
+    for (a, b) in dense_conductance[..n * n].iter().zip(&point.g) {
         close("G0", *a, *b, 1e-10, 1e-18);
     }
-    for (a, b) in c[..n * n].iter().zip(&point.c) {
+    for (a, b) in dense_capacitance[..n * n].iter().zip(&point.c) {
         close("C0", *a, *b, 1e-10, 1e-28);
     }
     let values = artifact

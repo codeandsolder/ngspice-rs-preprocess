@@ -53,7 +53,7 @@ fn check_external(case: Case, layout: Bsim4Layout, g: &Pattern, c: &Pattern) {
                 row_columns(g, external),
                 layout.intrinsic.into_iter().chain([external]),
             );
-            assert!(row_columns(c, external).is_empty());
+            assert_eq!(row_columns(c, external), [] as [usize; 0]);
         }
     }
     if case.gate != 0 {
@@ -62,7 +62,7 @@ fn check_external(case: Case, layout: Bsim4Layout, g: &Pattern, c: &Pattern) {
         } else {
             check_indices(row_columns(g, 1), [1, layout.overlap_gate]);
         }
-        assert!(row_columns(c, 1).is_empty());
+        assert_eq!(row_columns(c, 1), [] as [usize; 0]);
     }
     if case.body != 0 {
         check_indices(
@@ -74,7 +74,7 @@ fn check_external(case: Case, layout: Bsim4Layout, g: &Pattern, c: &Pattern) {
                 layout.junction_bulk[1],
             ],
         );
-        assert!(row_columns(c, 3).is_empty());
+        assert_eq!(row_columns(c, 3), [] as [usize; 0]);
     }
 }
 
@@ -173,7 +173,10 @@ fn ohmic_prime_support_is_local_and_storage_free() -> TestResult {
                 row_columns(residual.conductance(), external),
                 [external, prime],
             );
-            assert!(row_columns(residual.capacitance(), external).is_empty());
+            assert_eq!(
+                row_columns(residual.capacitance(), external),
+                [] as [usize; 0]
+            );
         }
         let x = case.coordinates(&artifact);
         sample(&artifact, &prepared, &x)?;
