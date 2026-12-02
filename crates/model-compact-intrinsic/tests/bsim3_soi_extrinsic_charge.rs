@@ -36,7 +36,7 @@ fn close(actual: f64, expected: f64, scale: f64, label: &str) {
 }
 
 // dQ/dt = C(V) dV/dt, checked coefficientwise through order six.
-fn check_chain_rule(point: Bsim3SoiChargePoint<Series>, voltage: Series, scale: f64) {
+fn check_chain_rule(point: &Bsim3SoiChargePoint<Series>, voltage: &Series, scale: f64) {
     for degree in 1..=6_u32 {
         let derivative = (1..=degree)
             .map(|k| {
@@ -94,7 +94,7 @@ fn check_germ(
             capacitance_scale[index],
             "Taylor capacitance value",
         );
-        check_chain_rule(series[index], input[index], capacitance_scale[index]);
+        check_chain_rule(&series[index], &input[index], capacitance_scale[index]);
     }
     Ok(())
 }
@@ -251,7 +251,7 @@ fn compare_overlap(variant: ModelVariant, text: &str) -> TestResult {
                 scale,
                 "overlap Taylor capacitance",
             );
-            check_chain_rule(germ[index], input[index], scale);
+            check_chain_rule(&germ[index], &input[index], scale);
         }
     }
     assert_eq!(
