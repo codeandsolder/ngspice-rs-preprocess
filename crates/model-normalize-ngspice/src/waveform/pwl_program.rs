@@ -107,10 +107,6 @@ fn time_sum(left: f64, right: f64) -> Result<f64> {
     }
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "cycle index is checked within the exact f64 integer range"
-)]
 fn cycle_offset(cycle: u64, period: f64) -> Result<f64> {
     ensure!(
         period.is_finite() && period > 0.,
@@ -119,6 +115,10 @@ fn cycle_offset(cycle: u64, period: f64) -> Result<f64> {
     if cycle > 1_u64 << 53 {
         return Err(TimeHorizon.into());
     }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "cycle index is checked within the exact f64 integer range"
+    )]
     let offset = cycle as f64 * period;
     if offset.is_finite() {
         Ok(offset)
@@ -256,14 +256,10 @@ impl PwlProgram {
     ///
     /// # Errors
     /// Invalid time or an unrepresentable event index.
-    #[expect(
-        clippy::float_cmp,
-        reason = "exact knot equality selects the mathematical event side"
-    )]
     pub fn interval(&self, time: f64, right: bool) -> Result<(Option<Knot>, Option<Knot>)> {
         let mut upper = self.lower_bound(time)?;
         let next = self.knot(upper)?;
-        if right && next.is_some_and(|knot| knot.time == time) {
+        if right && next.is_some_and(|knot| knot.is_at(time)) {
             upper = upper.checked_add(1).context("PWL event index overflow")?;
         }
         let before = upper
@@ -395,5 +391,54 @@ impl Builder {
             nodes: self.nodes,
             root,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Builder, Knot, cycle_offset};
+
+    #[test]
+    fn exact_event_identity_preserves_signed_zero_and_adjacent_times() -> anyhow::Result<()> {
+        let first = Knot {
+            time: -0.,
+            left: 1.,
+            right: 2.,
+        };
+        let second = Knot {
+            time: 1.,
+            left: 3.,
+            right: 4.,
+        };
+        let third = Knot {
+            time: 1_f64.next_up(),
+            left: 5.,
+            right: 6.,
+        };
+        let mut builder = Builder::default();
+        let root = builder.run(vec![first, second, third])?;
+        let program = builder.finish(root);
+        assert_eq!(program.interval(0., false)?, (None, Some(first)));
+        assert_eq!(program.interval(0., true)?, (Some(first), Some(second)));
+        assert_eq!(program.interval(1., true)?, (Some(second), Some(third)));
+        assert_eq!(
+            program.interval(third.time, false)?,
+            (Some(second), Some(third))
+        );
+        assert_eq!(program.interval(third.time, true)?, (Some(third), None));
+        assert!(!first.is_at(f64::NAN));
+        Ok(())
+    }
+
+    #[test]
+    fn cycle_index_rejects_unrepresentable_time_coordinates() -> anyhow::Result<()> {
+        assert_eq!(
+            cycle_offset(1_u64 << 53, 1.)?.to_bits(),
+            9_007_199_254_740_992_f64.to_bits()
+        );
+        assert!(cycle_offset((1_u64 << 53) + 1, 1.).is_err());
+        assert!(cycle_offset(1, 0.).is_err());
+        assert!(cycle_offset(2, f64::MAX).is_err());
+        Ok(())
     }
 }

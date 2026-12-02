@@ -172,10 +172,6 @@ impl Stream {
     }
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "only exact coincident coordinates use duplicate rules"
-)]
 fn append(
     builder: &Builder,
     views: &mut Vec<View>,
@@ -192,7 +188,7 @@ fn append(
     let first = builder.first(view)?;
     // A decrease is valid while an enclosing repeat is still open.
     // The completed program's sequence constructor checks chronology.
-    if first.time == last.time {
+    if first.is_at(last.time) {
         match collision {
             Collision::First => {
                 views.extend(view.drop_first()?);
@@ -209,10 +205,6 @@ fn append(
     Ok(())
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "only exact duplicate coordinates are coalesced"
-)]
 fn flush(
     builder: &mut Builder,
     views: &mut Vec<View>,
@@ -233,9 +225,9 @@ fn flush(
         let time = raw[index].time;
         let end = raw[index..]
             .iter()
-            .position(|next| next.time != time)
+            .position(|next| !next.is_at(time))
             .map_or(raw.len(), |offset| index + offset);
-        let at_boundary = index == 0 && previous.is_some_and(|knot| knot.time == time);
+        let at_boundary = index == 0 && previous.is_some_and(|knot| knot.is_at(time));
         if at_boundary && matches!(collision, Collision::First) {
             index = end;
             continue;
@@ -316,21 +308,22 @@ struct Compiler<'a, F> {
     stream: Stream,
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "count is explicitly truncated and bounded by the exact f64 integer range"
-)]
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "count is validated positive before conversion"
-)]
 fn finite_count(value: f64) -> Result<u64> {
     let count = value.trunc();
     ensure!(
         (1. ..=9_007_199_254_740_992.).contains(&count),
         "invalid LTspice PWL repeat count"
     );
-    Ok(count as u64)
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "count is explicitly truncated and bounded by the exact f64 integer range"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "count is validated positive before conversion"
+    )]
+    let count = count as u64;
+    Ok(count)
 }
 
 impl<F: FnMut(&str) -> Result<f64>> Compiler<'_, F> {
@@ -498,4 +491,19 @@ pub(super) fn compile(
     )?;
     let root = compiler.builder.sequence(views)?;
     Ok(Forcing::StructuredPwl(compiler.builder.finish(root)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finite_count;
+
+    #[test]
+    fn repeat_count_truncates_only_within_exact_integer_domain() -> anyhow::Result<()> {
+        assert_eq!(finite_count(1.75)?, 1);
+        assert_eq!(finite_count(9_007_199_254_740_992.)?, 1_u64 << 53);
+        for invalid in [0.99, -1., 9_007_199_254_740_994., f64::INFINITY, f64::NAN] {
+            assert!(finite_count(invalid).is_err());
+        }
+        Ok(())
+    }
 }

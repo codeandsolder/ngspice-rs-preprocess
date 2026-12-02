@@ -127,6 +127,18 @@ pub struct Knot {
     pub right: f64,
 }
 
+impl Knot {
+    /// Physical event identity: neighboring representable times stay distinct,
+    /// while positive and negative zero denote the same event.
+    #[expect(
+        clippy::float_cmp,
+        reason = "exact physical event identity, including signed zero"
+    )]
+    const fn is_at(self, time: f64) -> bool {
+        self.time == time
+    }
+}
+
 /// Periodic forcing timing.
 ///
 /// One period begins at origin. The knots are strictly ordered in
