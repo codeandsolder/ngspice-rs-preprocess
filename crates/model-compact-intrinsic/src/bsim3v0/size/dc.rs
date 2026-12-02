@@ -6,7 +6,10 @@ pub use charges::Bsim3V0ChargePoint;
 
 use super::{Bsim3V0InstanceSetup, Bsim3V0ModelSetup, CHARGE, EPS_SI, slot};
 use crate::{ModelError, MosPolarity, bsim3_common::saturation_root, differential::Jet};
-use model_kernel_api::taylor::{GuardPredicate, GuardRecorder, arithmetic::Scalar};
+use model_kernel_api::taylor::{
+    GuardPredicate, GuardRecorder,
+    arithmetic::{DifferentiableScalar, Scalar},
+};
 
 const EXP_THRESHOLD: f64 = 34.;
 const MIN_EXP: f64 = 1.713_908_431e-15;
@@ -422,7 +425,7 @@ impl Bsim3V0InstanceSetup {
     ///
     /// # Errors
     /// Nonfinite input or nonrepresentable channel point/derivative.
-    pub fn evaluate_channel<S: Scalar>(
+    pub fn evaluate_channel<S: DifferentiableScalar>(
         &self,
         bias: Bsim3V0Bias<S>,
         guards: &mut GuardRecorder<'_>,
@@ -467,7 +470,7 @@ impl Bsim3V0InstanceSetup {
         })
     }
 
-    fn channel_current<S: Scalar>(
+    fn channel_current<S: DifferentiableScalar>(
         &self,
         drain: Jet<S>,
         surface: &Surface<S>,
