@@ -1,4 +1,7 @@
 //! Independent `LTspice` numeric witnesses, with resolved numeric parameters.
+#[path = "support/sparse.rs"]
+mod sparse;
+
 use model_kernel_api::TemperatureContext as Temp;
 use model_kernel_diode::{
     compile_ltspice,
@@ -222,15 +225,18 @@ impl Circuit {
         let width = self.coordinates.len();
         let point = self.point.point();
         let omega = std::f64::consts::TAU * frequency;
-        let mut g = -point.conductance[1];
-        let mut b = -point.capacitance[1] * omega;
+        let layout = &self.artifact.descriptor().residual;
+        let conductance = sparse::dense(layout.conductance(), point.conductance);
+        let capacitance = sparse::dense(layout.capacitance(), point.capacitance);
+        let mut g = -conductance[1];
+        let mut b = -capacitance[1] * omega;
         for row in 2..width {
             let diagonal = row * width + row;
-            let x = point.conductance[diagonal];
-            let y = point.capacitance[diagonal] * omega;
-            let coupling = -point.conductance[row];
-            let junction_g = -point.conductance[row * width + 1];
-            let junction_b = -point.capacitance[row * width + 1] * omega;
+            let x = conductance[diagonal];
+            let y = capacitance[diagonal] * omega;
+            let coupling = -conductance[row];
+            let junction_g = -conductance[row * width + 1];
+            let junction_b = -capacitance[row * width + 1] * omega;
             let scale = coupling / x.mul_add(x, y * y);
             g = scale.mul_add(junction_g.mul_add(x, junction_b * y), g);
             b = scale.mul_add(junction_b.mul_add(x, -junction_g * y), b);
@@ -264,9 +270,13 @@ impl Circuit {
         // Noise witnesses have no capacitance; transfer coefficients are real.
         let width = self.coordinates.len();
         let point = self.point.point();
+        let conductance = sparse::dense(
+            self.artifact.descriptor().residual.conductance(),
+            point.conductance,
+        );
         let mut gain = vec![1., 0.];
         for row in 2..width {
-            gain.push(-point.conductance[row] / point.conductance[row * width + row]);
+            gain.push(-conductance[row] / conductance[row * width + row]);
         }
         let mut collector = Collector { gain, psd: [0.; 3] };
         self.artifact.evaluate_noise(

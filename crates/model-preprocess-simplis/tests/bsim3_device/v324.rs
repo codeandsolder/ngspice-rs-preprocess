@@ -237,6 +237,33 @@ fn relaxation_witnesses() -> Result<std::collections::BTreeMap<Vec<&'static str>
     Ok(relaxation)
 }
 
+fn physical_admittance(
+    device: &HspiceBsim3Artifact,
+    voltage: &[f64; 5],
+    omega: f64,
+) -> Result<([f64; 25], [f64; 25])> {
+    let layout = &device.artifact.descriptor().residual;
+    let ac = layout.admittance().context("AC pattern")?;
+    let mut real_slots = vec![0.; ac.slots()];
+    let mut imaginary_slots = vec![0.; ac.slots()];
+    device.artifact.evaluate_ac(
+        &device.prepared,
+        voltage,
+        omega,
+        &mut AcPoint {
+            real: &mut real_slots,
+            imaginary: &mut imaginary_slots,
+        },
+    )?;
+    let mut real = [0.; 25];
+    let mut imaginary = [0.; 25];
+    for (slot, (row, column)) in ac.coordinates().enumerate() {
+        real[row * 5 + column] = real_slots[slot];
+        imaginary[row * 5 + column] = imaginary_slots[slot];
+    }
+    Ok((real, imaginary))
+}
+
 #[test]
 fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
     use std::collections::BTreeMap;
@@ -272,6 +299,7 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
             Some(4)
         );
         let omega = std::f64::consts::TAU * frequency;
+        let layout = &device.artifact.descriptor().residual;
         let mut buffer = PointBuffer::new(device.artifact.descriptor())?;
         let mut point = buffer.point();
         device
@@ -279,36 +307,35 @@ fn source_nqs_admittance_matches_independent_native_witnesses() -> Result<()> {
             .evaluate(&device.prepared, &voltage, &mut point)?;
         let key = row.split_whitespace().take(9).collect::<Vec<_>>();
         let reference = &derivatives[&key];
-        close(-point.capacitance[20 + column], reference[0], 3e-6, 1e-22);
+        close(
+            -layout.capacitance().value(point.capacitance, 4, column)?,
+            reference[0],
+            3e-6,
+            1e-22,
+        );
         for (terminal, expected) in reference[1..].iter().enumerate() {
             close(
-                point.capacitance[terminal * 5 + column],
+                layout
+                    .capacitance()
+                    .value(point.capacitance, terminal, column)?,
                 *expected,
                 3e-6,
                 1e-22,
             );
         }
-        let mut real = [0.; 25];
-        let mut imaginary = [0.; 25];
-        device.artifact.evaluate_ac(
-            &device.prepared,
-            &voltage,
-            omega,
-            &mut AcPoint {
-                real: &mut real,
-                imaginary: &mut imaginary,
-            },
-        )?;
+        let (real, imaginary) = physical_admittance(&device, &voltage, omega)?;
         let native = relaxation.get(&key[..8]);
         if let Some(native) = native {
             close(
-                point.conductance[24] / point.capacitance[24],
+                layout.conductance().value(point.conductance, 4, 4)?
+                    / layout.capacitance().value(point.capacitance, 4, 4)?,
                 native.rate,
                 1e-6,
                 1e-6,
             );
             close(
-                point.conductance[4] / point.conductance[24],
+                layout.conductance().value(point.conductance, 0, 4)?
+                    / layout.conductance().value(point.conductance, 4, 4)?,
                 native.partition,
                 1e-6,
                 1e-7,
@@ -358,6 +385,7 @@ fn source_nqs_transient_matches_independent_native_ramps() -> Result<()> {
         };
         let mut time = 0.;
         let mut state = 0.;
+        let layout = &device.artifact.descriptor().residual;
         let mut buffer = PointBuffer::new(device.artifact.descriptor())?;
         let mut point = buffer.point();
         device
@@ -378,8 +406,8 @@ fn source_nqs_transient_matches_independent_native_ramps() -> Result<()> {
                 device
                     .artifact
                     .evaluate(&device.prepared, &voltage_at(next), &mut point)?;
-                let conductance = point.conductance[24];
-                let capacitance = point.capacitance[24];
+                let conductance = layout.conductance().value(point.conductance, 4, 4)?;
+                let capacitance = layout.capacitance().value(point.capacitance, 4, 4)?;
                 state = half.mul_add(-previous_f, previous_q - point.charge[4])
                     / half.mul_add(conductance, capacitance);
                 previous_q = capacitance.mul_add(state, point.charge[4]);
@@ -393,12 +421,13 @@ fn source_nqs_transient_matches_independent_native_ramps() -> Result<()> {
                 .artifact
                 .evaluate(&device.prepared, &voltage, &mut point)?;
             for terminal in 0..4 {
-                let current = point.capacitance[terminal * 5..terminal * 5 + 4]
-                    .iter()
-                    .zip(&values[5..9])
-                    .fold(point.current[terminal], |sum, (cap, rate)| {
-                        cap.mul_add(*rate, sum)
-                    });
+                let mut current = point.current[terminal];
+                for (column, &rate) in values[5..9].iter().enumerate() {
+                    current = layout
+                        .capacitance()
+                        .value(point.capacitance, terminal, column)?
+                        .mul_add(rate, current);
+                }
                 close(current, -values[10 + terminal], 4e-4, 2e-9);
             }
         }

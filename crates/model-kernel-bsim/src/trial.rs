@@ -13,7 +13,7 @@ use model_kernel_api::{
     },
 };
 
-use super::{Layout, domain};
+use super::{Layout, domain, structure::Slots};
 
 const fn sign(instance: &PreparedLegacyBsimInstance) -> f64 {
     match instance.polarity {
@@ -106,17 +106,17 @@ impl Layout {
         Ok(())
     }
 
-    pub(super) fn convergence(self, input: ConvergenceInput<'_>) -> Result<Convergence> {
+    pub(super) fn convergence(
+        self,
+        slots: &Slots,
+        input: ConvergenceInput<'_>,
+    ) -> Result<Convergence> {
         // All independent nonlinear current rows must be consistent with
         // the previous exact Jacobian; series contributions are linear.
-        let width = self.width;
         for row in [self.drain, self.source, 3] {
             let mut prediction = input.previous.residual[row];
-            for (column, derivative) in input.previous.jacobian[row * width..(row + 1) * width]
-                .iter()
-                .copied()
-                .enumerate()
-            {
+            for (column, slot) in slots.row(row) {
+                let derivative = input.previous.jacobian[slot];
                 let previous =
                     input.previous.coordinates[column] - input.previous.coordinates[self.source];
                 let candidate =

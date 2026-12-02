@@ -81,6 +81,15 @@ struct Evaluation {
     tolerances: Vec<AbsoluteTolerance>,
 }
 
+fn dense(pattern: &model_kernel_api::derivative::Pattern, values: &[f64]) -> Vec<f64> {
+    let n = pattern.width();
+    let mut result = vec![0.; n * n];
+    for ((row, col), &value) in pattern.coordinates().zip(values) {
+        result[row * n + col] = value;
+    }
+    result
+}
+
 fn evaluate(device: &Soi3Artifact, x: &[f64]) -> Result<Evaluation, model_kernel_api::Error> {
     let mut buffer = PointBuffer::new(device.0.descriptor())?;
     let mut point = buffer.point();
@@ -88,8 +97,14 @@ fn evaluate(device: &Soi3Artifact, x: &[f64]) -> Result<Evaluation, model_kernel
     Ok(Evaluation {
         f: point.current.to_vec(),
         q: point.charge.to_vec(),
-        g: point.conductance.to_vec(),
-        c: point.capacitance.to_vec(),
+        g: dense(
+            device.0.descriptor().residual.conductance(),
+            point.conductance,
+        ),
+        c: dense(
+            device.0.descriptor().residual.capacitance(),
+            point.capacitance,
+        ),
         contributions: point.residual.values.to_vec(),
         tolerances: point.residual.tolerances.to_vec(),
     })
@@ -245,8 +260,14 @@ fn verify_tile_parity<const N: usize>(dev: &Soi3Artifact, points: [[f64; N]; 2])
         let batch = output.point(lane)?;
         assert_eq!(scalar.f, batch.current);
         assert_eq!(scalar.q, batch.charge);
-        assert_eq!(scalar.g, batch.conductance);
-        assert_eq!(scalar.c, batch.capacitance);
+        assert_eq!(
+            scalar.g,
+            dense(descriptor.residual.conductance(), batch.conductance)
+        );
+        assert_eq!(
+            scalar.c,
+            dense(descriptor.residual.capacitance(), batch.capacitance)
+        );
         assert_eq!(scalar.contributions, batch.residual.values);
         assert_eq!(scalar.tolerances, batch.residual.tolerances);
     }
@@ -748,6 +769,68 @@ fn sub_ulp_ladder_and_constraint_use_original_rise_coordinates() -> TestResult {
                 1e-14,
                 0.,
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_support_covers_every_series_and_thermal_layout() -> TestResult {
+    const RESISTANCES: [&str; 5] = ["rt", "rt1", "rt2", "rt3", "rt4"];
+    const CAPACITANCES: [&str; 5] = ["ct", "ct1", "ct2", "ct3", "ct4"];
+    for stages in 0_usize..=5 {
+        let occurrence = RESISTANCES
+            .into_iter()
+            .zip(CAPACITANCES)
+            .enumerate()
+            .flat_map(|(i, (r, c))| {
+                [
+                    (r, Real(if i < stages { 100. } else { 0. })),
+                    (c, Real(1e-12)),
+                ]
+            })
+            .collect::<Vec<_>>();
+        for rd in [0., 10.] {
+            for rs in [0., 20.] {
+                for sign in [-1., 1.] {
+                    let dev = device(
+                        &[
+                            ("rd", Real(rd)),
+                            ("rs", Real(rs)),
+                            ("psoi", Flag(sign < 0.)),
+                        ],
+                        &occurrence,
+                    )?;
+                    let series = usize::from(rd > 0.) + usize::from(rs > 0.);
+                    let desc = dev.0.descriptor();
+                    let expected_g =
+                        20 + 3 * series + if stages == 0 { 2 } else { 3 * (stages - 1) };
+                    let expected_c = 27 + if stages == 0 { 0 } else { 3 * stages - 2 };
+                    assert_eq!(desc.residual.conductance().slots(), expected_g);
+                    assert_eq!(desc.residual.capacitance().slots(), expected_c);
+                    assert!(
+                        desc.residual
+                            .conductance()
+                            .coordinates()
+                            .all(|(row, _)| row != 1 && row != 3)
+                    );
+                    let x = desc
+                        .equations
+                        .iter()
+                        .map(|eq| match eq.name.as_str() {
+                            "drain" | "drain_prime" => 0.6 * sign,
+                            "front_gate" => 1.7 * sign,
+                            "source" | "source_prime" => 0.1 * sign,
+                            "back_gate" => -0.3 * sign,
+                            "thermal_branch" => 0.,
+                            _ if eq.kind == EquationKind::Thermal => 10.,
+                            _ => 0.,
+                        })
+                        .collect::<Vec<_>>();
+                    let mut out = PointBuffer::new(desc)?;
+                    dev.0.evaluate(&dev.1, &x, &mut out.point())?;
+                }
+            }
         }
     }
     Ok(())

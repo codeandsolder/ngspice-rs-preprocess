@@ -83,7 +83,7 @@ pub enum TrialOutcome {
     Limited,
 }
 
-/// Static residual and exact row-major Jacobian at the actual evaluated
+/// Static residual and exact Jacobian in descriptor slot order at the actual evaluated
 /// coordinates. The engine owns integration of charge/flux and its tolerances.
 #[derive(Clone, Copy, Debug)]
 pub struct TrialSample<'a> {
@@ -233,7 +233,9 @@ fn check_sample<K: Kernel>(
 ) -> Result<()> {
     artifact.check_coordinates(reference_kelvin, sample.coordinates)?;
     let width = artifact.descriptor().equations.len();
-    if sample.residual.len() != width || sample.jacobian.len() != width * width {
+    if sample.residual.len() != width
+        || sample.jacobian.len() != artifact.descriptor().residual.conductance().slots()
+    {
         return Err(Error::Shape("convergence sample"));
     }
     if sample

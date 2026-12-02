@@ -5,6 +5,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    derivative::SmallSlots,
     noise::Sink,
     residual::AbsoluteTolerance,
     taylor::{
@@ -78,6 +79,8 @@ impl OperatingTemperature {
 pub struct DeviceKernel {
     model: Model,
     occurrence: Occurrence,
+    conductance: SmallSlots<MAX_ROWS>,
+    capacitance: SmallSlots<MAX_ROWS>,
 }
 
 /// Construct a complete MEXTRAM 504.12.1 device artifact.
@@ -90,14 +93,6 @@ pub fn artifact(
     fingerprint: [u8; 16],
 ) -> Result<Arc<Artifact<DeviceKernel>>> {
     let layout = Layout::new(model, occurrence.substrate, occurrence.thermal)?;
-    let kernel = DeviceKernel {
-        model: *model,
-        occurrence,
-    };
-    kernel.prepare(
-        &[occurrence.multiplicity, occurrence.gmin],
-        model_kernel_api::TemperatureContext::uniform(model.temperature.tref + 273.15),
-    )?;
     let equations = (0..layout.count())
         .map(|index| {
             let node = layout
@@ -119,6 +114,17 @@ pub fn artifact(
         })
         .collect::<Result<Vec<_>>>()?;
     let residual = layout.residual(&equations)?;
+    let kernel = DeviceKernel {
+        model: *model,
+        occurrence,
+        conductance: SmallSlots::bind(residual.conductance())?,
+        capacitance: SmallSlots::bind(residual.capacitance())?,
+    };
+    kernel.prepare(
+        &[occurrence.multiplicity, occurrence.gmin],
+        model_kernel_api::TemperatureContext::uniform(model.temperature.tref + 273.15),
+    )?;
+
     let parameters = [
         ("multiplicity", occurrence.multiplicity),
         ("gmin", occurrence.gmin),
@@ -161,13 +167,18 @@ fn check_shape(device: &Device, coordinates: &[f64]) -> Result<()> {
     }
 }
 
-fn linearize(device: &Device, coordinates: &[f64], out: &mut Point<'_>) -> Result<()> {
+fn linearize(
+    kernel: &DeviceKernel,
+    device: &Device,
+    coordinates: &[f64],
+    out: &mut Point<'_>,
+) -> Result<()> {
     check_shape(device, coordinates)?;
     let width = coordinates.len();
     if out.current.len() != width
         || out.charge.len() != width
-        || out.conductance.len() != width * width
-        || out.capacitance.len() != width * width
+        || out.conductance.len() != kernel.conductance.slots()
+        || out.capacitance.len() != kernel.capacitance.slots()
     {
         return Err(Error::Shape("504.12.1 point"));
     }
@@ -190,8 +201,24 @@ fn linearize(device: &Device, coordinates: &[f64], out: &mut Point<'_>) -> Resul
         }
         let tangent = device.evaluate(&germ[..width])?;
         for row in 0..width {
-            out.conductance[row * width + column] = tangent.current()[row].coefficient(1);
-            out.capacitance[row * width + column] = tangent.charge()[row].coefficient(1);
+            for (pattern, values, derivative) in [
+                (
+                    &kernel.conductance,
+                    &mut *out.conductance,
+                    tangent.current()[row].coefficient(1),
+                ),
+                (
+                    &kernel.capacitance,
+                    &mut *out.capacitance,
+                    tangent.charge()[row].coefficient(1),
+                ),
+            ] {
+                if let Some(slot) = pattern.slot(row, column) {
+                    values[slot] = derivative;
+                } else if derivative != 0. {
+                    return Err(Error::Schema("undeclared MEXTRAM derivative"));
+                }
+            }
         }
     }
     Ok(())
@@ -299,7 +326,7 @@ impl Kernel for DeviceKernel {
     }
 
     fn evaluate(&self, device: &Device, coordinates: &[f64], out: &mut Point<'_>) -> Result<()> {
-        linearize(device, coordinates, out)
+        linearize(self, device, coordinates, out)
     }
 
     fn initialize_trial(&self, device: &Device, coordinates: &mut [f64]) -> Result<()> {
