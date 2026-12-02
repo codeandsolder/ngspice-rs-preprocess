@@ -9,6 +9,7 @@ use std::sync::Arc;
 use model_kernel_api::{
     ABI_VERSION, Artifact, Binding, Capability, Descriptor, Equation, EquationKind, Error, Kernel,
     Parameter, Point, Result,
+    derivative::{Builder, Pattern, Patterns},
     noise::{Injection, Sink, Source},
     residual::{AbsoluteTolerance, Incidence, Layout as ResidualLayout},
     taylor::{
@@ -38,7 +39,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn residual(self, equations: &[Equation]) -> Result<ResidualLayout> {
+    fn residual(self, equations: &[Equation], quasi_saturation: bool) -> Result<ResidualLayout> {
         let [drain, _, source] = self.intrinsic;
         let [de, _, se] = self.external;
         let mut terms = vec![Incidence::branch(drain, source)];
@@ -72,7 +73,65 @@ impl Layout {
             }
             terms.push(Incidence::Owned { row: case });
         }
-        ResidualLayout::new(equations, terms)
+        ResidualLayout::new(equations, terms, self.patterns(quasi_saturation)?)
+    }
+
+    // Structural support follows the arguments of the constitutive laws,
+    // not their current numerical derivatives. Include the union of both
+    // channel directions, all diode regions and all admitted temperatures.
+    fn patterns(self, quasi_saturation: bool) -> Result<Patterns> {
+        let [drain, gate, source] = self.intrinsic;
+        let [de, ge, se] = self.external;
+        let body = self.diode;
+        let temperature = self.thermal.map(|[junction, _]| junction);
+        let mut g = Builder::new(self.width)?;
+        let mut c = Builder::new(self.width)?;
+        let channel = [drain, gate, source].into_iter().chain(temperature);
+        g.branch(drain, source, channel.clone())?;
+        let diode = [body, de].into_iter().chain(temperature);
+        g.branch(body, de, diode.clone().chain(self.recovery))?;
+        c.branch(body, de, diode.clone())?;
+        // Gate charges depend on terminal voltage only, not temperature.
+        c.branch(gate, source, [gate, source])?;
+        c.branch(gate, drain, [gate, drain])?;
+        if let Some(recovery) = self.recovery {
+            g.row(recovery, diode.clone().chain([recovery]))?;
+            c.row(recovery, std::iter::once(recovery).chain(temperature))?;
+        }
+        if let Some(junction) = temperature {
+            g.row(junction, channel.chain(diode))?;
+        }
+        for (outer, inner, dissipates, quasi) in [
+            (de, drain, true, quasi_saturation),
+            (ge, gate, false, false),
+            (se, source, true, false),
+            (se, body, true, false),
+        ] {
+            if outer == inner {
+                continue;
+            }
+            // Only drain conductance has external Vds dependence. Its
+            // forward quasi-saturation branch may also be disabled at bias.
+            let dependencies = [outer, inner]
+                .into_iter()
+                .chain(temperature)
+                .chain(quasi.then_some([de, se]).into_iter().flatten());
+            g.branch(outer, inner, dependencies.clone())?;
+            if dissipates && let Some(junction) = temperature {
+                g.row(junction, dependencies)?;
+            }
+        }
+        g.branch(de, se, [de, se])?;
+        if let Some([junction, case]) = self.thermal {
+            g.branch(junction, case, [junction, case])?;
+            g.row(case, [case])?;
+            c.row(junction, [junction])?;
+        }
+        Ok(Patterns {
+            conductance: g.finish(),
+            capacitance: c.finish(),
+            admittance: None,
+        })
     }
 
     fn new(model: &PreparedModel, self_heating: bool) -> (Self, Vec<Equation>) {
@@ -123,11 +182,62 @@ impl Layout {
     }
 }
 
+/// Prebound row-major slot groups; no searches or coordinate division in
+/// scalar or Taylor stamping. The descriptor owns the same canonical order.
+#[derive(Debug)]
+struct Slots {
+    offsets: [usize; MAX_ROWS + 1],
+    columns: Vec<usize>,
+}
+
+impl Slots {
+    fn bind(pattern: &Pattern) -> Result<Self> {
+        let mut columns = Vec::new();
+        columns
+            .try_reserve_exact(pattern.slots())
+            .map_err(|_| Error::Allocation)?;
+        let mut offsets = [0; MAX_ROWS + 1];
+        for (row, column) in pattern.coordinates() {
+            offsets[row + 1] += 1;
+            columns.push(column);
+        }
+        for row in 1..offsets.len() {
+            offsets[row] += offsets[row - 1];
+        }
+        Ok(Self { offsets, columns })
+    }
+
+    fn row<S: Scalar>(
+        &self,
+        row: usize,
+        term: &Differential<S>,
+    ) -> (std::ops::Range<usize>, &[usize]) {
+        let range = self.offsets[row]..self.offsets[row + 1];
+        let columns = &self.columns[range.clone()];
+        // Assert the analytic support proof on every debug evaluation,
+        // including higher-order Taylor coefficients and aliased terminals.
+        debug_assert!(
+            term.derivative
+                .iter()
+                .enumerate()
+                .all(|(column, derivative)| { columns.contains(&column) || derivative.is_zero() }),
+            "undeclared VDMOS derivative in row {row}"
+        );
+        (range, columns)
+    }
+
+    const fn len(&self) -> usize {
+        self.columns.len()
+    }
+}
+
 /// One immutable compiled model, including a fixed structural option set.
 #[derive(Debug)]
 pub struct VdmosKernel {
     model: Arc<PreparedModel>,
     layout: Layout,
+    conductance: Slots,
+    capacitance: Slots,
 }
 
 /// Prepared instance-specific data. The model itself is shared by the artifact.
@@ -157,7 +267,12 @@ pub fn artifact(
         ));
     }
     let (layout, equations) = Layout::new(&model, self_heating);
-    let residual = layout.residual(&equations)?;
+    let residual = layout.residual(
+        &equations,
+        model.parameters().series.quasi_saturation.is_some(),
+    )?;
+    let conductance = Slots::bind(residual.conductance())?;
+    let capacitance = Slots::bind(residual.capacitance())?;
     Artifact::new(
         Descriptor {
             family: "vdmos".into(),
@@ -180,7 +295,12 @@ pub fn artifact(
                 ..TrialCapabilities::ENGINE
             },
         },
-        VdmosKernel { model, layout },
+        VdmosKernel {
+            model,
+            layout,
+            conductance,
+            capacitance,
+        },
     )
 }
 
@@ -307,7 +427,8 @@ trait Stamp<S: Scalar> {
 
 struct Assembly<'a, 'b> {
     point: &'a mut Point<'b>,
-    width: usize,
+    conductance: &'a Slots,
+    capacitance: &'a Slots,
     next_term: usize,
 }
 
@@ -331,18 +452,23 @@ impl Stamp<f64> for Assembly<'_, '_> {
     }
 
     fn add(&mut self, row: usize, term: Differential, storage: bool) {
-        let (residual, jacobian) = if storage {
-            (&mut self.point.charge, &mut self.point.capacitance)
+        let (residual, jacobian, slots) = if storage {
+            (
+                &mut self.point.charge,
+                &mut self.point.capacitance,
+                self.capacitance,
+            )
         } else {
-            (&mut self.point.current, &mut self.point.conductance)
+            (
+                &mut self.point.current,
+                &mut self.point.conductance,
+                self.conductance,
+            )
         };
         residual[row] += term.value;
-        let start = row * self.width;
-        for (entry, derivative) in jacobian[start..start + self.width]
-            .iter_mut()
-            .zip(term.derivative)
-        {
-            *entry += derivative;
+        let (range, columns) = slots.row(row, &term);
+        for (entry, &column) in jacobian[range].iter_mut().zip(columns) {
+            *entry += term.derivative[column];
         }
     }
 }
@@ -350,6 +476,8 @@ impl Stamp<f64> for Assembly<'_, '_> {
 struct TaylorAssembly<'a, 'b> {
     point: &'a mut TaylorPoint<'b>,
     width: usize,
+    conductance: &'a Slots,
+    capacitance: &'a Slots,
     order: usize,
 }
 
@@ -364,20 +492,29 @@ impl Stamp<Series> for TaylorAssembly<'_, '_> {
     }
 
     fn add(&mut self, row: usize, term: Differential<Series>, storage: bool) {
-        let (residual, jacobian) = if storage {
-            (&mut self.point.charge, &mut self.point.capacitance)
+        let (residual, jacobian, slots) = if storage {
+            (
+                &mut self.point.charge,
+                &mut self.point.capacitance,
+                self.capacitance,
+            )
         } else {
-            (&mut self.point.current, &mut self.point.conductance)
+            (
+                &mut self.point.current,
+                &mut self.point.conductance,
+                self.conductance,
+            )
         };
         let width = self.width;
+        let (range, columns) = slots.row(row, &term);
         for degree in 0..=self.order {
             residual[degree * width + row] += term.value.coefficient(degree);
-            let start = (degree * width + row) * width;
-            for (entry, derivative) in jacobian[start..start + width]
+            let offset = degree * slots.len();
+            for (entry, &column) in jacobian[offset + range.start..offset + range.end]
                 .iter_mut()
-                .zip(&term.derivative)
+                .zip(columns)
             {
-                *entry += derivative.coefficient(degree);
+                *entry += term.derivative[column].coefficient(degree);
             }
         }
     }
@@ -686,8 +823,8 @@ impl Kernel for VdmosKernel {
         let width = self.layout.width;
         if out.current.len() != width
             || out.charge.len() != width
-            || out.conductance.len() != width * width
-            || out.capacitance.len() != width * width
+            || out.conductance.len() != self.conductance.len()
+            || out.capacitance.len() != self.capacitance.len()
         {
             return Err(Error::Shape("VDMOS point"));
         }
@@ -700,7 +837,8 @@ impl Kernel for VdmosKernel {
         out.residual.electrical();
         let mut assembly = Assembly {
             point: out,
-            width,
+            conductance: &self.conductance,
+            capacitance: &self.capacitance,
             next_term: 0,
         };
         self.intrinsic(&point, &evaluation, &mut assembly)?;
@@ -724,11 +862,10 @@ impl Kernel for VdmosKernel {
             *coordinate = input.coordinate(width, index)?;
         }
         let rows = width * (input.order + 1);
-        let matrices = rows * width;
         if out.current.len() != rows
             || out.charge.len() != rows
-            || out.conductance.len() != matrices
-            || out.capacitance.len() != matrices
+            || out.conductance.len() != self.conductance.len() * (input.order + 1)
+            || out.capacitance.len() != self.capacitance.len() * (input.order + 1)
         {
             return Err(Error::Shape("VDMOS Taylor point"));
         }
@@ -747,6 +884,8 @@ impl Kernel for VdmosKernel {
         let mut assembly = TaylorAssembly {
             point: out,
             width,
+            conductance: &self.conductance,
+            capacitance: &self.capacitance,
             order: input.order,
         };
         self.intrinsic(&point, &evaluation, &mut assembly)?;

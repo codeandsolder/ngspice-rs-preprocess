@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 pub mod ac;
 pub mod batch;
+pub mod derivative;
 pub mod noise;
 pub mod residual;
 pub mod taylor;
 pub mod trial;
 
 /// Interface revision, independent of any model-family revision.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// A missing contribution is not a known physical zero.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,7 +189,7 @@ impl Descriptor {
         if !self.residual.matches(&self.equations) {
             return Err(Error::Schema("physical residual layout domain"));
         }
-        self.taylor.validate(n, self.charge)?;
+        self.taylor.validate(self, self.charge)?;
         for (i, row) in self.equations.iter().enumerate() {
             if !valid_name(&row.name)
                 || self.equations[..i]
@@ -233,7 +234,8 @@ fn allocate_tolerances(len: usize) -> Result<Vec<residual::AbsoluteTolerance>> {
     Ok(values)
 }
 
-/// A borrowed row-major output. All coordinates and equations use descriptor order.
+/// Borrowed physical output. Vectors use descriptor equation order;
+/// each Jacobian uses its own immutable derivative slot order.
 pub struct Point<'a> {
     pub current: &'a mut [f64],
     pub conductance: &'a mut [f64],
@@ -279,13 +281,12 @@ impl EquationOutput<'_> {
         self.capacitance.fill(initial);
     }
 
-    fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
+    const fn check_shape(&self, descriptor: &Descriptor) -> Result<()> {
         let n = descriptor.equations.len();
-        let entries = n.checked_mul(n).ok_or(Error::Shape("point dimensions"))?;
         if self.current.len() != n
             || self.charge.len() != n
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
+            || self.conductance.len() != descriptor.residual.conductance().slots()
+            || self.capacitance.len() != descriptor.residual.capacitance().slots()
         {
             return Err(Error::Shape("point dimensions"));
         }
@@ -297,46 +298,43 @@ impl EquationOutput<'_> {
     ///
     /// # Errors
     /// Shape, incomplete output, declared-zero violation or conservation.
-    fn validate(&self, descriptor: &Descriptor) -> Result<()> {
-        self.check_shape(descriptor)?;
-        let n = descriptor.equations.len();
-        let electrical = || {
-            descriptor
-                .equations
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.kind == EquationKind::Electrical)
-                .map(|(index, _)| index)
-        };
+    fn validate(&self, layout: &residual::Layout, charge: Capability) -> Result<()> {
         let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
-        let conserved = |values: &[f64], derivatives: &[f64]| {
-            balanced(electrical().map(|row| values[row]))
-                && (0..n).all(|col| balanced(electrical().map(|row| derivatives[row * n + col])))
-                && (0..n).all(|row| balanced(electrical().map(|col| derivatives[row * n + col])))
-        };
         if !finite(self.current) || !finite(self.conductance) {
             return Err(Error::Domain(
                 "incomplete static residual or Jacobian".into(),
             ));
         }
-        if !conserved(self.current, self.conductance) {
+        if !layout.balanced_vector(self.current) || !layout.balanced_conductance(self.conductance) {
             return Err(Error::Conservation);
         }
-        if descriptor.charge != Capability::Unavailable {
-            if !finite(self.charge) || !finite(self.capacitance) {
-                return Err(Error::Domain("incomplete storage or Jacobian".into()));
-            }
-            if descriptor.charge == Capability::Zero
-                && self
+        match charge {
+            Capability::Unavailable => {}
+            Capability::Zero => {
+                // All finite zeros are already conservative. Preserve the
+                // distinction between a missing/nonfinite output and a
+                // finite violation of the declared-zero contract.
+                if self
                     .charge
                     .iter()
                     .chain(self.capacitance.iter())
-                    .any(|v| *v != 0.)
-            {
-                return Err(Error::Domain("nonzero declared-zero storage".into()));
+                    .any(|&v| v != 0.)
+                {
+                    if !finite(self.charge) || !finite(self.capacitance) {
+                        return Err(Error::Domain("incomplete storage or Jacobian".into()));
+                    }
+                    return Err(Error::Domain("nonzero declared-zero storage".into()));
+                }
             }
-            if !conserved(self.charge, self.capacitance) {
-                return Err(Error::Conservation);
+            Capability::Computed => {
+                if !finite(self.charge) || !finite(self.capacitance) {
+                    return Err(Error::Domain("incomplete storage or Jacobian".into()));
+                }
+                if !layout.balanced_vector(self.charge)
+                    || !layout.balanced_capacitance(self.capacitance)
+                {
+                    return Err(Error::Conservation);
+                }
             }
         }
         Ok(())
@@ -375,8 +373,18 @@ impl Point<'_> {
     /// Shape, incomplete output, nonconservation or invalid equation units.
     pub fn validate(&mut self, descriptor: &Descriptor) -> Result<()> {
         self.check_shape(descriptor)?;
-        self.equations().validate(descriptor)?;
-        descriptor.residual.validate_point(
+        if !descriptor.residual.matches(&descriptor.equations) {
+            return Err(Error::Schema("physical residual layout domain"));
+        }
+        self.validate_values(descriptor)
+    }
+
+    // Artifact metadata is immutable and already validated. Callers must
+    // establish the actual output slice shape after kernel evaluation.
+    fn validate_values(&mut self, descriptor: &Descriptor) -> Result<()> {
+        self.equations()
+            .validate(&descriptor.residual, descriptor.charge)?;
+        descriptor.residual.validate_contributions(
             self.current,
             self.residual.values,
             self.residual.tolerances,
@@ -399,25 +407,34 @@ impl PointBuffer {
     /// # Errors
     /// Dimension overflow or allocation failure.
     pub fn new(descriptor: &Descriptor) -> Result<Self> {
-        Self::with_dimensions(
-            descriptor.equations.len(),
-            descriptor.residual.terms().len(),
+        Self::for_layout(&descriptor.residual)
+    }
+
+    /// Allocate directly from a validated native physical layout, without
+    /// reconstructing an artifact descriptor or allocating unused cells.
+    ///
+    /// # Errors
+    /// Allocation failure.
+    pub fn for_layout(layout: &residual::Layout) -> Result<Self> {
+        Self::with_slots(
+            layout.conductance().width(),
+            layout.terms().len(),
+            layout.conductance().slots(),
+            layout.capacitance().slots(),
         )
     }
 
-    /// Allocate a native point workspace from a fixed physical topology.
-    ///
-    /// # Errors
-    /// Dimension overflow or allocation failure.
-    pub fn with_dimensions(width: usize, terms: usize) -> Result<Self> {
-        let n = width
-            .checked_mul(width)
-            .ok_or(Error::Shape("point dimensions"))?;
+    fn with_slots(
+        width: usize,
+        terms: usize,
+        conductance: usize,
+        capacitance: usize,
+    ) -> Result<Self> {
         Ok(Self {
             current: allocate(width)?,
-            conductance: allocate(n)?,
+            conductance: allocate(conductance)?,
             charge: allocate(width)?,
-            capacitance: allocate(n)?,
+            capacitance: allocate(capacitance)?,
             residual: allocate(terms)?,
             tolerances: allocate_tolerances(width)?,
         })
@@ -729,19 +746,10 @@ impl<K: Kernel> Artifact<K> {
         if coordinates.iter().any(|value| !value.is_finite()) {
             return Err(Error::Domain("nonfinite coordinate".into()));
         }
-        if self
-            .descriptor
-            .equations
-            .iter()
-            .zip(coordinates)
-            .any(|(equation, rise)| {
-                if equation.kind != EquationKind::Thermal {
-                    return false;
-                }
-                let absolute = reference_kelvin + rise;
-                !absolute.is_finite() || absolute <= 0.
-            })
-        {
+        if self.descriptor.residual.thermal_rows().iter().any(|&row| {
+            let absolute = reference_kelvin + coordinates[row];
+            !absolute.is_finite() || absolute <= 0.
+        }) {
             return Err(Error::Domain("invalid absolute thermal coordinate".into()));
         }
         Ok(())
@@ -784,7 +792,8 @@ impl<K: Kernel> Artifact<K> {
         out.check_shape(&self.descriptor)?;
         out.reset(self.descriptor.charge);
         let result = evaluate(out)?;
-        out.validate(&self.descriptor)?;
+        out.check_shape(&self.descriptor)?;
+        out.validate_values(&self.descriptor)?;
         Ok(result)
     }
 

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Artifact, Capability, Descriptor, Error, Kernel, Point, Prepared, Result, TemperatureContext,
-    allocate, allocate_tolerances, noise, residual,
+    Artifact, Capability, Descriptor, EquationOutput, Error, Kernel, Point, Prepared, Result,
+    TemperatureContext, allocate, allocate_tolerances, noise, residual,
 };
 
 /// Persistent contiguous output buffers for a homogeneous tile.
@@ -14,6 +14,8 @@ pub struct BatchOutput {
     width: usize,
     lanes: usize,
     terms: usize,
+    conductance_slots: usize,
+    capacitance_slots: usize,
     pub current: Vec<f64>,
     pub conductance: Vec<f64>,
     pub charge: Vec<f64>,
@@ -37,17 +39,24 @@ impl BatchOutput {
         let cells = width
             .checked_mul(lanes)
             .ok_or(Error::Shape("batch dimensions"))?;
-        let entries = cells
-            .checked_mul(width)
+        let conductance_slots = descriptor.residual.conductance().slots();
+        let capacitance_slots = descriptor.residual.capacitance().slots();
+        let g_entries = conductance_slots
+            .checked_mul(lanes)
+            .ok_or(Error::Shape("batch dimensions"))?;
+        let c_entries = capacitance_slots
+            .checked_mul(lanes)
             .ok_or(Error::Shape("batch dimensions"))?;
         Ok(Self {
             width,
             lanes,
             terms,
+            conductance_slots,
+            capacitance_slots,
             current: allocate(cells)?,
-            conductance: allocate(entries)?,
+            conductance: allocate(g_entries)?,
             charge: allocate(cells)?,
-            capacitance: allocate(entries)?,
+            capacitance: allocate(c_entries)?,
             residual: allocate(contributions)?,
             tolerances: allocate_tolerances(cells)?,
         })
@@ -66,49 +75,37 @@ impl BatchOutput {
     /// # Errors
     /// Invalid lane or mutated buffer shape.
     pub fn point(&mut self, lane: usize) -> Result<Point<'_>> {
+        self.validate_shape()?;
         if lane >= self.lanes {
             return Err(Error::Shape("batch lane"));
         }
+        Ok(self.point_in_shape(lane))
+    }
+
+    // All callers establish the complete output shape before traversal.
+    fn point_in_shape(&mut self, lane: usize) -> Point<'_> {
         let row = lane * self.width..(lane + 1) * self.width;
-        let jac = row.start * self.width..row.end * self.width;
+        let g = lane * self.conductance_slots..(lane + 1) * self.conductance_slots;
+        let c = lane * self.capacitance_slots..(lane + 1) * self.capacitance_slots;
         let terms = lane * self.terms..(lane + 1) * self.terms;
-        Ok(Point {
-            current: self
-                .current
-                .get_mut(row.clone())
-                .ok_or(Error::Shape("batch current"))?,
-            charge: self
-                .charge
-                .get_mut(row.clone())
-                .ok_or(Error::Shape("batch charge"))?,
-            conductance: self
-                .conductance
-                .get_mut(jac.clone())
-                .ok_or(Error::Shape("batch Jacobian"))?,
-            capacitance: self
-                .capacitance
-                .get_mut(jac)
-                .ok_or(Error::Shape("batch storage Jacobian"))?,
+        Point {
+            current: &mut self.current[row.clone()],
+            charge: &mut self.charge[row.clone()],
+            conductance: &mut self.conductance[g],
+            capacitance: &mut self.capacitance[c],
             residual: residual::Output {
-                values: self
-                    .residual
-                    .get_mut(terms)
-                    .ok_or(Error::Shape("batch physical contributions"))?,
-                tolerances: self
-                    .tolerances
-                    .get_mut(row)
-                    .ok_or(Error::Shape("batch physical tolerances"))?,
+                values: &mut self.residual[terms],
+                tolerances: &mut self.tolerances[row],
             },
-        })
+        }
     }
 
     const fn validate_shape(&self) -> Result<()> {
         let cells = self.width * self.lanes;
-        let entries = cells * self.width;
         if self.current.len() != cells
             || self.charge.len() != cells
-            || self.conductance.len() != entries
-            || self.capacitance.len() != entries
+            || self.conductance.len() != self.lanes * self.conductance_slots
+            || self.capacitance.len() != self.lanes * self.capacitance_slots
             || self.residual.len() != self.lanes * self.terms
             || self.tolerances.len() != cells
         {
@@ -119,16 +116,25 @@ impl BatchOutput {
 
     fn reset(&mut self, capability: Capability) -> Result<()> {
         self.validate_shape()?;
-        for lane in 0..self.lanes {
-            self.point(lane)?.reset(capability);
+        EquationOutput {
+            current: &mut self.current,
+            conductance: &mut self.conductance,
+            charge: &mut self.charge,
+            capacitance: &mut self.capacitance,
         }
+        .reset(capability);
+        residual::Output {
+            values: &mut self.residual,
+            tolerances: &mut self.tolerances,
+        }
+        .reset();
         Ok(())
     }
 
     fn validate(&mut self, descriptor: &Descriptor) -> Result<()> {
         self.validate_shape()?;
         for lane in 0..self.lanes {
-            self.point(lane)?.validate(descriptor)?;
+            self.point_in_shape(lane).validate_values(descriptor)?;
         }
         Ok(())
     }
@@ -439,6 +445,8 @@ impl<K: Kernel> PreparedTile<K> {
         if self.data.len() != out.lanes
             || descriptor.equations.len() != out.width
             || descriptor.residual.terms().len() != out.terms
+            || descriptor.residual.conductance().slots() != out.conductance_slots
+            || descriptor.residual.capacitance().slots() != out.capacitance_slots
             || coordinates.len() != out.width * out.lanes
         {
             return Err(Error::Shape("tile input"));
@@ -471,12 +479,13 @@ pub fn evaluate_scalar_tile<K: Kernel + ?Sized>(
     if prepared.len() != out.lanes || coordinates.len() != out.width * out.lanes {
         return Err(Error::Shape("scalar tile input"));
     }
+    out.validate_shape()?;
     for (lane, (instance, coords)) in prepared
         .iter()
         .zip(coordinates.chunks_exact(out.width))
         .enumerate()
     {
-        kernel.evaluate(instance, coords, &mut out.point(lane)?)?;
+        kernel.evaluate(instance, coords, &mut out.point_in_shape(lane))?;
     }
     Ok(())
 }

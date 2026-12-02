@@ -173,10 +173,10 @@ fn solve(
             return Ok((op, system));
         }
         let mut dense = [[0.0; 6]; 5];
-        for row in 0..hidden {
-            dense[row][hidden] = -system.current[4 + row];
-            for col in 0..hidden {
-                dense[row][col] = system.conductance[4 + row][4 + col];
+        for (row, entries) in dense.iter_mut().take(hidden).enumerate() {
+            entries[hidden] = -system.current[4 + row];
+            for (col, entry) in entries[..hidden].iter_mut().enumerate() {
+                *entry = system.conductance.value(4 + row, 4 + col)?;
             }
         }
         let step = solve_linear(dense, hidden)?;
@@ -301,8 +301,8 @@ fn pnp_and_npn_reduced_newton_solutions_are_exact_polarity_mirrors() -> TestResu
                     close(npn_jac.current[row], -pnp_jac.current[row], 2e-8, 3e-13);
                     for col in 0..count {
                         close(
-                            npn_jac.conductance[row][col],
-                            pnp_jac.conductance[row][col],
+                            npn_jac.conductance.value(row, col)?,
+                            pnp_jac.conductance.value(row, col)?,
                             2e-8,
                             3e-13,
                         );

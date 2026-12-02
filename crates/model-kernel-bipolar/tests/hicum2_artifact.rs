@@ -258,12 +258,12 @@ fn immutable_artifact_trial_matches_direct_physical_device_on_all_topologies() -
                 assert_eq!(frame.local.charge[row], expected.charge[row]);
                 for col in 0..instance.layout().count() {
                     assert_eq!(
-                        frame.local.conductance[row][col],
-                        expected.conductance[row][col]
+                        frame.local.conductance.value(row, col)?,
+                        expected.conductance.value(row, col)?
                     );
                     assert_eq!(
-                        frame.local.capacitance[row][col],
-                        expected.capacitance[row][col]
+                        frame.local.capacitance.value(row, col)?,
+                        expected.capacitance.value(row, col)?
                     );
                 }
             }
@@ -377,14 +377,14 @@ fn borrowed_nqs_unknowns_are_distinct_and_source_residual_is_differentiable() ->
         let lower = prepared.evaluate(Trial { unknowns: &low })?;
         for row in 0..layout.count() {
             let derivative = (upper.local.current[row] - lower.local.current[row]) / (2.0 * delta);
-            let predicted = center.local.conductance[row][col];
+            let predicted = center.local.conductance.value(row, col)?;
             let tolerance = 1e-6f64.mul_add(derivative.abs().max(predicted.abs()), 1e-9);
             assert!(
                 (derivative - predicted).abs() <= tolerance,
                 "NQS row={row}, slot={slot}, derivative={derivative}, predicted={predicted}"
             );
             let dynamic = (upper.local.charge[row] - lower.local.charge[row]) / (2.0 * delta);
-            let capacitance = center.local.capacitance[row][col];
+            let capacitance = center.local.capacitance.value(row, col)?;
             let tolerance = 1e-6f64.mul_add(dynamic.abs().max(capacitance.abs()), 1e-12);
             assert!(
                 (dynamic - capacitance).abs() <= tolerance,

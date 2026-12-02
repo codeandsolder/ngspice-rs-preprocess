@@ -13,10 +13,12 @@ pub mod bsim3v0;
 pub mod bsim3v33;
 mod junction;
 mod noise;
+mod structure;
 mod taylor;
 mod trial;
 
 use std::sync::Arc;
+use structure::Slots;
 
 use model_compact_intrinsic::{
     BoundParameters, LegacyBsimBias, LegacyBsimIntrinsicPoint, ModelError, ModelVariant,
@@ -259,6 +261,8 @@ struct Orientation {
 pub struct LegacyBsimKernel {
     model: Arc<PreparedLegacyBsimModel>,
     layout: Layout,
+    conductance: Slots,
+    capacitance: Slots,
 }
 
 /// Immutable instance derived from the kernel's numeric slots.
@@ -305,7 +309,9 @@ pub fn legacy_bsim_artifact(
         Incidence::branch(3, layout.source),
     ];
     layout.append_series(&mut terms);
-    let residual = ResidualLayout::new(&equations, terms)?;
+    let residual = ResidualLayout::new(&equations, terms, structure::legacy_patterns(layout)?)?;
+    let conductance = Slots::bind(residual.conductance())?;
+    let capacitance = Slots::bind(residual.capacitance())?;
     Artifact::new(
         Descriptor {
             family: match model.variant() {
@@ -328,140 +334,149 @@ pub fn legacy_bsim_artifact(
                 convergence: TrialPolicy::Kernel,
             },
         },
-        LegacyBsimKernel { model, layout },
+        LegacyBsimKernel {
+            model,
+            layout,
+            conductance,
+            capacitance,
+        },
     )
 }
 
-/// Conservative two-terminal branch contribution (current or stored charge).
-fn branch(rows: &mut [f64], jacobian: &mut [f64], a: usize, b: usize, value: f64, derivative: f64) {
-    if a == b {
-        return;
-    }
-    let width = rows.len();
-    rows[a] += value;
-    rows[b] -= value;
-    jacobian[a * width + a] += derivative;
-    jacobian[b * width + b] += derivative;
-    jacobian[a * width + b] -= derivative;
-    jacobian[b * width + a] -= derivative;
-}
-
-fn gradient(row: &mut [f64], coordinates: [usize; 4], gradient: [f64; 3], scale: f64) {
+fn gradient(
+    slots: &Slots,
+    matrix: &mut [f64],
+    row: usize,
+    coordinates: [usize; 4],
+    gradient: [f64; 3],
+    scale: f64,
+) -> Result<()> {
     let [drain, gate, source, bulk] = coordinates;
     let [dd, dg, db] = gradient.map(|value| value * scale);
-    row[drain] += dd;
-    row[gate] += dg;
-    row[bulk] += db;
-    row[source] -= dd + dg + db;
+    slots.add(matrix, row, drain, dd)?;
+    slots.add(matrix, row, gate, dg)?;
+    slots.add(matrix, row, bulk, db)?;
+    slots.subtract(matrix, row, source, dd + dg + db)
 }
 
-fn stamp_intrinsic(
-    out: &mut Point<'_>,
-    orientation: Orientation,
-    point: &LegacyBsimIntrinsicPoint,
-    multiplier: f64,
-) {
-    let width = out.current.len();
-    let [drain, _, source, _] = orientation.rows;
-    let signed = multiplier * orientation.sign;
-    let current = point.drain_current * signed;
-    out.current[drain] += current;
-    out.current[source] -= current;
-    for (row, scale) in [(drain, multiplier), (source, -multiplier)] {
-        gradient(
-            &mut out.conductance[row * width..(row + 1) * width],
-            orientation.rows,
-            point.conductance,
-            scale,
-        );
+impl LegacyBsimKernel {
+    fn stamp_intrinsic(
+        &self,
+        out: &mut Point<'_>,
+        orientation: Orientation,
+        point: &LegacyBsimIntrinsicPoint,
+        multiplier: f64,
+    ) -> Result<()> {
+        let [drain, _, source, _] = orientation.rows;
+        let signed = multiplier * orientation.sign;
+        let current = point.drain_current * signed;
+        out.current[drain] += current;
+        out.current[source] -= current;
+        for (row, scale) in [(drain, multiplier), (source, -multiplier)] {
+            gradient(
+                &self.conductance,
+                out.conductance,
+                row,
+                orientation.rows,
+                point.conductance,
+                scale,
+            )?;
+        }
+        for (index, row) in orientation.rows.into_iter().enumerate() {
+            out.charge[row] = point.charge[index].mul_add(signed, out.charge[row]);
+            gradient(
+                &self.capacitance,
+                out.capacitance,
+                row,
+                orientation.rows,
+                point.capacitance[index],
+                multiplier,
+            )?;
+        }
+        Ok(())
     }
-    for (index, row) in orientation.rows.into_iter().enumerate() {
-        out.charge[row] = point.charge[index].mul_add(signed, out.charge[row]);
-        gradient(
-            &mut out.capacitance[row * width..(row + 1) * width],
-            orientation.rows,
-            point.capacitance[index],
-            multiplier,
-        );
-    }
-}
 
-fn stamp_junctions(
-    out: &mut Point<'_>,
-    layout: Layout,
-    prepared: &LegacyBsimPrepared,
-    coordinates: &[f64],
-    sign: f64,
-) -> Result<()> {
-    let p = &prepared.physical;
-    let m = p.geometry.multiplier;
-    for (i, (row, data)) in [(layout.drain, &p.drain), (layout.source, &p.source)]
+    fn stamp_junctions(
+        &self,
+        out: &mut Point<'_>,
+        prepared: &LegacyBsimPrepared,
+        coordinates: &[f64],
+        sign: f64,
+    ) -> Result<()> {
+        let p = &prepared.physical;
+        let m = p.geometry.multiplier;
+        for (i, (row, data)) in [
+            (self.layout.drain, &p.drain),
+            (self.layout.source, &p.source),
+        ]
         .into_iter()
         .enumerate()
-    {
-        let voltage = sign * (coordinates[3] - coordinates[row]);
-        let (current, conductance) =
-            junction::current(data.saturation_current, voltage, prepared.gmin)?;
-        let (charge, capacitance) = junction::charge(data, &p.junction_law, voltage)?;
-        out.residual.set(i + 1, sign * m * current)?;
-        branch(
-            out.current,
-            out.conductance,
-            3,
-            row,
-            sign * m * current,
-            m * conductance,
-        );
-        branch(
-            out.charge,
-            out.capacitance,
-            3,
-            row,
-            sign * m * charge,
-            m * capacitance,
-        );
-    }
-    Ok(())
-}
-
-fn stamp_passive(
-    out: &mut Point<'_>,
-    layout: Layout,
-    p: &PreparedLegacyBsimInstance,
-    coordinates: &[f64],
-) -> Result<()> {
-    let m = p.geometry.multiplier;
-    let mut term = 3;
-    for (external, inner, conductance) in [
-        (0, layout.drain, p.drain.series_conductance),
-        (2, layout.source, p.source.series_conductance),
-    ] {
-        let g = m * conductance;
-        let current = g * (coordinates[external] - coordinates[inner]);
-        if external != inner {
-            out.residual.set(term, current)?;
-            term += 1;
+        {
+            let voltage = sign * (coordinates[3] - coordinates[row]);
+            let (current, conductance) =
+                junction::current(data.saturation_current, voltage, prepared.gmin)?;
+            let (charge, capacitance) = junction::charge(data, &p.junction_law, voltage)?;
+            out.residual.set(i + 1, sign * m * current)?;
+            self.conductance.branch(
+                out.current,
+                out.conductance,
+                3,
+                row,
+                sign * m * current,
+                m * conductance,
+            )?;
+            self.capacitance.branch(
+                out.charge,
+                out.capacitance,
+                3,
+                row,
+                sign * m * charge,
+                m * capacitance,
+            )?;
         }
-        branch(out.current, out.conductance, external, inner, current, g);
+        Ok(())
     }
-    // One coherent charge law for AC and transient: the reference temperature-stage
-    // overlap coefficients are also the ones consumed by original ngspice AC/PZ.
-    for (row, capacitance) in [
-        (layout.drain, p.overlap.drain),
-        (layout.source, p.overlap.source),
-        (3, p.overlap.bulk),
-    ] {
-        let c = m * capacitance;
-        branch(
-            out.charge,
-            out.capacitance,
-            1,
-            row,
-            c * (coordinates[1] - coordinates[row]),
-            c,
-        );
+
+    fn stamp_passive(
+        &self,
+        out: &mut Point<'_>,
+        p: &PreparedLegacyBsimInstance,
+        coordinates: &[f64],
+    ) -> Result<()> {
+        let m = p.geometry.multiplier;
+        let mut term = 3;
+        for (external, inner, conductance) in [
+            (0, self.layout.drain, p.drain.series_conductance),
+            (2, self.layout.source, p.source.series_conductance),
+        ] {
+            let g = m * conductance;
+            let current = g * (coordinates[external] - coordinates[inner]);
+            if external != inner {
+                out.residual.set(term, current)?;
+                term += 1;
+            }
+            self.conductance
+                .branch(out.current, out.conductance, external, inner, current, g)?;
+        }
+        // One coherent charge law for AC and transient: the reference temperature-stage
+        // overlap coefficients are also the ones consumed by original ngspice AC/PZ.
+        for (row, capacitance) in [
+            (self.layout.drain, p.overlap.drain),
+            (self.layout.source, p.overlap.source),
+            (3, p.overlap.bulk),
+        ] {
+            let c = m * capacitance;
+            self.capacitance.branch(
+                out.charge,
+                out.capacitance,
+                1,
+                row,
+                c * (coordinates[1] - coordinates[row]),
+                c,
+            )?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl Kernel for LegacyBsimKernel {
@@ -504,14 +519,14 @@ impl Kernel for LegacyBsimKernel {
         out.conductance.fill(0.);
         out.charge.fill(0.);
         out.capacitance.fill(0.);
-        stamp_intrinsic(
+        self.stamp_intrinsic(
             out,
             orientation,
             &intrinsic,
             prepared.physical.geometry.multiplier,
-        );
-        stamp_junctions(out, self.layout, prepared, coordinates, orientation.sign)?;
-        stamp_passive(out, self.layout, &prepared.physical, coordinates)?;
+        )?;
+        self.stamp_junctions(out, prepared, coordinates, orientation.sign)?;
+        self.stamp_passive(out, &prepared.physical, coordinates)?;
         Ok(())
     }
 
@@ -535,7 +550,7 @@ impl Kernel for LegacyBsimKernel {
         _prepared: &Self::Prepared,
         input: ConvergenceInput<'_>,
     ) -> Result<Convergence> {
-        self.layout.convergence(input)
+        self.layout.convergence(&self.conductance, input)
     }
 
     fn evaluate_noise(

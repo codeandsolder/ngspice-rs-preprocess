@@ -145,13 +145,14 @@ fn descriptor() -> Result<Descriptor> {
         binding: Binding::Terminal,
     })
     .collect();
-    let residual = Layout::new(
+    let residual = Layout::dense(
         &equations,
         vec![
             Incidence::branch(0, 1),
             Incidence::Owned { row: 2 },
             Incidence::Owned { row: 2 },
         ],
+        true,
     )?;
     Ok(Descriptor {
         family: "linear".into(),
@@ -396,16 +397,25 @@ fn physical_taylor_contract_rejects_bad_inputs_and_unavailable_kernels() -> Resu
     invalid.taylor = TaylorCapability::Computed { max_order: 2 };
     invalid.charge = Capability::Unavailable;
     assert!(Artifact::new(invalid, Linear).is_err());
-    assert!(TaylorBuffer::new(0, 0).is_err());
-    assert!(TaylorBuffer::new(usize::MAX, 1).is_err());
-    assert!(TaylorBuffer::new(1000, MAX_ORDER).is_err());
+    assert!(TaylorBuffer::new(&descriptor()?, MAX_ORDER + 1).is_err());
+    let mut invalid_width = descriptor()?;
+    invalid_width.equations.clear();
+    assert!(TaylorBuffer::new(&invalid_width, 0).is_err());
+    assert!(
+        TaylorInput {
+            order: 1,
+            coefficients: &[]
+        }
+        .coordinate(usize::MAX, 0)
+        .is_err()
+    );
     let model = Artifact::new(descriptor()?, Linear)?;
     let prepared = model.prepare(&[2.], Temp::uniform(300.))?;
     let input = TaylorInput {
         order: 1,
         coefficients: &[2., 1., 0., 0.1, 0., -2.],
     };
-    let mut out = TaylorBuffer::new(3, 1)?;
+    let mut out = TaylorBuffer::new(model.descriptor(), 1)?;
     assert!(matches!(
         model.evaluate_taylor(&prepared, input, &mut out.point()),
         Err(Error::Unsupported(_))
@@ -578,7 +588,7 @@ fn physical_taylor_checks_every_degree_and_known_zero_charge() -> Result<()> {
         order: 1,
         coefficients: &[2., 1., 0., 0.1, 0., 0.],
     };
-    let mut buffer = TaylorBuffer::new(3, 1)?;
+    let mut buffer = TaylorBuffer::new(&descriptor()?, 1)?;
     for witness in [
         TaylorWitness::Valid,
         TaylorWitness::Incomplete,
@@ -634,7 +644,7 @@ fn executed_guard_trace_is_one_sided_and_reusable_across_tiles() -> Result<()> {
         &a,
         &[(&[2.], Temp::uniform(300.)), (&[3.], Temp::uniform(300.))],
     )?;
-    let mut buffer = TaylorBuffer::new(3, 1)?;
+    let mut buffer = TaylorBuffer::new(a.descriptor(), 1)?;
     for slope in [-1., 0., 1.] {
         let input = TaylorInput {
             order: 1,
@@ -840,6 +850,316 @@ fn frequency_domain_contract_preserves_identity_capability_and_lane_ownership() 
         if matches!(probe, AcProbe::Zero) {
             assert_eq!(real, [0.; 9]);
             assert_eq!(imaginary, [0.; 9]);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MalformedPoint {
+    ScalarShape,
+    BatchShape,
+    ZeroStorage,
+    MissingZeroStorage,
+    TaylorShape,
+    AcShape,
+}
+
+impl Kernel for MalformedPoint {
+    type Prepared = f64;
+
+    fn prepare(&self, values: &[f64], temperature: Temp) -> Result<f64> {
+        Linear.prepare(values, temperature)
+    }
+
+    fn evaluate(&self, data: &f64, x: &[f64], out: &mut Point<'_>) -> Result<()> {
+        Linear.evaluate(data, x, out)?;
+        match self {
+            Self::ScalarShape => out.conductance = &mut [],
+            Self::ZeroStorage => out.capacitance[0] = f64::MIN_POSITIVE,
+            Self::MissingZeroStorage => out.capacitance[0] = f64::NAN,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn evaluate_batch(&self, data: &[f64], x: &[f64], out: &mut BatchOutput) -> Result<()> {
+        model_kernel_api::batch::evaluate_scalar_tile(self, data, x, out)?;
+        if matches!(self, Self::BatchShape) {
+            out.capacitance.pop();
+        }
+        Ok(())
+    }
+
+    fn evaluate_taylor(
+        &self,
+        _: &f64,
+        _: model_kernel_api::taylor::TaylorInput<'_>,
+        out: &mut model_kernel_api::taylor::TaylorPoint<'_>,
+    ) -> Result<()> {
+        out.conductance = &mut [];
+        Ok(())
+    }
+}
+
+impl model_kernel_api::ac::AcKernel for MalformedPoint {
+    fn ac_capability(&self) -> Capability {
+        Capability::Computed
+    }
+
+    fn evaluate_ac(
+        &self,
+        _: &f64,
+        _: &[f64],
+        _: f64,
+        out: &mut model_kernel_api::ac::AcPoint<'_>,
+    ) -> Result<()> {
+        out.real = &mut [];
+        Ok(())
+    }
+}
+
+#[test]
+fn bound_validation_rejects_mutated_shapes_and_incomplete_zero_storage() -> Result<()> {
+    use model_kernel_api::{
+        ac::AcPoint,
+        taylor::{TaylorBuffer, TaylorCapability, TaylorInput},
+    };
+    let coordinates = [2., 1., 10.];
+    for witness in [
+        MalformedPoint::ScalarShape,
+        MalformedPoint::ZeroStorage,
+        MalformedPoint::MissingZeroStorage,
+    ] {
+        let mut metadata = descriptor()?;
+        if !matches!(witness, MalformedPoint::ScalarShape) {
+            metadata.charge = Capability::Zero;
+        }
+        let artifact = Artifact::new(metadata, witness)?;
+        let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+        let mut out = PointBuffer::new(artifact.descriptor())?;
+        let error = match witness {
+            MalformedPoint::ScalarShape => Error::Shape("point dimensions"),
+            MalformedPoint::ZeroStorage => Error::Domain("nonzero declared-zero storage".into()),
+            _ => Error::Domain("incomplete storage or Jacobian".into()),
+        };
+        assert_eq!(
+            artifact.evaluate(&prepared, &coordinates, &mut out.point()),
+            Err(error)
+        );
+    }
+    let artifact = Artifact::new(descriptor()?, MalformedPoint::BatchShape)?;
+    let tile = PreparedTile::new(&artifact, &[(&[2.], Temp::uniform(300.))])?;
+    let mut out = BatchOutput::new(artifact.descriptor(), 1)?;
+    assert_eq!(
+        tile.evaluate(&coordinates, &mut out),
+        Err(Error::Shape("batch buffer dimensions"))
+    );
+    assert!(matches!(out.point(0), Err(Error::Shape(_))));
+
+    let mut metadata = descriptor()?;
+    metadata.taylor = TaylorCapability::Computed { max_order: 1 };
+    let artifact = Artifact::new(metadata, MalformedPoint::TaylorShape)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+    let mut buffer = TaylorBuffer::new(artifact.descriptor(), 1)?;
+    assert_eq!(
+        artifact.evaluate_taylor(
+            &prepared,
+            TaylorInput {
+                order: 1,
+                coefficients: &[2., 1., 10., 0., 0., 0.]
+            },
+            &mut buffer.point()
+        ),
+        Err(Error::Shape("Taylor output dimensions"))
+    );
+    assert!(buffer.point().guards.records().is_empty());
+
+    let artifact = Artifact::new(descriptor()?, MalformedPoint::AcShape)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+    let mut real = [0.; 9];
+    let mut imaginary = [0.; 9];
+    assert_eq!(
+        artifact.evaluate_ac(
+            &prepared,
+            &coordinates,
+            1.,
+            &mut AcPoint {
+                real: &mut real,
+                imaginary: &mut imaginary
+            }
+        ),
+        Err(Error::Shape("AC point dimensions"))
+    );
+
+    let mut metadata = descriptor()?;
+    let artifact = Artifact::new(metadata.clone(), Linear)?;
+    let prepared = artifact.prepare(&[2.], Temp::uniform(300.))?;
+    let mut buffer = PointBuffer::new(&metadata)?;
+    artifact.evaluate(&prepared, &coordinates, &mut buffer.point())?;
+    metadata.equations[2].kind = EquationKind::Electrical;
+    assert_eq!(
+        buffer.point().validate(&metadata),
+        Err(Error::Schema("physical residual layout domain"))
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SparseWitness {
+    Valid,
+    Incomplete,
+    Nonconserving,
+    Nongauge,
+}
+
+impl Kernel for SparseWitness {
+    type Prepared = f64;
+
+    fn prepare(&self, values: &[f64], temperature: Temp) -> Result<f64> {
+        Linear.prepare(values, temperature)
+    }
+
+    fn evaluate(&self, g: &f64, x: &[f64], out: &mut Point<'_>) -> Result<()> {
+        let v = x[0] - x[1];
+        let current = g * v;
+        out.current.copy_from_slice(&[current, -current, x[2]]);
+        out.charge.copy_from_slice(&[v, -v, 0.]);
+        out.residual.values.copy_from_slice(&[current, x[2], 0.]);
+        out.residual.tolerances.copy_from_slice(&[
+            AbsoluteTolerance::KCL,
+            AbsoluteTolerance::KCL,
+            AbsoluteTolerance::Physical { floor: 0. },
+        ]);
+        out.conductance.copy_from_slice(&[*g, -*g, -*g, *g, 0., 1.]);
+        out.capacitance.copy_from_slice(&[1., -1., -1., 1.]);
+        self.corrupt(out.conductance);
+        Ok(())
+    }
+
+    fn evaluate_taylor(
+        &self,
+        g: &f64,
+        input: model_kernel_api::taylor::TaylorInput<'_>,
+        out: &mut model_kernel_api::taylor::TaylorPoint<'_>,
+    ) -> Result<()> {
+        for (degree, x) in input.coefficients.as_chunks::<3>().0.iter().enumerate() {
+            let v = x[0] - x[1];
+            let current = g * v;
+            out.current[3 * degree..3 * degree + 3].copy_from_slice(&[current, -current, x[2]]);
+            out.charge[3 * degree..3 * degree + 3].copy_from_slice(&[v, -v, 0.]);
+        }
+        out.conductance.fill(0.);
+        out.capacitance.fill(0.);
+        out.conductance[..6].copy_from_slice(&[*g, -*g, -*g, *g, 0., 1.]);
+        out.capacitance[..4].copy_from_slice(&[1., -1., -1., 1.]);
+        self.corrupt(&mut out.conductance[6..12]);
+        Ok(())
+    }
+}
+
+impl SparseWitness {
+    fn corrupt(self, slots: &mut [f64]) {
+        match self {
+            Self::Valid => {}
+            Self::Incomplete => slots[5] = f64::NAN,
+            Self::Nonconserving => slots[0] += 1.,
+            Self::Nongauge => slots[4] += 1.,
+        }
+    }
+}
+
+impl model_kernel_api::ac::AcKernel for SparseWitness {
+    fn ac_capability(&self) -> Capability {
+        Capability::Computed
+    }
+
+    fn evaluate_ac(
+        &self,
+        g: &f64,
+        _: &[f64],
+        omega: f64,
+        out: &mut model_kernel_api::ac::AcPoint<'_>,
+    ) -> Result<()> {
+        out.real.copy_from_slice(&[*g, -*g, -*g, *g, 0., 1.]);
+        out.imaginary
+            .copy_from_slice(&[omega, -omega, -omega, omega, 0., 0.]);
+        self.corrupt(out.real);
+        Ok(())
+    }
+}
+
+#[test]
+fn sparse_storage_and_validation_across_evaluation_modes() -> Result<()> {
+    use model_kernel_api::{
+        ac::AcPoint,
+        derivative::{Pattern, Patterns},
+        taylor::{TaylorBuffer, TaylorCapability, TaylorInput},
+    };
+    let mut metadata = descriptor()?;
+    let branch = [(0, 0), (0, 1), (1, 0), (1, 1)];
+    let conductance = Pattern::sparse(3, branch.into_iter().chain([(2, 0), (2, 2)]))?;
+    metadata.residual = Layout::new(
+        &metadata.equations,
+        metadata.residual.terms().to_vec(),
+        Patterns {
+            admittance: Some(conductance.clone()),
+            conductance,
+            capacitance: Pattern::sparse(3, branch)?,
+        },
+    )?;
+    metadata.taylor = TaylorCapability::Computed { max_order: 1 };
+    let coords = [2., 1., 10.];
+    for witness in [
+        SparseWitness::Valid,
+        SparseWitness::Incomplete,
+        SparseWitness::Nonconserving,
+        SparseWitness::Nongauge,
+    ] {
+        let artifact = Artifact::new(metadata.clone(), witness)?;
+        let candidate = artifact.prepare(&[2.], Temp::uniform(300.))?;
+        let mut scalar = PointBuffer::new(&metadata)?;
+        let expected = |result: Result<()>| match witness {
+            SparseWitness::Valid => assert!(result.is_ok(), "{result:?}"),
+            SparseWitness::Incomplete => {
+                assert!(matches!(result, Err(Error::Domain(_))), "{result:?}");
+            }
+            SparseWitness::Nonconserving | SparseWitness::Nongauge => {
+                assert_eq!(result, Err(Error::Conservation));
+            }
+        };
+        expected(artifact.evaluate(&candidate, &coords, &mut scalar.point()));
+        assert_eq!(scalar.point().conductance.len(), 6);
+        assert_eq!(scalar.point().capacitance.len(), 4);
+        let tile = PreparedTile::from_prepared(&artifact, vec![candidate])?;
+        let mut batch = BatchOutput::new(&metadata, 1)?;
+        expected(tile.evaluate(&coords, &mut batch));
+        let mut taylor = TaylorBuffer::new(&metadata, 1)?;
+        expected(tile.evaluate_lane_taylor(
+            0,
+            TaylorInput {
+                order: 1,
+                coefficients: &[2., 1., 10., 0.1, 0., 0.],
+            },
+            &mut taylor.point(),
+        ));
+        assert_eq!(taylor.point().conductance.len(), 12);
+        assert_eq!(taylor.point().capacitance.len(), 8);
+        let mut real = [0.; 6];
+        let mut imaginary = [0.; 6];
+        expected(tile.evaluate_lane_ac(
+            0,
+            &coords,
+            2.,
+            &mut AcPoint {
+                real: &mut real,
+                imaginary: &mut imaginary,
+            },
+        ));
+        if matches!(witness, SparseWitness::Valid) {
+            assert_eq!(scalar.point().conductance, real);
+            assert_eq!(batch.point(0)?.conductance, real);
+            assert_eq!(taylor.point().conductance[..6], real);
         }
     }
     Ok(())

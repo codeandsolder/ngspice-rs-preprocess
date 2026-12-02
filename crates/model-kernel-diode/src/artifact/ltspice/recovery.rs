@@ -1,6 +1,6 @@
 //! Filtered-current recovery is an implicit current-coordinate DAE. Its core
 //! is a controlled equation rather than an electrical KCL participant.
-use super::{Topology, domain, noise_names};
+use super::{Slots, Topology, domain, noise_names};
 use crate::ltspice_semiconductor::{PreparedBranch, PreparedInstance, Recovery};
 use model_kernel_api::{
     Error, Point, Result,
@@ -54,6 +54,7 @@ impl<'a> Core<'a> {
 /// r+(z-r)/A is conservative independently of the two controlled rows.
 pub(super) fn evaluate(
     topology: Topology,
+    slots: &Slots,
     instance: &PreparedInstance,
     recovery: Recovery,
     coordinates: &[f64],
@@ -61,7 +62,6 @@ pub(super) fn evaluate(
 ) -> Result<usize> {
     let core = Core::new(topology, instance, coordinates)?;
     let state = topology.state_node();
-    let width = coordinates.len();
     let filtered = coordinates[state];
     let mut term = 0;
     out.residual.set(term, core.current)?;
@@ -85,25 +85,25 @@ pub(super) fn evaluate(
     let resistance = core.bulk.resistance();
     out.current[row] = r - current;
     out.charge[row] = -charge;
-    out.conductance[row * width] = -conductance;
-    out.conductance[row * width + 1] = conductance;
-    out.conductance[row * width + row] = resistance.mul_add(conductance, 1.);
-    out.capacitance[row * width] = -capacitance;
-    out.capacitance[row * width + 1] = capacitance;
-    out.capacitance[row * width + row] = resistance * capacitance;
+    out.conductance[slots.conductance.index(row, 0)?] = -conductance;
+    out.conductance[slots.conductance.index(row, 1)?] = conductance;
+    out.conductance[slots.conductance.index(row, row)?] = resistance.mul_add(conductance, 1.);
+    out.capacitance[slots.capacitance.index(row, 0)?] = -capacitance;
+    out.capacitance[slots.capacitance.index(row, 1)?] = capacitance;
+    out.capacitance[slots.capacitance.index(row, row)?] = resistance * capacitance;
     out.current[state] = filtered - r;
     out.charge[state] = recovery.time_constant * filtered;
-    out.conductance[state * width + row] = -1.;
-    out.conductance[state * width + state] = 1.;
-    out.capacitance[state * width + state] = recovery.time_constant;
+    out.conductance[slots.conductance.index(state, row)?] = -1.;
+    out.conductance[slots.conductance.index(state, state)?] = 1.;
+    out.capacitance[slots.capacitance.index(state, state)?] = recovery.time_constant;
     let terminal = recovery.inverse_area.mul_add(filtered - r, r);
     out.current[0] = terminal;
     out.current[1] = -terminal;
     let direct = 1. - recovery.inverse_area;
-    out.conductance[row] = direct;
-    out.conductance[width + row] = -direct;
-    out.conductance[state] = recovery.inverse_area;
-    out.conductance[width + state] = -recovery.inverse_area;
+    out.conductance[slots.conductance.index(0, row)?] = direct;
+    out.conductance[slots.conductance.index(1, row)?] = -direct;
+    out.conductance[slots.conductance.index(0, state)?] = recovery.inverse_area;
+    out.conductance[slots.conductance.index(1, state)?] = -recovery.inverse_area;
     // The correction is a physical filtered-minus-core current, not two
     // independent currents scaled by inverse area. At DC it vanishes even
     // for a very small area; splitting it would inflate the KCL tolerance.
