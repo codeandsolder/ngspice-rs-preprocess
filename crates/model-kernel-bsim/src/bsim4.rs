@@ -167,7 +167,6 @@ impl Bsim4Group {
         gmin: f64,
         fingerprint: [u8; 16],
     ) -> Result<Compiled> {
-        let (layout, equations) = Bsim4Layout::new(physical.metadata());
         // Retain the last occurrence of a real keyword. Canonical aliases
         // are resolved by the same typed instance preparation as the source.
         let mut real_names = Vec::new();
@@ -193,60 +192,116 @@ impl Bsim4Group {
                 }
             }
         }
-        parameters.push(Parameter {
-            name: "gmin".into(),
-            default: gmin,
-            changes_topology: false,
-        });
-        let descriptor = Descriptor {
-            family: format!(
-                "bsim4_v{}",
-                physical.metadata().revision.version().replace('.', "")
-            ),
-            fingerprint,
-            abi: ABI_VERSION,
-            residual: ResidualLayout::new(&equations, layout.terms())?,
-            equations,
-            parameters,
-            taylor: TaylorCapability::Computed {
-                max_order: model_kernel_api::taylor::MAX_ORDER,
-            },
-            charge: Capability::Computed,
-            noise: Capability::Computed,
-            trial: TrialCapabilities {
-                initialization: TrialPolicy::Kernel,
-                limiting: TrialPolicy::Kernel,
-                convergence: TrialPolicy::Engine,
-            },
-        };
-        Artifact::new_seeded(
-            descriptor,
-            Bsim4Kernel {
+        compile_physical(
+            Bsim4Binding::Native {
                 group: Arc::clone(self),
                 index,
-                layout,
                 real_names,
             },
-            Bsim4Prepared { physical, gmin },
-            TemperatureContext::uniform(temperature),
+            Arc::new(physical),
+            temperature,
+            gmin,
+            fingerprint,
+            parameters,
         )
     }
+}
+
+/// Compile an occurrence already prepared with its source-selected physical
+/// policy and shared model-group oxide. Source parameter/temperature edits
+/// must rebind the source candidate and the group, not mutate this snapshot.
+///
+/// # Errors
+/// Invalid physical descriptor, ambient temperature or regularization.
+pub fn compile_composed(
+    physical: PreparedBsim4NativeOccurrence,
+    ambient: f64,
+    gmin: f64,
+    fingerprint: [u8; 16],
+) -> Result<Compiled> {
+    let physical = Arc::new(physical);
+    compile_physical(
+        Bsim4Binding::Composed {
+            physical: Arc::clone(&physical),
+            ambient,
+        },
+        physical,
+        ambient,
+        gmin,
+        fingerprint,
+        Vec::new(),
+    )
+}
+
+fn compile_physical(
+    binding: Bsim4Binding,
+    physical: Arc<PreparedBsim4NativeOccurrence>,
+    temperature: f64,
+    gmin: f64,
+    fingerprint: [u8; 16],
+    mut parameters: Vec<Parameter>,
+) -> Result<Compiled> {
+    check_gmin(gmin)?;
+    let (layout, equations) = Bsim4Layout::new(physical.metadata());
+    parameters.push(Parameter {
+        name: "gmin".into(),
+        default: gmin,
+        changes_topology: false,
+    });
+    let descriptor = Descriptor {
+        family: format!(
+            "bsim4_v{}",
+            physical.metadata().revision.version().replace('.', "")
+        ),
+        fingerprint,
+        abi: ABI_VERSION,
+        residual: ResidualLayout::new(&equations, layout.terms())?,
+        equations,
+        parameters,
+        taylor: TaylorCapability::Computed {
+            max_order: model_kernel_api::taylor::MAX_ORDER,
+        },
+        charge: Capability::Computed,
+        noise: Capability::Computed,
+        trial: TrialCapabilities {
+            initialization: TrialPolicy::Kernel,
+            limiting: TrialPolicy::Kernel,
+            convergence: TrialPolicy::Engine,
+        },
+    };
+    Artifact::new_seeded(
+        descriptor,
+        Bsim4Kernel { binding, layout },
+        Bsim4Prepared { physical, gmin },
+        TemperatureContext::uniform(temperature),
+    )
 }
 
 /// Exact native artifact and reference occurrence.
 pub type Compiled = (Arc<Artifact<Bsim4Kernel>>, Prepared<Bsim4Kernel>);
 
 #[derive(Debug)]
+enum Bsim4Binding {
+    Native {
+        group: Arc<Bsim4Group>,
+        index: usize,
+        real_names: Vec<String>,
+    },
+    Composed {
+        physical: Arc<PreparedBsim4NativeOccurrence>,
+        ambient: f64,
+    },
+}
+
+#[derive(Debug)]
 pub struct Bsim4Kernel {
-    group: Arc<Bsim4Group>,
-    index: usize,
+    binding: Bsim4Binding,
     layout: Bsim4Layout,
-    real_names: Vec<String>,
 }
 
 #[derive(Debug)]
 pub struct Bsim4Prepared {
-    physical: PreparedBsim4NativeOccurrence,
+    physical: Arc<PreparedBsim4NativeOccurrence>,
     gmin: f64,
 }
 
@@ -265,35 +320,45 @@ fn check_gmin(gmin: f64) -> Result<()> {
     }
 }
 
-impl Kernel for Bsim4Kernel {
-    type Prepared = Bsim4Prepared;
-    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared> {
-        let Some((&gmin, values)) = values.split_last() else {
-            return Err(Error::Shape("BSIM4 parameters"));
+impl Bsim4Binding {
+    fn prepare(&self, values: &[f64], ambient: f64) -> Result<Arc<PreparedBsim4NativeOccurrence>> {
+        let (group, index, real_names) = match self {
+            Self::Native {
+                group,
+                index,
+                real_names,
+            } => (group, index, real_names),
+            Self::Composed {
+                physical,
+                ambient: bound,
+            } => {
+                if !values.is_empty() || ambient.to_bits() != bound.to_bits() {
+                    return Err(Error::Unsupported(
+                        "BSIM4 source candidate requires group rebinding",
+                    ));
+                }
+                return Ok(Arc::clone(physical));
+            }
         };
-        check_gmin(gmin)?;
-        if values.len() != self.real_names.len() {
+        let index = *index;
+        if values.len() != real_names.len() {
             return Err(Error::Shape("BSIM4 parameters"));
         }
-        let candidate: Assignments = self
-            .real_names
+        let candidate: Assignments = real_names
             .iter()
             .cloned()
             .zip(values.iter().copied().map(ParameterValue::Real))
             .collect();
-        let ambient = temperature.ambient_kelvin();
-        let physical = self
-            .group
-            .prepare(ambient, Some((self.index, &candidate)))?
+        let physical = group
+            .prepare(ambient, Some((index, &candidate)))?
             .into_iter()
-            .nth(self.index)
+            .nth(index)
             .ok_or(Error::Shape("BSIM4 group occurrence"))?;
         // Only the final occurrence can change the model-wide extracted oxide.
         // Conventional oxide and material compatibility mode do not extract it.
-        if self.group.occurrences.len() > 1
-            && self.index == self.group.occurrences.len() - 1
-            && self
-                .group
+        if group.occurrences.len() > 1
+            && index == group.occurrences.len() - 1
+            && group
                 .model
                 .prepare_material(ambient)
                 .map_err(|error| domain(&error))?
@@ -301,13 +366,26 @@ impl Kernel for Bsim4Kernel {
                 .physical
                 .is_none()
         {
-            let baseline = self.group.prepare(ambient, None)?;
-            if physical.physical_oxide() != baseline[self.index].physical_oxide() {
+            let baseline = group.prepare(ambient, None)?;
+            if physical.physical_oxide() != baseline[index].physical_oxide() {
                 return Err(Error::Unsupported(
                     "BSIM4 shared oxide edit requires group compilation",
                 ));
             }
         }
+        Ok(Arc::new(physical))
+    }
+}
+
+impl Kernel for Bsim4Kernel {
+    type Prepared = Bsim4Prepared;
+    fn prepare(&self, values: &[f64], temperature: TemperatureContext) -> Result<Self::Prepared> {
+        let Some((&gmin, values)) = values.split_last() else {
+            return Err(Error::Shape("BSIM4 parameters"));
+        };
+        check_gmin(gmin)?;
+        let ambient = temperature.ambient_kelvin();
+        let physical = self.binding.prepare(values, ambient)?;
         if Bsim4Layout::new(physical.metadata()).0 != self.layout {
             return Err(Error::Unsupported(
                 "BSIM4 structural edit requires new artifact",
