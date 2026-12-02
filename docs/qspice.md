@@ -145,3 +145,31 @@ Source grammar references:
 [AND pin-order example](https://forum.qorvo.com/t/how-to-see-the-implementation-of-a-symbol-if-we-do-not-have-any-schematic-description-on-how-that-symbol-was-implemented/17095),
 and [RRopAmp instance parameters](https://forum.qorvo.com/t/rail-to-rail-output-opamp-a-device-rropamp-instance-param/17030).
 The grammar-shaped regression cases are not vendor simulation traces.
+
+## Specialized built-in occurrence material
+
+Typed recipes separate lexical evaluation, physical material preparation and
+solver topology admission. The declaration inspector is not an executable
+model registry. The source-neutral material boundary provides:
+
+- `TransformerRecipe::resolve_physical` and `PhysicalTransformer::prepare`
+  for ordered winding pairs and resolved transformer parameters, including
+  qualified series, magnetization and saturation material.
+- `AmplifierParameters::new` and `prepare` for canonical, family-checked
+  numeric attributes and either multiplying transconductance or Miller
+  amplifier material. The prepared material carries input networks, stage
+  limits, drive laws and compensation; noise and event tolerance remain
+  occurrence-specific. Attribute absence is distinct from explicit zero.
+- `DacMaterial::prepare`, `word` and `ladder` for the numeric twelve-bit
+  receiver, optional complementary buffer and shared R-2R reduction.
+  Initialization, supply qualification, encoding and output-stage material
+  are explicit, not inferred from a solver node name. Unassigned data inputs
+  use zero potential for decoding without creating electrical connections.
+
+The native-parameter serializers preserve canonical attribute names and
+lexical expressions for later binding. They do not execute the device or
+implicitly admit an unsupported family. Solver integration must consume
+these material contracts rather than reimplementing parameter defaults or
+constitutive laws. Independent DAC reference witnesses and the documented
+omitted-supply equality anomaly are in
+`crates/ngspice-rs-preprocess/tests/fixtures/qspice_dac/README.md`.
