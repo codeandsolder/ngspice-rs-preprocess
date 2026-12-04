@@ -905,3 +905,19 @@ Likewise the v1/v2 HiSIM-HV **instance** tables are identical and shared, while
 their **model** tables remain version-specific. Physical equations, defaults and
 state structures are **not** assumed interchangeable just because the registration
 metadata matches; future kernels must preserve their exact source-family behavior.
+
+### BSIM3SOI model-card preparation (levels 55, 56, 57)
+
+`prepare_bsim3_soi_model` preserves the distinct FD 2.1, DD 2.1 and PD 2.2.3
+family selectors and original given bits. Native setup constants, polarity
+and mobility dependent defaults, nominal-temperature and doping setter
+normalization, geometric copy defaults and source-dependent overlap/fringe
+capacitances are prepared before size binning. The numeric model-card
+`version` field is retained as source metadata (default 2); it is not an
+independent physical-release selector. FD/DD share only identical setup
+coefficients, not their physical laws. Their model-card `xdif` aliases
+`xbjt`, but internal diffusion temperature exponent is separate; PD has
+independent `xdif` defaulting to `xbjt`. Missing later-stage fields remain
+absent. See `tests/fixtures/bsim3-soi-defaults/README.md` for the independent
+full-precision native setup oracle. This API supplies preparation, not
+terminal current, charge, noise, or electrothermal evaluation.
