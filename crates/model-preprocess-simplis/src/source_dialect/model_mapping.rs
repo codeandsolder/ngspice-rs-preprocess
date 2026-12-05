@@ -751,6 +751,14 @@ impl MappingTable {
         );
         let declared_level = level.or(vlevel).map(unsigned_level).transpose()?;
         let key = ModelKey::new(&card.family, declared_level.unwrap_or(0))?;
+        // A PSpice declaration must consume the physical projection, not
+        // SIMetrix's BSIM3 release aliases and default selection.
+        ensure!(
+            line.context.language != super::SourceDialect::Pspice
+                || !matches!(family.as_str(), "NMOS" | "PMOS")
+                || !matches!(key.level, 6 | 7),
+            "PSpice BSIM3 requires standalone physical projection"
+        );
         let Some(mut mapping) = self.select(&key)? else {
             return Ok(None);
         };
@@ -804,6 +812,9 @@ fn resolve_version(device: Device, version: Option<&str>) -> Result<Option<Strin
             Some(other) => bail!("unqualified HSPICE BSIM3 source VERSION={other}"),
             None => bail!("HSPICE BSIM3 requires an exact supported VERSION"),
         },
+        // These are SIMetrix model aliases (including its PSpice-compatible
+        // level 7), not Cadence PSpice source semantics. The standalone
+        // PSpice frontend supplies PhysicalProjection to from_pspice.
         Device::Bsim3Pspice | Device::Bsim3Berkeley => match version {
             None | Some("3.3" | "3.30" | "3.3.0") => "3.3",
             Some(
@@ -952,7 +963,7 @@ impl ModelSelection {
             PhysicalKind::Mos3 => Device::Mos3,
             PhysicalKind::Ekv26 => Device::PspiceEkv26,
             PhysicalKind::Mextram50412p1 => Device::PspiceMextram50412p1,
-            PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
+            PhysicalKind::Bsim3V320 | PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
             PhysicalKind::Bsim4V450 => Device::Bsim4,
             PhysicalKind::Resistor => Device::Resistor,
             PhysicalKind::Capacitor => Device::NativeCapacitor,
