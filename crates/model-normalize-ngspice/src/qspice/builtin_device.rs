@@ -1,10 +1,15 @@
 //! Source-only specialized built-in declarations, before physical binding.
 use super::{Feature, reject};
+mod attributes;
+mod logic;
 use crate::{
     lexical::{Statement, normalize_nbsp, tokens},
     linked_source::{LinkedSource, RootKind, SourceOrigin},
 };
 use anyhow::{Context, Result, ensure};
+pub use logic::{
+    BoundGate, GateKind, GateLayout, GateOutput, GateParameter, GateRecipe, GateState, GateTiming,
+};
 use model_preprocess_command::{Resource, WorkBudget};
 
 /// Fixed-width QSPICE built-in device designator.
