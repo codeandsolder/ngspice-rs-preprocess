@@ -32,17 +32,7 @@ pub fn ratio_with_power(numerators: &[f64], denominators: &[f64], power: i32) ->
     }
     let (mantissa, power) = split(mantissa);
     exponent += power;
-    if exponent > 1023 {
-        f64::INFINITY.copysign(mantissa)
-    } else if exponent >= -1022 {
-        mantissa * power_of_two(exponent)
-    } else if exponent >= -1075 {
-        // The intermediate is normal and exactly power-of-two scaled.
-        // The last multiply rounds once to the desired subnormal.
-        (mantissa * power_of_two(exponent + 1074)) * f64::from_bits(1)
-    } else {
-        0_f64.copysign(mantissa)
-    }
+    compose(mantissa, exponent)
 }
 
 fn split(value: f64) -> (f64, i32) {
@@ -60,6 +50,128 @@ fn split(value: f64) -> (f64, i32) {
 
 fn power_of_two(exponent: i32) -> f64 {
     f64::from_bits(u64::from((exponent + 1023).cast_unsigned()) << 52)
+}
+
+/// Extended-exponent value for intermediate constitutive quantities.
+/// Ordinary representable products use binary64 directly; only intermediate
+/// overflow or underflow needs an exponent offset. No final value is widened.
+#[derive(Clone, Copy, Debug)]
+pub struct Wide {
+    value: f64,
+    exponent: i32,
+}
+
+impl Wide {
+    pub const ZERO: Self = Self::new(0.);
+
+    pub const fn new(value: f64) -> Self {
+        Self { value, exponent: 0 }
+    }
+
+    fn parts(self) -> (f64, i32) {
+        let (part, exponent) = split(self.value);
+        (part, self.exponent + exponent)
+    }
+
+    fn normalized(value: f64, exponent: i32) -> Self {
+        if value == 0. {
+            return Self::new(value);
+        }
+        let (part, power) = split(value);
+        let exponent = exponent + power;
+        let ordinary = compose(part, exponent);
+        if ordinary.is_normal() {
+            Self::new(ordinary)
+        } else {
+            Self {
+                value: part,
+                exponent,
+            }
+        }
+    }
+
+    pub const fn is_positive(self) -> bool {
+        self.value > 0.
+    }
+
+    pub fn value(self) -> f64 {
+        if self.exponent == 0 {
+            self.value
+        } else {
+            let (part, exponent) = self.parts();
+            compose(part, exponent)
+        }
+    }
+
+    pub fn product(self, other: Self) -> Self {
+        if self.value == 0. || other.value == 0. {
+            return Self::new(self.value * other.value);
+        }
+        let value = self.value * other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_normal() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        Self::normalized(a * b, ea + eb)
+    }
+
+    pub fn quotient(self, other: Self) -> Self {
+        if self.value == 0. {
+            return Self::new(self.value / other.value);
+        }
+        let value = self.value / other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_normal() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        Self::normalized(a / b, ea - eb)
+    }
+
+    pub fn times(self, value: f64) -> Self {
+        self.product(Self::new(value))
+    }
+
+    pub fn sum(self, other: Self) -> Self {
+        if self.value == 0. {
+            return other;
+        }
+        if other.value == 0. {
+            return self;
+        }
+        let value = self.value + other.value;
+        if self.exponent == 0 && other.exponent == 0 && value.is_finite() {
+            return Self::new(value);
+        }
+        let (a, ea) = self.parts();
+        let (b, eb) = other.parts();
+        let exponent = ea.max(eb);
+        Self::normalized(
+            compose(a, ea - exponent) + compose(b, eb - exponent),
+            exponent,
+        )
+    }
+
+    pub fn multiply_add(self, other: Self, addend: Self) -> f64 {
+        if self.exponent == 0 && other.exponent == 0 && addend.exponent == 0 {
+            self.value.mul_add(other.value, addend.value)
+        } else {
+            self.product(other).sum(addend).value()
+        }
+    }
+}
+
+fn compose(mantissa: f64, exponent: i32) -> f64 {
+    if exponent > 1023 {
+        f64::INFINITY.copysign(mantissa)
+    } else if exponent >= -1022 {
+        mantissa * power_of_two(exponent)
+    } else if exponent >= -1075 {
+        (mantissa * power_of_two(exponent + 1074)) * f64::from_bits(1)
+    } else {
+        0_f64.copysign(mantissa)
+    }
 }
 
 /// Retain the low component of an addition in a floating-point expansion.
@@ -98,16 +210,7 @@ pub fn weighted_resistance(source: f64, sink: f64, fraction: f64) -> (f64, i32) 
     let exponent = source_power.max(sink_power);
     // A term beyond the subnormal range in the common scale cannot affect
     // a nonzero leading product. Cancellation only occurs at nearby powers.
-    let align = |value: f64, power: i32| {
-        let shift = power - exponent;
-        if shift >= -1022 {
-            value * power_of_two(shift)
-        } else if shift >= -1075 {
-            (value * power_of_two(shift + 1074)) * f64::from_bits(1)
-        } else {
-            0_f64.copysign(value)
-        }
-    };
+    let align = |value: f64, power: i32| compose(value, power - exponent);
     let source_part = align(source_part, source_power);
     let sink_part = align(sink_part, sink_power);
     let first = source_part * fraction_part;
