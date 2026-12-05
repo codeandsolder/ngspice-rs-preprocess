@@ -11,12 +11,13 @@ use super::{
     HspiceMosModel, MosParameter, finite_coefficient,
 };
 
-/// Half-open bin axis, expressed in SI before lithography multipliers.
+/// Source-selected bin interval in SI before lithography multipliers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MosBinAxis {
     min: f64,
     max: f64,
     offset: f64,
+    ltspice_bounds: bool,
 }
 
 impl MosBinAxis {
@@ -30,7 +31,30 @@ impl MosBinAxis {
             min.is_finite() && max.is_finite() && offset.is_finite() && min >= 0. && max > min,
             "invalid HSPICE MOS bin bounds"
         );
-        Ok(Self { min, max, offset })
+        Ok(Self {
+            min,
+            max,
+            offset,
+            ltspice_bounds: false,
+        })
+    }
+
+    /// `LTspice` drawn-geometry bounds, including single-point bins and
+    /// the source simulator’s relative boundary allowance.
+    ///
+    /// # Errors
+    /// Nonfinite or unordered geometry bounds.
+    pub fn ltspice(min: f64, max: f64) -> Result<Self> {
+        ensure!(
+            min.is_finite() && max.is_finite() && min >= 0. && max >= min,
+            "invalid LTspice MOS bin bounds"
+        );
+        Ok(Self {
+            min,
+            max,
+            offset: 0.,
+            ltspice_bounds: true,
+        })
     }
 
     /// # Errors
@@ -39,8 +63,16 @@ impl MosBinAxis {
         let coordinate = drawn + self.offset;
         ensure!(
             drawn.is_finite() && drawn > 0. && coordinate.is_finite(),
-            "invalid HSPICE MOS bin geometry"
+            "invalid MOS bin geometry"
         );
+        if self.ltspice_bounds {
+            // LTspice 24.0.12 accepts relative excursions of 9e-15 at the
+            // upper boundary and rejects 2e-14 at either boundary. The
+            // same allowance covers the direct-literal/substitution roundtrip.
+            const RELATIVE_BOUND_ALLOWANCE: f64 = 1e-14;
+            return Ok(self.min - coordinate <= self.min * RELATIVE_BOUND_ALLOWANCE
+                && coordinate - self.max <= self.max * RELATIVE_BOUND_ALLOWANCE);
+        }
         Ok(self.min <= coordinate && coordinate < self.max)
     }
 }
@@ -111,7 +143,7 @@ pub fn bin_axis(fields: &[MosParameter], scale: f64, names: [&str; 4]) -> Result
 pub struct HspiceMosBinCandidate {
     /// Unique elaborated model alias in the deck's model table.
     pub model: String,
-    /// Exact model-name references bypass half-open geometry binning.
+    /// Exact model-name references bypass geometry binning.
     pub exact: bool,
 }
 

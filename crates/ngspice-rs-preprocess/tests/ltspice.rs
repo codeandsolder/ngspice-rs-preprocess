@@ -2642,3 +2642,402 @@ fn prefix_voltage_trigger_distinguishes_waveforms_and_expression_calls() -> Resu
     assert!(prepared(&root, InputFormat::LtspiceDeck).is_err());
     Ok(())
 }
+
+#[test]
+fn prepared_bsim3_retains_source_identity_and_occurrence_parameters() -> Result<()> {
+    use model_prepare_mos::HspiceMosKind;
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bsim3.cir");
+    fs::write(dir.path().join("cell.lib"), b".subckt cell d g s params: width=3u lev=8\n.model n nmos level=53 vlevel={lev} version=3.3.9 vth0=.5 tox=10n rsh=100 VGS_MAX=0.1 rdc=100 Rdc=200\nM1 d g s s n L=1u W=2u W={width} NRD=2\n.ends cell\n")?;
+    fs::write(&root, b"* LTspice BSIM3 source bindings\n* legacy comment \xe9\n.include cell.lib\n.model p pmos level=49 version=3.2.4 vth0=-.5 tox=10n\nM0 d g 0 0 p\nX1 d g 0 cell width=3u lev=7\nX2 d g 0 cell width=6u lev=49\nVd d 0 1\nVg g 0 1\n.op\n.end\n")?;
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    assert!(prepare(&request, &Options::default(), &Cancellation::default()).is_err());
+    let bundle = prepare(
+        &request,
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 3);
+    assert_eq!(bundle.bsim3.models.len(), 3);
+    assert!(
+        bundle
+            .bsim3
+            .models
+            .values()
+            .all(|model| model.kind == HspiceMosKind::LtspiceBsim3)
+    );
+    assert_eq!(
+        bundle
+            .model_bindings
+            .iter()
+            .filter(|binding| binding.kind == ModelBindingKind::PreparedBsim3)
+            .count(),
+        3
+    );
+    assert!(
+        bundle
+            .model_selections
+            .iter()
+            .all(|selection| selection.effective_version.as_deref() == Some("3.3.0"))
+    );
+    // A prepared bundle must carry its source policy, occurrence identities
+    // and version diagnostic through the actual wire contract, with no
+    // requirement to reopen the original source or library.
+    let output = dir.path().join("prepared");
+    fs::create_dir(&output)?;
+    for artifact in bundle.artifacts() {
+        fs::write(output.join(&artifact.filename), &artifact.bytes)?;
+    }
+    ngspice_rs_preprocess::bundle::write_manifest(
+        &bundle,
+        fs::File::create(output.join("manifest.json"))?,
+    )?;
+    fs::remove_file(dir.path().join("cell.lib"))?;
+    fs::remove_file(dir.path().join("bsim3.cir"))?;
+    let restored = ngspice_rs_preprocess::bundle::read_bundle(
+        &output,
+        &ngspice_rs_preprocess::WorkBudget::default(),
+    )?;
+    assert_eq!(restored.bsim3, bundle.bsim3);
+    assert_eq!(restored.model_bindings, bundle.model_bindings);
+    let bundle = restored;
+    compare_prepared_bsim3_occurrences(&bundle)
+}
+
+fn compare_prepared_bsim3_occurrences(
+    bundle: &ngspice_rs_preprocess::PreparedBundle,
+) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_prepare_mos::HspiceMosCandidateContext;
+
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    let candidates = bundle.bsim3.compile_bsim3_candidate(
+        HspiceMosCandidateContext {
+            temperature_k: 300.15,
+            nominal_temperature_k: 300.15,
+            gmin: 1e-12,
+            fingerprint: [2; 16],
+        },
+        |raw| library.evaluate_scalar(0, raw, &[]),
+    )?;
+    let mut geometries = Vec::new();
+    let mut levels = Vec::new();
+    for (_, (_, candidate)) in candidates {
+        let metadata = candidate
+            .ltspice_source
+            .context("missing LTspice source selection")?;
+        let source = metadata.selection;
+        if source.unrecognized_version {
+            let ignored: Vec<_> = metadata
+                .ignored_model_parameters
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            assert_eq!(ignored, ["vgs_max", "rdc", "rdc"]);
+        } else {
+            assert_eq!(metadata.ignored_model_parameters, [] as [String; 0]);
+        }
+        let width = candidate.drawn_geometry_m[1];
+        geometries.push(width);
+        levels.push(source.level);
+        assert_eq!(
+            source.unrecognized_version,
+            source.version.as_deref() == Some("3.3.9")
+        );
+        assert_eq!(
+            source.version.as_deref(),
+            Some(if source.unrecognized_version {
+                "3.3.9"
+            } else {
+                "3.2.4"
+            })
+        );
+    }
+    geometries.sort_by(f64::total_cmp);
+    levels.sort_unstable();
+    assert_eq!(levels, [7, 49, 49]);
+    for (actual, expected) in geometries.into_iter().zip([3e-6, 5e-6, 6e-6]) {
+        assert!((actual - expected).abs() < 1e-18);
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_bin_lookup_matches_source_declaration_precedence() -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+    use model_prepare_mos::HspiceMosCandidateContext;
+    use ngspice_rs_preprocess::ModelTarget;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bins.cir");
+    let low =
+        ".model n.1 nmos level=7 tox=10n vth0=.5 u0=400 nch=1e17 lmin=.5u lmax=2u wmin=1u wmax=5u";
+    let high =
+        ".model n.2 nmos level=8 tox=10n vth0=.8 u0=400 nch=1e17 lmin=.5u lmax=2u wmin=5u wmax=10u";
+    let exact = ".model n nmos level=49 tox=10n vth0=.65 u0=400 nch=1e17";
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root.clone()),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let options = Options {
+        model_target: ModelTarget::PreparedSolverV1,
+        ..Options::default()
+    };
+    let context = HspiceMosCandidateContext {
+        temperature_k: 300.15,
+        nominal_temperature_k: 300.15,
+        gmin: 1e-12,
+        fingerprint: [2; 16],
+    };
+    let cases = [
+        (format!("{low}\n{high}"), "n", "1u", Some(0.5)),
+        (format!("{low}\n{high}"), "n", "5u", Some(0.8)),
+        (format!("{high}\n{low}"), "n", "5u", Some(0.5)),
+        (format!("{low}\n{high}"), "n", "10u", Some(0.8)),
+        (
+            format!("{low}\n{high}"),
+            "n",
+            "10.00000000000002u",
+            Some(0.8),
+        ),
+        (format!("{low}\n{high}"), "n", "10.0000000000002u", None),
+        (
+            format!("{low}\n{high}"),
+            "n",
+            ".999999999999995u",
+            Some(0.5),
+        ),
+        (format!("{low}\n{high}"), "n", ".99999999999998u", None),
+        (format!("{low}\n{high}"), "n", "11u", None),
+        (format!("{low}\n{high}"), "n.1", "7u", Some(0.5)),
+        (format!("{exact}\n{low}\n{high}"), "n", "3u", Some(0.5)),
+        (format!("{low}\n{high}\n{exact}"), "n", "3u", Some(0.65)),
+        (
+            format!("{exact} wmax=5u\n{low}\n{high}"),
+            "n",
+            "11u",
+            Some(0.65),
+        ),
+        (low.replace("wmin=1u", "wmin=5u"), "n", "5u", Some(0.5)),
+        (format!("{low} XL=20n\n{high}"), "n", "5.005u", Some(0.8)),
+        (low.replace("n.1", "n.1.1"), "n.1", "3u", Some(0.5)),
+        (low.replace("n.1", "n.1.1"), "n", "3u", None),
+        (
+            format!("{low}\n{}", high.replace("n.2", "n.1")),
+            "n",
+            "3u",
+            None,
+        ),
+    ];
+    for (models, reference, width, expected) in cases {
+        fs::write(
+            &root,
+            format!(
+                "* LTspice bin lookup\n{models}\nM1 d g 0 0 {reference} L=1u W={width}\nVd d 0 1\nVg g 0 1.2\n.op\n.end\n"
+            ),
+        )?;
+        let result = prepare(&request, &options, &Cancellation::default());
+        let Some(expected) = expected else {
+            assert!(result.is_err(), "{models}, {reference}, {width}");
+            continue;
+        };
+        let bundle = result.with_context(|| format!("{models}, {reference}, {width}"))?;
+        let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+        let compiled = bundle
+            .bsim3
+            .compile_bsim3_candidate(context, |raw| library.evaluate_scalar(0, raw, &[]))?;
+        let (_, artifact) = compiled.values().next().context("missing compiled bin")?;
+        let actual = artifact.artifact.metadata(&artifact.prepared)?.vth0;
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{models}, {reference}, {width}: {actual} != {expected}"
+        );
+    }
+    compare_swept_bsim3_bins(&root, &request, &options, context, low, high)
+}
+
+fn compare_swept_bsim3_bins(
+    root: &Path,
+    request: &Request,
+    options: &Options,
+    context: model_prepare_mos::HspiceMosCandidateContext,
+    low: &str,
+    high: &str,
+) -> Result<()> {
+    use model_normalize_ngspice::{linked_source::RootKind, parameter_scope::ModelLibrary};
+
+    // A runtime geometry change must reselect the bin, not reuse the nominal
+    // declaration selected during source graph validation.
+    fs::write(
+        root,
+        format!(
+            "* LTspice swept bin\n.param width=3u\n{low}\n{high}\nM1 d g 0 0 n L=1u W={{width}}\n.end\n"
+        ),
+    )?;
+    let bundle = prepare(request, options, &Cancellation::default())?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (raw_width, threshold) in [("3u", 0.5), ("5u", 0.8), ("10u", 0.8)] {
+        let width = model_normalize_ngspice::ltspice::parse_parameter_literal(raw_width)?;
+        let compiled = bundle
+            .bsim3
+            .compile_bsim3_candidate(context, |raw| {
+                library.evaluate_scalar(0, raw, &[(0, "width", width)])
+            })
+            .with_context(|| format!("swept width {raw_width} ({width:.17e})"))?;
+        let (_, artifact) = compiled.values().next().context("missing swept bin")?;
+        let actual = artifact.artifact.metadata(&artifact.prepared)?.vth0;
+        assert!((actual - threshold).abs() < 1e-12, "width={width:e}");
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_retains_native_mixed_model_occurrences() -> Result<()> {
+    use model_normalize_ngspice::{
+        linked_source::RootKind, parameter_scope::ModelLibrary, statement_token_spans,
+    };
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("mixed.cir");
+    fs::write(&root, b"* mixed LTspice model families\n.subckt cell d g s params: copies=2\n.model n nmos level=7 tox=10n vth0=.5 u0=400 nch=1e17\n.model v vdmos Nchan VTO=.5 KP=1m\n.model q npn IS=1e-14 BF=100\n.model j njf VTO=-2 BETA=1m\n.model classic nmos level=1 VTO=.5 KP=1m\nM1 d g s s n L=1u W=10u\nM2 d g s v M={copies}\nQ1 d g s q\nJ1 d g s j\nM3 d g s s classic L=1u W=10u\n.ends cell\nX1 d g 0 cell copies=3\nVd d 0 1\nVg g 0 1.2\n.op\n.end\n")?;
+    let bundle = prepare(
+        &Request {
+            format: InputFormat::LtspiceDeck,
+            input: SourceInput::File(root),
+            libraries: Vec::new(),
+            search_paths: Vec::new(),
+        },
+        &Options {
+            model_target: ModelTarget::PreparedSolverV1,
+            ..Options::default()
+        },
+        &Cancellation::default(),
+    )?;
+    assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    let native = bundle
+        .model_bindings
+        .iter()
+        .filter(|binding| binding.kind == ModelBindingKind::Native)
+        .collect::<Vec<_>>();
+    assert_eq!(native.len(), 4);
+    let output = std::str::from_utf8(&bundle.primary.bytes)?;
+    let library = ModelLibrary::parse_source(&bundle.primary.bytes, RootKind::Deck)?;
+    for (model, instance, index) in [
+        ("v", "M2", 4),
+        ("q", "Q1", 4),
+        ("j", "J1", 4),
+        ("classic", "M3", 5),
+    ] {
+        let binding = native
+            .iter()
+            .find(|binding| {
+                bundle.model_selections[binding.selection]
+                    .card
+                    .name
+                    .eq_ignore_ascii_case(model)
+            })
+            .context("missing native binding")?;
+        let row = output
+            .lines()
+            .find(|row| {
+                row.split_whitespace()
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(instance))
+            })
+            .context("missing native occurrence")?;
+        let spans = statement_token_spans(row)?;
+        assert_eq!(&row[spans[index].clone()], binding.alias);
+        let card = library
+            .models
+            .iter()
+            .find(|card| card.card.name.eq_ignore_ascii_case(&binding.alias))
+            .context("missing native declaration")?;
+        assert_eq!(
+            card.card.family.to_ascii_lowercase(),
+            bundle.model_selections[binding.selection]
+                .card
+                .family
+                .to_ascii_lowercase()
+        );
+        if model == "v" {
+            let raw = model_translate_simplis::syntax::simple_assignment_value(row, "M")?
+                .context("missing multiplicity")?;
+            let value = library.evaluate_scalar(0, &raw, &[])?;
+            assert!((value - 3.).abs() < 1e-14);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_bsim3_retains_existing_native_classic_mos_families() -> Result<()> {
+    use model_preprocess_simplis::source_dialect::model_mapping::Device;
+    use ngspice_rs_preprocess::{ModelBindingKind, ModelTarget};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("companion-levels.cir");
+    let request = Request {
+        format: InputFormat::LtspiceDeck,
+        input: SourceInput::File(root.clone()),
+        libraries: Vec::new(),
+        search_paths: Vec::new(),
+    };
+    let options = Options {
+        model_target: ModelTarget::PreparedSolverV1,
+        ..Options::default()
+    };
+    for (level, expected) in [
+        (0, Device::Mos1),
+        (1, Device::Mos1),
+        (2, Device::Mos2),
+        (3, Device::Mos3),
+        (4, Device::Bsim1),
+        (5, Device::Bsim2),
+        (6, Device::Mos6),
+    ] {
+        fs::write(
+            &root,
+            format!(
+                "* companion level\n.model n nmos level=7 tox=10n vth0=.5\n.model other pmos level={level}\nM1 d g 0 0 n L=1u W=10u\nM2 s g 0 0 other L=1u W=10u\n.end\n"
+            ),
+        )?;
+        let bundle = prepare(&request, &options, &Cancellation::default())?;
+        let binding = bundle
+            .model_bindings
+            .iter()
+            .find(|binding| binding.kind == ModelBindingKind::Native)
+            .context("missing native companion")?;
+        let selection = &bundle.model_selections[binding.selection];
+        assert_eq!(selection.mapping.device, expected);
+        assert_eq!(selection.declared_level, Some(level));
+        assert_eq!(bundle.bsim3.occurrences.len(), 1);
+    }
+    for level in [9, 12, 14, 54] {
+        fs::write(
+            &root,
+            format!(
+                "* distinct source family\n.model n nmos level=7\n.model other nmos level={level}\nM1 d g 0 0 n L=1u W=10u\nM2 d g 0 0 other L=1u W=10u\n.end\n"
+            ),
+        )?;
+        let error = prepare(&request, &options, &Cancellation::default())
+            .expect_err("unqualified family must not be substituted");
+        assert!(
+            format!("{error:#}").contains("unqualified LTspice MOS level"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}

@@ -803,6 +803,7 @@ fn capture_linked_plan(
             budget,
         )?;
     }
+    model_analysis_plan::graph::resolve(&mut plan, budget)?;
     Ok(plan)
 }
 

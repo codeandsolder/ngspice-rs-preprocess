@@ -23,7 +23,7 @@ use model_preprocess_simplis::{
     LibrarySourceGraph, lower_spice_expression, parse_standalone_library,
     source_dialect::{
         DeviceIdentity, DialectContext, ScopedStatement, SourceDialect,
-        model_mapping::ModelSelection,
+        model_mapping::{Device, ModelSelection},
     },
 };
 use std::{
@@ -708,7 +708,7 @@ fn validate_device(
                     | b'D'
                     | b'M'
             ) || language == SourceDialect::Pspice && matches!(kind, b'S' | b'W' | b'Q')
-                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K')
+                || language == SourceDialect::Ltspice && matches!(kind, b'S' | b'K' | b'Q' | b'J')
                 || language == SourceDialect::Simetrix && matches!(kind, b'Q' | b'J'),
             "HSPICE device {command} requires qualified model/device lowering"
         );
@@ -951,10 +951,15 @@ fn lower_model_declaration(
 ) -> Result<(String, Option<ModelSelection>)> {
     match statement.context.language {
         SourceDialect::Pspice => Ok((statement.text.clone(), None)),
-        SourceDialect::Ltspice => Ok((
-            statement.text.clone(),
-            Some(ModelSelection::from_ltspice(statement, scope, budget)?),
-        )),
+        SourceDialect::Ltspice => {
+            let selection = ModelSelection::from_ltspice(statement, scope, budget)?;
+            ensure!(
+                selection.mapping.device != Device::LtspiceBsim3
+                    || target == ModelTarget::PreparedSolverV1,
+                "LTspice BSIM3 requires the prepared solver target"
+            );
+            Ok((statement.text.clone(), Some(selection)))
+        }
         SourceDialect::Simetrix => {
             let (text, selection) = simetrix::lower_model(statement, scope, limit, budget)?;
             Ok((text, Some(selection)))
