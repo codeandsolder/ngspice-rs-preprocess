@@ -52,4 +52,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a1c0e4fad31db5ff67f716a7ce60f7c74a1a7bee # main
     with:
-      command: bash .github/scripts/verify-packages.sh
+      command: |
+        bash .github/scripts/verify-packages.sh
+        cargo build --locked -p model-alb-experimental -p model-alb-xspice-ffi --release
