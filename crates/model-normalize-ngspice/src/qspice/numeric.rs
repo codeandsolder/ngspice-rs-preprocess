@@ -303,7 +303,8 @@ pub(super) fn rewrite(
     }
     if super::analysis::is_options(name) {
         for parameter in super::analysis::option_fields(text, first.end)? {
-            if parameter.name.eq_ignore_ascii_case("maxstep")
+            if (parameter.name.eq_ignore_ascii_case("maxstep")
+                || parameter.name.eq_ignore_ascii_case("lft"))
                 && let Some(span) = parameter.span.value
             {
                 rewrite_span(statement, origin, span, edits)?;
