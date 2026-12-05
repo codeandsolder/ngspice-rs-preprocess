@@ -70,6 +70,23 @@ managed target and sccache.
 
 ## Publication gate
 
+Inventory the live public registry before authorizing a release:
+
+```sh
+bash .github/scripts/registry-status.sh
+```
+
+This read-only command derives the production package names and exact versions
+from Cargo metadata. It checks every equivalent hyphen/underscore spelling
+in the lowercased sparse index, includes yanked versions when checking
+collisions, and reports the public owners for every existing name. The JSON
+inventory is bound to the current revision and UTC check time. Unexpected HTTP
+responses, invalid index entries, missing owner information, or transport
+failures reject the inventory rather than reporting false availability. An
+absent name is not reserved; any existing name requires separate ownership
+review. No authenticated registry operation is performed. Deterministic
+reference-response tests run with the ordinary metadata-only CI check.
+
 A successful qualification is not a release or proof of registry ownership.
 The repository retains `publish=false`. Before an explicitly authorized
 release, review source and history provenance, verify each package name and
