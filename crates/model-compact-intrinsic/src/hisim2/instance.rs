@@ -1,7 +1,18 @@
 //! `HiSIM2` occurrence setup, binning and passive topology.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
-use super::{PreparedHiSim2Model, integer, real, rules, slot};
+use super::{
+    PreparedHiSim2Model,
+    bias::{HiSim2BiasPreparation, prepare_bias},
+    channel::{HiSim2ChannelPreparation, prepare_channel},
+    electrostatic::{HiSim2GateElectrostatics, prepare_gate_electrostatics},
+    integer,
+    junction::{HiSim2Junction, prepare_junctions},
+    poisson::{HiSim2ChannelPoisson, prepare_poisson},
+    post_gate::{HiSim2EffectiveDrain, HiSim2PolyDepletion, prepare_post_gate},
+    real, rules, slot,
+    temperature::{HiSim2Temperature, prepare_temperature},
+};
 use crate::{BoundParameters, ModelError, ModelVariant, ParameterScope, ParameterValue};
 
 /// Source-defined gate and metallurgical dimensions in meters.
@@ -50,7 +61,14 @@ pub struct PreparedHiSim2Instance {
     geometry: HiSim2Geometry,
     resistance: HiSim2Resistance,
     binned: Box<[Option<f64>]>,
-    temperature_kelvin: f64,
+    temperature: HiSim2Temperature,
+    junctions: [HiSim2Junction; 2],
+    channel: HiSim2ChannelPreparation,
+    bias: HiSim2BiasPreparation,
+    gate: HiSim2GateElectrostatics,
+    poisson: Option<HiSim2ChannelPoisson>,
+    poly: HiSim2PolyDepletion,
+    drain: Option<HiSim2EffectiveDrain>,
     initial_conditions: [Option<f64>; 3],
 }
 
@@ -88,7 +106,55 @@ impl PreparedHiSim2Instance {
     /// Absolute occurrence temperature (TEMP override plus DTEMP).
     #[must_use = "temperature determines the physical model laws"]
     pub const fn temperature_kelvin(&self) -> f64 {
-        self.temperature_kelvin
+        self.temperature.kelvin
+    }
+
+    /// Temperature-dependent material and junction coefficients.
+    #[must_use = "these coefficients define the temperature-dependent constitutive laws"]
+    pub const fn temperature(&self) -> &HiSim2Temperature {
+        &self.temperature
+    }
+
+    /// Frozen polarity-normalized drain and source junction laws.
+    #[must_use = "these laws contribute to the terminal current and charge residuals"]
+    pub const fn junctions(&self) -> &[HiSim2Junction; 2] {
+        &self.junctions
+    }
+
+    /// Layout- and temperature-dependent channel preparation.
+    #[must_use = "these coefficients define the surface-potential and transport equations"]
+    pub const fn channel(&self) -> &HiSim2ChannelPreparation {
+        &self.channel
+    }
+
+    /// Frozen native bias-confinement and symmetry coefficients.
+    #[must_use = "the coefficients determine bias-dependent surface-potential evaluation"]
+    pub const fn bias(&self) -> HiSim2BiasPreparation {
+        self.bias
+    }
+
+    /// Frozen gate oxide and symmetry electrostatics.
+    #[must_use = "the coefficients determine the bias-dependent gate electrostatics"]
+    pub const fn gate(&self) -> HiSim2GateElectrostatics {
+        self.gate
+    }
+
+    /// Channel-end Poisson coefficients for enhancement-mode devices.
+    #[must_use = "depletion-mode devices use a distinct electrostatic equation"]
+    pub const fn poisson(&self) -> Option<HiSim2ChannelPoisson> {
+        self.poisson
+    }
+
+    /// Frozen polysilicon depletion law.
+    #[must_use = "the voltage drop contributes to the effective gate bias"]
+    pub const fn poly_depletion(&self) -> HiSim2PolyDepletion {
+        self.poly
+    }
+
+    /// Enhancement-mode effective drain-voltage law.
+    #[must_use = "the drain-end Poisson equation uses the effective drain bias"]
+    pub const fn effective_drain(&self) -> Option<HiSim2EffectiveDrain> {
+        self.drain
     }
 
     /// Explicit initial conditions in VDS, VGS, VBS order.
@@ -107,7 +173,7 @@ fn instance_slot(name: &str) -> Result<u16, ModelError> {
         .ok_or_else(|| ModelError::UnknownParameter(name.to_owned()))
 }
 
-fn occurrence_real(parameters: &BoundParameters, name: &str) -> Result<f64, ModelError> {
+pub(super) fn occurrence_real(parameters: &BoundParameters, name: &str) -> Result<f64, ModelError> {
     let index = instance_slot(name)?;
     match parameters.get_slot(index) {
         Some(ParameterValue::Real(value)) => Ok(*value),
@@ -185,7 +251,7 @@ fn defaults(
     Ok(result)
 }
 
-fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
+pub(super) fn positive(value: f64, name: &'static str) -> Result<f64, ModelError> {
     if value.is_finite() && value > 0. {
         Ok(value)
     } else {
@@ -421,13 +487,58 @@ pub fn prepare_hisim2_instance(
     let geometry = geometry(model.parameters(), &parameters)?;
     let binned = binning(model.parameters(), geometry)?;
     let resistance = resistance(model.parameters(), &parameters, geometry)?;
+    let temperature = prepare_temperature(
+        model.parameters(),
+        &parameters,
+        geometry,
+        &binned,
+        temperature_kelvin,
+    )?;
+    let junctions = prepare_junctions(
+        model.parameters(),
+        &parameters,
+        geometry,
+        &binned,
+        temperature,
+        circuit_temperature_kelvin,
+    )?;
+    let channel = prepare_channel(
+        model.parameters(),
+        &parameters,
+        source,
+        &binned,
+        geometry,
+        &temperature,
+        model.polarity(),
+    )?;
+    let bias = prepare_bias(model.parameters(), &channel.electrostatics)?;
+    let gate = prepare_gate_electrostatics(
+        model.parameters(),
+        &binned,
+        &channel.electrostatics,
+        &temperature,
+        model.polarity(),
+    )?;
+    let poisson = if channel.depletion_mode.is_none() {
+        Some(prepare_poisson(&channel.electrostatics, &temperature)?)
+    } else {
+        None
+    };
+    let (poly, drain) = prepare_post_gate(model.parameters(), &binned, &channel, &temperature)?;
     Ok(PreparedHiSim2Instance {
         parameters,
         given: source.values.iter().map(Option::is_some).collect(),
         geometry,
         resistance,
         binned,
-        temperature_kelvin,
+        temperature,
+        junctions,
+        channel,
+        bias,
+        gate,
+        poisson,
+        poly,
+        drain,
         initial_conditions,
     })
 }

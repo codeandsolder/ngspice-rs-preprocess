@@ -37,6 +37,7 @@ impl Bsim3Revision {
 
 mod bsim3_common;
 pub mod bsim3_noise;
+mod bsim3_soi_defaults;
 pub mod bsim3v0;
 pub mod bsim3v32;
 pub mod bsim3v33;
@@ -50,6 +51,7 @@ mod legacy_bsim;
 mod mos_junction;
 mod soi3;
 
+pub use bsim3_soi_defaults::{PreparedBsim3SoiModel, prepare_bsim3_soi_model};
 pub use bsim4_occurrence::{
     Bsim4ChannelModifierResets, Bsim4ChannelModifiers, Bsim4ModifiedChannel, Bsim4ModifiedSeries,
     Bsim4OccurrenceModifiers, Bsim4PreparedGeometry, Bsim4PrimaryCoefficients,
@@ -57,8 +59,14 @@ pub use bsim4_occurrence::{
 };
 pub use defaults::{MosPolarity, PreparedBsimSoiModel, prepare_bsim_soi_model};
 pub use hisim2::{
-    HiSim2Geometry, HiSim2Resistance, PreparedHiSim2Instance, PreparedHiSim2Model,
-    prepare_hisim2_instance, prepare_hisim2_model,
+    HiSim2BiasDifferential, HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ChannelPoisson,
+    HiSim2ChannelPreparation, HiSim2ConfinedBodyBias, HiSim2DepletionMode, HiSim2Doping,
+    HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2Electrostatics,
+    HiSim2GateElectrostatics, HiSim2GatePoint, HiSim2Geometry, HiSim2Junction,
+    HiSim2JunctionDifferential, HiSim2JunctionPoint, HiSim2JunctionTemperature, HiSim2Mobility,
+    HiSim2PoissonInput, HiSim2PolyDepletion, HiSim2Resistance, HiSim2SurfacePoint,
+    HiSim2SurfaceZone, HiSim2SymmetryAddition, HiSim2Temperature, HiSim2TransportPreparation,
+    PreparedHiSim2Instance, PreparedHiSim2Model, prepare_hisim2_instance, prepare_hisim2_model,
 };
 pub use legacy_bsim::{
     BSIM1_REFERENCE_THERMAL_VOLTAGE, Bsim1Coefficients, Bsim2Coefficients, LegacyBsimBias,

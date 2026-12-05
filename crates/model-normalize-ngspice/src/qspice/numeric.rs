@@ -155,13 +155,13 @@ fn probe_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-fn rewrite_span(
-    statement: &Statement,
+// Shared by source cards and typed composite parameter values; offsets are
+// relative to the expression, not to an enclosing physical statement.
+fn visit_expression_edits(
+    text: &str,
     origin: &SourceOrigin,
-    span: Range<usize>,
-    edits: &mut Vec<Edit>,
+    mut emit: impl FnMut(Range<usize>, String),
 ) -> Result<()> {
-    let text = std::str::from_utf8(&statement.text[span.clone()])?;
     let bytes = text.as_bytes();
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
@@ -232,12 +232,7 @@ fn rewrite_span(
                         reject(origin, Feature::NumericLiteral, &error.to_string())
                     })?
                 {
-                    replace_span(
-                        statement,
-                        span.start + at..span.start + end,
-                        native.as_bytes(),
-                        edits,
-                    );
+                    emit(at..end, native);
                 }
             }
             at = end;
@@ -246,6 +241,41 @@ fn rewrite_span(
         }
     }
     Ok(())
+}
+
+fn rewrite_span(
+    statement: &Statement,
+    origin: &SourceOrigin,
+    span: Range<usize>,
+    edits: &mut Vec<Edit>,
+) -> Result<()> {
+    let text = std::str::from_utf8(&statement.text[span.clone()])?;
+    visit_expression_edits(text, origin, |range, replacement| {
+        replace_span(
+            statement,
+            span.start + range.start..span.start + range.end,
+            replacement.as_bytes(),
+            edits,
+        );
+    })
+}
+
+pub(super) fn scalar_expression(
+    text: &str,
+    origin: &SourceOrigin,
+    budget: &model_preprocess_command::WorkBudget,
+) -> Result<String> {
+    budget.charge(model_preprocess_command::Resource::ScannedBytes, text.len())?;
+    let mut edits = Vec::new();
+    visit_expression_edits(text, origin, |range, replacement| {
+        edits.push((range, replacement.into_bytes()));
+    })?;
+    if let Some(bytes) = crate::lexical::apply_budgeted_edits(text.as_bytes(), edits, budget)? {
+        Ok(String::from_utf8(bytes)?)
+    } else {
+        budget.charge(model_preprocess_command::Resource::EmittedBytes, text.len())?;
+        Ok(text.to_owned())
+    }
 }
 
 pub(super) fn rewrite(

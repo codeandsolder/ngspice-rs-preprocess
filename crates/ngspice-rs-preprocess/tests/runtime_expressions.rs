@@ -282,9 +282,11 @@ fn prepared_solver(dir: &Path) -> Result<std::process::Output> {
         .context("run the qualified prepared solver")
 }
 
+type NativeTrace = Vec<Vec<f64>>;
+
 /// Each analysis deliberately emits one point. Resolve vector names from
 /// the rawfile rather than assuming the consumer's variable ordering.
-fn prepared_solver_trace(dir: &Path, columns: &[String]) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>)> {
+fn prepared_solver_trace(dir: &Path, columns: &[String]) -> Result<(NativeTrace, NativeTrace)> {
     let raw = fs::read_to_string(dir.join("test.raw"))?;
     let mut op = Vec::new();
     let mut ac = Vec::new();
@@ -412,11 +414,11 @@ fn prepared_signed_exponent_and_zero_product_follow_source_semantics() -> Result
         &ac,
         &[vec![
             1000.,
-            1842.0680744,
+            1_842.068_074_4,
             0.,
-            -5.5451774445,
+            -5.545_177_444_5,
             0.,
-            5.5451774445,
+            5.545_177_444_5,
             0.,
             0.,
             0.,
@@ -424,7 +426,7 @@ fn prepared_signed_exponent_and_zero_product_follow_source_semantics() -> Result
             0.,
             0.,
             0.,
-            5.5451774445,
+            5.545_177_444_5,
             0.,
         ]],
         true,
