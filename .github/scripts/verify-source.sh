@@ -36,7 +36,7 @@ bash .github/scripts/verify-packages.sh --metadata-only
 cargo test "${runner[@]}" --locked --workspace --all-targets
 # These tests deliberately require an independent native simulator; running
 # ordinary cargo test alone skips all of them.
-cargo test "${runner[@]}" --locked -p model-kernel-vdmos --test ngspice47 -- --ignored
+cargo test "${runner[@]}" --locked --workspace --test ngspice47 -- --ignored
 cargo run "${runner[@]}" --locked -p model-translate-simplis --example logic_ngspice -- \
     "$reference/lib/ngspice/ngspice_preprocess_logic.cm"
 cargo run "${runner[@]}" --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
