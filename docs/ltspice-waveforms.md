@@ -167,7 +167,7 @@ occurrence, including electrical references, then returns only the final
 bound expression. Superseded controls are neither evaluated nor used for
 event localization. No artificial electrical devices are introduced.
 Occurrence parameter binding resolves waveform coefficients independently.
-The ordered-control schema requires prepared manifest version 20; no
+The ordered-control schema was introduced in prepared manifest version 20; no
 legacy singleton decoder is retained. The independent native reference
 fixture `trigger-precedence.tsv` covers direct and occurrence-overridden
 PWL, repeated PWL, SINE, PULSE and EXP, and braced static functions in

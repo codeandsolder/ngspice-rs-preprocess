@@ -3,7 +3,7 @@
 The fixtures were produced by the original ngspice HSM2setup and HSM2temp
 functions at source revision fa6c2a236507fd440c671de237cad4f49a4e6b68.
 They contain independent model/instance inputs, circuit temperature in kelvin,
-and 93 numerical outputs per case. The dense binning case exercises every
+and 113 numerical outputs per case. The dense binning case exercises every
 length, width and cross-term coefficient. The harness stubs matrix/node
 allocation only; it does not solve a circuit.
 
@@ -15,7 +15,7 @@ cc -std=gnu11 -O2 -ffp-contract=off -ffunction-sections -fdata-sections \
   -Wl,--gc-sections -I /path/to/configured/src/include \
   -I /path/to/ngspice/src/include -I /path/to/hisim2 \
   tools/hisim2_prepare_oracle.c \
-  /path/to/hisim2/{hsm2.c,hsm2mpar.c,hsm2par.c,hsm2set.c,hsm2temp.c} \
+  /path/to/hisim2/{hsm2.c,hsm2mpar.c,hsm2par.c,hsm2set.c,hsm2temp.c,hsm2eval.c} \
   -lm -o /path/to/build/hisim2_prepare_oracle
 ```
 
@@ -23,3 +23,84 @@ Pass the temperature as the command argument and the input rows between the
 first line and the separator on stdin. The VALUE output lines are the
 reference results. No simulator implementation is redistributed by the
 harness.
+
+The junction fixtures instead contain rows of GMIN, normalized VBD and VBS,
+followed by IBD, IBS, GBD, GBS, QBD, QBS, CAPBD, CAPBS. They come from
+the same executable's optional evaluation mode, with additional arguments
+GMIN VDS VGS VBS VBD_JCT VBS_JCT. VDS alternates +0.6/-0.6 V by row
+(beginning positive), VGS is 1.7 V, and VBS is -0.15 V. Evaluation
+invokes the unmodified original HSM2evaluate routine directly, rather than
+reimplementing its diode equations in the harness. Junction voltages are
+independent to exercise body-network branches; all biases are polarity
+normalized. No circuit is solved.
+
+The channel fixtures record 44 layout/material coefficients per case. The
+transport fixtures record 16 size-dependent transport coefficients per case,
+including the post-temperature SC3 value. Both use the same setup harness;
+select the VALUE rows with the channel: or transport: prefix, respectively.
+
+The bias fixtures use an observation-only copy of hsm2eval.c from the same
+source revision. Immediately before the unique `Vdsc = Vdse ;` statement,
+print Vbsc, Vbsc_dVbse, Vbsc_dVbse_dVbs and flg_vbsc using full precision.
+Immediately before both `Vgsz = Vgs + Vzadd ;` statements, print Vzadd,
+Vzadd_dVds and Vzadd_dVbs. Compile that copy instead of hsm2eval.c with the
+same harness and options. No physical expressions or control flow change.
+The rows are normalized VBS, VDS, followed by those seven observed values.
+Use GMIN=1e-12, VGS=1.7 V, VBD_JCT=VBS-VDS and VBS_JCT=VBS; internal series
+correction is disabled by the model cards. Reverse body confinement is a
+linear extrapolation evaluation point: the native slope is one although
+the derivative of the actual confined voltage is zero. Enhancement-mode
+symmetry intentionally uses a zero body derivative, unlike depletion mode.
+
+### Gate electrostatics and channel-end Poisson witnesses
+
+The gate fixtures preserve the original source observations and an independent
+80-decimal-digit evaluation of the same equations. In an observation-only
+copy of hsm2eval.c, after both occurrences of
+`FMDVDS_dVgs = T3 * ( - Vds * VdsatS_dVgs ) ;`, print the saturation
+voltage and its three derivatives, followed by FMDVDS and its derivatives.
+After both occurrences of `Ps0_min_dVbs = -2.0 * beta_inv * fac1_dVbs / fac1 ;`,
+print flg_qme, Vthq, and Tox, Cox, Cox_inv, fac1, cnstCoxi, Ps0_min,
+each with its three derivatives in VBS, VDS, VGS order. Also record the
+native prepared inputs Vbs, Vds, Vgs, Tox0, c_eox, cnst0, qnsub_esi,
+Pb2, Pb20, Vfb, beta_inv, Vgs_min, qme1, qme2, qme3. Re-evaluate the exact
+source expressions in decimal arithmetic at 80-digit precision from
+these observed inputs, including the derivative expressions and QME cutoff.
+The rows are three input biases, 34 native values, then the 34 independently
+re-evaluated values. This separates rounding errors of cancellation-prone
+native smoothing expressions from discrepancies in the constitutive law;
+it is not a relaxation of the high-precision comparison.
+
+The Poisson witnesses observe the original evaluator immediately after
+the unique statements computing Ps0_dPS0Z in accumulation, Ps0_dVgs in the
+source Newton solution, and Psl_dVgs in the drain Newton solution. Their
+rows have external normalized VBS, VDS, VGS; observation kind; internal
+Vbs, Vdseff (0 at the source), Vgp, fac1, Ps0_min; four sets of three
+internal-bias derivatives for Vdseff, Vgp, fac1, Ps0_min; solved potential
+and its three derivatives; zone (0/1/2/3 for accumulation/D1/D2/D3);
+and native convergence flag. The reciprocal case includes intermediate
+SCE iterations. The same setup harness and unmodified physical expressions
+are used; only observation statements are inserted. The test composes the
+independent partial derivatives of the Poisson law with those observed
+input derivatives. All retained native roots converged.
+
+In accumulation, the original C derivative of the bounding factor holds
+Ps0_min fixed, even when the quantum correction changes it with bias. The
+native derivative comparison holds this field fixed; the returned independent
+partial and its full chain contribution are separately finite-difference tested.
+
+### Polysilicon depletion and effective drain witnesses
+
+In an observation-only copy of the same native evaluator, immediately before
+both occurrences of `Vgp = Vgs - Vfb + dVth - dPpg ;`, record Vgsz and dPpg,
+each followed by its three internal-bias derivatives. Immediately after the
+unique `Vdseff_dVgs =      - Vds * T6_dVg   * T0 ;` statement, record Vds,
+then Vgpz, Vbsz, Cox_inv, T10 and Vdseff, each followed by its three derivatives.
+The rows begin with external normalized VBS, VDS, VGS and observation kind
+(post:poly or post:drain), followed by those fields. Five model cards cover
+disabled/enabled poly depletion, both polarities, depletion mode, quantum
+correction, reciprocal SCE iterations and alternate drain exponents. The
+native poly/drain smoothing subtracts voltage-scale quantities even when the
+result tends to zero; its comparison includes an explicit floating-point
+roundoff allowance scaled to those input voltages, in addition to relative
+error. Independent finite-difference tests check the returned Jacobians.

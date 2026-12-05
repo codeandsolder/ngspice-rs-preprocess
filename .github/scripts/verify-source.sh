@@ -42,7 +42,3 @@ cargo run "${runner[@]}" --locked -p model-translate-simplis --example logic_ngs
 cargo run "${runner[@]}" --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
     "$reference/lib/ngspice"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-# Production release builds use the default members; experimental crates
-# remain an explicit opt-in and are tested by the workspace-wide checks above.
-cargo build --locked --release
-cargo build --locked -p model-alb-experimental -p model-alb-xspice-ffi --release

@@ -77,11 +77,64 @@ series-resistance modes, gate resistance and the five-branch body network.
 Initial conditions are returned in drain-source, gate-source, body-source
 order with explicit component presence: an omitted entry remains absent
 for circuit initialization, whereas an explicitly supplied zero is retained.
-Four independent C-source fixtures compare 372 values, including all 216
+Four independent C-source fixtures compare 452 values, including all 216
 length/width/cross-term coefficient inputs in a dense size-binning case.
 See `tests/fixtures/hisim2/README.md` for reference reproduction.
 
-This is model and occurrence preparation only, not a HiSIM2 nonlinear kernel.
+Material preparation also resolves source temperature-dependent bandgap,
+intrinsic carrier density, saturation velocity and primary/secondary
+junction saturation currents. Frozen drain/source junction laws evaluate
+the original forward-linearized current, reverse leakage, gmin, and area,
+sidewall and gate-sidewall charge with analytic voltage derivatives.
+Another 384 independent current, charge
+and derivative values come from direct calls to the native HSM2evaluate
+routine across NMOS, PMOS, depletion and zero-area cases. The native
+TEMP override applies to saturation setup, while capacitance uses circuit
+temperature plus DTEMP.
+
+Layout-dependent channel preparation includes DFM doping overrides,
+well-proximity corrections, STI stress, pocket overlap, Coulomb/phonon/
+surface-roughness scattering, bulk and overlap electrostatics and additional
+depletion-mode coefficients. Four source setup fixtures cover another 176
+prepared coefficients.
+
+The remaining source transport preparation covers size-dependent channel
+modulation, narrow-width corrections, STI geometry, both CODDLT branches,
+substrate-current coefficients, fringing capacitance, lateral-field charge,
+parasitic-channel coefficients and the optional SC3 body-bias limiter. Five
+independent setup fixtures contribute another 80 numerical comparisons.
+
+Bias-dependent preparation now includes the original reverse-body
+extrapolation region, smooth forward body confinement (with analytic first
+and second derivatives), and the native zero-drain-voltage symmetry addition.
+Four cards and 44 bias points observe those intermediate values directly in
+the original evaluator. No accepted/trial state is mutated by these laws.
+
+The bias-dependent gate electrostatics resolves the original symmetry factor
+and quantum-oxide thickness, capacitance and Poisson coefficients, with
+analytic partials. Six cards and 72 bias points contribute 2,448 native
+scalar observations, also checked against an independent 80-digit evaluation
+of the source equations to distinguish source cancellation from model error.
+
+Enhancement-mode channel-end Poisson evaluation preserves the native
+accumulation cubic and D1/D2/D3 depletion/inversion laws. A safeguarded
+Newton root solver, log-domain carrier weighting, and independent-coordinate
+implicit partials support both source and effective-drain equations.
+230 converged native intermediate evaluations qualify the surface potentials,
+composed derivatives and branch selection, including reciprocal SCE iterations.
+The complete accumulation derivative includes the bias dependence of the
+quantum-derived minimum surface potential, omitted by the original C Jacobian.
+
+Polysilicon depletion evaluates the native piecewise exponential polynomial,
+mode-dependent smoothing and voltage ceiling. Enhancement-mode effective
+drain saturation and limiting use the original electrostatic equations and
+both prepared CODDLT branches, with the power-ratio evaluation in the log
+domain. Five cards contribute 992 scalar and derivative observations,
+including reciprocal SCE intermediate evaluations; independent finite
+differences check the full returned derivatives.
+
+Full short-channel feedback, depletion-mode surface potentials, nonlinear
+channel transport and complete terminal artifact assembly remain separate work.
 
 ## SOI3 (STAG v2.7) nominal-model preparation
 
@@ -881,3 +934,19 @@ Likewise the v1/v2 HiSIM-HV **instance** tables are identical and shared, while
 their **model** tables remain version-specific. Physical equations, defaults and
 state structures are **not** assumed interchangeable just because the registration
 metadata matches; future kernels must preserve their exact source-family behavior.
+
+### BSIM3SOI model-card preparation (levels 55, 56, 57)
+
+`prepare_bsim3_soi_model` preserves the distinct FD 2.1, DD 2.1 and PD 2.2.3
+family selectors and original given bits. Native setup constants, polarity
+and mobility dependent defaults, nominal-temperature and doping setter
+normalization, geometric copy defaults and source-dependent overlap/fringe
+capacitances are prepared before size binning. The numeric model-card
+`version` field is retained as source metadata (default 2); it is not an
+independent physical-release selector. FD/DD share only identical setup
+coefficients, not their physical laws. Their model-card `xdif` aliases
+`xbjt`, but internal diffusion temperature exponent is separate; PD has
+independent `xdif` defaulting to `xbjt`. Missing later-stage fields remain
+absent. See `tests/fixtures/bsim3-soi-defaults/README.md` for the independent
+full-precision native setup oracle. This API supplies preparation, not
+terminal current, charge, noise, or electrothermal evaluation.

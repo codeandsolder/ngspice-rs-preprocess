@@ -41,8 +41,10 @@ pub enum ModelTarget {
 #[serde(rename_all = "kebab-case")]
 pub enum Device {
     NativeDiode,
+    NativeVdmos,
     Jfet1,
     LtspiceDiode,
+    LtspiceBsim3,
     LtspiceVoltageSwitch,
     NativeCapacitor,
     NativeInductor,
@@ -59,6 +61,9 @@ pub enum Device {
     Mos1,
     Mos2,
     Mos3,
+    Bsim1,
+    Bsim2,
+    Mos6,
     PspiceEkv26,
     PspiceMextram50412p1,
     Mos17,
@@ -135,9 +140,10 @@ impl Device {
             | Self::GummelPoonNative => 1,
             Self::HspiceResistor | Self::Mos2 | Self::PspiceMextram50412p1 => 2,
             Self::Diode3 | Self::Mos3 => 3,
-            Self::Vbic => 4,
-            Self::PspiceEkv26 => 5,
-            Self::Bsim3Pspice => 7,
+            Self::Vbic | Self::Bsim1 => 4,
+            Self::Bsim2 | Self::PspiceEkv26 => 5,
+            Self::Mos6 => 6,
+            Self::Bsim3Pspice | Self::LtspiceBsim3 => 7,
             Self::Bsim3Berkeley | Self::Hicum211 => 8,
             Self::Bsim4 => 14,
             Self::Mos17 => 17,
@@ -152,6 +158,7 @@ impl Device {
             | Self::LtspiceDiode
             | Self::LtspiceVoltageSwitch
             | Self::Psp103P
+            | Self::NativeVdmos
             | Self::NativeCapacitor
             | Self::NativeInductor
             | Self::PspiceNonlinearCapacitor
@@ -744,6 +751,14 @@ impl MappingTable {
         );
         let declared_level = level.or(vlevel).map(unsigned_level).transpose()?;
         let key = ModelKey::new(&card.family, declared_level.unwrap_or(0))?;
+        // A PSpice declaration must consume the physical projection, not
+        // SIMetrix's BSIM3 release aliases and default selection.
+        ensure!(
+            line.context.language != super::SourceDialect::Pspice
+                || !matches!(family.as_str(), "NMOS" | "PMOS")
+                || !matches!(key.level, 6 | 7),
+            "PSpice BSIM3 requires standalone physical projection"
+        );
         let Some(mut mapping) = self.select(&key)? else {
             return Ok(None);
         };
@@ -797,6 +812,9 @@ fn resolve_version(device: Device, version: Option<&str>) -> Result<Option<Strin
             Some(other) => bail!("unqualified HSPICE BSIM3 source VERSION={other}"),
             None => bail!("HSPICE BSIM3 requires an exact supported VERSION"),
         },
+        // These are SIMetrix model aliases (including its PSpice-compatible
+        // level 7), not Cadence PSpice source semantics. The standalone
+        // PSpice frontend supplies PhysicalProjection to from_pspice.
         Device::Bsim3Pspice | Device::Bsim3Berkeley => match version {
             None | Some("3.3" | "3.30" | "3.3.0") => "3.3",
             Some(
@@ -879,6 +897,7 @@ impl ModelSelection {
     /// Unsupported model kind, polarity or exact release.
     pub fn hspice_mos_model(&self) -> Result<HspiceMosModel> {
         let kind = match self.mapping.device {
+            Device::LtspiceBsim3 => HspiceMosKind::LtspiceBsim3,
             Device::Bsim3HspiceJunction | Device::Bsim3HspiceBerkeleyJunction => {
                 let release = match self.effective_version.as_deref() {
                     Some("3.24") => Bsim3Release::V324,
@@ -944,7 +963,7 @@ impl ModelSelection {
             PhysicalKind::Mos3 => Device::Mos3,
             PhysicalKind::Ekv26 => Device::PspiceEkv26,
             PhysicalKind::Mextram50412p1 => Device::PspiceMextram50412p1,
-            PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
+            PhysicalKind::Bsim3V320 | PhysicalKind::Bsim3V324 => Device::Bsim3Berkeley,
             PhysicalKind::Bsim4V450 => Device::Bsim4,
             PhysicalKind::Resistor => Device::Resistor,
             PhysicalKind::Capacitor => Device::NativeCapacitor,
@@ -1004,25 +1023,60 @@ impl ModelSelection {
             "LTspice selection requires LTspice source"
         );
         let card = parse_model_card(&line.text, line.first_line, &[])?;
-        let device = match ModelKind::classify(&card.family)
-            .context("unqualified LTspice physical model family")?
-        {
-            ModelKind::Diode => Device::LtspiceDiode,
-            ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
-            ModelKind::Resistor => Device::Resistor,
-            ModelKind::Capacitor => Device::NativeCapacitor,
-            ModelKind::Inductor => Device::NativeInductor,
+        let mos = matches!(card.family.to_ascii_lowercase().as_str(), "nmos" | "pmos");
+        let mos_level = if mos {
+            model_normalize_ngspice::ltspice::bsim3::mos_level(&card, |raw| {
+                bail!("deferred LTspice LEVEL {raw}")
+            })
+            .ok()
+        } else {
+            None
         };
-        // The entire ordered source declaration, not a guessed integer
-        // LEVEL, identifies deferred LTspice dispatch. Retain the scalar
-        // summary only when the last setter is a closed integer.
-        let declared_level = card
-            .parameters
-            .iter()
-            .rev()
-            .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
-            .and_then(|field| field.expression.as_deref())
-            .and_then(|value| unsigned_level(value).ok());
+        let device = if mos {
+            match mos_level {
+                Some(7 | 8 | 49) | None => Device::LtspiceBsim3,
+                // These already use the native MOS declaration path. Do not
+                // make an otherwise valid deck fail merely because it also
+                // contains a prepared BSIM3 occurrence.
+                Some(0 | 1) => Device::Mos1,
+                Some(2) => Device::Mos2,
+                Some(3) => Device::Mos3,
+                Some(4) => Device::Bsim1,
+                Some(5) => Device::Bsim2,
+                Some(6) => Device::Mos6,
+                // Source LEVEL 9 is BSIMSOI, not native MOS9; source
+                // LEVEL 12 is EKV and 14/54 require separate BSIM4
+                // source-release qualification. Do not silently substitute.
+                Some(level) => {
+                    bail!("unqualified LTspice MOS level {level} in prepared occurrence graph")
+                }
+            }
+        } else {
+            match card.family.to_ascii_lowercase().as_str() {
+                "vdmos" | "vdmosn" | "vdmosp" => Device::NativeVdmos,
+                "npn" | "pnp" => Device::GummelPoonNative,
+                "njf" | "pjf" => Device::Jfet1,
+                _ => match ModelKind::classify(&card.family)
+                    .context("unqualified LTspice physical model family")?
+                {
+                    ModelKind::Diode => Device::LtspiceDiode,
+                    ModelKind::VoltageSwitch => Device::LtspiceVoltageSwitch,
+                    ModelKind::Resistor => Device::Resistor,
+                    ModelKind::Capacitor => Device::NativeCapacitor,
+                    ModelKind::Inductor => Device::NativeInductor,
+                },
+            }
+        };
+        let declared_level = if mos {
+            mos_level.and_then(|level| u16::try_from(level).ok())
+        } else {
+            card.parameters
+                .iter()
+                .rev()
+                .find(|field| field.name.eq_ignore_ascii_case("LEVEL"))
+                .and_then(|field| field.expression.as_deref())
+                .and_then(|value| unsigned_level(value).ok())
+        };
         let declared_version = card
             .parameters
             .iter()
@@ -1045,7 +1099,7 @@ impl ModelSelection {
             last_line: line.last_line,
             declared_level,
             declared_version,
-            effective_version: None,
+            effective_version: (device == Device::LtspiceBsim3).then(|| "3.3.0".to_owned()),
             mapping: Mapping {
                 key,
                 device,
