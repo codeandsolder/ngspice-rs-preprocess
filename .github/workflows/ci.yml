@@ -28,7 +28,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
         with:
           base-ref: ${{ github.event.merge_group.base_sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
           lockfile: auto
@@ -36,7 +36,7 @@ jobs:
 
   strict-rust:
     name: Strict Rust
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@535f288802c214caaa93b255abb8d525094729d8 # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@4f8b6dee677f8b240942ce53c7bda857575f7c1c # main
     with:
       allow-test-panics: true
       rustflags: auto
@@ -44,7 +44,7 @@ jobs:
 
   nightly:
     name: Source archive, locked tests and C reference
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
     with:
       rustflags: auto
       command: bash .github/scripts/verify-source.sh
@@ -52,7 +52,7 @@ jobs:
   package-qualification:
     name: Standalone registry packages and install
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@f2d244d6f8615ed0bc4ab5a66aaa3cef8b6c91c3 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@fd79d003c7f5b7993beca61f0ce1532136c33040 # main
     with:
       rustflags: auto
       command: |
