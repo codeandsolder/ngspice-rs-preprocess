@@ -36,7 +36,7 @@ jobs:
 
   strict-rust:
     name: Strict Rust
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@2a2df04849d1dd3f9385d179b853a7320f1774f5 # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@016758f99007fdf26f25c3bd177d8f597e9257b2 # main
     with:
       allow-test-panics: true
       rustflags: auto
