@@ -21,7 +21,7 @@ jobs:
   quarantine:
     name: Cargo release-age quarantine (push and merge queue)
     if: (github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted) || github.event_name == 'merge_group'
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","local-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","local-ci"]') || 'ubuntu-26.04' }} # renovate: github-runner
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
