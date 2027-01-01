@@ -7,12 +7,12 @@ on:
   merge_group:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 permissions:
   contents: read
 
 jobs:
   duplicates:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@5c06a61c68108f1122f95386e1ef149cdda44a3d # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@776388c07458fc5dfa2f1b8e4fe837cf018fcfd7 # ci-release
