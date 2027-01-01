@@ -683,6 +683,32 @@ fn source_device_binding_distinguishes_nested_specializations() -> Result<()> {
     Ok(())
 }
 
+fn assert_measured_retention(bundle: &PreparedBundle, oracle: &str) -> Result<()> {
+    use ngspice_rs_preprocess::analysis_plan::{Directive, retention::RetentionSelector};
+
+    let header = oracle.lines().next().context("missing measured header")?;
+    let mut columns = header.split('\t');
+    assert_eq!(columns.next(), Some("time"));
+    let expected: Vec<_> = columns
+        .map(|name| RetentionSelector::Signal { name: name.into() })
+        .collect();
+    let plan = bundle
+        .analysis_plan
+        .as_ref()
+        .context("missing analysis plan")?;
+    plan.validate_supported()?;
+    let actual = plan
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.directive {
+            Directive::Retention { intent } => Some(intent.selectors.iter()),
+            _ => None,
+        })
+        .flatten();
+    assert!(actual.eq(expected.iter()));
+    Ok(())
+}
+
 #[test]
 fn source_pin_positions_survive_aliased_external_nodes() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -693,7 +719,13 @@ fn source_pin_positions_survive_aliased_external_nodes() -> Result<()> {
         include_bytes!("fixtures/retention/aliased-pins.net"),
     )?;
     run("simetrix-deck", &source, &output, &[])?;
+    fs::remove_file(source)?;
     let bundle = roundtrip(&output)?;
+    assert_measured_retention(
+        &bundle,
+        include_str!("fixtures/retention/aliased-pins.expected.tsv"),
+    )?;
+
     for (name, expected) in [
         (
             "named",
@@ -819,7 +851,13 @@ fn mos_source_ports_retain_series_and_charge_current_cuts() -> Result<()> {
         include_bytes!("fixtures/retention/mos-aliased-ports.net"),
     )?;
     run("simetrix-deck", &source, &output, &[])?;
+    fs::remove_file(source)?;
     let bundle = roundtrip(&output)?;
+    assert_measured_retention(
+        &bundle,
+        include_str!("fixtures/retention/mos-aliased-ports.expected.tsv"),
+    )?;
+
     for (name, series) in [("series", true), ("bare", false)] {
         let declaration = bundle
             .device_identities
