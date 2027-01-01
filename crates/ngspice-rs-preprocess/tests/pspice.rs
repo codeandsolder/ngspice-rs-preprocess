@@ -1010,3 +1010,138 @@ fn mextram_level_two_preserves_source_family_and_substrate() -> Result<()> {
     assert!(text.contains("Q2 c b e sub child area=3"), "{text}");
     Ok(())
 }
+
+#[test]
+fn bsim3_standalone_projection_retains_source_and_selected_revision() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bsim.lib");
+    fs::write(&path, b".model base NMOS(LEVEL=7 VERSION=3.24 VTH0=.6)\n.model derived AKO:base NMOS(VERSION=3.2.4 VTH0=.8)\n.model p PMOS(LEVEL=7 VERSION=3.2.4 VTH0=-.6)\n.model original NMOS(LEVEL=7 VERSION=3.2)\n")?;
+    let bundle = prepare_source(&path, InputFormat::PspiceLibrary)?;
+    let cards = model_normalize_ngspice::model_card::parse_model_cards(&bundle.primary.bytes)?;
+    let mixed = dir.path().join("mixed.cir");
+    fs::write(
+        &path,
+        format!(
+            "*#PSPICE\n.subckt BSIM d g s\n{}M1 d g s s base L=1u W=5u\nM2 d g s s derived L=1u W=5u\nM3 s g d d p L=1u W=5u\nM4 d g s s original L=1u W=5u\n.ends BSIM\n",
+            fs::read_to_string(&path)?
+        ),
+    )?;
+    fs::write(
+        &mixed,
+        b"Mixed source BSIM3\n.inc bsim.lib\nVd d 0 1\nVg g 0 1\nX1 d g 0 BSIM\n.op\n.end\n",
+    )?;
+    let mixed = prepare_source(&mixed, InputFormat::HspiceDeck)?;
+    for selection in &mixed.model_selections {
+        let expected = if selection.card.name.eq_ignore_ascii_case("original") {
+            "3.2"
+        } else {
+            "3.2.4"
+        };
+        assert_eq!(selection.effective_version.as_deref(), Some(expected));
+        assert_eq!(selection.mapping.key.level, 7);
+    }
+    assert_eq!(mixed.model_selections.len(), 4);
+    assert_eq!(cards.len(), 4);
+    for card in &cards {
+        let lookup = |name| {
+            card.parameters
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .and_then(|p| p.expression.as_deref())
+        };
+        assert_eq!(lookup("level"), Some("8"));
+        let expected = if card.name.eq_ignore_ascii_case("original") {
+            "3.2"
+        } else {
+            "3.2.4"
+        };
+        assert_eq!(lookup("version"), Some(expected));
+    }
+    for (level, version) in [
+        (6, "3.24"),
+        (7, "3.1"),
+        (7, "3.20"),
+        (7, "3.21"),
+        (7, "3.22"),
+        (7, "3.23"),
+    ] {
+        fs::write(
+            &path,
+            format!(".model base NMOS(LEVEL={level} VERSION={version})\n"),
+        )?;
+        assert!(
+            prepare_source(&path, InputFormat::PspiceLibrary).is_err(),
+            "LEVEL={level} VERSION={version}"
+        );
+    }
+    fs::write(&path, ".model base NMOS(LEVEL=7)\n")?;
+    let error = prepare_source(&path, InputFormat::PspiceLibrary)
+        .err()
+        .context("PSpice defaults to unqualified v3.1")?;
+    assert!(format!("{error:#}").contains("3.1"), "{error:#}");
+    Ok(())
+}
+
+// Compare emitted electrical decks with independently selected native models,
+// not with the ngspice PSpice compatibility transform.
+#[test]
+fn bsim3_projection_preserves_distinct_native_dc_ac_and_transient() -> Result<()> {
+    for (selector, native_version) in [("3.2", "3.2"), ("3.24", "3.2.4"), ("3.2.4", "3.2.4")] {
+        for (family, sign) in [("NMOS", 1.0_f64), ("PMOS", -1.0)] {
+            for temp in [27, 77] {
+                let drain = sign * 0.1;
+                let gate = sign * 0.8;
+                let bulk = -sign * 0.2;
+                let threshold = sign * 0.6;
+                let high = sign * 1.8;
+                let step = sign * 0.1;
+                let source_model = format!(
+                    ".MODEL mm {family}(LEVEL=7 VERSION={selector} VTH0={threshold} T_MEASURED=27 TOX=8n K1=.5 K2=-.02 CAPMOD=3 XPART=.5 RDSW=150 CJ=1m CJSW=2e-10 CJSWG=3e-10 TCJ=.001 TCJSW=.002 TCJSWG=.003)"
+                );
+                let reference_model = format!(
+                    ".model mm {family} level=8 version={native_version} tnom=27 tox=8n vth0={threshold} k1=0.5 k2=-0.02 rdsw=150 capmod=3 xpart=0.5 cj=1m cjsw=2e-10 cjswg=3e-10 tcj=.001 tcjsw=.002 tcjswg=.003"
+                );
+                let directory = tempfile::tempdir()?;
+                for (analysis, length, width) in [
+                    (format!("dc Vg {step} {high} {step}"), 1.0, 5.0),
+                    ("ac lin 3 1Meg 1G".into(), 0.6, 2.0),
+                    ("tran .1n 5n 0 .025n".into(), 1.0, 5.0),
+                ] {
+                    let deck = |model: &str| {
+                        format!(
+                            "BSIM3 exact native projection\nVd d 0 {drain}\nVg g 0 DC {gate} AC 1 PWL(0 {step} 1n {step} 3n {high} 5n {high})\nVs s 0 0\nVb b 0 {bulk}\nM1 d g s b mm L={length}u W={width}u AD=2p AS=3p PD=7u PS=9u NRD=0 NRS=0\n{model}\n.temp {temp}\n.control\nset wr_singlescale\nset wr_vecnames\nset numdgt=17\nset num_threads=1\n{analysis}\nwrdata response.dat i(vd) i(vg) i(vs) i(vb)\nquit\n.endc\n.end\n"
+                        )
+                    };
+                    let path = directory.path().join("source.cir");
+                    fs::write(&path, deck(&source_model))?;
+                    let prepared = prepare_source(&path, InputFormat::PspiceDeck)?;
+                    let actual = rows(
+                        &directory.path().join("projected"),
+                        &prepared.primary.bytes,
+                        false,
+                    )?;
+                    let reference = rows(
+                        &directory.path().join("reference"),
+                        deck(&reference_model).as_bytes(),
+                        false,
+                    )?;
+                    if let (Some(actual), Some(reference)) = (actual, reference) {
+                        assert!(!actual.is_empty(), "{selector} {family} {temp} {analysis}");
+                        assert_eq!(
+                            actual.len(),
+                            reference.len(),
+                            "{selector} {family} {temp} {analysis}"
+                        );
+                        for (a, r) in actual.iter().zip(reference) {
+                            assert_eq!(a.len(), r.len());
+                            for (&value, expected) in a.iter().zip(r) {
+                                close(value, expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

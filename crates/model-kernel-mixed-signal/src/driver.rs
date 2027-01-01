@@ -1,5 +1,9 @@
 //! Complementary driver current and explicit local derivatives.
-use super::{require, scaled};
+use super::{require, scaled::Wide};
+mod amplitude;
+pub mod input;
+pub use amplitude::CurrentLimit;
+use amplitude::{Amplitude, CommandLaw};
 use model_kernel_api::Result;
 
 /// Explicit small-signal derivative policy for a complementary output stage.
@@ -27,7 +31,7 @@ impl Linearization {
 pub struct BranchResponse {
     /// Branch current in amperes.
     pub current: f64,
-    /// Derivative with respect to the local requested voltage difference.
+    /// Derivative with respect to the local requested command (volts or amperes).
     pub command_derivative: f64,
     /// Derivative with respect to the local rail-to-output voltage drop.
     pub drop_derivative: f64,
@@ -46,7 +50,7 @@ pub struct DriverResponse {
 /// One rail branch's small-signal tangent, without a nonlinear current.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BranchTangent {
-    /// Derivative with respect to the local requested voltage difference.
+    /// Derivative with respect to the local requested command (volts or amperes).
     pub command_derivative: f64,
     /// Derivative with respect to the local rail-to-output voltage drop.
     pub drop_derivative: f64,
@@ -70,25 +74,220 @@ pub struct DriverTangents {
     pub sink: BranchTangent,
 }
 
-/// Prepared complementary output material.
-///
-/// All physical scales are explicit inputs. The local branch current is a
-/// smooth positive-part command times a signed rail compliance law, with
-/// independent leakage across the rail-to-output drop.
+/// Independent rail material; leakage is the deterministic conductance.
+/// The thermal conductance is explicit, rather than inferred from the
+/// nonlinear derivative or the possibly signed/noiseless leakage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RailMaterial {
+    /// Positive rail compliance width in volts.
+    pub compliance_voltage: f64,
+    /// Deterministic rail-to-output conductance in siemens.
+    pub leakage: f64,
+    /// Independent passive thermal conductance in siemens (zero is noiseless).
+    pub thermal_conductance: f64,
+    /// Optional finite current limit, in amperes.
+    pub limit: Option<CurrentLimit>,
+}
+
+/// Independent rail-current noise coefficients per 4*k*T. Each source
+/// returns through its own rail, preserving output/rail covariance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverNoise {
+    /// Source branch coefficient.
+    pub source: f64,
+    /// Sink branch coefficient.
+    pub sink: f64,
+}
+
+/// Exact nonlinear affine branch response in independent local coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AffineBranchResponse {
+    /// Rail-oriented current in amperes.
+    pub current: f64,
+    /// Partial derivative with respect to the branch-selection command.
+    pub selector_derivative: f64,
+    /// Partial derivative with respect to the affine command.
+    pub affine_derivative: f64,
+    /// Partial derivative with respect to rail-to-output voltage drop.
+    pub drop_derivative: f64,
+}
+
+/// Both affine rail responses; the sink uses negated command coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AffineDriverResponse {
+    /// Positive rail to output.
+    pub source: AffineBranchResponse,
+    /// Output to negative rail.
+    pub sink: AffineBranchResponse,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RailBranch {
+    material: RailMaterial,
+    law: CommandLaw,
+}
+
+impl RailBranch {
+    fn new(material: RailMaterial, law: CommandLaw) -> Result<Self> {
+        require(
+            material.compliance_voltage.is_finite()
+                && material.compliance_voltage > 0.
+                && material.leakage.is_finite()
+                && material.thermal_conductance.is_finite()
+                && material.thermal_conductance >= 0.,
+            "invalid driver rail material",
+        )?;
+        Ok(Self { material, law })
+    }
+
+    fn compliance(self, drop: f64) -> (Wide, Wide) {
+        let voltage = self.material.compliance_voltage;
+        let width = Wide::new(voltage);
+        if drop >= voltage {
+            (Wide::new(1.), Wide::ZERO)
+        } else {
+            let ratio = Wide::new(drop).quotient(width);
+            if drop <= 0. {
+                (ratio.times(2.), Wide::new(2.).quotient(width))
+            } else {
+                (
+                    ratio.times(2. - ratio.value()),
+                    Wide::new(voltage - drop)
+                        .quotient(width)
+                        .times(2.)
+                        .quotient(width),
+                )
+            }
+        }
+    }
+
+    fn amplitude(self, command: f64, powered: bool) -> Result<Amplitude> {
+        if powered {
+            self.law.evaluate(command)
+        } else {
+            Ok(Amplitude::ZERO)
+        }
+    }
+
+    fn tangent(
+        self,
+        amplitude: Amplitude,
+        compliance: Wide,
+        slope: Wide,
+        drop: f64,
+        linearization: Linearization,
+    ) -> Result<BranchTangent> {
+        let response = BranchTangent {
+            command_derivative: if linearization.clamp_negative_gain && drop < 0. {
+                0.
+            } else {
+                amplitude.gain.product(compliance).value()
+            },
+            drop_derivative: amplitude.current.product(slope).multiply_add(
+                Wide::new(linearization.compliance_slope_scale),
+                Wide::new(self.material.leakage),
+            ),
+        };
+        require(
+            response.command_derivative.is_finite() && response.drop_derivative.is_finite(),
+            "nonrepresentable complementary driver tangent",
+        )?;
+        Ok(response)
+    }
+
+    fn branch(self, command: f64, drop: f64, powered: bool) -> Result<BranchResponse> {
+        let amplitude = self.amplitude(command, powered)?;
+        let (compliance, slope) = self.compliance(drop);
+        let tangent = self.tangent(amplitude, compliance, slope, drop, Linearization::EXACT)?;
+        let current = amplitude
+            .current
+            .multiply_add(compliance, Wide::new(self.material.leakage).times(drop));
+        require(
+            current.is_finite(),
+            "nonrepresentable complementary driver current",
+        )?;
+        Ok(BranchResponse {
+            current,
+            command_derivative: tangent.command_derivative,
+            drop_derivative: tangent.drop_derivative,
+        })
+    }
+
+    fn small_signal(
+        self,
+        command: f64,
+        drop: f64,
+        powered: bool,
+        linearization: Linearization,
+    ) -> Result<BranchTangent> {
+        let amplitude = self.amplitude(command, powered)?;
+        let (compliance, slope) = self.compliance(drop);
+        self.tangent(amplitude, compliance, slope, drop, linearization)
+    }
+
+    fn affine(
+        self,
+        selector: f64,
+        affine: f64,
+        drop: f64,
+        powered: bool,
+    ) -> Result<AffineBranchResponse> {
+        let amplitude = self.amplitude(selector, powered)?;
+        let (compliance, slope) = self.compliance(drop);
+        let delta = Wide::new(affine).sum(Wide::new(-selector));
+        let correction = if drop > 0. {
+            amplitude.gain.product(delta)
+        } else {
+            Wide::ZERO
+        };
+        let affine_gain = if drop > 0. {
+            amplitude.gain.product(compliance)
+        } else {
+            Wide::ZERO
+        };
+        let selector_gain = if drop > 0. {
+            // Cancellation of the two first-derivative terms is exact.
+            amplitude.curvature.product(delta).product(compliance)
+        } else {
+            amplitude.gain.product(compliance)
+        };
+        let corrected = amplitude.current.sum(correction);
+        let response = AffineBranchResponse {
+            current: corrected
+                .multiply_add(compliance, Wide::new(self.material.leakage).times(drop)),
+            selector_derivative: selector_gain.value(),
+            affine_derivative: affine_gain.value(),
+            drop_derivative: corrected.multiply_add(slope, Wide::new(self.material.leakage)),
+        };
+        require(
+            [
+                response.current,
+                response.selector_derivative,
+                response.affine_derivative,
+                response.drop_derivative,
+            ]
+            .iter()
+            .all(|v| v.is_finite()),
+            "nonrepresentable affine driver response",
+        )?;
+        Ok(response)
+    }
+}
+
+/// Prepared complementary output material. Independent rail branches share
+/// the same constitutive compliance law, with an explicit command law.
 #[derive(Clone, Copy, Debug)]
 pub struct ComplementaryDriver {
-    conductance: f64,
-    crossover: f64,
-    compliance_voltage: f64,
-    leakage: f64,
+    source: RailBranch,
+    sink: RailBranch,
 }
 
 impl ComplementaryDriver {
-    /// Construct a validated driver from physical scales.
-    /// Signed finite resistance and leakage are supported for deterministic
-    /// active-material models; crossover and compliance widths are positive.
+    /// Symmetric voltage-command driver with signed resistance and leakage.
+    /// This physical configuration has no finite branch limit and no implicit
+    /// thermal source. Crossover is in volts.
     /// # Errors
-    /// Invalid or unrepresentable resistance, transition or leakage values.
+    /// Invalid or unrepresentable resistance, transition or rail material.
     pub fn new(
         resistance: f64,
         crossover: f64,
@@ -97,170 +296,130 @@ impl ComplementaryDriver {
     ) -> Result<Self> {
         let conductance = resistance.recip();
         require(
-            conductance.is_finite()
-                && conductance != 0.
-                && crossover.is_finite()
-                && crossover > 0.
-                && compliance_voltage.is_finite()
-                && compliance_voltage > 0.
-                && leakage.is_finite(),
-            "invalid complementary driver material",
+            conductance.is_finite() && conductance != 0.,
+            "invalid driver resistance",
         )?;
-        Ok(Self {
-            conductance,
-            crossover,
+        let rail = RailMaterial {
             compliance_voltage,
             leakage,
+            thermal_conductance: 0.,
+            limit: None,
+        };
+        Self::complementary(crossover, conductance, rail, rail)
+    }
+
+    /// Construct a driver with current-command coordinates in amperes.
+    /// Crossover is a nonnegative half-width in amperes; both rail materials
+    /// independently specify compliance, leakage, noise and optional limits.
+    /// # Errors
+    /// Invalid crossover or rail material.
+    pub fn from_current_command(
+        crossover: f64,
+        source: RailMaterial,
+        sink: RailMaterial,
+    ) -> Result<Self> {
+        Self::complementary(crossover, 1., source, sink)
+    }
+
+    fn complementary(
+        crossover: f64,
+        conductance: f64,
+        source: RailMaterial,
+        sink: RailMaterial,
+    ) -> Result<Self> {
+        require(
+            crossover.is_finite() && crossover >= 0.,
+            "invalid driver crossover",
+        )?;
+        let branch = |material: RailMaterial| {
+            RailBranch::new(
+                material,
+                CommandLaw::Complementary {
+                    crossover,
+                    conductance,
+                    limit: material.limit,
+                },
+            )
+        };
+        Ok(Self {
+            source: branch(source)?,
+            sink: branch(sink)?,
         })
     }
 
-    fn positive_command(self, command: f64) -> (f64, f64) {
-        if command >= self.crossover {
-            (command, 1.)
-        } else if command <= -self.crossover {
-            (0., 0.)
-        } else {
-            // Near the negative crossover, form the small distance in
-            // voltage coordinates before dividing. 1 + command/crossover
-            // would lose significant bits of both the value and derivative.
-            let slope = if command < 0. {
-                0.5 * ((command + self.crossover) / self.crossover)
-            } else {
-                1_f64.midpoint(command / self.crossover)
-            };
-            (self.crossover, slope)
-        }
-    }
-
-    fn compliance(self, drop: f64) -> (f64, f64) {
-        if drop >= self.compliance_voltage {
-            (1., 0.)
-        } else {
-            let x = drop / self.compliance_voltage;
-            if drop <= 0. {
-                (2. * x, 2. / self.compliance_voltage)
-            } else {
-                (
-                    x * (2. - x),
-                    2. * ((self.compliance_voltage - drop) / self.compliance_voltage)
-                        / self.compliance_voltage,
-                )
-            }
-        }
-    }
-
-    fn branch(
-        self,
-        command: f64,
-        drop: f64,
-        powered: bool,
-        linearization: Linearization,
-    ) -> Result<BranchResponse> {
-        let leakage = self.leakage * drop;
-        let result = if powered && command > -self.crossover {
-            // The positive-part value is scale*slope^2. Form the scale
-            // with conductance first: an unscaled positive-part voltage can
-            // underflow even if its corresponding branch current does not.
-            let (scale, slope) = self.positive_command(command);
-            let branch_current = (scale * self.conductance) * slope * slope;
-            let command_gain = slope * self.conductance;
-            let (compliance, compliance_slope) = self.compliance(drop);
-            let drop_gain = branch_current * compliance_slope;
-            let response = if linearization.clamp_negative_gain {
-                compliance.max(0.)
-            } else {
-                compliance
-            };
-            let ordinary = branch_current.is_normal()
-                && command_gain.is_normal()
-                && (drop == 0. || compliance.is_normal())
-                && (drop >= self.compliance_voltage
-                    || (compliance_slope.is_normal() && drop_gain.is_normal()));
-            let response = BranchResponse {
-                current: branch_current.mul_add(compliance, leakage),
-                command_derivative: command_gain * response,
-                drop_derivative: drop_gain
-                    .mul_add(linearization.compliance_slope_scale, self.leakage),
-            };
-            if ordinary
-                && [
-                    response.current,
-                    response.command_derivative,
-                    response.drop_derivative,
-                ]
-                .iter()
-                .all(|value| value.is_finite())
-            {
-                response
-            } else {
-                self.scaled_branch(scale, slope, drop, linearization, leakage)
-            }
-        } else {
-            BranchResponse {
-                current: leakage,
-                command_derivative: 0.,
-                drop_derivative: self.leakage,
-            }
-        };
+    /// Construct a signed pole-limited current-command stage. Source is
+    /// selected above zero, sink below the negative cutoff magnitude. The
+    /// selected branch has amplitude x/(1-x/pole) below the pole, zero above,
+    /// and a singular response at the pole. No saturating limits are used.
+    /// # Errors
+    /// Invalid pole/cutoff, rail material, or conflicting finite limit.
+    pub fn from_pole_command(
+        pole: f64,
+        negative_cutoff: f64,
+        source: RailMaterial,
+        sink: RailMaterial,
+    ) -> Result<Self> {
         require(
-            [
-                result.current,
-                result.command_derivative,
-                result.drop_derivative,
-            ]
-            .iter()
-            .all(|v| v.is_finite()),
-            "nonrepresentable complementary driver response",
+            pole.is_finite()
+                && pole > 0.
+                && negative_cutoff.is_finite()
+                && negative_cutoff >= 0.
+                && negative_cutoff < pole
+                && source.limit.is_none()
+                && sink.limit.is_none(),
+            "invalid pole-limited driver material",
         )?;
-        Ok(result)
+        Ok(Self {
+            source: RailBranch::new(source, CommandLaw::Pole { pole, cutoff: 0. })?,
+            sink: RailBranch::new(
+                sink,
+                CommandLaw::Pole {
+                    pole,
+                    cutoff: negative_cutoff,
+                },
+            )?,
+        })
     }
 
-    /// Reorder the rare extreme-scale products by combining their binary
-    /// exponents. The nonlinear law is unchanged; neither a compliance
-    /// ratio nor the unsmoothed branch gain needs to be representable alone.
-    #[cold]
-    fn scaled_branch(
-        self,
-        scale: f64,
-        slope: f64,
-        drop: f64,
-        linearization: Linearization,
-        leakage: f64,
-    ) -> BranchResponse {
-        let g = self.conductance;
-        let v = self.compliance_voltage;
-        let factor = linearization.compliance_slope_scale;
-        let (current, command_derivative, drop_derivative) = if drop >= v {
-            (
-                scaled::ratio(&[g, scale, slope, slope], &[]),
-                scaled::ratio(&[g, slope], &[]),
-                0.,
-            )
-        } else {
-            let shape = if drop <= 0. { 2. } else { 2. - drop / v };
-            let current = scaled::ratio(&[g, scale, slope, slope, drop, shape], &[v]);
-            let command_derivative = if linearization.clamp_negative_gain && drop < 0. {
-                0.
-            } else {
-                scaled::ratio(&[g, slope, drop, shape], &[v])
-            };
-            let drop_derivative = if drop <= 0. {
-                scaled::ratio(&[g, scale, slope, slope, 2., factor], &[v])
-            } else {
-                scaled::ratio(&[g, scale, slope, slope, 2., v - drop, factor], &[v, v])
-            };
-            (current, command_derivative, drop_derivative)
-        };
-        BranchResponse {
-            current: current + leakage,
-            command_derivative,
-            drop_derivative: drop_derivative + self.leakage,
+    /// Explicit passive noise coefficients; active tangents and deterministic
+    /// leakage never implicitly generate equilibrium thermal noise.
+    #[must_use = "noise coefficients must be stamped by the consumer"]
+    pub const fn thermal_noise(self) -> DriverNoise {
+        DriverNoise {
+            source: self.source.material.thermal_conductance,
+            sink: self.sink.material.thermal_conductance,
         }
+    }
+
+    /// Evaluate a selected nonlinear branch plus a clamped-compliance affine
+    /// command correction. The derivatives are partials of the actual
+    /// nonlinear response, not the alternate small-signal tangent. At a
+    /// compliance zero the inactive-side correction derivative is selected.
+    /// # Errors
+    /// Nonfinite input, singular material, or unrepresentable response.
+    pub fn evaluate_affine(
+        self,
+        selector: f64,
+        affine: f64,
+        source_drop: f64,
+        sink_drop: f64,
+        powered: bool,
+    ) -> Result<AffineDriverResponse> {
+        require(
+            [selector, affine, source_drop, sink_drop]
+                .iter()
+                .all(|v| v.is_finite()),
+            "invalid affine driver evaluation",
+        )?;
+        Ok(AffineDriverResponse {
+            source: self.source.affine(selector, affine, source_drop, powered)?,
+            sink: self.sink.affine(-selector, -affine, sink_drop, powered)?,
+        })
     }
 
     /// Evaluate both complementary rail branches with exact derivatives.
     ///
-    /// `command` is desired minus actual output voltage. The source drop
+    /// `command` uses the constructor's physical coordinates (volts or amperes). The source drop
     /// is positive rail minus output, and sink drop is output minus negative
     /// rail. The sink branch uses the negative of command.
     ///
@@ -275,13 +434,11 @@ impl ComplementaryDriver {
         sink_drop: f64,
         powered: bool,
     ) -> Result<DriverResponse> {
-        self.evaluate_with_policy(
-            command,
-            source_drop,
-            sink_drop,
-            powered,
-            Linearization::EXACT,
-        )
+        Self::validate_coordinates(command, source_drop, sink_drop, Linearization::EXACT)?;
+        Ok(DriverResponse {
+            source: self.source.branch(command, source_drop, powered)?,
+            sink: self.sink.branch(-command, sink_drop, powered)?,
+        })
     }
 
     /// Evaluate only the rail tangents for an explicitly selected
@@ -297,29 +454,23 @@ impl ComplementaryDriver {
         powered: bool,
         linearization: Linearization,
     ) -> Result<DriverTangents> {
-        let response =
-            self.evaluate_with_policy(command, source_drop, sink_drop, powered, linearization)?;
+        Self::validate_coordinates(command, source_drop, sink_drop, linearization)?;
         Ok(DriverTangents {
-            source: response.source.into(),
-            sink: response.sink.into(),
+            source: self
+                .source
+                .small_signal(command, source_drop, powered, linearization)?,
+            sink: self
+                .sink
+                .small_signal(-command, sink_drop, powered, linearization)?,
         })
     }
 
-    /// Evaluate both complementary rail branches.
-    ///
-    /// `command` is the desired output voltage minus the actual output.
-    /// Drops are positive supply minus output, and output minus negative
-    /// supply. The sink branch's local command is the negative of command.
-    /// # Errors
-    /// Nonfinite input, invalid derivative policy or unrepresentable response.
-    fn evaluate_with_policy(
-        self,
+    fn validate_coordinates(
         command: f64,
         source_drop: f64,
         sink_drop: f64,
-        powered: bool,
         linearization: Linearization,
-    ) -> Result<DriverResponse> {
+    ) -> Result<()> {
         require(
             [
                 command,
@@ -331,10 +482,6 @@ impl ComplementaryDriver {
             .all(|v| v.is_finite())
                 && linearization.compliance_slope_scale >= 0.,
             "invalid complementary driver evaluation",
-        )?;
-        Ok(DriverResponse {
-            source: self.branch(command, source_drop, powered, linearization)?,
-            sink: self.branch(-command, sink_drop, powered, linearization)?,
-        })
+        )
     }
 }

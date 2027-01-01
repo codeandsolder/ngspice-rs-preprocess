@@ -1,14 +1,28 @@
 //! `HiSIM` 2.8.0 model-card setup, distinct from HiSIM-HV.
 //! Copyright (C) 2014 Hiroshima University & STARC; see package LICENSE.
 
+mod bias;
+pub use bias::{
+    HiSim2BiasPreparation, HiSim2BodyBiasRegion, HiSim2ConfinedBodyBias, HiSim2SymmetryAddition,
+};
 mod channel;
 pub use channel::{
     HiSim2ChannelPreparation, HiSim2DepletionMode, HiSim2Doping, HiSim2Electrostatics,
     HiSim2Mobility,
 };
+mod electrostatic;
+pub use electrostatic::{HiSim2BiasDifferential, HiSim2GateElectrostatics, HiSim2GatePoint};
 mod instance;
 mod junction;
 pub use junction::{HiSim2Junction, HiSim2JunctionDifferential, HiSim2JunctionPoint};
+mod poisson;
+pub use poisson::{
+    HiSim2ChannelPoisson, HiSim2PoissonInput, HiSim2SurfacePoint, HiSim2SurfaceZone,
+};
+mod post_gate;
+pub use post_gate::{
+    HiSim2DrainInput, HiSim2DrainPoint, HiSim2EffectiveDrain, HiSim2PolyDepletion,
+};
 mod rules;
 mod temperature;
 mod transport;

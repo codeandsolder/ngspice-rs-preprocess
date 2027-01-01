@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   # PRs receive this check in the strict gate; direct campaign publication
@@ -21,14 +21,14 @@ jobs:
   quarantine:
     name: Cargo release-age quarantine (push and merge queue)
     if: (github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted) || github.event_name == 'merge_group'
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","local-ci"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","local-ci"]') || 'ubuntu-26.04' }} # renovate: github-runner
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/cargo-release-quarantine@776388c07458fc5dfa2f1b8e4fe837cf018fcfd7 # ci-release
         with:
           base-ref: ${{ github.event.merge_group.base_sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || 'origin/main' }}
           lockfile: auto
@@ -36,20 +36,25 @@ jobs:
 
   strict-rust:
     name: Strict Rust
-    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@dbae7fc1a0c4449b6ac69e913edadd2a4ad39cfd # main
+    uses: codeandsolder/rust-skills2/.github/workflows/strict-rust.yml@9d574cd175ef20271007c8257fef02ee3314b514 # ci-policy
     with:
       allow-test-panics: true
-      cargo-args: --locked --workspace --all-targets --keep-going
+      rustflags: auto
+      cargo-args: --locked --workspace --all-targets
 
   nightly:
     name: Source archive, locked tests and C reference
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@776388c07458fc5dfa2f1b8e4fe837cf018fcfd7 # ci-release
     with:
+      rustflags: auto
       command: bash .github/scripts/verify-source.sh
 
   package-qualification:
     name: Standalone registry packages and install
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@887de5b94b31a202a3433e1034cd7b7eafac4dd2 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@776388c07458fc5dfa2f1b8e4fe837cf018fcfd7 # ci-release
     with:
-      command: bash .github/scripts/verify-packages.sh
+      rustflags: auto
+      command: |
+        bash .github/scripts/verify-packages.sh
+        cargo build --locked -p model-alb-experimental -p model-alb-xspice-ffi --release

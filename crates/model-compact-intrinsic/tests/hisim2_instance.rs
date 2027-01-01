@@ -449,3 +449,455 @@ fn native_transport_preparation() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn native_bias_confinement_and_symmetry() -> TestResult {
+    use model_compact_intrinsic::HiSim2BodyBiasRegion;
+    for fixture in [
+        include_str!("fixtures/hisim2/bias_nmos.txt"),
+        include_str!("fixtures/hisim2/bias_pmos.txt"),
+        include_str!("fixtures/hisim2/bias_depletion.txt"),
+        include_str!("fixtures/hisim2/bias_low_doping.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let [
+                body,
+                drain,
+                confined,
+                slope,
+                curvature,
+                region,
+                voltage,
+                drain_slope,
+                body_slope,
+            ] = values.as_slice()
+            else {
+                panic!("unexpected bias fixture row");
+            };
+            let b = instance.bias().confine_body(*body)?;
+            let s = instance.bias().symmetry(b, *drain)?;
+            compare(b.confined_v, *confined, "confined body voltage");
+            compare(b.evaluation_slope, *slope, "native body evaluation slope");
+            compare(b.curvature, *curvature, "body confinement curvature");
+            let flag = match b.region {
+                HiSim2BodyBiasRegion::ReverseExtrapolation => -1.,
+                HiSim2BodyBiasRegion::Direct => 0.,
+                HiSim2BodyBiasRegion::ForwardConfinement => 1.,
+            };
+            assert_eq!(flag, *region);
+            compare(s.voltage, *voltage, "symmetry voltage");
+            compare(s.drain_slope, *drain_slope, "symmetry drain derivative");
+            compare(s.body_slope, *body_slope, "native symmetry body derivative");
+            count += 1;
+        }
+        assert_eq!(count, 11);
+    }
+    Ok(())
+}
+
+#[test]
+fn body_confinement_and_symmetry_derivatives_follow_their_laws() -> TestResult {
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/bias_depletion.txt"))?;
+    let bias = instance.bias();
+    let step = 1e-5;
+    for v in [-12., -2., 0.5, 0.8, 1.2] {
+        let b = bias.confine_body(v)?;
+        let upper = bias.confine_body(v + step)?;
+        let lower = bias.confine_body(v - step)?;
+        let numerical = (upper.confined_v - lower.confined_v) / (2. * step);
+        assert!((numerical - b.slope).abs() < 1e-7);
+        let numerical = (upper.slope - lower.slope) / (2. * step);
+        assert!((numerical - b.curvature).abs() < 1e-6);
+        for drain in [0.02, 0.1, 0.4] {
+            let s = bias.symmetry(b, drain)?;
+            let plus = bias.symmetry(b, drain + step)?;
+            let minus = bias.symmetry(b, drain - step)?;
+            let numerical = (plus.voltage - minus.voltage) / (2. * step);
+            assert!((numerical - s.drain_slope).abs() < 1e-7);
+            let plus = bias.symmetry(upper, drain)?;
+            let minus = bias.symmetry(lower, drain)?;
+            let numerical = (plus.voltage - minus.voltage) / (2. * step);
+            assert!((numerical - s.body_slope).abs() < 1e-7);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_gate_electrostatics() -> TestResult {
+    for fixture in [
+        include_str!("fixtures/hisim2/gate_default.txt"),
+        include_str!("fixtures/hisim2/gate_pmos.txt"),
+        include_str!("fixtures/hisim2/gate_depletion.txt"),
+        include_str!("fixtures/hisim2/gate_cutoff.txt"),
+        include_str!("fixtures/hisim2/gate_qme2_zero.txt"),
+        include_str!("fixtures/hisim2/gate_constant.txt"),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(values.len(), 71);
+            let bias = [values[0], values[1], values[2]];
+            let point = instance.gate().evaluate(bias)?;
+            let mut actual = Vec::new();
+            for f in [point.symmetry_saturation_v, point.symmetry_weight] {
+                actual.extend([f.value, f.gradient[0], f.gradient[1], f.gradient[2]]);
+            }
+            actual.push(f64::from(u8::from(point.quantum_active)));
+            actual.push(point.quantum_threshold_v);
+            for f in [
+                point.oxide_thickness_m,
+                point.oxide_capacitance_f_m2,
+                point.inverse_oxide_capacitance,
+                point.poisson_scale_v,
+                point.poisson_scale_squared,
+                point.minimum_surface_potential_v,
+            ] {
+                actual.extend([f.value, f.gradient[0], f.gradient[1], f.gradient[2]]);
+            }
+            assert_eq!(actual.len(), 34);
+            for (index, (got, expected)) in actual.into_iter().zip(&values[37..]).enumerate() {
+                // The native smoothing expressions subtract nearly equal terms.
+                // Compare at the quantity's physical scale, not relative to
+                // a derivative that is tending to zero.
+                let field_index = if index < 8 {
+                    index / 4 * 4
+                } else if index < 10 {
+                    index
+                } else {
+                    10 + (index - 10) / 4 * 4
+                };
+                let scale = if field_index < 8 {
+                    1.
+                } else {
+                    values[37 + field_index].abs()
+                };
+                let tolerance = 2e-13 * expected.abs().max(got.abs()).max(scale);
+                assert!(
+                    (got - expected).abs() <= tolerance,
+                    "high-precision gate reference index {index}, bias {bias:?}: {got:.17e} != {expected:.17e}"
+                );
+                // The original C uses cancellation-prone smoothing. Retain its
+                // exact observation and budget only the independently measured
+                // difference from the 80-digit evaluation of the same equations.
+                let native = values[3 + index];
+                assert!(
+                    (got - native).abs() <= tolerance + (native - expected).abs(),
+                    "native gate reference index {index}, bias {bias:?}"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 408);
+    }
+    Ok(())
+}
+
+#[test]
+fn gate_electrostatic_derivatives_follow_their_laws() -> TestResult {
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/gate_depletion.txt"))?;
+    let gate = instance.gate();
+    let step = 1e-5;
+    let fields = |p: model_compact_intrinsic::HiSim2GatePoint| {
+        [
+            p.symmetry_saturation_v,
+            p.symmetry_weight,
+            p.oxide_thickness_m,
+            p.oxide_capacitance_f_m2,
+            p.inverse_oxide_capacitance,
+            p.poisson_scale_v,
+            p.poisson_scale_squared,
+            p.minimum_surface_potential_v,
+        ]
+    };
+    for bias in [
+        [-0.7, 0.1, -2.],
+        [-0.3, 0.05, 0.1],
+        [0.1, 0.4, 1.2],
+        [0., 1.2, 4.],
+    ] {
+        let point = fields(gate.evaluate(bias)?);
+        for i in 0..3 {
+            let mut plus = bias;
+            let mut minus = bias;
+            plus[i] += step;
+            minus[i] -= step;
+            for (index, ((p, hi), lo)) in point
+                .iter()
+                .zip(fields(gate.evaluate(plus)?))
+                .zip(fields(gate.evaluate(minus)?))
+                .enumerate()
+            {
+                let derivative = (hi.value - lo.value) / (2. * step);
+                let scale = p.value.abs().max(p.gradient[i].abs());
+                assert!(
+                    (derivative - p.gradient[i]).abs() <= 2e-8 * scale,
+                    "field {index} coordinate {i} at {bias:?}: {derivative:.17e} != {:.17e}",
+                    p.gradient[i]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_channel_end_poisson_equations() -> TestResult {
+    use model_compact_intrinsic::{HiSim2PoissonInput, HiSim2SurfaceZone};
+    for (fixture, expected_rows) in [
+        (include_str!("fixtures/hisim2/poisson_nmos.txt"), 35),
+        (include_str!("fixtures/hisim2/poisson_pmos.txt"), 35),
+        (include_str!("fixtures/hisim2/poisson_reciprocal.txt"), 125),
+        (include_str!("fixtures/hisim2/poisson_low_doping.txt"), 35),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let poisson = instance.poisson().unwrap();
+        let mut count = 0;
+        for line in output.lines() {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(fields.len(), 27);
+            let values = fields[4..]
+                .iter()
+                .map(|x| x.parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()?;
+            let input = HiSim2PoissonInput {
+                body: values[0],
+                effective_drain: values[1],
+                effective_gate: values[2],
+                poisson_scale: values[3],
+                minimum_surface_potential: values[4],
+            };
+            let point = poisson
+                .evaluate(input)
+                .unwrap_or_else(|error| panic!("{error} at {line}"));
+            let zone = match point.zone {
+                HiSim2SurfaceZone::Accumulation => 0.,
+                HiSim2SurfaceZone::Depletion => 1.,
+                HiSim2SurfaceZone::Transition => 2.,
+                HiSim2SurfaceZone::Inversion => 3.,
+            };
+            assert_eq!(values[22], 1., "native root must have converged");
+            assert_eq!(zone, values[21], "native region at {line}");
+            assert!(
+                (point.potential_v - values[17]).abs() <= 2e-13f64.mul_add(values[17].abs(), 1e-12),
+                "potential at {line}: {:.17e} != {:.17e}",
+                point.potential_v,
+                values[17]
+            );
+            // The original accumulation derivative differentiates Psa but
+            // holds Ps0_min fixed even when QME makes it bias-dependent.
+            // Compare that original partial separately; the complete
+            // constitutive derivative includes the missing chain term and
+            // is independently finite-difference tested below.
+            for i in 0..3 {
+                let gradient = point.partials[0].mul_add(
+                    f64::from(u8::from(i == 0)),
+                    (1..4)
+                        .map(|k| point.partials[k] * values[5 + (k - 1) * 3 + i])
+                        .sum::<f64>(),
+                );
+                let expected = values[18 + i];
+                assert!(
+                    (gradient - expected).abs() <= 2e-11 * expected.abs().max(1.),
+                    "derivative {i} at {line}: {gradient:.17e} != {expected:.17e}"
+                );
+            }
+            count += 1;
+        }
+        assert_eq!(count, expected_rows);
+    }
+    Ok(())
+}
+
+#[test]
+fn poisson_independent_coordinate_partials() -> TestResult {
+    use model_compact_intrinsic::HiSim2PoissonInput;
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/poisson_nmos.txt"))?;
+    let poisson = instance.poisson().unwrap();
+    let from = |x: [f64; 5]| HiSim2PoissonInput {
+        body: x[0],
+        effective_drain: x[1],
+        effective_gate: x[2],
+        poisson_scale: x[3],
+        minimum_surface_potential: x[4],
+    };
+    for coordinates in [
+        [-0.3, 0.2, -1.5, 0.08, 0.24],
+        [0., 0.1, 0.02, 0.08, 0.24],
+        [-0.1, 0.2, 0.15, 0.08, 0.24],
+        [-0.3, 0.5, 1.8, 0.08, 0.24],
+        [0.2, 0.01, 4., 0.02, 0.16],
+    ] {
+        let point = poisson.evaluate(from(coordinates))?;
+        for i in 0..5 {
+            let step = 1e-6 * coordinates[i].abs().max(0.01);
+            let mut plus = coordinates;
+            let mut minus = coordinates;
+            plus[i] += step;
+            minus[i] -= step;
+            let derivative = (poisson.evaluate(from(plus))?.potential_v
+                - poisson.evaluate(from(minus))?.potential_v)
+                / (2. * step);
+            assert!(
+                (derivative - point.partials[i]).abs() <= 3e-7 * point.partials[i].abs().max(1.),
+                "independent coordinate {i} at {coordinates:?}: {derivative:.17e} != {:.17e}",
+                point.partials[i]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_polysilicon_and_effective_drain() -> TestResult {
+    use model_compact_intrinsic::{HiSim2BiasDifferential, HiSim2DrainInput};
+    for (fixture, rows) in [
+        (include_str!("fixtures/hisim2/post_default.txt"), 25),
+        (include_str!("fixtures/hisim2/post_nmos.txt"), 25),
+        (include_str!("fixtures/hisim2/post_pmos.txt"), 25),
+        (include_str!("fixtures/hisim2/post_depletion.txt"), 13),
+        (include_str!("fixtures/hisim2/post_reciprocal.txt"), 84),
+    ] {
+        let (instance, output) = prepare_fixture(fixture)?;
+        let mut count = 0;
+        for line in output.lines() {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let values = fields[4..]
+                .iter()
+                .map(|x| x.parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()?;
+            let field = |i| HiSim2BiasDifferential {
+                value: values[i],
+                gradient: [values[i + 1], values[i + 2], values[i + 3]],
+            };
+            let compare_field = |point: HiSim2BiasDifferential, i: usize| {
+                for (offset, actual) in [
+                    point.value,
+                    point.gradient[0],
+                    point.gradient[1],
+                    point.gradient[2],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let expected = values[i + offset];
+                    let scale = if offset == 0 {
+                        expected.abs().max(actual.abs())
+                    } else {
+                        expected.abs().max(1.)
+                    };
+                    // The native smooth-zero/upper formulas subtract terms on
+                    // the voltage scale, even when the result tends to zero.
+                    // Bound that subtraction roundoff separately from relative
+                    // error in the actual result.
+                    let subtraction_scale = if fields[3] == "post:poly" {
+                        1.
+                    } else {
+                        values[1].abs().max(values[5].abs()).max(values[0]).max(1.)
+                    };
+                    let roundoff = 32. * f64::EPSILON * subtraction_scale;
+                    assert!(
+                        (actual - expected).abs() <= 2e-12f64.mul_add(scale, roundoff),
+                        "post-gate field {i}:{offset} at {line}: {actual:.17e} != {expected:.17e}"
+                    );
+                }
+            };
+            match fields[3] {
+                "post:poly" => {
+                    assert_eq!(values.len(), 8);
+                    compare_field(instance.poly_depletion().evaluate(field(0))?, 4);
+                }
+                "post:drain" => {
+                    assert_eq!(values.len(), 21);
+                    let point = instance
+                        .effective_drain()
+                        .unwrap()
+                        .evaluate(HiSim2DrainInput {
+                            drain_v: values[0],
+                            shifted_effective_gate_v: field(1),
+                            shifted_body_v: field(5),
+                            inverse_oxide_capacitance: field(9),
+                        })?;
+                    compare_field(point.saturation_v, 13);
+                    compare_field(point.effective_v, 17);
+                }
+                _ => panic!("unexpected post-gate fixture"),
+            }
+            count += 1;
+        }
+        assert_eq!(count, rows);
+    }
+    Ok(())
+}
+
+#[test]
+fn post_gate_derivatives_follow_their_laws() -> TestResult {
+    use model_compact_intrinsic::{HiSim2BiasDifferential, HiSim2DrainInput};
+    let (instance, _) = prepare_fixture(include_str!("fixtures/hisim2/post_nmos.txt"))?;
+    let poly = instance.poly_depletion();
+    let drain = instance.effective_drain().unwrap();
+    let step = 1e-5;
+    let input = |bias: [f64; 3]| HiSim2DrainInput {
+        drain_v: bias[1],
+        shifted_effective_gate_v: HiSim2BiasDifferential {
+            value: bias[2],
+            gradient: [0., 0., 1.],
+        },
+        shifted_body_v: HiSim2BiasDifferential {
+            value: bias[0],
+            gradient: [1., 0., 0.],
+        },
+        inverse_oxide_capacitance: instance
+            .gate()
+            .evaluate(bias)
+            .unwrap()
+            .inverse_oxide_capacitance,
+    };
+    for bias in [
+        [-0.8, 0.01, -4.],
+        [-0.2, 0.02, -0.5],
+        [-0.1, 0.1, 0.8],
+        [0., 0.4, 1.7],
+        [0.1, 5., 4.],
+    ] {
+        let a = input(bias);
+        let point = drain.evaluate(a)?;
+        let p = poly.evaluate(a.shifted_effective_gate_v)?;
+        for i in 0..3 {
+            let mut plus = bias;
+            let mut minus = bias;
+            plus[i] += step;
+            minus[i] -= step;
+            let hi = input(plus);
+            let lo = input(minus);
+            let hi_d = drain.evaluate(hi)?;
+            let lo_d = drain.evaluate(lo)?;
+            for (field, upper, lower) in [
+                (point.saturation_v, hi_d.saturation_v, lo_d.saturation_v),
+                (point.effective_v, hi_d.effective_v, lo_d.effective_v),
+                (
+                    p,
+                    poly.evaluate(hi.shifted_effective_gate_v)?,
+                    poly.evaluate(lo.shifted_effective_gate_v)?,
+                ),
+            ] {
+                let difference = (upper.value - lower.value) / (2. * step);
+                assert!(
+                    (difference - field.gradient[i]).abs()
+                        <= 2e-7 * field.gradient[i].abs().max(1.)
+                );
+            }
+        }
+    }
+    Ok(())
+}

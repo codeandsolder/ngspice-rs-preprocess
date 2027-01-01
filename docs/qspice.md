@@ -33,10 +33,53 @@ Do not run the placeholder deck as a stand-alone reference.
   library sections are not expanded. This includes conditional search paths.
 - Known unsupported specialized/digital/compiled device classes are
   diagnosed. External code is never implicitly executed by this adapter.
-- Nonzero or symbolic passive series/shunt parasitics, initial conditions,
-  implicit inductor shunt, and nonlinear passive laws require the corresponding
-  native physical contracts. In particular, `R=`, `C=`, `Q=` and
-  `Flux=` are not interchangeable with static positional values.
+- Explicit linear capacitor/inductor parasitics are lowered to physical
+  network contracts: capacitor Rpar shunts primary storage inside Rser;
+  inductor Rpar and Cpar span external terminals. Occurrence parameters,
+  multiplicity, ordered TC/TC1/TC2 and TNOM/TREF remain scalar-bound.
+  Ordinary reported current includes the terminal shunts. Electrical
+  winding controls use the intrinsic branch, not the terminal current;
+  capacitor electrical controls are not qualified.
+- Direct measurements against QSPICE64 build Nov 29 2026 12:14:05 establish
+  the omitted inductor damping law per copy for positive nominal inductance:
+  configured GMIN divided by 2πL in AC, and ten times this conductance in
+  OP/DC/transient/noise. The shunt generates thermal noise. Positive LFT
+  instead gives 1/(2π LFT L) in every phase. LFT=0 and nonpositive nominal
+  inductance disable implicit damping. Explicit Rpar (including zero)
+  overrides LFT. Temperature does not change the nominal denominator.
+  A nonpositive capacitor multiplicity removes the occurrence; winding
+  multiplicity must be nonnegative and zero removes the occurrence. Signed
+  nominal storage is a separate physical coefficient. NOISELESS suppresses
+  thermal generators without changing loading; a numeric setter enables
+  suppression only above 0.5. VERBOSE on windings is informational. NOISY
+  is an ignored, unknown vendor setter, not the inverse of NOISELESS.
+  Q and Qser adjust the parallel or series loss respectively using nominal
+  reactance at positive Frequency. The last of those setters selects the
+  adjustable loss; an unattainable request leaves the original losses
+  unchanged. The generated equations retain occurrence parameter binding,
+  and positive-Q/Frequency constraints are enforced at evaluation. Symbolic
+  or conflicting LFT and deck-wide LFT in standalone libraries remain
+  diagnostic. The electrical sign of a parasitic resistor is preserved;
+  the thermal generator uses its conductance magnitude. An exactly-zero
+  resolved winding series loss selects an aggregate bias-only resistance
+  numerically equal to configured GMIN, independent of multiplicity, unless
+  explicit IC selects its own constraint. Nonzero signed series loss is
+  unchanged. Neither policy adds a physical resistor to the AC/transient
+  equation; the bias-only term does not generate thermal noise. Do not equate LFT=0 with a zero-ohm shunt. In
+  particular, R=, C=, Q= and Flux= are not interchangeable with static
+  positional values.
+- Explicit capacitor IC selects an aggregate 1000 S bias at the storage
+  terminals, excluding storage leakage during bias; winding IC selects an
+  aggregate target current with 1e-7 S at winding terminals. These affect
+  operating-point, DC, AC/noise bias and non-UIC transient initialization,
+  without changing spectral perturbation or subsequent transient loading.
+  The initial capacitor current observation with no series loss reports
+  storage leakage; with series loss the transient initial row reports port
+  current. Steady IC capacitor reporting is leakage only. Non-UIC history
+  is the solved finite-bias state; UIC history is the exact prescribed IC.
+  The synthetic QSPICE UIC zero-time reporting row remains unqualified,
+  as do two-point AC sweep endpoint semantics. A zero configured GMIN
+  leaves inconsistent ideal voltage/winding loops singular.
 - Idealized diode and smooth switch laws require their own model binding.
   QSPICE's nonzero default soft-recovery parameter VP changes the diffusion
   charge law when TT is nonzero. Explicit literal `VP=0` opts into the
@@ -145,3 +188,21 @@ Source grammar references:
 [AND pin-order example](https://forum.qorvo.com/t/how-to-see-the-implementation-of-a-symbol-if-we-do-not-have-any-schematic-description-on-how-that-symbol-was-implemented/17095),
 and [RRopAmp instance parameters](https://forum.qorvo.com/t/rail-to-rail-output-opamp-a-device-rropamp-instance-param/17030).
 The grammar-shaped regression cases are not vendor simulation traces.
+### Explicit passive-network reference checks
+
+Run the cross-solver example with the accepted prepared-solver executable
+and a native ngspice executable:
+
+```sh
+cargo run -p ngspice-rs-preprocess --example qspice_passive_reference -- /path/to/spice-rs /path/to/ngspice
+```
+
+The example prepares the actual source decks, compares DC and AC terminal
+solutions with independently written discrete circuits, verifies original
+capacitor reporting and winding controlling-current identities, includes coupled
+windings and exact zero-copy removal, and checks both transient solutions
+against an analytic RC law. Temporary decks and rawfiles are scoped to
+temporary directories. This is native electrical qualification only, not
+QSPICE binary parity. Source `.noise` admission and source-specific startup conventions remain
+unqualified. The separate vendor replay checks the prepared physical
+networks at measured frequencies; it does not claim output-grid parity.

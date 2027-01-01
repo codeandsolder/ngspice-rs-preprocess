@@ -21,9 +21,12 @@ put the following command in the simulation working directory's .spiceinit):
 
     codemodel /path/to/output/ngspice_preprocess_logic.cm
 
-The source CI builds both the pinned simulator and this module together
-using the same managed compiler wrapper, including the cmpp scanner restart
-fix for consecutive interface specifications. The reference regression
+The source CI consumes the independently digest-pinned simulator and
+supplemental module from the immutable native-package profile. The module
+recipe uses the exact upstream archive, configuration and cmpp scanner
+restart fix for the pinned simulator, with managed compiler and build
+provenance recorded. See [Independent reference runtime](../../docs/reference-runtime.md).
+The reference regression
 examples accept the module path (or its directory for a linked bundle)
 explicitly:
 

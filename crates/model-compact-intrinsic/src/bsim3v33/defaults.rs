@@ -179,6 +179,8 @@ pub struct ModelDefaults {
     pub(super) values: ModelValues,
     version_given: bool,
     revision: Bsim3Revision,
+    pub(super) explicit_resistance: ExplicitSeriesResistance,
+    pub(super) nqs_drift_geometry: NqsDriftGeometry,
     length_multiplier: Option<ModelField<f64>>,
     /// Effective NMOS (+1) or PMOS (-1), after ordered type flags.
     pub polarity: i8,
@@ -200,7 +202,41 @@ pub enum OverlapDefaults {
     ZeroBulkNonnegative,
 }
 
+/// Physical series resistance law for explicit drain/source diffusion geometry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExplicitSeriesResistance {
+    /// Use sheet resistance times diffusion squares.
+    SheetOnly,
+    /// Use the explicit terminal resistance when the sheet contribution is zero.
+    SheetOrTerminal,
+}
+
+/// Geometry factor in the drift contribution to the BSIM3 charge-relaxation pole.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NqsDriftGeometry {
+    /// Historical native instance recomputation with the short-channel factor.
+    NativeRecomputed,
+    /// Physical effective CV length squared, as used in the size law.
+    EffectiveCvLengthSquared,
+}
+
 impl ModelDefaults {
+    /// Select the physical series-resistance rule independently of the
+    /// channel and depletion models.
+    #[must_use = "the returned model retains the selected physical series resistance rule"]
+    pub const fn with_explicit_resistance(mut self, rule: ExplicitSeriesResistance) -> Self {
+        self.explicit_resistance = rule;
+        self
+    }
+
+    /// Select the physical drift geometry without changing the charge or
+    /// relaxation equations.
+    #[must_use = "the returned model retains the selected drift geometry"]
+    pub const fn with_nqs_drift_geometry(mut self, geometry: NqsDriftGeometry) -> Self {
+        self.nqs_drift_geometry = geometry;
+        self
+    }
+
     /// A numeric model field, including setup defaults and zero initialization.
     /// Flags and VERSION are exposed separately; aliases use the same C ID.
     #[must_use = "the returned option distinguishes a resolved numeric model field from an unknown or nonnumeric parameter"]
@@ -413,6 +449,8 @@ impl ModelDefaults {
         };
         let mut result = Self {
             revision,
+            explicit_resistance: ExplicitSeriesResistance::SheetOnly,
+            nqs_drift_geometry: NqsDriftGeometry::NativeRecomputed,
             length_multiplier,
             values: ModelValues::from_bound(source)?,
             version_given: version.is_some(),

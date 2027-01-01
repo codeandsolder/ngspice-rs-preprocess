@@ -12,4 +12,7 @@ shift
 export PATH="$reference:$PATH"
 # The BSIM3 native oracle also supports an explicit executable override.
 export NGSPICE_BIN="$reference/ngspice"
+export SPICE_LIB_DIR=/opt/ngspice-47/share/ngspice
+export SPICE_SCRIPTS="$SPICE_LIB_DIR/scripts"
+export SPICE_HELP_DIR="$SPICE_LIB_DIR/helpdir"
 exec "$@"

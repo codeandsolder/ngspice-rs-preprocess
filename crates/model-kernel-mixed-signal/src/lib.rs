@@ -8,6 +8,7 @@
 
 pub mod driver;
 pub mod ladder;
+pub mod rail_divider;
 mod scaled;
 
 use model_kernel_api::{Error, Result};
