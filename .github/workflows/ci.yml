@@ -40,7 +40,7 @@ jobs:
     with:
       allow-test-panics: true
       rustflags: auto
-      cargo-args: --locked --workspace --all-targets --keep-going
+      cargo-args: --locked --workspace --all-targets
 
   nightly:
     name: Source archive, locked tests and C reference

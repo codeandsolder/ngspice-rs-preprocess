@@ -16,29 +16,16 @@ trap 'exit 143' TERM
 mkdir "$temporary/source"
 git -C "$root" archive --format=tar HEAD | tar -xf - -C "$temporary/source"
 # The digest-pinned native package declaration provisions both reference
-# packages before entering the test runtime. Verify actual installed bytes
-# and execute ABI probes there; never fall back to a host simulator.
+# packages. Select the verified executable from inside the runtime before
+# launching the entire suite so PATH survives the runtime boundary.
 reference=/opt/ngspice-47
-if [[ ! -e /run/sccache-runtime-session ]] && command -v sccache-runtime >/dev/null; then
-    sccache-runtime --project-dir "$temporary/source" --host-toolchain -- \
-        bash "$temporary/source/.github/scripts/probe-reference-ngspice.sh"
-else
-    bash "$temporary/source/.github/scripts/probe-reference-ngspice.sh"
-fi
 cd "$temporary/source"
-# Cargo may reconstruct PATH when crossing into the managed runtime. Set the
-# runner there, not in the host environment, for every native test and example.
-runner=(--config "target.'cfg(unix)'.runner = [\"bash\", \"$temporary/source/.github/scripts/run-reference-test.sh\", \"$reference/bin\"]")
 cargo metadata --locked --format-version 1 >/dev/null
 bash .github/scripts/verify-packages.sh --metadata-only
-# Formatting and Clippy use the canonical strict CI job, including its
-# explicit per-target lint policy. Do not run a second, incompatible gate.
-cargo test "${runner[@]}" --locked --workspace --all-targets
-# These tests deliberately require an independent native simulator; running
-# ordinary cargo test alone skips all of them.
-cargo test "${runner[@]}" --locked --workspace --test ngspice47 -- --ignored
-cargo run "${runner[@]}" --locked -p model-translate-simplis --example logic_ngspice -- \
-    "$reference/lib/ngspice/ngspice_preprocess_logic.cm"
-cargo run "${runner[@]}" --locked -p ngspice-rs-preprocess --example logic_bundle_ngspice -- \
-    "$reference/lib/ngspice"
-RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+suite=(bash "$PWD/.github/scripts/run-reference-test.sh" "$reference/bin"
+       bash "$PWD/.github/scripts/verify-source-runtime.sh")
+if [[ ! -e /run/sccache-runtime-session ]] && command -v sccache-runtime >/dev/null; then
+    sccache-runtime --project-dir "$PWD" --host-toolchain --leased-intermediates --report-actions -- "${suite[@]}"
+else
+    "${suite[@]}"
+fi
